@@ -151,6 +151,9 @@ export function SettingsPanel() {
               <label className="setting-sub">
                 <input type="checkbox" checked={draft.allowClearClipboardOverride} onChange={(event) => updateDraft({ allowClearClipboardOverride: event.target.checked })} /> Let technicians change this per session</label>
               <label>
+                <input type="checkbox" checked={draft.credentialPassthrough} onChange={(event) => updateDraft({ credentialPassthrough: event.target.checked })} aria-describedby="credential-passthrough-help" /> Allow credential passthrough</label>
+              <p id="credential-passthrough-help">Technicians with the credentials.use permission can fill stored credentials into Windows sign-in and UAC prompts during remote sessions.</p>
+              <label>
                 <input type="checkbox" checked={draft.sessionBanner} onChange={(event) => updateDraft({ sessionBanner: event.target.checked })} aria-describedby="session-banner-help" /> Show a banner on the device while connected</label>
               <p id="session-banner-help">Technicians can’t turn it off. Chat still appears without it.</p>
             </section>

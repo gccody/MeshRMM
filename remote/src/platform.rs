@@ -100,6 +100,7 @@ pub struct ControlSink {
     session_close_action: Arc<Mutex<meshrmm_protocol::SessionCloseAction>>,
     restarting: Arc<Mutex<Option<bool>>>,
     toolbox: crate::toolbox::Toolbox,
+    stored_credentials: crate::stored_credentials::StoredCredentials,
     quality: Arc<Mutex<meshrmm_protocol::QualityPreset>>,
     chroma: Arc<Mutex<meshrmm_protocol::ChromaMode>>,
     video_pause: crate::video_pause::VideoPause,
@@ -130,6 +131,9 @@ pub struct ControlSinkParts {
     pub restarting: Arc<Mutex<Option<bool>>>,
     /// The technician's toolbox, which outlives reconnects.
     pub toolbox: crate::toolbox::Toolbox,
+    /// The credentials the server keeps for the device, which outlive
+    /// reconnects.
+    pub stored_credentials: crate::stored_credentials::StoredCredentials,
     pub quality: Arc<Mutex<meshrmm_protocol::QualityPreset>>,
     pub chroma: Arc<Mutex<meshrmm_protocol::ChromaMode>>,
     /// What shows the session's video, which each window reports itself to.
@@ -159,6 +163,7 @@ impl ControlSink {
             session_close_action,
             restarting,
             toolbox,
+            stored_credentials,
             quality,
             chroma,
             video_pause,
@@ -184,6 +189,7 @@ impl ControlSink {
             session_close_action,
             restarting,
             toolbox,
+            stored_credentials,
             quality,
             chroma,
             video_pause,
@@ -373,6 +379,10 @@ impl ControlSink {
 
     pub fn toolbox(&self) -> &crate::toolbox::Toolbox {
         &self.toolbox
+    }
+
+    pub fn stored_credentials(&self) -> &crate::stored_credentials::StoredCredentials {
+        &self.stored_credentials
     }
 
     pub fn maintenance_state(&self) -> MaintenanceState {

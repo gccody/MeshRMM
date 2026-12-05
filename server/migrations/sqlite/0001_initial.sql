@@ -35,6 +35,9 @@ CREATE TABLE settings (
     CHECK (connection_approval_timeout_seconds BETWEEN 5 AND 300),
   connection_approval_lock_idle_seconds INTEGER NOT NULL DEFAULT 60
     CHECK (connection_approval_lock_idle_seconds BETWEEN 0 AND 3600),
+  -- Technicians may fill stored credentials into Windows sign-in and UAC
+  -- prompts in remote sessions (docs/credential-passthrough.md).
+  credential_passthrough INTEGER NOT NULL DEFAULT 0 CHECK (credential_passthrough IN (0, 1)),
   require_two_factor INTEGER NOT NULL DEFAULT 0 CHECK (require_two_factor IN (0, 1)),
   password_min_length INTEGER NOT NULL DEFAULT 12 CHECK (password_min_length BETWEEN 8 AND 128),
   session_lifetime_hours INTEGER NOT NULL DEFAULT 720 CHECK (session_lifetime_hours BETWEEN 1 AND 8760),
@@ -501,6 +504,30 @@ CREATE TABLE company_field_values (
 );
 
 CREATE INDEX idx_company_field_values_field ON company_field_values (field_id);
+
+-- Usernames and passwords technicians fill into Windows sign-in and UAC
+-- prompts in remote sessions without seeing the passwords
+-- (docs/credential-passthrough.md). Each is a company's, offered on all of
+-- its devices, or one device's own.
+CREATE TABLE stored_credentials (
+  id TEXT NOT NULL PRIMARY KEY,
+  company_id TEXT REFERENCES companies (id) ON DELETE CASCADE,
+  device_id TEXT REFERENCES agents (id) ON DELETE CASCADE,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+  -- The name in lowercase, unique among its owner's credentials.
+  name_key TEXT NOT NULL,
+  username TEXT NOT NULL,
+  -- AES-256-GCM with the instance key, bound to the credential's ID
+  -- (credential:<id>).
+  password_encrypted BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by_user_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  CHECK ((company_id IS NULL) <> (device_id IS NULL))
+);
+
+CREATE UNIQUE INDEX idx_stored_credentials_company_name ON stored_credentials (company_id, name_key);
+CREATE UNIQUE INDEX idx_stored_credentials_device_name ON stored_credentials (device_id, name_key);
 
 -- Each device's resource usage, one row per minute its Agent reported in.
 -- Rates and loads are averages over the minute's samples; storage is the

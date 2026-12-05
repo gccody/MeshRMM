@@ -33,6 +33,7 @@ pub enum Settings {
     ConnectionApprovalMessage,
     ConnectionApprovalTimeoutSeconds,
     ConnectionApprovalLockIdleSeconds,
+    CredentialPassthrough,
     RequireTwoFactor,
     PasswordMinLength,
     SessionLifetimeHours,
@@ -1061,4 +1062,20 @@ pub enum FieldValues {
     UpdatedByUserId,
     UpdatedByRunId,
     UpdatedByScript,
+}
+
+/// Credentials for credential passthrough; see [`crate::credentials`].
+#[derive(Iden, Clone, Copy)]
+pub enum StoredCredentials {
+    Table,
+    Id,
+    CompanyId,
+    DeviceId,
+    Name,
+    NameKey,
+    Username,
+    PasswordEncrypted,
+    CreatedAt,
+    UpdatedAt,
+    UpdatedByUserId,
 }

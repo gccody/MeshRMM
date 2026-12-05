@@ -12,6 +12,7 @@ pub mod audit;
 pub mod auth;
 pub mod automation;
 pub mod config;
+pub mod credentials;
 pub mod custom_fields;
 pub mod db;
 pub mod downloads;

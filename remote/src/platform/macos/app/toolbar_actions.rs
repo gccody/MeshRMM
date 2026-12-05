@@ -11,6 +11,7 @@ impl RemoteView {
         let control = &self.ivars().control;
         let chat = control.chat();
         let toolbox = control.toolbox().snapshot();
+        let stored_credentials = control.stored_credentials().snapshot();
         toolbar::State {
             sessions: sessions.iter().map(|session| session.label()).collect(),
             session: sessions
@@ -34,6 +35,8 @@ impl RemoteView {
             quality: control.quality_preset(),
             chroma: None,
             credentials: control.credential_state(),
+            stored_credentials_offered: stored_credentials.offers_credentials(),
+            stored_credentials_status: stored_credentials.status,
             input_blocked: control.technician_blocked(),
             typing: control.typing(),
             annotating: self.annotating(),
@@ -77,13 +80,17 @@ impl RemoteView {
             return;
         };
         match action {
-            Action::User
-            | Action::Display
-            | Action::Quality
-            | Action::Credentials
-            | Action::Power => {
+            Action::User | Action::Display | Action::Quality | Action::Power => {
                 self.release_input();
                 toolbar_view.show_menu(&toolbar::menu(action, &toolbar_view.state()), rect);
+            }
+            Action::Credentials => {
+                self.release_input();
+                let offered = self.ivars().control.stored_credentials().offer();
+                toolbar_view.show_menu(
+                    &toolbar::credentials_menu(&toolbar_view.state(), &offered),
+                    rect,
+                );
             }
             Action::Files => {
                 self.disable_input();
@@ -201,6 +208,10 @@ impl RemoteView {
                 self.ivars().control.toolbox().send_file(index, background);
             }
             Command::RefreshToolbox => self.ivars().control.toolbox().refresh(),
+            Command::FillStoredCredential(index) => {
+                self.release_input();
+                self.ivars().control.stored_credentials().fill(index);
+            }
         }
         self.refresh_toolbar();
     }

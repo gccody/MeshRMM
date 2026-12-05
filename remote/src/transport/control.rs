@@ -281,6 +281,7 @@ impl ViewerControlQueue {
             session_close_action: Arc::clone(&resume_state.session_close_action),
             restarting: Arc::clone(&resume_state.restarting),
             toolbox: resume_state.toolbox.clone(),
+            stored_credentials: resume_state.stored_credentials.clone(),
             quality: Arc::clone(&resume_state.quality),
             chroma: Arc::clone(&resume_state.chroma),
             video_pause: resume_state.video_pause.clone(),

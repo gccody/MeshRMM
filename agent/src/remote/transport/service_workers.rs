@@ -322,6 +322,7 @@ pub(super) fn spawn_clipboard_worker(
             let mut outgoing = std::collections::VecDeque::new();
             let mut sending = Sending::default();
             let mut poll = tokio::time::interval(std::time::Duration::from_millis(250));
+            let mut poll_failures = crate::remote::clipboard::PollFailures::default();
             poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 if *stop.borrow() {
@@ -345,10 +346,8 @@ pub(super) fn spawn_clipboard_worker(
                         if let Some(ready) = &ready { ready.notified().await; }
                         else { poll.tick().await; }
                     }, if channel.ready_state() == RTCDataChannelState::Open => {
-                        match input.poll_clipboard().and_then(|content| Ok(content.map(|c| c.messages()).transpose()?)) {
-                            Ok(Some(messages)) => outgoing = messages.into(),
-                            Ok(None) => {},
-                            Err(error) => tracing::warn!(%error, "clipboard poll failed"),
+                        if let Some(Some(messages)) = poll_failures.check(input.poll_clipboard().and_then(|content| Ok(content.map(|c| c.messages()).transpose()?))) {
+                            outgoing = messages.into();
                         }
                     }
                     sent = sending.finished(), if sending.busy() => {

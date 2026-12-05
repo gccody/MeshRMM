@@ -17,7 +17,7 @@ pub use icons::icon;
 pub use items::items;
 #[cfg(any(windows, target_os = "macos", test))]
 pub use menu::commands;
-pub use menu::{Command, MenuEntry, menu, restart_confirmation, toolbox_menu};
+pub use menu::{Command, MenuEntry, credentials_menu, menu, restart_confirmation, toolbox_menu};
 
 /// The toolbar's height.
 pub const HEIGHT: f64 = 40.0;
@@ -73,6 +73,11 @@ pub struct State {
     /// offers the choice.
     pub chroma: Option<(ChromaMode, bool)>,
     pub credentials: CredentialState,
+    /// The session offers at least one credential the server keeps for the
+    /// device (credential passthrough), and the latest fill's progress or
+    /// result.
+    pub stored_credentials_offered: bool,
+    pub stored_credentials_status: String,
     /// The technician's input is blocked.
     pub input_blocked: bool,
     /// The agent is typing the clipboard's text.

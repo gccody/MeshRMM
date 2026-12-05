@@ -81,6 +81,9 @@ MeshRMM is in heavy development and not production ready.
   left pending.
 - Saved Windows credentials, encrypted on the device, that fill sign-in and
   UAC prompts with one click.
+- [Credential passthrough](docs/credential-passthrough.md): credentials kept
+  for companies and devices that technicians fill into Windows sign-in and
+  UAC prompts without seeing the passwords.
 
 **Devices**
 
@@ -283,6 +286,7 @@ For developers:
 - [Monitors and self-healing](docs/monitors.md): checks the Agent runs, and
   fixing problems automatically
 - [Credential autofill](docs/credential-autofill.md)
+- [Credential passthrough](docs/credential-passthrough.md)
 - [Screen thumbnails](docs/screen-thumbnails.md)
 - [macOS Agent](docs/macos-agent.md)
 - [Linux Agent](docs/linux-agent.md)

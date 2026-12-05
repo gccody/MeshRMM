@@ -358,6 +358,9 @@ enum Message {
         reason: &'static str,
         reply: oneshot::Sender<()>,
     },
+    ViewerConnected {
+        reply: oneshot::Sender<bool>,
+    },
 }
 
 /// A live session's actor.
@@ -435,6 +438,14 @@ impl SessionHandle {
     /// Ends the session. Returns once it has ended.
     pub async fn expire(&self, reason: &'static str) {
         self.ask(|reply| Message::Expire { reason, reply }).await;
+    }
+
+    /// Whether the viewer's signaling socket is open. `false` once the
+    /// session has ended.
+    async fn viewer_connected(&self) -> bool {
+        self.ask(|reply| Message::ViewerConnected { reply })
+            .await
+            .unwrap_or(false)
     }
 
     async fn current(&self) -> Option<AgentSessionRequest> {
@@ -675,6 +686,7 @@ impl Sessions {
             .agents
             .reserve(new.device_id)
             .map_err(|unsent| unsent.answer(device_offline()))?;
+        let replaced = self.replace_abandoned(state, &new).await?;
         let policy = settings::load(&mut &state.database).await?;
         let session_id = new_id();
         let now = now_ms();
@@ -701,6 +713,7 @@ impl Sessions {
                 "session_id": session_id,
                 "start_in_background": new.start_in_background,
                 "reason": reason,
+                "replaced_session_id": replaced,
             }),
         )
         .await?;
@@ -726,6 +739,29 @@ impl Sessions {
             "remote session started"
         );
         Ok(bootstrap)
+    }
+
+    /// Ends the technician's own session on the device when its viewer is
+    /// gone, so that a viewer that crashed, or lost its connection without
+    /// ending its session, doesn't keep its technician off the device until
+    /// the session times out. Another technician's session, or one whose
+    /// viewer is still connected, stays and keeps the device. Returns the
+    /// ended session's ID.
+    async fn replace_abandoned(
+        &self,
+        state: &AppState,
+        new: &NewSession<'_>,
+    ) -> Result<Option<String>, ApiError> {
+        let Some(old) = self.for_device(state, new.device_id).await? else {
+            return Ok(None);
+        };
+        if old.user_id != new.user.id || old.handle.viewer_connected().await {
+            return Ok(None);
+        }
+        old.handle
+            .expire("its technician started a new session")
+            .await;
+        Ok(Some(old.session_id))
     }
 
     fn spawn(

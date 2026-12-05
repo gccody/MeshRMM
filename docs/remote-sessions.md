@@ -64,8 +64,12 @@ A viewer can also redeem a link from the command line:
 ```
 
 An Agent accepts one session at a time. A second viewer gets a busy
-response; closing the first releases the device. On Windows and Linux a new
-link for the same device replaces the viewer already open for it.
+response; closing the first releases the device. A technician's own session
+whose viewer is gone, because it crashed or lost its connection without
+ending the session, gives way to that technician's next session instead of
+holding the device until it times out (`remote.session_create` names it as
+`replaced_session_id`). On Windows and Linux a new link for the same device
+replaces the viewer already open for it.
 
 Closing the viewer asks for confirmation first. **Disconnect confirmation**
 is a per-user preference, on by default.
@@ -290,7 +294,10 @@ erases them. There are no annotations on the background desktop.
 - The toolbox button runs the user's scripts and sends library files to the
   device. See [toolbox](toolbox.md).
 - The key icon prompts for, fills and forgets saved Windows credentials. See
-  [credential autofill](credential-autofill.md).
+  [credential autofill](credential-autofill.md). Its menu also lists the
+  credentials MeshRMM keeps for the device and its company, under **Fill a
+  stored credential**, to fill into a sign-in or UAC prompt without seeing
+  the password. See [credential passthrough](credential-passthrough.md).
 - The power button restarts the device, into Safe Mode with Networking if
   wanted. See
   [restart and Safe Mode](maintenance-controls.md#restart-and-safe-mode).

@@ -3,12 +3,14 @@ import { useEffect, useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { DEFAULT_DEVICE_FILTERS, serializeDeviceFilters } from "../agents/device-filters";
 import { useCompanies, useDevices } from "../agents/use-devices";
+import { CredentialsSection } from "../credentials/credentials-section";
 import { FieldValues } from "../custom-fields/field-values";
 import type { FieldOwner } from "../custom-fields/fields-api";
 import { useWorkspace } from "../workspace/workspace-context";
 
-// `/company?id=…`: one company, its devices, and its custom fields, which
-// its devices without their own values show.
+// `/company?id=…`: one company, its devices, its custom fields, which its
+// devices without their own values show, and the credentials its devices
+// are offered.
 export function CompanyPage() {
   const { can, inventory, setPageTitle } = useWorkspace();
   const [searchParams] = useSearchParams();
@@ -48,6 +50,7 @@ export function CompanyPage() {
         {devices.length > 0 && ` · ${online} online`}
       </p>
       <FieldValues key={company.id} owner={owner} canEdit={can("companies.manage")} />
+      <CredentialsSection key={`credentials-${company.id}`} owner={owner} />
     </section>
   );
 }

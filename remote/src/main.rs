@@ -24,6 +24,7 @@ mod shutdown;
 mod signaling;
 #[cfg(windows)]
 mod single_instance;
+mod stored_credentials;
 #[cfg(any(windows, test))]
 mod stream_reset;
 mod toolbar;

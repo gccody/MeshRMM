@@ -45,7 +45,13 @@ Review the selected account and submit the form yourself. Unsupported providers
 fail without a keystroke fallback. Passwordless/MFA workflows remain interactive.
 
 Session modes that have no credential broker leave the controls disabled.
-Nothing about credentials involves the server.
+Nothing about autofill's credentials involves the server.
+
+The same menu also fills credentials the server keeps for the device or its
+company, which the technician never sees: see [credential
+passthrough](credential-passthrough.md). Those reach the session's input
+helper the same way, as LocalSystem DPAPI ciphertext, and are filled by the
+same checks, but are never saved on the computer.
 
 ## Tests
 

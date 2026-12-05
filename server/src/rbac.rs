@@ -111,6 +111,8 @@ macro_rules! permissions {
 // its companies' devices and sees only the reports it made. Schedules
 // (`reports.manage`, `Instance`) run on any device and email anyone, so only
 // roles over every company manage them.
+// `credentials.manage` and `credentials.use` are `Company`: a credential
+// belongs to a company or a device and is judged by that company.
 permissions! {
     DevicesView = "devices.view", Company: "See devices, their status and inventory.",
     DevicesEdit = "devices.edit", Company: "Add and remove devices' tags, edit their notes, and set their custom field values, one device or many.",
@@ -126,6 +128,8 @@ permissions! {
     SessionsConnect = "sessions.connect", Company: "Start remote sessions.",
     SessionsConnectBackground = "sessions.connect_background", Company: "Start remote sessions in the background, without the user seeing them.",
     SessionsCloseAny = "sessions.close_any", Company: "End other users' remote sessions.",
+    CredentialsManage = "credentials.manage", Company: "Add, change and delete the stored credentials of devices and companies for credential passthrough. Passwords are never shown.",
+    CredentialsUse = "credentials.use", Company: "Fill stored credentials into Windows sign-in and UAC prompts in remote sessions, without seeing the passwords. Each fill is recorded in the audit log.",
     TerminalConnect = "terminal.connect", Company: "Open terminals on devices as the signed-in user.",
     TerminalConnectSystem = "terminal.connect_system", Company: "Open terminals on devices as SYSTEM or root, the Agent's own account.",
     ScriptsRun = "scripts.run", Company: "Run toolbox scripts on devices.",

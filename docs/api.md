@@ -366,6 +366,23 @@ multi-select; `null` (or an empty string or list) clears it. See
 | `POST /v1/device-custom-fields` | `devices.edit`. `{field, device_ids, value}`: sets or clears one field on 1 to 1,000 devices (`400 invalid_devices`); `{changed}`. |
 | `GET /v1/custom-fields/{field}/devices?op=&value=` | `devices.view`. The devices whose value, their own or their company's, matches: `op` is `equals`, `contains`, `empty` or `not_empty` (`400 invalid_filter` for one the type doesn't take: a secret only takes `empty` and `not_empty`). `{field_id, device_ids, matching}`. |
 
+### Stored credentials
+
+```sh
+# A credential every Acme device is offered for credential passthrough.
+curl -fsS -H "Authorization: Bearer $MESHRMM_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name": "Domain admin", "username": "ACME\\admin", "password": "…"}' \
+  "$MESHRMM/v1/companies/$COMPANY/credentials"                              # credentials.manage
+curl -fsS -H "Authorization: Bearer $MESHRMM_TOKEN" "$MESHRMM/v1/agents/$DEVICE/credentials" |
+  jq '.credentials[] | {name, username, owner}'
+```
+
+A credential is `{id, name, username, owner, company_id, device_id,
+created_at, updated_at, updated_by}`, never its password. Listing needs
+`credentials.manage` or `credentials.use`, changing `credentials.manage`,
+from a role that reaches the owner's company. See
+[credential passthrough](credential-passthrough.md#api) for the routes.
+
 ### Updates
 
 ```sh

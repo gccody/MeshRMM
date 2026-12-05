@@ -157,6 +157,8 @@ struct View {
     chat_focus: bool,
     /// The toolbox listing its open menu offers.
     toolbox_offer: Option<crate::toolbox::Snapshot>,
+    /// The stored credentials the open key menu offers.
+    stored_credentials_offer: Option<crate::stored_credentials::Snapshot>,
     /// Finished toolbox runs, each to show in a window of its own.
     outputs: Vec<(String, String)>,
     dropped: Vec<PathBuf>,
@@ -654,6 +656,7 @@ impl View {
         let control = &self.control;
         let chat = control.chat();
         let toolbox = control.toolbox().snapshot();
+        let stored_credentials = control.stored_credentials().snapshot();
         toolbar::State {
             sessions: sessions.iter().map(|session| session.label()).collect(),
             session: sessions
@@ -676,6 +679,8 @@ impl View {
             // The viewer decodes 4:2:0 only.
             chroma: None,
             credentials: control.credential_state(),
+            stored_credentials_offered: stored_credentials.offers_credentials(),
+            stored_credentials_status: stored_credentials.status,
             input_blocked: control.technician_blocked(),
             typing: control.typing(),
             annotating: self.annotator.enabled(),
@@ -702,10 +707,13 @@ impl View {
             Action::User
             | Action::Display
             | Action::Quality
-            | Action::Credentials
             | Action::Power
             | Action::Files
             | Action::Settings => self.release_input(),
+            Action::Credentials => {
+                self.release_input();
+                self.stored_credentials_offer = Some(self.control.stored_credentials().offer());
+            }
             Action::Toolbox => {
                 self.release_input();
                 self.toolbox_offer = Some(self.control.toolbox().offer());
@@ -789,6 +797,10 @@ impl View {
                 self.control.toolbox().send_file(index, background);
             }
             Command::RefreshToolbox => self.control.toolbox().refresh(),
+            Command::FillStoredCredential(index) => {
+                self.release_input();
+                self.control.stored_credentials().fill(index);
+            }
         }
     }
 
@@ -806,6 +818,22 @@ impl View {
                     .clone()
                     .unwrap_or_else(|| self.control.toolbox().snapshot());
                 let entries = toolbar::toolbox_menu(&offered);
+                popup
+                    .show(|ui| menu::show(ui, &entries))
+                    .and_then(|shown| shown.inner)
+            }
+            Action::Credentials => {
+                // The listing as offered, with its fills' progress as it goes.
+                let current = self.control.stored_credentials().snapshot();
+                let offered = match &self.stored_credentials_offer {
+                    Some(offered) => crate::stored_credentials::Snapshot {
+                        status: current.status,
+                        busy: current.busy,
+                        ..offered.clone()
+                    },
+                    None => current,
+                };
+                let entries = toolbar::credentials_menu(state, &offered);
                 popup
                     .show(|ui| menu::show(ui, &entries))
                     .and_then(|shown| shown.inner)
@@ -1327,6 +1355,7 @@ impl SessionWindow {
             chat_draft: String::new(),
             chat_focus: false,
             toolbox_offer: None,
+            stored_credentials_offer: None,
             outputs: Vec::new(),
             dropped: Vec::new(),
             moving: false,
@@ -1406,6 +1435,7 @@ impl SessionWindow {
         view.update_shows_video();
         view.reconnect = None;
         view.toolbox_offer = None;
+        view.stored_credentials_offer = None;
         view.picture_pending = false;
         view.configure_display(display, displays);
         if self.video.picture_size().is_none() {

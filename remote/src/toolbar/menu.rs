@@ -24,6 +24,9 @@ pub enum Command {
     /// Sends the toolbox file at this place in the offered listing.
     SendToolboxFile(usize),
     RefreshToolbox,
+    /// Fills the stored credential at this place in the offered listing
+    /// into the Windows prompt the session shows.
+    FillStoredCredential(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,29 +123,7 @@ pub fn menu(action: Action, state: &State) -> Vec<MenuEntry> {
             entries
         }
         Action::Credentials => {
-            let credentials = &state.credentials;
-            let allowed = !state.input_blocked;
-            // Status and errors stay in the key icon's tooltip.
-            vec![
-                entry(
-                    "Autofill saved credentials",
-                    false,
-                    allowed && credentials.can_autofill,
-                    Command::AutofillCredentials,
-                ),
-                entry(
-                    "Prompt for credentials",
-                    false,
-                    allowed && credentials.available && !credentials.prompt_active,
-                    Command::PromptCredentials,
-                ),
-                entry(
-                    "Forget saved credentials",
-                    false,
-                    allowed && credentials.saved && !credentials.prompt_active,
-                    Command::ForgetCredentials,
-                ),
-            ]
+            credentials_menu(state, &crate::stored_credentials::Snapshot::default())
         }
         Action::Power => {
             let Some(safe_mode) = state.power else {
@@ -188,6 +169,81 @@ pub fn menu(action: Action, state: &State) -> Vec<MenuEntry> {
         }
         _ => Vec::new(),
     }
+}
+
+/// The key menu: the endpoint's own saved credentials (autofill), then the
+/// credentials the server keeps for the device (passthrough), each enabled
+/// while a supported Windows prompt shows, and the latest fill's status.
+/// Without a session to ask the server, it has the autofill items only.
+pub fn credentials_menu(
+    state: &State,
+    stored: &crate::stored_credentials::Snapshot,
+) -> Vec<MenuEntry> {
+    let credentials = &state.credentials;
+    let allowed = !state.input_blocked;
+    // The autofill's status and errors stay in the key icon's tooltip.
+    let mut entries = vec![
+        entry(
+            "Autofill saved credentials",
+            false,
+            allowed && credentials.can_autofill,
+            Command::AutofillCredentials,
+        ),
+        entry(
+            "Prompt for credentials",
+            false,
+            allowed && credentials.available && !credentials.prompt_active,
+            Command::PromptCredentials,
+        ),
+        entry(
+            "Forget saved credentials",
+            false,
+            allowed && credentials.saved && !credentials.prompt_active,
+            Command::ForgetCredentials,
+        ),
+    ];
+    if !stored.available {
+        return entries;
+    }
+    entries.push(MenuEntry::Separator);
+    match &stored.listing {
+        None if stored.loading || stored.error.is_none() => {
+            entries.push(status("Loading stored credentials…"));
+        }
+        None => entries.push(status(format!(
+            "Stored credentials could not be loaded: {}",
+            stored.error.as_deref().unwrap_or_default()
+        ))),
+        Some(listing) => match &listing.unavailable {
+            Some(reason) => entries.push(status(reason.clone())),
+            None if listing.credentials.is_empty() => entries.push(status(
+                "No stored credentials for this device. Add them in the website.",
+            )),
+            None => {
+                entries.push(status("Fill a stored credential"));
+                let fillable = allowed && credentials.prompt_ready && !stored.busy;
+                entries.extend(listing.credentials.iter().enumerate().map(
+                    |(index, credential)| {
+                        entry(
+                            format!("{} ({})", credential.name, credential.username),
+                            false,
+                            fillable,
+                            Command::FillStoredCredential(index),
+                        )
+                    },
+                ));
+                if allowed && !credentials.prompt_ready {
+                    entries.push(status(
+                        "Available while a Windows sign-in or UAC prompt shows",
+                    ));
+                }
+            }
+        },
+    }
+    if !stored.status.is_empty() {
+        entries.push(status(stored.status.clone()));
+    }
+    entries
 }
 
 /// What the viewer asks before restarting the remote computer: the title,

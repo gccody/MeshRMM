@@ -167,6 +167,9 @@ impl SessionActor {
             Message::Current { reply } => {
                 let _ = reply.send(self.live().then(|| self.record.agent_request.clone()));
             }
+            Message::ViewerConnected { reply } => {
+                let _ = reply.send(self.peers[Role::Client.index()].is_some());
+            }
             Message::Expire { reason, reply } => {
                 self.expire(reason).await;
                 let _ = reply.send(());
