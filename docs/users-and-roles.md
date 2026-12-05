@@ -62,6 +62,8 @@ device that was never enrolled):
 - custom field values on devices and companies, revealing secrets, setting
   many devices at once and the device wall's filter by field;
 - remote tools: processes, services and the registry;
+- stored credentials for credential passthrough: a company's, and a
+  device's by its company, to list, add, change, delete and fill;
 - maintenance windows: the list, a device's windows, and starting, changing
   and ending them, with "every device" refused as for jobs;
 - reports: a limited user reports on chosen companies or tags in reach, never

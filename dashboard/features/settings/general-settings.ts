@@ -19,6 +19,9 @@ export type GeneralSettings = {
   allow_idle_disconnect_override: boolean;
   clear_clipboard_on_close: boolean;
   allow_clear_clipboard_override: boolean;
+  // Technicians with credentials.use may fill stored credentials into
+  // Windows prompts during remote sessions.
+  credential_passthrough: boolean;
   connection_approval: boolean;
   connection_approval_message: string;
   connection_approval_timeout_seconds: number;
@@ -106,6 +109,7 @@ export type SettingsDraft = {
   allowIdleDisconnectOverride: boolean;
   clearClipboardOnClose: boolean;
   allowClearClipboardOverride: boolean;
+  credentialPassthrough: boolean;
   sessionBanner: boolean;
   connectionNotification: boolean;
   backgroundConnectionNotification: boolean;
@@ -132,6 +136,7 @@ export function draftFromSettings(settings: GeneralSettings | null | undefined):
     allowIdleDisconnectOverride: settings?.allow_idle_disconnect_override ?? true,
     clearClipboardOnClose: settings?.clear_clipboard_on_close ?? true,
     allowClearClipboardOverride: settings?.allow_clear_clipboard_override ?? true,
+    credentialPassthrough: settings?.credential_passthrough ?? false,
     sessionBanner: settings?.session_banner ?? true,
     connectionNotification: settings?.connection_notification ?? true,
     backgroundConnectionNotification: settings?.background_connection_notification ?? false,
@@ -159,6 +164,7 @@ export function draftMatchesSettings(draft: SettingsDraft, settings: GeneralSett
     draft.allowIdleDisconnectOverride === saved.allowIdleDisconnectOverride &&
     draft.clearClipboardOnClose === saved.clearClipboardOnClose &&
     draft.allowClearClipboardOverride === saved.allowClearClipboardOverride &&
+    draft.credentialPassthrough === saved.credentialPassthrough &&
     draft.sessionBanner === saved.sessionBanner &&
     draft.connectionNotification === saved.connectionNotification &&
     draft.backgroundConnectionNotification === saved.backgroundConnectionNotification &&
@@ -235,6 +241,7 @@ export function settingsBody(draft: SettingsDraft) {
     allow_idle_disconnect_override: draft.allowIdleDisconnectOverride,
     clear_clipboard_on_close: draft.clearClipboardOnClose,
     allow_clear_clipboard_override: draft.allowClearClipboardOverride,
+    credential_passthrough: draft.credentialPassthrough,
     session_banner: draft.sessionBanner,
     connection_notification: draft.connectionNotification,
     background_connection_notification: draft.backgroundConnectionNotification,

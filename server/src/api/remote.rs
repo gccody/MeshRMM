@@ -1,7 +1,7 @@
 //! Remote sessions. The viewer redeems the website's handoff for a session,
 //! signals through it, resumes and ends it, and uses its technician's
-//! toolbox with the session's token. The website can close a device's
-//! session.
+//! toolbox and fills stored credentials with the session's token. The
+//! website can close a device's session.
 use axum::{
     Json,
     extract::{Path, Query as QueryParameters, State, WebSocketUpgrade},
@@ -9,8 +9,9 @@ use axum::{
     response::Response,
 };
 use meshrmm_protocol_types::{
-    FileDelivery, FileDeliveryDestination, ScriptRun, SessionBootstrap, StartFileDelivery,
-    StartScriptRun, ToolboxFile, ToolboxListing, ToolboxScript,
+    CredentialFill, DevicePlatform, FileDelivery, FileDeliveryDestination, RemoteSessionId,
+    ScriptRun, SessionBootstrap, SessionCredentials, StartFileDelivery, StartScriptRun,
+    ToolOperation, ToolReply, ToolboxFile, ToolboxListing, ToolboxScript,
 };
 use sea_query::{Expr, ExprTrait, Query};
 use serde::Deserialize;
@@ -22,6 +23,7 @@ use crate::{
     agents::{self, bearer_token, parse_id},
     audit::{self, Actor, Target},
     auth::Authorized,
+    credentials::{self, Credential},
     db::tables::{FileDeliveries, RemoteHandoffs, ScriptRuns},
     http::{ApiError, AppState, JsonBody, client_ip::ClientIp},
     rbac::Permission,
@@ -437,4 +439,172 @@ pub async fn session_file_delivery(
         .await?
         .ok_or_else(|| ApiError::not_found("Delivery not found"))?;
     Ok(Json(row.into_delivery(now_ms())?))
+}
+
+/// Why the session's technician can't fill stored credentials on its
+/// device, if they can't: passthrough is off, they lack `credentials.use`
+/// for the device's company, or the device isn't a Windows computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unavailable {
+    Disabled,
+    NoPermission,
+    NotWindows,
+}
+
+impl Unavailable {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Disabled => "Credential passthrough is off in Settings.",
+            Self::NoPermission => {
+                "You don't have permission to use stored credentials on this device."
+            }
+            Self::NotWindows => "Stored credentials fill Windows sign-in and UAC prompts only.",
+        }
+    }
+
+    fn error(self) -> ApiError {
+        match self {
+            Self::Disabled => ApiError::forbidden("credential passthrough is off in Settings")
+                .with_code("passthrough_disabled"),
+            Self::NoPermission => {
+                ApiError::forbidden("you don't have the credentials.use permission for this device")
+                    .with_code("permission_denied")
+            }
+            Self::NotWindows => {
+                ApiError::conflict("stored credentials fill Windows sign-in and UAC prompts only")
+                    .with_code(PROMPT_UNAVAILABLE)
+            }
+        }
+    }
+}
+
+const PROMPT_UNAVAILABLE: &str = "prompt_unavailable";
+
+/// The session's device's company, and whether the technician may fill
+/// stored credentials on it.
+async fn passthrough(
+    state: &AppState,
+    user: &ToolboxUser,
+    device_id: &str,
+) -> Result<(Option<String>, Option<Unavailable>), ApiError> {
+    let mut database = &state.database;
+    let Some(company_id) = access::device_company(&mut database, device_id).await? else {
+        return Err(access::device_not_found());
+    };
+    let unavailable = if !state
+        .settings
+        .get(&state.database)
+        .await?
+        .credential_passthrough
+    {
+        Some(Unavailable::Disabled)
+    } else if !user
+        .access
+        .covers(Permission::CredentialsUse, company_id.as_deref())
+    {
+        Some(Unavailable::NoPermission)
+    } else if agents::active_platform(&mut database, device_id).await?
+        != Some(DevicePlatform::Windows)
+    {
+        Some(Unavailable::NotWindows)
+    } else {
+        None
+    };
+    Ok((company_id, unavailable))
+}
+
+/// `GET /v1/remote/sessions/{id}/credentials`: the stored credentials the
+/// session's technician may fill on its device, the device's own first, or
+/// why there are none to fill.
+pub async fn session_credentials(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<SessionCredentials>, ApiError> {
+    let (user, device_id) = session_user(&state, &session_id, &headers, ip).await?;
+    let (company_id, unavailable) = passthrough(&state, &user, &device_id).await?;
+    if let Some(unavailable) = unavailable {
+        return Ok(Json(SessionCredentials {
+            unavailable: Some(unavailable.reason().to_owned()),
+            credentials: Vec::new(),
+        }));
+    }
+    let offered =
+        credentials::offered(&mut &state.database, &device_id, company_id.as_deref()).await?;
+    Ok(Json(SessionCredentials {
+        unavailable: None,
+        credentials: offered.into_iter().map(Credential::for_session).collect(),
+    }))
+}
+
+/// `POST /v1/remote/sessions/{id}/credentials/{credential_id}/fill`: sends
+/// one of the credentials the session's device is offered to its Agent, to
+/// fill into the Windows prompt the session shows. Recorded in the audit
+/// log as it is sent; the password never leaves the server otherwise.
+pub async fn session_fill_credential(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path((session_id, credential_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let (user, device_id) = session_user(&state, &session_id, &headers, ip).await?;
+    let session_id = parse_id(&session_id, "session")?;
+    let credential_id = parse_id(&credential_id, "credential")?;
+    let (company_id, unavailable) = passthrough(&state, &user, &device_id).await?;
+    if let Some(unavailable) = unavailable {
+        return Err(unavailable.error());
+    }
+    let mut database = &state.database;
+    let credential = credentials::get(&mut database, &credential_id)
+        .await?
+        .filter(|credential| match credentials::owner_of(credential) {
+            credentials::Owner::Device(owner) => owner == device_id,
+            credentials::Owner::Company(owner) => company_id.as_deref() == Some(owner),
+        })
+        .ok_or_else(|| {
+            ApiError::not_found("no such credential for this device")
+                .with_code("credential_not_found")
+        })?;
+    if !state.agents.is_connected(&device_id) {
+        return Err(crate::tools::device_offline());
+    }
+    let password =
+        credentials::open_password(&mut database, &state.instance_key, &credential.id).await?;
+    audit::record(
+        &mut database,
+        &user.actor,
+        "credential.fill",
+        Target::device(&device_id),
+        json!({
+            "credential_id": credential.id,
+            "name": credential.name,
+            "username": credential.username,
+            "owner": credential.owner,
+            "session_id": session_id,
+        }),
+    )
+    .await?;
+    let fill = CredentialFill {
+        session_id: RemoteSessionId::new(session_id),
+        username: credential.username,
+        password,
+    };
+    match crate::tools::ask(&state, &device_id, ToolOperation::FillCredential { fill }).await {
+        Ok(ToolReply::CredentialFilled) => Ok(StatusCode::NO_CONTENT),
+        Ok(_) => {
+            tracing::warn!(
+                device_id,
+                "an Agent answered a credential fill with another reply"
+            );
+            Err(ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "the device answered something else",
+            ))
+        }
+        Err(error) if matches!(error.code(), Some("invalid" | "unsupported")) => {
+            Err(ApiError::conflict(error.message().to_owned()).with_code(PROMPT_UNAVAILABLE))
+        }
+        Err(error) => Err(error),
+    }
 }

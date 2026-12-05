@@ -111,6 +111,14 @@ pub trait ScreenInput: Send + Sync {
     fn credential_state(&self) -> Option<meshrmm_protocol::CredentialState> {
         None
     }
+    /// Fills a credential the server keeps into the supported Windows
+    /// prompt the session shows (credential passthrough), without
+    /// submitting it.
+    fn fill_credential(&self, _username: &str, _password: &str) -> anyhow::Result<()> {
+        anyhow::bail!(
+            "Stored credentials fill Windows prompts only, in sessions of the installed service"
+        )
+    }
 
     /// Session 0 audio capture and service SendSAS target only the console.
     fn is_console_session(&self) -> bool {

@@ -56,7 +56,12 @@ libc = "0.2.189"
 # builds against glibc alone, like the Linux Agent.
 egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "0.37.0", default-features = false, features = ["wayland", "x11"] }
-egui-winit = { version = "0.37.0", default-features = false, features = ["clipboard", "wayland", "x11"] }
+# The controls' clipboard goes through arboard alone, which opens its own
+# Wayland connection (or uses Xwayland). egui-winit's other clipboard,
+# smithay-clipboard, reads winit's connection from a thread of its own, which
+# can make libwayland drop the connection ("not a valid new object id ...
+# data_offer") and end the window loop.
+egui-winit = { version = "0.37.0", default-features = false, features = ["arboard", "bytemuck", "wayland", "x11"] }
 libc = "0.2.189"
 # Software H.264, built from the bundled OpenH264 source (BSD-2-Clause).
 openh264 = "0.9.9"

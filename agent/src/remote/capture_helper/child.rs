@@ -931,6 +931,7 @@ pub(super) fn run_clipboard_child(
 ) -> anyhow::Result<()> {
     let output = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
     let mut clipboard = crate::remote::clipboard::ClipboardSync::new(false)?;
+    let mut poll_failures = crate::remote::clipboard::PollFailures::default();
     emit_child_event(&output, ChildEvent::InputStarted)?;
     loop {
         match commands.recv_timeout(CLIPBOARD_POLL_INTERVAL) {
@@ -943,10 +944,8 @@ pub(super) fn run_clipboard_child(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             _ => anyhow::bail!("clipboard helper received an unexpected command"),
         }
-        match clipboard.poll() {
-            Ok(Some(content)) => emit_child_event(&output, ChildEvent::Clipboard(content))?,
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "clipboard poll failed"),
+        if let Some(Some(content)) = poll_failures.check(clipboard.poll()) {
+            emit_child_event(&output, ChildEvent::Clipboard(content))?;
         }
     }
     emit_child_event(&output, ChildEvent::Stopped)?;

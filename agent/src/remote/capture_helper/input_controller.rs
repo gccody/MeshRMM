@@ -25,8 +25,31 @@ impl ScreenInput for DesktopInputController {
     fn credential_state(&self) -> Option<meshrmm_protocol::CredentialState> {
         let mut state = self.credentials.lock().ok()?.state.clone();
         state.available = !self.is_background();
-        state.can_autofill &= state.available && state.saved && !state.prompt_active;
+        // The helper's `can_autofill` says only that a supported prompt shows.
+        state.prompt_ready = state.can_autofill && state.available && !state.prompt_active;
+        state.can_autofill = state.prompt_ready && state.saved;
         Some(state)
+    }
+    fn fill_credential(&self, username: &str, password: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.is_background(),
+            "Stored credentials can't be filled on the background desktop"
+        );
+        let credentials = self.credentials.lock().unwrap();
+        anyhow::ensure!(
+            !credentials.state.prompt_active,
+            "Wait for the remote user to answer the credential request first"
+        );
+        anyhow::ensure!(
+            credentials.state.can_autofill,
+            "No supported Windows sign-in or UAC password prompt is showing"
+        );
+        let writer = lock_route(&self.route)
+            .writer()
+            .context("Windows desktop is switching; try again")?;
+        // Only DPAPI ciphertext crosses the helper's pipe, as for autofill.
+        let encrypted = crate::remote::credentials::seal(username, password)?;
+        send_command(&writer, &ParentCommand::AutofillCredentials(encrypted))
     }
     fn credential_command(&self, message: SessionMessage) -> anyhow::Result<()> {
         // Forgetting only deletes the saved file, so it works in any mode.

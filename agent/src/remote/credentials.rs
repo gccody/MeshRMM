@@ -279,6 +279,41 @@ pub fn prompt() -> anyhow::Result<Option<(Vec<u8>, String)>> {
     )))
 }
 
+/// The plaintext layout [`prompt`] saves and [`Detector::fill`] reads: the
+/// username in a 514-unit UTF-16 buffer, then the password in a 257-unit
+/// one, each ending in a NUL, as little-endian bytes.
+fn layout(username: &str, password: &str) -> anyhow::Result<Zeroizing<Vec<u8>>> {
+    ensure!(
+        meshrmm_protocol::valid_credential_username(username),
+        "The stored username doesn't fit a Windows prompt"
+    );
+    ensure!(
+        meshrmm_protocol::valid_credential_password(password),
+        "The stored password doesn't fit a Windows prompt"
+    );
+    let mut user = Zeroizing::new(vec![0u16; 514]);
+    let mut secret = Zeroizing::new(vec![0u16; 257]);
+    for (slot, unit) in user.iter_mut().zip(username.encode_utf16()) {
+        *slot = unit;
+    }
+    for (slot, unit) in secret.iter_mut().zip(password.encode_utf16()) {
+        *slot = unit;
+    }
+    let mut plain = Zeroizing::new(Vec::with_capacity((514 + 257) * 2));
+    for unit in user.iter().chain(secret.iter()) {
+        plain.extend_from_slice(&unit.to_le_bytes());
+    }
+    Ok(plain)
+}
+
+/// Encrypts a credential the server sent (credential passthrough) for this
+/// computer's LocalSystem account, in the layout autofill fills from, so
+/// that only ciphertext reaches the session's input helper.
+pub fn seal(username: &str, password: &str) -> anyhow::Result<Vec<u8>> {
+    let mut plain = layout(username, password)?;
+    Ok(protect(&mut plain, false)?.to_vec())
+}
+
 // BSTR owns an additional plaintext copy; wipe it before its allocator frees it.
 struct SecretBstr(BSTR);
 impl Drop for SecretBstr {
@@ -573,6 +608,47 @@ mod tests {
         assert!(!saved(&store));
         std::fs::remove_dir_all(directory).unwrap();
     }
+    #[test]
+    fn stored_credentials_take_the_autofill_layout() {
+        let plain = layout(r"CONTOSO\admin", "pässwörd").unwrap();
+        assert_eq!(plain.len(), (514 + 257) * 2);
+        let units: Vec<u16> = plain
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(
+            String::from_utf16(&units[..end(&units)]).unwrap(),
+            r"CONTOSO\admin"
+        );
+        assert_eq!(
+            String::from_utf16(&units[514..514 + end(&units[514..])]).unwrap(),
+            "pässwörd"
+        );
+        assert_eq!(units[513], 0);
+        assert_eq!(units[770], 0);
+        let longest = layout(&"u".repeat(513), &"p".repeat(256)).unwrap();
+        assert_eq!(longest.len(), (514 + 257) * 2);
+        for (username, password) in [
+            ("", "secret"),
+            ("admin", ""),
+            (&*"u".repeat(514), "secret"),
+            ("admin", &*"p".repeat(257)),
+            ("admin", "nul\0inside"),
+        ] {
+            assert!(
+                layout(username, password).is_err(),
+                "{username:?} {password:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sealed_stored_credentials_round_trip() {
+        let mut sealed = seal(r".\Administrator", "secret").unwrap();
+        let plain = protect(&mut sealed, true).unwrap();
+        assert_eq!(*plain, *layout(r".\Administrator", "secret").unwrap());
+    }
+
     #[test]
     fn dpapi_round_trip_and_tamper_rejection() {
         let mut plain = b"credential-test-only".to_vec();

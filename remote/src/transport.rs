@@ -103,6 +103,9 @@ pub struct ViewerResumeState {
     restarting: Arc<Mutex<Option<bool>>>,
     /// The technician's toolbox, with runs and files followed across reconnects.
     toolbox: crate::toolbox::Toolbox,
+    /// The credentials the server keeps for the device, which outlive
+    /// reconnects with the session.
+    stored_credentials: crate::stored_credentials::StoredCredentials,
     /// Whether the session's windows show its video, or a recording keeps
     /// it, which each connection tells the device.
     video_pause: crate::video_pause::VideoPause,
@@ -145,6 +148,7 @@ impl Default for ViewerResumeState {
             approval_wait: Default::default(),
             restarting: Default::default(),
             toolbox: Default::default(),
+            stored_credentials: Default::default(),
             video_pause,
         }
     }

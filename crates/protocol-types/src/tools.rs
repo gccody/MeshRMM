@@ -105,6 +105,15 @@ pub enum ToolOperation {
         key: RegistryKey,
         name: String,
     },
+    /// Fills a stored credential into the Windows sign-in or User Account
+    /// Control prompt the remote session `fill.session_id` shows, without
+    /// submitting it. Answered by [`ToolReply::CredentialFilled`] once the
+    /// session's desktop has it; whether the prompt took it reaches the
+    /// viewer in the session's credential state. See
+    /// docs/credential-passthrough.md.
+    FillCredential {
+        fill: crate::CredentialFill,
+    },
 }
 
 impl ToolOperation {
@@ -123,6 +132,7 @@ impl ToolOperation {
             Self::SetRegistryValue { .. } => "set_registry_value",
             Self::RenameRegistryValue { .. } => "rename_registry_value",
             Self::DeleteRegistryValue { .. } => "delete_registry_value",
+            Self::FillCredential { .. } => "fill_credential",
         }
     }
 
@@ -546,6 +556,8 @@ pub enum ToolReply {
     RegistryValue(RegistryValue),
     /// A key or value was created, deleted or renamed.
     RegistryChanged,
+    /// The credential went to the session's prompt.
+    CredentialFilled,
     Failed {
         error: ToolError,
     },

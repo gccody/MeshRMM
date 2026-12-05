@@ -36,6 +36,7 @@ export const AUDIT_CATEGORIES: readonly { prefix: string; label: string }[] = [
   { prefix: "agent_installer.", label: "Enrollment" },
   { prefix: "deployment_token.", label: "Deployment tokens" },
   { prefix: "tag.", label: "Tags" },
+  { prefix: "credential.", label: "Stored credentials" },
   { prefix: "remote.", label: "Remote sessions" },
   { prefix: "terminal.", label: "Terminals" },
   { prefix: "script.", label: "Script runs" },
@@ -117,6 +118,10 @@ const ACTION_LABELS: Record<string, string> = {
   "custom_field.reorder": "Reordered the custom fields",
   "custom_field.set": "Changed a custom field's value",
   "custom_field.reveal": "Revealed a secret custom field",
+  "credential.create": "Added a stored credential",
+  "credential.update": "Changed a stored credential",
+  "credential.delete": "Deleted a stored credential",
+  "credential.fill": "Filled a stored credential into a Windows prompt",
   "tag.create": "Created a tag",
   "tag.update": "Changed a tag",
   "tag.delete": "Deleted a tag",
@@ -196,6 +201,12 @@ export function eventLabel(event: Pick<AuditEvent, "action" | "metadata">) {
     const cleared = event.action === "custom_field.set" && event.metadata.cleared === true;
     return event.action === "custom_field.reveal" ? `${label}: ${event.metadata.label}` : cleared ? `Cleared “${event.metadata.label}”` : `Set “${event.metadata.label}”`;
   }
+  // Stored credentials: the audit log keeps their name and whether the
+  // password changed, never the password.
+  if (event.action.startsWith("credential.") && typeof event.metadata.name === "string") {
+    const passwordChanged = event.action === "credential.update" && event.metadata.password_changed === true;
+    return `${label}: ${event.metadata.name}${passwordChanged ? ", with a new password" : ""}`;
+  }
   if (event.action === "agent.tag") {
     const names = (value: unknown) => (Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : []);
     const parts = [
@@ -235,9 +246,19 @@ const TARGET_LABELS: Record<string, string> = {
 };
 
 // `deviceNames` names devices still in the inventory, rather than their IDs.
-export function targetLabel(event: Pick<AuditEvent, "actor_user_id" | "target_type" | "target_id" | "metadata">, deviceNames?: { get(id: string): string | undefined }) {
+export function targetLabel(event: Pick<AuditEvent, "actor_user_id" | "target_type" | "target_id" | "metadata"> & Partial<Pick<AuditEvent, "action">>, deviceNames?: { get(id: string): string | undefined }) {
   const kind = TARGET_LABELS[event.target_type] ?? event.target_type;
   if (event.target_type === "settings") return kind;
+  // A stored credential's events are on its device or company, and their
+  // `name` is the credential's; `owner_name` names the device or company it
+  // belongs to (a fill's is on the device it filled, with no `owner_name`).
+  if (event.action?.startsWith("credential.")) {
+    const { owner_name: ownerName } = event.metadata;
+    const detail = (event.target_type === "agent" && deviceNames?.get(event.target_id))
+      || (event.action !== "credential.fill" && typeof ownerName === "string" && ownerName)
+      || event.target_id;
+    return `${kind}: ${detail}`;
+  }
   // Sign-ins and account changes name the user who acted.
   if (event.target_type === "user" && event.target_id === event.actor_user_id) return "Own account";
   const { name, email, display_name: displayName } = event.metadata;

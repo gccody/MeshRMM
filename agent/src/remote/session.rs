@@ -15,6 +15,7 @@ pub async fn run(
     request: AgentSessionRequest,
     mode: ExecutionMode,
     session_close: Arc<SessionClose>,
+    input: super::credential_fills::SessionInput,
 ) -> anyhow::Result<()> {
     let session_id = request.session_id.clone();
     let signal_url = session_signal_url(config.server.as_str(), session_id.as_str(), "agent")?;
@@ -79,6 +80,13 @@ pub async fn run(
                 .config_path
                 .with_file_name("autofill-credentials.dat"),
         ))));
+    // Credential passthrough fills the prompts this session shows.
+    let _ = input.set(
+        streamer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("screen streamer lock is poisoned"))?
+            .input_controller(),
+    );
     let mut backoff = ReconnectBackoff::new(Duration::from_secs(1), Duration::from_secs(15));
     let progress = SenderProgress::default();
     loop {

@@ -170,6 +170,14 @@ async fn handoffs_start_sessions_with_online_devices() {
         let reused = redeem(&app, &token).await;
         assert_eq!(reused.status, 401);
         assert_eq!(reused.code(), "handoff_invalid");
+        let _viewer = signal(
+            &server,
+            bootstrap["session_id"].as_str().unwrap(),
+            "client",
+            bootstrap["signaling_token"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
         let busy = redeem(&app, &handoff(&mut admin, &agent.device_id, false).await).await;
         assert_eq!(busy.status, 409);
         assert_eq!(busy.code(), "session_in_progress");
@@ -218,6 +226,74 @@ async fn handoffs_start_sessions_with_online_devices() {
         assert_eq!(refused.code(), "user_disabled");
 
         assert_eq!(audit_events(&app, "remote.session_create").await.len(), 2);
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_technicians_next_session_replaces_their_abandoned_one() {
+    for app in apps().await {
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let (mut tech, _) = user_with(&app, &mut admin, "tech@example.com", TECHNICIAN).await;
+
+        // The viewer crashed before it connected: the technician's next
+        // session takes the device, and the Agent ends the old one.
+        let first = start(&app, &mut tech, &agent, &mut control).await;
+        let token = handoff(&mut tech, &agent.device_id, false).await;
+        let redeemed = redeem(&app, &token).await;
+        assert_eq!(redeemed.status, 200, "{}: {:?}", app.name, redeemed.body);
+        assert_eq!(receive_json(&mut control).await, first.ended());
+        let request = receive_json(&mut control).await;
+        assert_eq!(request["session_id"], redeemed.body["session_id"]);
+        let created = audit_events(&app, "remote.session_create").await;
+        assert_eq!(
+            created[0].metadata["replaced_session_id"],
+            first.id.as_str()
+        );
+        assert!(created[1].metadata["replaced_session_id"].is_null());
+        let second = Live {
+            id: redeemed.body["session_id"].as_str().unwrap().to_owned(),
+            client_token: redeemed.body["signaling_token"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            agent_token: request["signaling_token"].as_str().unwrap().to_owned(),
+            bootstrap: redeemed.body,
+            request,
+        };
+
+        // Another technician's session stays, viewer or not.
+        let busy = redeem(&app, &handoff(&mut admin, &agent.device_id, false).await).await;
+        assert_eq!(busy.status, 409);
+        assert_eq!(busy.code(), "session_in_progress");
+
+        // So does the technician's own while its viewer is connected.
+        let viewer = second.client(&server).await;
+        let busy = redeem(&app, &handoff(&mut tech, &agent.device_id, false).await).await;
+        assert_eq!(busy.status, 409);
+        assert_eq!(busy.code(), "session_in_progress");
+
+        // Once that viewer is gone, it gives way too.
+        drop(viewer);
+        let mut replaced = None;
+        for _ in 0..100 {
+            let redeemed = redeem(&app, &handoff(&mut tech, &agent.device_id, false).await).await;
+            if redeemed.status == 200 {
+                replaced = Some(redeemed);
+                break;
+            }
+            assert_eq!(redeemed.code(), "session_in_progress");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let replaced = replaced.expect("the session whose viewer left gives way");
+        assert_eq!(receive_json(&mut control).await, second.ended());
+        assert_eq!(
+            receive_json(&mut control).await["session_id"],
+            replaced.body["session_id"]
+        );
         app.finish().await;
     }
 }

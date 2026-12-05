@@ -98,6 +98,7 @@ impl WindowContext {
         let visible = active.session_displays(&displays);
         let chat = self.control.chat();
         let toolbox = self.control.toolbox().snapshot();
+        let stored_credentials = self.control.stored_credentials().snapshot();
         toolbar::State {
             sessions: sessions.iter().map(|session| session.label()).collect(),
             session: sessions
@@ -123,6 +124,8 @@ impl WindowContext {
                 self.control.supports_chroma(ChromaMode::Yuv444),
             )),
             credentials: self.control.credential_state(),
+            stored_credentials_offered: stored_credentials.offers_credentials(),
+            stored_credentials_status: stored_credentials.status,
             input_blocked: self.control.technician_blocked(),
             typing: self.control.typing(),
             annotating: self.annotating(),
@@ -387,13 +390,17 @@ impl WindowContext {
         self.control.note_activity();
         let window = self.window.get();
         match action {
-            Action::User
-            | Action::Display
-            | Action::Quality
-            | Action::Credentials
-            | Action::Power => {
+            Action::User | Action::Display | Action::Quality | Action::Power => {
                 self.release_input();
                 let entries = toolbar::menu(action, &self.toolbar.borrow().state);
+                if let Some(command) = unsafe { self.show_menu(window, &entries, rect) } {
+                    self.toolbar_command(command);
+                }
+            }
+            Action::Credentials => {
+                self.release_input();
+                let offered = self.control.stored_credentials().offer();
+                let entries = toolbar::credentials_menu(&self.toolbar.borrow().state, &offered);
                 if let Some(command) = unsafe { self.show_menu(window, &entries, rect) } {
                     self.toolbar_command(command);
                 }
@@ -512,6 +519,10 @@ impl WindowContext {
                 self.control.toolbox().send_file(index, background);
             }
             Command::RefreshToolbox => self.control.toolbox().refresh(),
+            Command::FillStoredCredential(index) => {
+                self.release_input();
+                self.control.stored_credentials().fill(index);
+            }
         }
         self.refresh_toolbar();
     }

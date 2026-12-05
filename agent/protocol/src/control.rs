@@ -268,7 +268,11 @@ pub struct CredentialState {
     pub available: bool,
     pub saved: bool,
     pub prompt_active: bool,
+    /// The endpoint's saved credential can fill the prompt showing now.
     pub can_autofill: bool,
+    /// A supported Windows sign-in or UAC password prompt is showing, so a
+    /// credential the server keeps can fill it (credential passthrough).
+    pub prompt_ready: bool,
     pub message: String,
 }
 

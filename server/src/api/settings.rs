@@ -99,6 +99,7 @@ pub struct GeneralSettings {
     connection_approval_message: String,
     connection_approval_timeout_seconds: i64,
     connection_approval_lock_idle_seconds: i64,
+    credential_passthrough: bool,
     update_scan_interval_hours: i64,
     terminal_idle_timeout_minutes: i64,
     file_transfer_limit_mb: i64,
@@ -126,6 +127,7 @@ impl From<Settings> for GeneralSettings {
             connection_approval_message: settings.connection_approval_message,
             connection_approval_timeout_seconds: settings.connection_approval_timeout_seconds,
             connection_approval_lock_idle_seconds: settings.connection_approval_lock_idle_seconds,
+            credential_passthrough: settings.credential_passthrough,
             update_scan_interval_hours: settings.update_scan_interval_hours,
             terminal_idle_timeout_minutes: settings.terminal_idle_timeout_minutes,
             file_transfer_limit_mb: settings.file_transfer_limit_mb,
@@ -188,6 +190,9 @@ pub struct GeneralUpdate {
     connection_approval_timeout_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     connection_approval_lock_idle_seconds: Option<u32>,
+    /// Technicians may fill stored credentials into Windows prompts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential_passthrough: Option<bool>,
     /// 0 leaves scans to users and policies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_scan_interval_hours: Option<u32>,
@@ -337,6 +342,10 @@ impl GeneralUpdate {
                 self.allow_clear_clipboard_override,
             ),
             (SettingsTable::ConnectionApproval, self.connection_approval),
+            (
+                SettingsTable::CredentialPassthrough,
+                self.credential_passthrough,
+            ),
         ] {
             if let Some(value) = value {
                 values.push((column, value.into()));

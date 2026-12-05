@@ -27,6 +27,9 @@ pub struct Settings {
     pub connection_approval_message: String,
     pub connection_approval_timeout_seconds: i64,
     pub connection_approval_lock_idle_seconds: i64,
+    /// Technicians with `credentials.use` may fill stored credentials into
+    /// Windows prompts in remote sessions; see [`crate::credentials`].
+    pub credential_passthrough: bool,
     pub require_two_factor: bool,
     pub password_min_length: i64,
     pub session_lifetime_hours: i64,
@@ -66,7 +69,7 @@ impl Settings {
     }
 }
 
-const COLUMNS: [SettingsTable; 39] = [
+const COLUMNS: [SettingsTable; 40] = [
     SettingsTable::InstanceName,
     SettingsTable::DashboardIdleTimeoutMinutes,
     SettingsTable::BlackoutMessage,
@@ -85,6 +88,7 @@ const COLUMNS: [SettingsTable; 39] = [
     SettingsTable::ConnectionApprovalMessage,
     SettingsTable::ConnectionApprovalTimeoutSeconds,
     SettingsTable::ConnectionApprovalLockIdleSeconds,
+    SettingsTable::CredentialPassthrough,
     SettingsTable::RequireTwoFactor,
     SettingsTable::PasswordMinLength,
     SettingsTable::SessionLifetimeHours,

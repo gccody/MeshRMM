@@ -8,6 +8,7 @@ mod applications;
 mod audit_log;
 mod automation;
 mod companies;
+mod credentials;
 mod custom_fields;
 mod deployment_tokens;
 mod devices;
@@ -91,6 +92,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(report_routes())
         .merge(maintenance_window_routes())
         .merge(custom_field_routes())
+        .merge(credential_routes())
         .merge(remote_tool_routes())
         .layer(middleware::from_fn_with_state(state, csrf::check))
         // Responses carry account data; browsers and proxies must not keep them.
@@ -508,6 +510,24 @@ fn custom_field_routes() -> Router<AppState> {
         )
 }
 
+/// Stored credentials for credential passthrough, kept for companies and
+/// devices. The session's listing and fills are in [`remote_routes`].
+fn credential_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/companies/{id}/credentials",
+            get(credentials::company_list).post(credentials::company_create),
+        )
+        .route(
+            "/agents/{id}/credentials",
+            get(credentials::device_list).post(credentials::device_create),
+        )
+        .route(
+            "/credentials/{id}",
+            put(credentials::update).delete(credentials::delete),
+        )
+}
+
 fn toolbox_routes() -> Router<AppState> {
     Router::new()
         .route("/toolbox", get(toolbox::list))
@@ -660,6 +680,14 @@ fn remote_routes() -> Router<AppState> {
         .route(
             "/remote/sessions/{id}/file-deliveries/{delivery_id}",
             get(remote::session_file_delivery),
+        )
+        .route(
+            "/remote/sessions/{id}/credentials",
+            get(remote::session_credentials),
+        )
+        .route(
+            "/remote/sessions/{id}/credentials/{credential_id}/fill",
+            post(remote::session_fill_credential),
         )
 }
 

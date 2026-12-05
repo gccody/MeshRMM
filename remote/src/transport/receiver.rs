@@ -53,6 +53,11 @@ pub async fn run_receiver(
         bootstrap.session_id.as_str(),
         &bootstrap.signaling_token,
     );
+    resume_state.stored_credentials.connect(
+        &config.server,
+        bootstrap.session_id.as_str(),
+        &bootstrap.signaling_token,
+    );
     let identity = PeerIdentity::load(&meshrmm_session_transport::identity::viewer_directory()?)?;
     let debug = DebugInfo::new(bootstrap.session_id.as_str());
     let url = session_signal_url(&config.server, bootstrap.session_id.as_str())?;

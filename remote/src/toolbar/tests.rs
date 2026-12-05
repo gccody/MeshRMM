@@ -436,6 +436,7 @@ fn menus_list_choices_and_status() {
             saved: true,
             prompt_active: false,
             can_autofill: true,
+            prompt_ready: true,
             message: "Saved".into(),
         },
         file_status: "Sent 2 files".into(),
@@ -679,4 +680,213 @@ fn the_toolbox_item_shows_progress_and_waits_for_the_session() {
     let busy = item(&state);
     assert!(busy.enabled && busy.active && busy.menu);
     assert_eq!(busy.tooltip, "Toolbox: Running Disk report…");
+}
+
+fn stored(credentials: &[(&str, &str)]) -> crate::stored_credentials::Snapshot {
+    use meshrmm_protocol::{CredentialOwner, SessionCredential, SessionCredentials};
+    crate::stored_credentials::Snapshot {
+        available: true,
+        listing: Some(SessionCredentials {
+            unavailable: None,
+            credentials: credentials
+                .iter()
+                .map(|(name, username)| SessionCredential {
+                    id: name.to_lowercase(),
+                    name: (*name).into(),
+                    username: (*username).into(),
+                    owner: CredentialOwner::Company,
+                })
+                .collect(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// A state whose session shows a Windows prompt that stored credentials,
+/// but not the endpoint's own, can fill.
+fn prompt_ready() -> State {
+    let mut state = state();
+    state.credentials.available = true;
+    state.credentials.prompt_ready = true;
+    state
+}
+
+/// The labels and whether each is enabled, with `(status)` on status lines.
+fn enabled_outline(entries: &[MenuEntry]) -> Vec<(String, bool)> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Item {
+                label,
+                enabled,
+                command,
+                ..
+            } => (
+                if command.is_some() {
+                    label.clone()
+                } else {
+                    format!("{label} (status)")
+                },
+                *enabled,
+            ),
+            MenuEntry::Separator => ("-".into(), false),
+            MenuEntry::Submenu { label, .. } => (format!("{label} >"), true),
+        })
+        .collect()
+}
+
+#[test]
+fn the_key_menu_offers_stored_credentials_while_a_prompt_shows() {
+    let mut offered = stored(&[
+        ("Local admin", r".\Administrator"),
+        ("Domain admin", r"CONTOSO\admin"),
+    ]);
+    offered.status =
+        "Sent “Local admin” to the Windows prompt. Review the account and sign in.".into();
+    let entries = credentials_menu(&prompt_ready(), &offered);
+    assert_eq!(
+        enabled_outline(&entries),
+        [
+            ("Autofill saved credentials".into(), false),
+            ("Prompt for credentials".into(), true),
+            ("Forget saved credentials".into(), false),
+            ("-".into(), false),
+            ("Fill a stored credential (status)".into(), false),
+            (r"Local admin (.\Administrator)".into(), true),
+            (r"Domain admin (CONTOSO\admin)".into(), true),
+            (
+                "Sent “Local admin” to the Windows prompt. Review the account and sign in. (status)"
+                    .into(),
+                false
+            ),
+        ]
+    );
+    // Commands are numbered in that order and name credentials by their
+    // place in the listing.
+    assert_eq!(
+        commands(&entries),
+        [
+            Some(Command::AutofillCredentials),
+            Some(Command::PromptCredentials),
+            Some(Command::ForgetCredentials),
+            None,
+            None,
+            Some(Command::FillStoredCredential(0)),
+            Some(Command::FillStoredCredential(1)),
+            None,
+        ]
+    );
+
+    let fill_enabled = |state: &State, offered: &crate::stored_credentials::Snapshot| {
+        credentials_menu(state, offered)
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item {
+                    command: Some(Command::FillStoredCredential(_)),
+                    enabled,
+                    ..
+                } => Some(*enabled),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let offered = stored(&[("Local admin", r".\Administrator")]);
+    assert_eq!(fill_enabled(&prompt_ready(), &offered), [true]);
+    // No supported prompt shows.
+    let mut no_prompt = prompt_ready();
+    no_prompt.credentials.prompt_ready = false;
+    assert_eq!(fill_enabled(&no_prompt, &offered), [false]);
+    assert_eq!(
+        enabled_outline(&credentials_menu(&no_prompt, &offered))
+            .last()
+            .unwrap()
+            .0,
+        "Available while a Windows sign-in or UAC prompt shows (status)"
+    );
+    // The technician's input is blocked.
+    let blocked = State {
+        input_blocked: true,
+        ..prompt_ready()
+    };
+    assert_eq!(fill_enabled(&blocked, &offered), [false]);
+    // A fill is in progress.
+    let busy = crate::stored_credentials::Snapshot {
+        busy: true,
+        status: "Filling “Local admin”…".into(),
+        ..offered.clone()
+    };
+    assert_eq!(fill_enabled(&prompt_ready(), &busy), [false]);
+}
+
+#[test]
+fn the_key_menu_explains_missing_stored_credentials() {
+    let stored_lines = |offered: &crate::stored_credentials::Snapshot| {
+        enabled_outline(&credentials_menu(&prompt_ready(), offered))
+            .into_iter()
+            .skip(4)
+            .map(|(label, _)| label)
+            .collect::<Vec<_>>()
+    };
+    let unavailable = crate::stored_credentials::Snapshot {
+        available: true,
+        listing: Some(meshrmm_protocol::SessionCredentials {
+            unavailable: Some("Credential passthrough is turned off in Settings.".into()),
+            credentials: Vec::new(),
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        stored_lines(&unavailable),
+        ["Credential passthrough is turned off in Settings. (status)"]
+    );
+    let loading = crate::stored_credentials::Snapshot {
+        available: true,
+        loading: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        stored_lines(&loading),
+        ["Loading stored credentials… (status)"]
+    );
+    let failed = crate::stored_credentials::Snapshot {
+        available: true,
+        error: Some("the remote session has ended".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        stored_lines(&failed),
+        ["Stored credentials could not be loaded: the remote session has ended (status)"]
+    );
+    assert_eq!(
+        stored_lines(&stored(&[])),
+        ["No stored credentials for this device. Add them in the website. (status)"]
+    );
+    // Without a session to ask the server, the menu is autofill's alone,
+    // as the generic menu builds it.
+    let state = prompt_ready();
+    let alone = credentials_menu(&state, &Default::default());
+    assert_eq!(alone.len(), 3);
+    assert_eq!(alone, menu(Action::Credentials, &state));
+}
+
+#[test]
+fn the_key_badge_shows_when_a_prompt_can_be_filled() {
+    let key = |state: &State| {
+        items(state)
+            .into_iter()
+            .find(|item| item.action == Action::Credentials)
+            .unwrap()
+    };
+    let mut state = prompt_ready();
+    assert_eq!(key(&state).badge, None, "nothing to fill it with");
+    state.stored_credentials_offered = true;
+    assert_eq!(key(&state).badge, Some(Badge::Attention));
+    state.credentials.prompt_ready = false;
+    assert_eq!(key(&state).badge, None, "no prompt to fill");
+    state.credentials.message = "Waiting for the remote user…".into();
+    state.stored_credentials_status = "Filling “Local admin”…".into();
+    assert_eq!(
+        key(&state).tooltip,
+        "Credentials: Waiting for the remote user… · Filling “Local admin”…"
+    );
 }

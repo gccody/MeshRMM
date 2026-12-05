@@ -16,13 +16,14 @@ mod bitrate;
 mod blackout;
 #[cfg(windows)]
 pub(crate) mod capture_helper;
-#[cfg(windows)]
 mod clipboard;
 pub mod config;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod connection_approval;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod connection_notification;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod credential_fills;
 #[cfg(windows)]
 mod credentials;
 #[cfg(windows)]
@@ -161,6 +162,9 @@ async fn written(writing: &mut Option<Writing>) -> anyhow::Result<()> {
 struct ActiveSession {
     session_id: RemoteSessionId,
     request: AgentSessionRequest,
+    /// The session's input controller, once it has one, for credential
+    /// passthrough.
+    input: credential_fills::SessionInput,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -411,6 +415,7 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
             wake: wake::Relay::new(),
             files: files::Files::new(),
             tools: tools::Tools::new(),
+            credential_fills: credential_fills::Fills::new(),
             // Likewise, so monitors keep running while the Agent reconnects.
             monitors: monitors::Monitors::new(mode),
             writing_update: None,
@@ -449,6 +454,7 @@ struct Coordinator {
     wake: wake::Relay,
     files: files::Files,
     tools: tools::Tools,
+    credential_fills: credential_fills::Fills,
     monitors: monitors::Monitors,
     writing_update: Option<Writing>,
     writing_application: Option<Writing>,
@@ -650,6 +656,7 @@ impl Coordinator {
                 results = self.wake.next() => report_wake_results(socket, results),
                 (request_id, reply) = self.files.next() => report_file_reply(socket, request_id, reply),
                 (request_id, reply) = self.tools.next() => report_tool_reply(socket, request_id, reply),
+                (request_id, reply) = self.credential_fills.next() => report_tool_reply(socket, request_id, reply),
                 messages = self.monitors.next() => report_monitors(socket, &self.monitors, messages),
                 () = self.update_schedule.due() => {
                     tracing::info!("starting the scheduled update scan");
@@ -806,6 +813,23 @@ impl Coordinator {
                     self.files.request(self.mode, request);
                     return Ok(ControlFlow::Continue(()));
                 }
+                AgentCommand::ToolRequest {
+                    request:
+                        meshrmm_protocol::ToolRequest {
+                            request_id,
+                            operation: meshrmm_protocol::ToolOperation::FillCredential { fill },
+                            ..
+                        },
+                } => {
+                    // The active session's prompt, not a tool thread.
+                    let active = self
+                        .active_session
+                        .as_ref()
+                        .filter(|active| !active.task.is_finished())
+                        .map(|active| (&active.session_id, &active.input));
+                    self.credential_fills.fill(request_id, fill, active);
+                    return Ok(ControlFlow::Continue(()));
+                }
                 AgentCommand::ToolRequest { request } => {
                     tracing::debug!(
                         request_id = %request.request_id,
@@ -946,9 +970,13 @@ impl Coordinator {
         let task_session_id = session_id.clone();
         let activity = self.link.activity();
         let mode = self.mode;
+        let input = credential_fills::SessionInput::default();
+        let session_input = std::sync::Arc::clone(&input);
         let task = tokio::spawn(async move {
             let _activity = activity;
-            if let Err(error) = session::run(&session_config, request, mode, close).await {
+            if let Err(error) =
+                session::run(&session_config, request, mode, close, session_input).await
+            {
                 tracing::error!(
                     error = ?error,
                     session_id = %task_session_id,
@@ -959,6 +987,7 @@ impl Coordinator {
         self.active_session = Some(ActiveSession {
             session_id,
             request: active_request,
+            input,
             task,
         });
     }

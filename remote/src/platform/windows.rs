@@ -889,6 +889,7 @@ fn test_sink(
         session_close_action: Default::default(),
         restarting: Default::default(),
         toolbox: Default::default(),
+        stored_credentials: Default::default(),
         quality: Default::default(),
         chroma: Default::default(),
         video_pause: Default::default(),
