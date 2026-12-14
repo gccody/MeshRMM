@@ -21,7 +21,7 @@ use meshrmm_protocol_types::{
 };
 
 use super::{ToAgent, close_frame, send};
-use crate::{agents, http::AppState, monitors, system_info, updates, wake};
+use crate::{agents, http::AppState, local_admin, monitors, system_info, updates, wake};
 
 /// Serves the control connection of an Agent that authenticated as
 /// `device_id`, connecting from `ip`.
@@ -66,7 +66,7 @@ pub async fn serve(
     // Jobs waiting for the device start now.
     state.automation.device_connected(&device_id);
     tracing::info!(device_id, "Agent connected");
-    if let Ok(replayed) = greet(&state, &device_id, system, &mut socket).await
+    if let Ok(replayed) = greet(&state, &device_id, system, connected_at, &mut socket).await
         && send_all(&mut socket, reporting.greeting()).await
     {
         let mut last_session = replayed;
@@ -216,12 +216,14 @@ async fn send_all(
 /// What a newly connected Agent is owed: the session it should be in, a
 /// rotated credential it hasn't used yet, the application list the server
 /// holds and a request for a system information snapshot if the server's is
-/// missing or old (`system`), its update scan schedule and its monitors.
+/// missing or old (`system`), its update scan schedule, its monitors, and a
+/// local admin password sent before `connected_at` whose answer never came.
 /// Returns the session it replayed.
 async fn greet(
     state: &AppState,
     device_id: &str,
     system: system_info::Connected,
+    connected_at: i64,
     socket: &mut WebSocket,
 ) -> Result<Option<AgentSessionRequest>, ()> {
     let replayed = state.sessions.replay(state, device_id).await;
@@ -304,6 +306,9 @@ async fn greet(
             "could not read the device's monitors"
         ),
     }
+    // A local admin password sent on a connection that ended goes again,
+    // through the hub, after what this greeting sends.
+    local_admin::device_connected(state, device_id, connected_at).await;
     // The website shows the device as online.
     updates::publish_device(state, device_id).await;
     Ok(replayed)

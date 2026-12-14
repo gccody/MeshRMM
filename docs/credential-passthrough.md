@@ -8,6 +8,11 @@ during a remote session; the server sends it to the Agent, which fills the
 Windows prompt the session shows. The password never reaches the viewer,
 the website or the technician's computer.
 
+The managed local administrator password of a device a [local
+administrator password](local-admin-passwords.md) policy covers is offered
+the same way, without being stored as a credential: see [filling
+it](local-admin-passwords.md#filling-it-into-a-windows-prompt).
+
 It complements [credential autofill](credential-autofill.md), where the
 person at the computer types their own Windows credentials into a dialog
 and the Agent keeps them on the computer. Passthrough credentials are the

@@ -11,6 +11,7 @@ export const PAGES: readonly { path: string; title: string }[] = [
   { path: "/companies", title: "Companies" },
   { path: "/company", title: "Company" },
   { path: "/custom-fields", title: "Custom fields" },
+  { path: "/local-admin-passwords", title: "Local admin passwords" },
   { path: "/tags", title: "Tags" },
   { path: "/maintenance", title: "Maintenance" },
   { path: "/deployment", title: "Deployment tokens" },

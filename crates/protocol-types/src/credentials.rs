@@ -48,6 +48,9 @@ pub enum CredentialOwner {
     Device,
     /// The device's company's, which each of its devices is offered.
     Company,
+    /// The device's managed local administrator account, whose password the
+    /// server rotates (docs/local-admin-passwords.md).
+    LocalAdmin,
 }
 
 /// A credential a session may fill, as the viewer's menu lists it. It has
@@ -69,7 +72,8 @@ pub struct SessionCredentials {
     /// device isn't a Windows computer. `credentials` is empty then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
-    /// The device's own credentials first, then its company's, each by name.
+    /// The device's own credentials first, then its company's, each by name,
+    /// then its managed local administrator account's.
     #[serde(default)]
     pub credentials: Vec<SessionCredential>,
 }

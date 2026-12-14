@@ -1293,3 +1293,10 @@ button.outcome-chip:hover { color: var(--text); background: var(--raised); }
 .security-keys td .link-button { margin-left: 10px; display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
 .security-keys td > code.recovery-key { display: block; margin-top: 4px; color: var(--text); font-size: 13.5px; user-select: all; }
 .fleet-security td .badge { margin: 2px 6px 2px 0; }
+
+/* Local admin passwords: a revealed password, and a device's rotations. */
+.laps-revealed { display: grid; gap: 6px; margin-top: 8px; }
+.laps-password { font-size: 14px; letter-spacing: 0.04em; user-select: all; word-break: break-all; }
+.laps-history { margin-top: 10px; }
+.laps-history summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+.laps-history .data-table { margin-top: 8px; }

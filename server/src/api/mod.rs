@@ -19,6 +19,7 @@ mod handoffs;
 mod instance;
 mod invitations;
 mod jobs;
+mod local_admin;
 mod maintenance_windows;
 mod metrics;
 mod monitors;
@@ -94,6 +95,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(maintenance_window_routes())
         .merge(custom_field_routes())
         .merge(credential_routes())
+        .merge(local_admin_routes())
         .merge(remote_tool_routes())
         .layer(middleware::from_fn_with_state(state, csrf::check))
         // Responses carry account data; browsers and proxies must not keep them.
@@ -536,6 +538,40 @@ fn credential_routes() -> Router<AppState> {
         )
 }
 
+/// Local administrator passwords: policies, each device's status, reveals
+/// (the website only) and rotations, and the Agent's results.
+fn local_admin_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/local-admin-passwords/policies",
+            get(local_admin::list_policies).post(local_admin::create_policy),
+        )
+        .route(
+            "/local-admin-passwords/policies/order",
+            put(local_admin::reorder_policies),
+        )
+        .route(
+            "/local-admin-passwords/policies/{id}",
+            put(local_admin::update_policy).delete(local_admin::delete_policy),
+        )
+        .route(
+            "/agents/{id}/local-admin-password",
+            get(local_admin::device_status),
+        )
+        .route(
+            "/agents/{id}/local-admin-password/reveal",
+            website_only_route(post(local_admin::reveal)),
+        )
+        .route(
+            "/agents/{id}/local-admin-password/rotate",
+            post(local_admin::rotate),
+        )
+        .route(
+            "/agents/{id}/local-admin-rotations/{rotation_id}/result",
+            post(local_admin::report_result),
+        )
+}
+
 fn toolbox_routes() -> Router<AppState> {
     Router::new()
         .route("/toolbox", get(toolbox::list))
@@ -700,7 +736,8 @@ fn remote_routes() -> Router<AppState> {
 }
 
 /// Routes only the website may use, whatever the token's permissions:
-/// signing in and the account's own security, anything that makes
+/// signing in and the account's own security, revealing a device's local
+/// administrator password, anything that makes
 /// credentials or changes how people sign in (invitations, email, which
 /// carries the sign-in links, and SSO links included), changing users and
 /// roles, and the website's sockets and remote session starts. So a leaked token can't make itself

@@ -109,7 +109,7 @@ pub(super) async fn read_body(
 }
 
 /// An Agent's JSON report, read after authenticating.
-async fn read_report<T: serde::de::DeserializeOwned>(
+pub(super) async fn read_report<T: serde::de::DeserializeOwned>(
     state: &AppState,
     headers: &HeaderMap,
     body: Body,

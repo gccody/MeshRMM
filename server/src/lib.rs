@@ -19,6 +19,7 @@ pub mod downloads;
 pub mod files;
 pub mod health;
 pub mod http;
+pub mod local_admin;
 pub mod logging;
 pub mod mail;
 pub mod maintenance;
@@ -184,6 +185,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let automating = automation::spawn(state.clone());
     let updating = updates::spawn(state.clone());
     let applying = applications::spawn(state.clone());
+    let rotating = local_admin::spawn(state.clone());
     let reporting = reports::spawn(state.clone());
     let windows = maintenance_windows::spawn(state.clone());
     let storing_metrics = state.metrics.spawn_writer();
@@ -203,6 +205,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     automating.abort();
     updating.abort();
     applying.abort();
+    rotating.abort();
     reporting.abort();
     windows.abort();
     // Before the database closes, so the finished minutes waiting are kept.

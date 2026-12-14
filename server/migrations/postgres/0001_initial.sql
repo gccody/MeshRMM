@@ -571,6 +571,118 @@ CREATE TABLE device_recovery_keys (
   PRIMARY KEY (device_id, key_id)
 );
 
+-- Local administrator password policies (docs/local-admin-passwords.md):
+-- which devices have a managed local administrator account, and how its
+-- password is made and rotated. A device covered by several takes the
+-- enabled one first in position order.
+CREATE TABLE local_admin_policies (
+  id TEXT NOT NULL PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 120),
+  position BIGINT NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  -- Every device, the companies in local_admin_policy_companies, or the
+  -- devices with any or all (tag_match) of the tags in
+  -- local_admin_policy_tags. Resolved each time it is used.
+  target TEXT NOT NULL CHECK (target IN ('companies', 'tags', 'all')),
+  tag_match TEXT NOT NULL DEFAULT 'any' CHECK (tag_match IN ('any', 'all')),
+  -- NULL: Windows's built-in Administrator (RID 500), whatever its name.
+  windows_account TEXT,
+  -- NULL: the policy manages no macOS or Linux account.
+  unix_account TEXT,
+  -- Create a missing account as an administrator; enable a disabled one.
+  create_account BOOLEAN NOT NULL,
+  enable_account BOOLEAN NOT NULL,
+  password_length BIGINT NOT NULL CHECK (password_length BETWEEN 14 AND 64),
+  character_set TEXT NOT NULL CHECK (character_set IN ('complex', 'alphanumeric', 'readable')),
+  rotation_days BIGINT NOT NULL CHECK (rotation_days BETWEEN 1 AND 365),
+  -- Rotate this long after a reveal or a fill; NULL not to.
+  rotate_after_reveal_hours BIGINT CHECK (rotate_after_reveal_hours IS NULL OR rotate_after_reveal_hours BETWEEN 1 AND 168),
+  -- Bumped when what it sets on devices changes (the accounts, creating,
+  -- enabling, the password's length or characters), which rotates the
+  -- devices it covers.
+  revision BIGINT NOT NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  updated_by_user_id TEXT REFERENCES users (id) ON DELETE SET NULL
+);
+
+CREATE TABLE local_admin_policy_companies (
+  policy_id TEXT NOT NULL REFERENCES local_admin_policies (id) ON DELETE CASCADE,
+  company_id TEXT NOT NULL REFERENCES companies (id) ON DELETE CASCADE,
+  PRIMARY KEY (policy_id, company_id)
+);
+
+CREATE TABLE local_admin_policy_tags (
+  policy_id TEXT NOT NULL REFERENCES local_admin_policies (id) ON DELETE CASCADE,
+  tag_id TEXT NOT NULL REFERENCES tags (id) ON DELETE CASCADE,
+  PRIMARY KEY (policy_id, tag_id)
+);
+
+-- Each device's managed local administrator password: the one confirmed in
+-- force, and one sent to the Agent and not yet confirmed. Both are
+-- AES-256-GCM with the instance key, bound to the device and the rotation
+-- that made them (local-admin-password:<device id>:<rotation id>). While
+-- pending_state is 'unknown' the Agent may have set the pending password,
+-- so both are kept until it confirms one.
+CREATE TABLE local_admin_devices (
+  device_id TEXT NOT NULL PRIMARY KEY REFERENCES agents (id) ON DELETE CASCADE,
+  -- The account's name on the device, as its Agent reported it.
+  account TEXT,
+  password_encrypted BYTEA,
+  password_rotation_id TEXT,
+  password_set_at BIGINT,
+  -- The policy and its revision the password was set under.
+  policy_id TEXT,
+  policy_revision BIGINT,
+  pending_rotation_id TEXT,
+  pending_password_encrypted BYTEA,
+  -- 'sent': sent and not answered yet. 'unknown': an attempt was never
+  -- answered, so the password may be in force; a failure no longer
+  -- discards it, and the same password is sent again.
+  pending_state TEXT CHECK (pending_state IS NULL OR pending_state IN ('sent', 'unknown')),
+  pending_sent_at BIGINT,
+  -- What was asked, so it can be asked again whatever the policies become:
+  -- the account (NULL for Windows's built-in Administrator), creating and
+  -- enabling it, and the policy and revision it was made under.
+  pending_account TEXT,
+  pending_create BOOLEAN,
+  pending_enable BOOLEAN,
+  pending_policy_id TEXT,
+  pending_policy_revision BIGINT,
+  -- Whether a reveal or fill showed it, so it is rotated after confirming.
+  pending_revealed BOOLEAN,
+  -- A rotation someone asked for, not yet sent.
+  requested_at BIGINT,
+  requested_by_user_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  -- When a reveal or a fill asked for a rotation after it.
+  rotate_after_reveal_at BIGINT,
+  -- Attempts in a row that failed or were never answered, and when to try
+  -- again.
+  failures BIGINT NOT NULL DEFAULT 0,
+  retry_at BIGINT,
+  last_error TEXT,
+  updated_at BIGINT NOT NULL
+);
+
+-- Each rotation: when, why and how it ended. Never a password.
+CREATE TABLE local_admin_rotations (
+  id TEXT NOT NULL PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+  reason TEXT NOT NULL CHECK (reason IN ('initial', 'schedule', 'manual', 'after_reveal', 'policy_change')),
+  requested_by_user_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  policy_id TEXT,
+  -- The account asked for (NULL for Windows's built-in Administrator),
+  -- then the name the Agent reported.
+  account TEXT,
+  outcome TEXT NOT NULL CHECK (outcome IN ('sent', 'unknown', 'set', 'failed')),
+  error TEXT,
+  attempts BIGINT NOT NULL,
+  started_at BIGINT NOT NULL,
+  finished_at BIGINT
+);
+
+CREATE INDEX idx_local_admin_rotations_device ON local_admin_rotations (device_id, started_at);
+
 -- Each device's resource usage, one row per minute its Agent reported in.
 -- Rates and loads are averages over the minute's samples; storage is the
 -- minute's last sample, summed across the device's volumes.

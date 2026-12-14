@@ -1,6 +1,7 @@
 //! The final results the Agent owes the server, kept until the server
 //! acknowledges them: how a toolbox script or file delivery, an update
-//! install or an application run ended.
+//! install or an application run ended, and whether a managed local
+//! administrator password was set (never the password itself).
 //!
 //! Each result is written to a file of its own in the Agent's private state
 //! directory, beside its configuration (script output is in these files, so
@@ -35,7 +36,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use meshrmm_protocol::{
-    ApplicationRunResult, FileDeliveryReport, ScriptRunReport, UpdateInstallResult,
+    ApplicationRunResult, FileDeliveryReport, LocalAdminPasswordResult, ScriptRunReport,
+    UpdateInstallResult,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -86,6 +88,10 @@ pub(crate) enum Final {
         run_id: String,
         result: ApplicationRunResult,
     },
+    LocalAdminPassword {
+        rotation_id: String,
+        result: LocalAdminPasswordResult,
+    },
 }
 
 impl Final {
@@ -96,6 +102,7 @@ impl Final {
             Self::FileDelivery { .. } => "file-deliveries",
             Self::UpdateInstall { .. } => "update-runs",
             Self::ApplicationRun { .. } => "application-runs",
+            Self::LocalAdminPassword { .. } => "local-admin-rotations",
         }
     }
 
@@ -105,6 +112,7 @@ impl Final {
             | Self::UpdateInstall { run_id, .. }
             | Self::ApplicationRun { run_id, .. } => run_id,
             Self::FileDelivery { delivery_id, .. } => delivery_id,
+            Self::LocalAdminPassword { rotation_id, .. } => rotation_id,
         }
     }
 
@@ -119,6 +127,7 @@ impl Final {
             Self::FileDelivery { report, .. } => serde_json::to_vec(report),
             Self::UpdateInstall { result, .. } => serde_json::to_vec(result),
             Self::ApplicationRun { result, .. } => serde_json::to_vec(result),
+            Self::LocalAdminPassword { result, .. } => serde_json::to_vec(result),
         }
     }
 

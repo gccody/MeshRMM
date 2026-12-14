@@ -489,6 +489,30 @@ yet.
 - **Block input on macOS** uses an event tap, which can block only with
   Accessibility; with Input Monitoring alone it can listen but not block.
 
+## Local administrator passwords
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| [Managed local administrator password](local-admin-passwords.md) | Yes | Yes | Yes |
+| Built-in Administrator (RID 500) | Yes | No such account | No such account |
+| Create the account if missing | Yes | Yes | Yes |
+| Enable a disabled account | Yes | Yes | Yes |
+| Accounts refused | All, on a domain controller | Accounts with a SecureToken | `root`; accounts not in `/etc/passwd` |
+| Fill the managed password into a prompt | Yes | No | No |
+
+- **Domain controllers** have no local accounts: the NetUser API would
+  change domain accounts, and RID 500 is the domain's Administrator, so the
+  Windows Agent refuses.
+- **SecureToken.** The Agent runs as root and sets a password without the
+  old one, which on macOS leaves FileVault and the login keychain with the
+  old one. An account that can unlock FileVault would no longer unlock the
+  disk at startup, so the macOS Agent refuses it; manage a dedicated
+  account the policy creates instead.
+- **Linux** manages local accounts only; LDAP and SSSD accounts belong to
+  the directory.
+- **Filling** the password into a prompt is [credential
+  passthrough](credential-passthrough.md), which fills Windows prompts only.
+
 ## Restart and Windows-only features
 
 | | Windows | macOS | Linux |

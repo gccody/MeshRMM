@@ -944,8 +944,8 @@ async fn make_idle(
 /// the monitor rules read: authenticating, looking for wake requests, the
 /// address, the presence refresh (five), the remote session, a rotated
 /// credential, the update status for the scan schedule, the rules (four),
-/// and the application runs to settle.
-const IDLE_CONNECT_STATEMENTS: u64 = 16;
+/// the local admin password, and the application runs to settle.
+const IDLE_CONNECT_STATEMENTS: u64 = 17;
 
 #[tokio::test]
 async fn an_idle_device_connects_in_few_statements_without_the_write_lock() {

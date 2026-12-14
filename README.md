@@ -84,6 +84,13 @@ MeshRMM is in heavy development and not production ready.
 - [Credential passthrough](docs/credential-passthrough.md): credentials kept
   for companies and devices that technicians fill into Windows sign-in and
   UAC prompts without seeing the passwords.
+- [Local administrator passwords](docs/local-admin-passwords.md), as Windows
+  LAPS manages them: a random password per device for the built-in
+  Administrator or a named account on Windows, macOS and Linux, created if
+  missing, kept encrypted on the server and rotated on a schedule and after
+  each reveal. Policies by company or tag, reveals recorded in the audit
+  log, and a rotation the device never confirmed keeps both passwords so
+  the account is never locked out.
 
 **Devices**
 
@@ -296,6 +303,8 @@ For developers:
   fixing problems automatically
 - [Credential autofill](docs/credential-autofill.md)
 - [Credential passthrough](docs/credential-passthrough.md)
+- [Local administrator passwords](docs/local-admin-passwords.md): policies,
+  rotation and its two-phase commit, reveals, and each platform's account
 - [Screen thumbnails](docs/screen-thumbnails.md)
 - [macOS Agent](docs/macos-agent.md)
 - [Linux Agent](docs/linux-agent.md)
