@@ -5,6 +5,7 @@ use: everything under `https://<your server>/v1`. This page covers what an
 integrator needs: authenticating with an API token, errors, lists, and the
 main flows with `curl`. The feature pages hold every route and field:
 [devices](devices.md), [hardware and software](hardware-and-software.md#api),
+[security posture](security-posture.md#api),
 [automation](automation.md#api), [patch management](patch-management.md#api),
 [alerts](alerts.md#api), [monitors and self-healing](monitors.md#api),
 [reports](reports.md#api),

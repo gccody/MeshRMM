@@ -229,6 +229,9 @@ pub enum AgentCommand {
     ToolRequest {
         request: crate::ToolRequest,
     },
+    /// Checks the security posture now, and reports it even if it didn't
+    /// change ([`AgentStatusMessage::SecurityPosture`]).
+    CheckSecurity,
 }
 
 /// Agent-to-coordinator lifecycle notifications and reports.
@@ -303,6 +306,12 @@ pub enum AgentStatusMessage {
     ToolReply {
         request_id: String,
         reply: Box<crate::ToolReply>,
+    },
+    /// The computer's security posture: sent first on every connection once
+    /// the Agent has checked it, when it changes, and when the server asked
+    /// ([`AgentCommand::CheckSecurity`]). See [`crate::SecurityPosture`].
+    SecurityPosture {
+        posture: Box<crate::SecurityPosture>,
     },
 }
 

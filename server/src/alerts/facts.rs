@@ -1,7 +1,8 @@
-//! What update and application rules judge about each device, kept between
-//! evaluations: its pending updates and when each was first seen, since
-//! when it must restart, and its outdated packages. These change only when
-//! the device reports a scan, so an evaluation reads them again only for the
+//! What update, application and security rules judge about each device,
+//! kept between evaluations: its pending updates and when each was first
+//! seen, since when it must restart, its outdated packages and its security
+//! posture. These change only when the device reports a scan or a changed
+//! posture, so an evaluation reads them again only for the
 //! devices that reported since the last one ([`Changes::devices`]), and for
 //! every device when the engine starts, after a rule that judges them was
 //! saved or deleted, and every [`super::FACTS_REFRESH_INTERVAL`]. Ages are
@@ -16,7 +17,7 @@ use std::{
     time::Instant,
 };
 
-use meshrmm_protocol_types::UpdateCategory;
+use meshrmm_protocol_types::{SecurityPosture, UpdateCategory};
 
 use super::{FACTS_REFRESH_INTERVAL, evaluate::UpdateFacts};
 use crate::{
@@ -39,6 +40,8 @@ pub(super) struct Changes {
     pub update_rules: bool,
     /// A rule that judges outdated applications was saved or deleted.
     pub application_rules: bool,
+    /// A rule that judges security postures was saved or deleted.
+    pub security_rules: bool,
 }
 
 /// What a scanned device's update scans say.
@@ -82,6 +85,7 @@ impl<T> Kept<T> {
 pub(super) struct Facts {
     updates: Option<Kept<DeviceUpdates>>,
     applications: Option<Kept<Vec<OutdatedPackage>>>,
+    security: Option<Kept<SecurityPosture>>,
 }
 
 impl Facts {
@@ -95,6 +99,7 @@ impl Facts {
         active: &HashSet<&str>,
         judges_updates: bool,
         judges_applications: bool,
+        judges_security: bool,
     ) -> db::Result<u64> {
         for id in &changes.removed {
             self.forget(id);
@@ -141,7 +146,29 @@ impl Facts {
                 kept.replace(chunk, read);
             }
         }
+        if !judges_security {
+            self.security = None;
+        } else if Kept::stale(&self.security, changes.security_rules) {
+            let mut read = crate::security::postures(executor, None).await?;
+            read.retain(|id, _| active.contains(id.as_str()));
+            rows += read.len() as u64;
+            self.security = Some(Kept {
+                by_device: read,
+                read_at: Instant::now(),
+            });
+        } else if let Some(kept) = &mut self.security {
+            for chunk in reported.chunks(CHUNK) {
+                let read = crate::security::postures(executor, Some(chunk)).await?;
+                rows += read.len() as u64;
+                kept.replace(chunk, read);
+            }
+        }
         Ok(rows)
+    }
+
+    /// The device's security posture; `None` if it never reported one.
+    pub fn security(&self, device_id: &str) -> Option<&SecurityPosture> {
+        self.security.as_ref()?.by_device.get(device_id)
     }
 
     /// What the device's update scans say; `None` if it never reported one.
@@ -167,6 +194,9 @@ impl Facts {
             kept.by_device.remove(device_id);
         }
         if let Some(kept) = &mut self.applications {
+            kept.by_device.remove(device_id);
+        }
+        if let Some(kept) = &mut self.security {
             kept.by_device.remove(device_id);
         }
     }

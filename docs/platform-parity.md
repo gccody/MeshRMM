@@ -125,6 +125,26 @@ yet.
   was built. Flatpak apps installed per user aren't listed. Virtual disks
   report themselves as rotational, so Hyper-V's show as hard disks.
 
+## Security posture
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| [Antivirus](security-posture.md) | Windows Security Center, with Defender's definitions | XProtect, and known endpoint products by process | ClamAV, and known endpoint products by process |
+| Real-time protection | Defender; others no | No | ClamAV (`clamonacc`) |
+| Firewall | Windows Firewall's three profiles, or another firewall Security Center lists | Application Firewall | firewalld, ufw, nftables or iptables |
+| Disk encryption | BitLocker, each fixed drive | FileVault, the startup volume | dm-crypt (LUKS), each mounted local device |
+| Recovery key escrow | BitLocker recovery passwords | No | No |
+| Local administrators | Administrators group | `admin` group | root, `sudo`, `wheel`, `admin` |
+| Secure Boot | Yes | No | Yes, on UEFI |
+
+- **macOS** can't read back a FileVault personal recovery key once made,
+  so none is escrowed (not implemented: generating a new one to escrow).
+  Secure Boot's policy needs tools that ask for a password (not
+  implemented).
+- **Linux** LUKS keys aren't escrowed (not implemented: adding a key slot
+  to escrow). Directory accounts with administrator rights through sudoers
+  rules aren't listed.
+
 ## Patch management
 
 | | Windows | macOS | Linux |

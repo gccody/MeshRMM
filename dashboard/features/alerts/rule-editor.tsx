@@ -46,6 +46,10 @@ const CONDITION_HELP: Record<Condition, string> = {
   reboot_pending: "The device has needed a restart to finish installing updates for longer than this. It resolves itself after the restart.",
   app_install_failed: "An install or update of applications on the device failed, partly failed, or never reported back. Each failed application gets its own alert, which stays until someone resolves it.",
   app_updates_pending: "Applications the device's package managers list as outdated have been outdated longer than this, leaving out those the library pins to a version. It resolves itself once they're updated.",
+  antivirus_off: "No antivirus on the device protects it in real time: none is installed, or each is off or has real-time protection turned off. It resolves itself once one protects the device.",
+  antivirus_outdated: "The definitions of an antivirus protecting the device are older than this, or the antivirus says they're out of date. It resolves itself once they update.",
+  disk_unencrypted: "A fixed volume isn't encrypted, is being decrypted, or has its encryption suspended. Each volume gets its own alert, which resolves itself once it's encrypted.",
+  firewall_off: "The device's firewall is off, or off for one of its profiles (domain, private or public on Windows). It resolves itself once it's on.",
   ...MONITOR_CONDITION_HELP,
 };
 
@@ -154,7 +158,7 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
                   </select>
                 </label>
               )}
-              <label htmlFor="rule-days">Pending for more than
+              <label htmlFor="rule-days">{form.condition === "antivirus_outdated" ? "Definitions older than" : "Pending for more than"}
                 <span className="input-with-unit">
                   <input id="rule-days" type="number" inputMode="numeric" min={1} max={MAX_DAYS} step={1} required value={form.days} onChange={(event) => update({ days: event.target.value })} />
                   <span aria-hidden="true">days</span>

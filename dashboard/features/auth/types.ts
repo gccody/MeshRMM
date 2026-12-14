@@ -29,6 +29,7 @@ export type Permission =
   | "tags.manage"
   | "custom_fields.manage"
   | "custom_fields.reveal"
+  | "recovery_keys.reveal"
   | "credentials.manage"
   | "credentials.use"
   | "devices.wake"

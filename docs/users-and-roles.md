@@ -61,6 +61,9 @@ device that was never enrolled):
 - tags: every tag is listed, with the number of devices in reach.
 - custom field values on devices and companies, revealing secrets, setting
   many devices at once and the device wall's filter by field;
+- security posture: a device's, the Security page's devices and counts, and
+  revealing a recovery key, which needs `recovery_keys.reveal` and
+  `devices.view` in the device's company;
 - remote tools: processes, services and the registry;
 - stored credentials for credential passthrough: a company's, and a
   device's by its company, to list, add, change, delete and fill;

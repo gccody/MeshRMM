@@ -83,7 +83,7 @@ fn scope(
 }
 
 /// `none` for devices in no company, or a company's ID.
-fn company_filter(company: Option<String>) -> Result<Option<CompanyFilter>, ApiError> {
+pub(super) fn company_filter(company: Option<String>) -> Result<Option<CompanyFilter>, ApiError> {
     match company.as_deref().map(str::trim) {
         None | Some("") => Ok(None),
         Some("none") => Ok(Some(CompanyFilter::None)),
@@ -91,7 +91,7 @@ fn company_filter(company: Option<String>) -> Result<Option<CompanyFilter>, ApiE
     }
 }
 
-fn parameters<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
+pub(super) fn parameters<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
     query
         .map(|Query(parameters)| parameters)
         .map_err(|rejection| ApiError::bad_request(rejection.body_text()))

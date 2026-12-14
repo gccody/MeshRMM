@@ -37,6 +37,10 @@ export type Condition =
   | "reboot_pending"
   | "app_install_failed"
   | "app_updates_pending"
+  | "antivirus_off"
+  | "antivirus_outdated"
+  | "disk_unencrypted"
+  | "firewall_off"
   | MonitorCondition;
 
 // Which pending updates an updates_pending rule counts.
@@ -180,6 +184,10 @@ export const CONDITION_LABELS: Record<Condition, string> = {
   reboot_pending: "Restart pending",
   app_install_failed: "Application install failed",
   app_updates_pending: "Application updates pending",
+  antivirus_off: "Antivirus off",
+  antivirus_outdated: "Antivirus definitions out of date",
+  disk_unencrypted: "Disk not encrypted",
+  firewall_off: "Firewall off",
   ...MONITOR_CONDITION_LABELS,
 };
 
@@ -401,6 +409,10 @@ const DEFAULTS: Record<Condition, { threshold: string; duration: string; days: s
   reboot_pending: { threshold: "", duration: "", days: "3" },
   app_install_failed: { threshold: "", duration: "", days: "" },
   app_updates_pending: { threshold: "", duration: "", days: "14" },
+  antivirus_off: { threshold: "", duration: "", days: "" },
+  antivirus_outdated: { threshold: "", duration: "", days: "3" },
+  disk_unencrypted: { threshold: "", duration: "", days: "" },
+  firewall_off: { threshold: "", duration: "", days: "" },
   service: MONITOR_DEFAULTS,
   process: MONITOR_DEFAULTS,
   event_log: MONITOR_DEFAULTS,
@@ -473,7 +485,12 @@ export function withCondition(form: RuleForm, condition: Condition): RuleForm {
   };
 }
 
-export const usesDays = (condition: Condition) => condition === "updates_pending" || condition === "reboot_pending" || condition === "app_updates_pending";
+export const usesDays = (condition: Condition) =>
+  condition === "updates_pending" || condition === "reboot_pending" || condition === "app_updates_pending" || condition === "antivirus_outdated";
+
+// The conditions judged from devices' security posture.
+export const isSecurityCondition = (condition: string) =>
+  condition === "antivirus_off" || condition === "antivirus_outdated" || condition === "disk_unencrypted" || condition === "firewall_off";
 
 export const usesThreshold = (condition: Condition) => condition === "disk_space" || condition === "cpu" || condition === "memory";
 export const usesDuration = (condition: Condition) => condition === "device_offline" || condition === "cpu" || condition === "memory";

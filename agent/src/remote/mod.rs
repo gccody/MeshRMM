@@ -60,6 +60,8 @@ mod platform;
 mod process;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod secure_attention;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod security;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod sender_failure;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
@@ -220,6 +222,25 @@ fn report_metrics(socket: &SignalingConnection, metrics: &meshrmm_protocol::Metr
     };
     if let Err(error) = &queued {
         tracing::debug!(error = %error, "dropped a resource usage report");
+    }
+    queued.is_ok()
+}
+
+/// Reports the security posture, without waiting for it to be written.
+/// Says whether it was queued; one that wasn't goes after the next check.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn report_security(
+    socket: &SignalingConnection,
+    posture: meshrmm_protocol::SecurityPosture,
+) -> bool {
+    let queued = match serde_json::to_string(&AgentStatusMessage::SecurityPosture {
+        posture: Box::new(posture),
+    }) {
+        Ok(text) => socket.queue(Message::Text(text.into())),
+        Err(error) => Err(error.into()),
+    };
+    if let Err(error) = &queued {
+        tracing::debug!(error = %error, "dropped a security posture report");
     }
     queued.is_ok()
 }
@@ -402,6 +423,8 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
             // from the previous one.
             metrics: metrics::Reports::new(),
             system_info: system_info::Collector::new(),
+            // Likewise, so a reconnect sends the posture already checked.
+            security: security::Checker::new(),
             snapshots,
             receipts,
             // Likewise, so a scan that finishes while offline is sent on
@@ -444,6 +467,7 @@ struct Coordinator {
     thumbnails: thumbnail::Thumbnails,
     metrics: metrics::Reports,
     system_info: system_info::Collector,
+    security: security::Checker,
     /// Posts the snapshots the collector takes.
     snapshots: std::sync::Arc<system_info::upload::Snapshots>,
     /// The server's answers to them.
@@ -617,6 +641,9 @@ impl Coordinator {
         }
         // A snapshot waiting for a retry goes now.
         self.snapshots.connected();
+        // And the security posture, which the server hears first on every
+        // connection.
+        self.security.connected();
         loop {
             if self
                 .active_session
@@ -653,6 +680,11 @@ impl Coordinator {
                 // connection waits for it.
                 system = self.system_info.next() => self.snapshots.offer(&self.system_info.report(system)),
                 Some(receipt) = self.receipts.recv() => self.system_info.answered(receipt),
+                posture = self.security.next() => {
+                    if !report_security(socket, posture) {
+                        self.security.unsent();
+                    }
+                }
                 results = self.wake.next() => report_wake_results(socket, results),
                 (request_id, reply) = self.files.next() => report_file_reply(socket, request_id, reply),
                 (request_id, reply) = self.tools.next() => report_tool_reply(socket, request_id, reply),
@@ -746,6 +778,11 @@ impl Coordinator {
                 AgentCommand::CollectSystemInfo => {
                     tracing::info!("the server asked for the system information");
                     self.system_info.request();
+                    return Ok(ControlFlow::Continue(()));
+                }
+                AgentCommand::CheckSecurity => {
+                    tracing::info!("the server asked for the security posture");
+                    self.security.request();
                     return Ok(ControlFlow::Continue(()));
                 }
                 AgentCommand::StoredApplications { applications_hash } => {

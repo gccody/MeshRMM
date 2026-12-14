@@ -31,6 +31,7 @@ pub mod realtime;
 pub mod reports;
 pub mod scim;
 pub mod secrets;
+pub mod security;
 pub mod serve;
 pub mod settings;
 pub mod storage;

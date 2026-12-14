@@ -164,6 +164,11 @@ pub async fn serve(
                         Ok(AgentStatusMessage::MonitorActionDone { result }) => {
                             monitors::remediation::action_reported(&state, &device_id, result).await;
                         }
+                        Ok(AgentStatusMessage::SecurityPosture { posture }) => {
+                            if state.agents.is_current(&device_id, connection.id) {
+                                crate::security::reported(&state, &device_id, *posture).await;
+                            }
+                        }
                         // Only a deleted device's Agent uninstalls.
                         Ok(AgentStatusMessage::UninstallScheduled) => {}
                         Err(_) => {

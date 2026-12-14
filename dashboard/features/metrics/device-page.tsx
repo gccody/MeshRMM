@@ -1,4 +1,4 @@
-import { Activity, AppWindow, ArrowLeft, Building2, CircleAlert, Cog, Cpu, FolderOpen, FolderTree, Gauge, Laptop, LoaderCircle, MonitorOff, Network, Package, Radar, ShieldCheck, Tag, Terminal, Workflow } from "lucide-react";
+import { Activity, AppWindow, ArrowLeft, Building2, CircleAlert, Cog, Cpu, FolderOpen, FolderTree, Gauge, Laptop, Lock, LoaderCircle, MonitorOff, Network, Package, Radar, ShieldCheck, Tag, Terminal, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { NO_COMPANY, DEFAULT_DEVICE_FILTERS, serializeDeviceFilters } from "../agents/device-filters";
@@ -10,6 +10,7 @@ import { DeviceNotes } from "../notes/device-notes";
 import { CredentialsSection } from "../credentials/credentials-section";
 import { FieldValues } from "../custom-fields/field-values";
 import type { FieldOwner } from "../custom-fields/fields-api";
+import { DeviceSecurity } from "../security/device-security";
 import { DeviceSystem, type SystemTab } from "../system-info/device-system";
 import { tagsOf } from "../tags/model";
 import { TagChips } from "../tags/tag-chip";
@@ -53,13 +54,14 @@ const pointTime = timeFormat({ month: "short", day: "numeric", hour: "numeric", 
 
 const isRange = (value: string | null): value is MetricsRange => METRICS_RANGES.some((range) => range.id === value);
 
-type DeviceTab = "usage" | SystemTab | "updates" | "applications" | "monitors";
+type DeviceTab = "usage" | SystemTab | "security" | "updates" | "applications" | "monitors";
 
 const TABS: { id: DeviceTab; label: string; icon: typeof Gauge }[] = [
   { id: "usage", label: "Usage", icon: Gauge },
   { id: "hardware", label: "Hardware", icon: Cpu },
   { id: "software", label: "Software", icon: Package },
   { id: "network", label: "Network", icon: Network },
+  { id: "security", label: "Security", icon: Lock },
   { id: "updates", label: "Updates", icon: ShieldCheck },
   { id: "applications", label: "Applications", icon: AppWindow },
   { id: "monitors", label: "Monitors", icon: Radar },
@@ -212,6 +214,7 @@ export function DevicePage() {
         </nav>
 
         {tab === "monitors" ? agent && <DeviceMonitors key={agent.id} agent={agent} />
+        : tab === "security" ? agent && <DeviceSecurity key={agent.id} agent={agent} />
         : tab === "updates" ? agent && <DeviceUpdates key={agent.id} agent={agent} />
         : tab === "applications" ? agent && <DeviceApplications key={agent.id} agent={agent} />
         : tab !== "usage" ? agent && <DeviceSystem key={agent.id} agent={agent} tab={tab} /> : <>

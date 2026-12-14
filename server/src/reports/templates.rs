@@ -126,6 +126,10 @@ pub fn condition_label(condition: &str) -> &str {
         "http" => "Website monitor",
         "certificate" => "Certificate monitor",
         "script_check" => "Script check",
+        "antivirus_off" => "Antivirus off",
+        "antivirus_outdated" => "Antivirus definitions out of date",
+        "disk_unencrypted" => "Disk not encrypted",
+        "firewall_off" => "Firewall off",
         other => other,
     }
 }

@@ -118,6 +118,7 @@ const ACTION_LABELS: Record<string, string> = {
   "custom_field.reorder": "Reordered the custom fields",
   "custom_field.set": "Changed a custom field's value",
   "custom_field.reveal": "Revealed a secret custom field",
+  "recovery_key.reveal": "Revealed a disk recovery key",
   "credential.create": "Added a stored credential",
   "credential.update": "Changed a stored credential",
   "credential.delete": "Deleted a stored credential",
@@ -201,6 +202,8 @@ export function eventLabel(event: Pick<AuditEvent, "action" | "metadata">) {
     const cleared = event.action === "custom_field.set" && event.metadata.cleared === true;
     return event.action === "custom_field.reveal" ? `${label}: ${event.metadata.label}` : cleared ? `Cleared “${event.metadata.label}”` : `Set “${event.metadata.label}”`;
   }
+  // The volume whose key it was; never the key.
+  if (event.action === "recovery_key.reveal" && typeof event.metadata.volume === "string") return `${label}: ${event.metadata.volume}`;
   // Stored credentials: the audit log keeps their name and whether the
   // password changed, never the password.
   if (event.action.startsWith("credential.") && typeof event.metadata.name === "string") {

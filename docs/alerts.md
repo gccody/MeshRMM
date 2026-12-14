@@ -50,6 +50,10 @@ Its condition can't change after it's created.
 | Restart pending | the device's update scans have said for at least N days (1 to 365) that it must restart to finish installing updates | a scan says it no longer has to |
 | Application install failed | an [application](application-deployment.md) install or update, by hand, in a job or by a policy, failed for an application, or never reported back; one alert per failed application | never: a person resolves it |
 | Application updates pending | applications the device's package managers list as outdated, other than those the library pins, have been outdated for more than N days (1 to 365), counted from the scan that first found each | none of them is outdated that long |
+| Antivirus off | no antivirus protects the device in real time: none is installed, or each one is off or has real-time protection off; see [security posture](security-posture.md#alerts) | one protects it |
+| Antivirus definitions out of date | a protecting antivirus's definitions are more than N days old (1 to 365), or the antivirus says they're out of date | they're updated |
+| Disk not encrypted | a fixed volume isn't encrypted, is being decrypted, or has its encryption suspended; one alert per volume | it's encrypted, or stops being reported |
+| Firewall off | the firewall, or any of its profiles, is off | it's on |
 | Monitors: service, process, event log, ping, TCP port, website, certificate, script check | the device's Agent finds the check failing N times in a row; see [Monitors](monitors.md) | a check passes |
 
 The loads are averages so that a brief spike or dip neither raises nor
@@ -68,7 +72,9 @@ turned on or lengthened to look further back than that waits for its window
 to fill, as for a device that just connected. A disk space rule judges the latest
 reading, while the device is online. The update rules judge the device's
 latest scan, online or not, and say nothing about a device that never
-scanned.
+scanned. The security rules judge the device's latest
+[posture](security-posture.md), online or not, as soon as it changes, and
+say nothing about a part the device couldn't read or never reported.
 
 A rule raises at most one unresolved alert per device (and per volume, for
 disk space, and per application, for application installs). Another failure of a script on a device with an unresolved

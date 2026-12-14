@@ -105,10 +105,17 @@ MeshRMM is in heavy development and not production ready.
   memory, disks, network adapters and signed-in users, and the installed
   applications with a change log, on each device's page; a fleet-wide search
   for which devices have an application in which version.
+- Security posture: antivirus and endpoint protection with their
+  definitions' age, the firewall, disk encryption (BitLocker, FileVault,
+  LUKS), local administrators and Secure Boot on each device's page and
+  across the fleet, with BitLocker recovery passwords escrowed, encrypted on
+  the server, and revealed only with their own permission, and each reveal
+  audited.
 - Alerts: rules for devices going offline, low disk space, sustained CPU or
   memory load, failed scripts, updates or restarts pending too long,
-  failed update installs, failed application installs and application
-  updates pending too long, for every device, chosen companies or tags.
+  failed update installs, failed application installs, application
+  updates pending too long, antivirus off or out of date, unencrypted disks
+  and the firewall off, for every device, chosen companies or tags.
   Alerts are acknowledged and resolved in the website, resolve themselves
   when the condition passes, and notify by email or signed webhook.
 - Reports: an executive summary, patch compliance, hardware and software
@@ -280,6 +287,8 @@ For developers:
   policies
 - [Hardware and software](docs/hardware-and-software.md): what the Agents
   collect, how the server stores and searches it, and its API
+- [Security posture](docs/security-posture.md): what the Agents check, the
+  recovery keys they escrow, and the fleet view
 - [Alerts](docs/alerts.md): rules, alerts and notification channels
 - [Reports](docs/reports.md): report templates, schedules and what each
   report counts

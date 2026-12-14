@@ -6,7 +6,7 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { AlertDetails } from "../monitors/remediation-history";
 import { useWorkspace } from "../workspace/workspace-context";
 import { respondToAlert } from "./alerts-api";
-import { type Alert, SEVERITY_LABELS, type Severity, clearsItself, resolutionLabel } from "./model";
+import { type Alert, SEVERITY_LABELS, type Severity, clearsItself, isSecurityCondition, resolutionLabel } from "./model";
 
 export function SeverityBadge({ severity }: { severity: Severity }) {
   return <span className={`severity severity-${severity}`}><i aria-hidden="true" />{SEVERITY_LABELS[severity]}</span>;
@@ -63,6 +63,7 @@ export function AlertTable({ alerts, showDevice, onChanged, onError, label }: {
               <AlertDetails alert={alert} />
               {(alert.update_run_id || alert.condition === "updates_pending" || alert.condition === "reboot_pending") && can("updates.view") && <span><Link to={`/device?${new URLSearchParams({ id: alert.device_id, tab: "updates" })}`}>See the device’s updates</Link></span>}
               {(alert.condition === "app_install_failed" || alert.condition === "app_updates_pending") && can("applications.view") && <span><Link to={`/device?${new URLSearchParams({ id: alert.device_id, tab: "applications" })}`}>See the device’s applications</Link></span>}
+              {isSecurityCondition(alert.condition) && <span><Link to={`/device?${new URLSearchParams({ id: alert.device_id, tab: "security" })}`}>See the device’s security</Link></span>}
             </td>
             {showDevice && (
               <td>

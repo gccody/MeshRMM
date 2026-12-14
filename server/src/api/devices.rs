@@ -91,6 +91,9 @@ pub async fn delete(
     if let Err(error) = crate::system_info::forget(&state.database, &id).await {
         tracing::warn!(device_id = id, %error, "could not remove a deleted device's system information");
     }
+    if let Err(error) = crate::security::forget(&state.database, &id).await {
+        tracing::warn!(device_id = id, %error, "could not remove a deleted device's security posture");
+    }
     if let Err(error) = state
         .sessions
         .end_for_device(&state, &id, "the device was removed")

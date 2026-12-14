@@ -146,6 +146,9 @@ input.
 - `system_info`: devices' hardware and software snapshots, the application
   change log and their searches. See
   [hardware and software](hardware-and-software.md).
+- `security`: devices' security posture, stored only when it changes, and
+  the disk encryption recovery keys they escrow, sealed with the instance
+  key. See [security posture](security-posture.md).
 - `alerts`: alert rules, the engine that judges them and the alerts they
   raise. `notifications`: email and webhook channels, each with a bounded
   queue and one worker that delivers it in order. See
@@ -366,7 +369,8 @@ Roles are built from these permissions (`server/src/rbac.rs`):
 `devices.view`, `devices.edit`, `devices.enroll`, `devices.delete`,
 `devices.rotate_credentials`, `devices.wake`, `devices.maintenance`,
 `companies.manage`,
-`tags.manage`, `custom_fields.manage`, `custom_fields.reveal`, `sessions.connect`,
+`tags.manage`, `custom_fields.manage`, `custom_fields.reveal`,
+`recovery_keys.reveal`, `sessions.connect`,
 `sessions.connect_background`, `sessions.close_any`, `credentials.manage`,
 `credentials.use`, `terminal.connect`,
 `terminal.connect_system`, `scripts.run`,

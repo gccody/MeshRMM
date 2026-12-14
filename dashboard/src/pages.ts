@@ -15,6 +15,7 @@ export const PAGES: readonly { path: string; title: string }[] = [
   { path: "/maintenance", title: "Maintenance" },
   { path: "/deployment", title: "Deployment tokens" },
   { path: "/software", title: "Software" },
+  { path: "/security", title: "Security" },
   { path: "/updates", title: "Updates" },
   { path: "/applications", title: "Applications" },
   { path: "/toolbox", title: "Toolbox" },

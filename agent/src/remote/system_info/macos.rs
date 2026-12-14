@@ -293,6 +293,11 @@ fn plist_string(dictionary: &Dictionary, key: &str) -> Option<String> {
     text(&*lookup(dictionary, key)?)
 }
 
+/// A string in the property list at `path`, such as a bundle's version.
+pub(crate) fn plist_text(path: &Path, key: &str) -> Option<String> {
+    plist_string(&*read_plist(path).ok()?, key)
+}
+
 /// When `path` was created, in Unix milliseconds.
 fn created_ms(path: &Path) -> Option<i64> {
     unix_ms(std::fs::metadata(path).ok()?.created().ok()?).filter(|ms| *ms > 0)

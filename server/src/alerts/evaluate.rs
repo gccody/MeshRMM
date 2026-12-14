@@ -12,7 +12,9 @@
 //! window is covered when those times add up to it.
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use meshrmm_protocol_types::{SystemMetrics, UpdateCategory};
+use meshrmm_protocol_types::{
+    AntivirusProduct, EncryptionStatus, SecurityPosture, SystemMetrics, UpdateCategory,
+};
 
 use super::rules::{Condition, Rule, ThresholdUnit, format_number, plural};
 use crate::{
@@ -318,6 +320,8 @@ pub struct DeviceState<'a> {
     pub latest: Option<&'a SystemMetrics>,
     /// What its last update scan found; `None` if it never reported one.
     pub updates: Option<UpdateFacts<'a>>,
+    /// Its security posture; `None` if it never reported one.
+    pub security: Option<&'a SecurityPosture>,
 }
 
 /// What a device's update scans say, for update rules.
@@ -473,6 +477,135 @@ pub fn judge(rule: &Rule, device: DeviceState<'_>, tracker: &Tracker, now: i64) 
                 _ => Verdict::Known(Vec::new()),
             }
         }
+        Condition::AntivirusOff => {
+            let Some(products) = device
+                .security
+                .and_then(|posture| posture.antivirus.as_ref())
+            else {
+                return Verdict::Unknown;
+            };
+            if products.iter().any(AntivirusProduct::protects) {
+                return Verdict::Known(Vec::new());
+            }
+            let detail = if products.is_empty() {
+                "No antivirus is installed".to_owned()
+            } else {
+                products
+                    .iter()
+                    .map(|product| {
+                        if product.enabled {
+                            format!("{}: real-time protection is off", product.name)
+                        } else {
+                            format!("{} is off", product.name)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            Verdict::Known(vec![Breach {
+                subject: String::new(),
+                value: 0.0,
+                detail,
+            }])
+        }
+        Condition::AntivirusOutdated => {
+            let Some(products) = device
+                .security
+                .and_then(|posture| posture.antivirus.as_ref())
+            else {
+                return Verdict::Unknown;
+            };
+            let days = rule.days.unwrap_or(1);
+            let mut oldest = None::<i64>;
+            let mut stale = Vec::new();
+            for product in products.iter().filter(|product| product.protects()) {
+                match product.definitions_updated_at_unix_ms {
+                    Some(at) if now - at >= days * DAY_MS => {
+                        oldest = Some(oldest.map_or(at, |oldest| oldest.min(at)));
+                        stale.push(format!(
+                            "{}'s definitions are from {}",
+                            product.name,
+                            super::format_time(at)
+                        ));
+                    }
+                    // A product that gives no date may still say.
+                    None if product.definitions_up_to_date == Some(false) => {
+                        stale.push(format!(
+                            "{} says its definitions are out of date",
+                            product.name
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if stale.is_empty() {
+                return Verdict::Known(Vec::new());
+            }
+            Verdict::Known(vec![Breach {
+                subject: String::new(),
+                value: oldest.map_or(0, |at| (now - at) / DAY_MS) as f64,
+                detail: stale.join("; "),
+            }])
+        }
+        Condition::DiskUnencrypted => {
+            let Some(volumes) = device
+                .security
+                .and_then(|posture| posture.encryption.as_ref())
+            else {
+                return Verdict::Unknown;
+            };
+            Verdict::Known(
+                volumes
+                    .iter()
+                    .filter(|volume| !volume.status.counts_as_encrypted())
+                    .map(|volume| Breach {
+                        subject: volume.volume.clone(),
+                        value: 0.0,
+                        detail: match volume.status {
+                            EncryptionStatus::Suspended => format!(
+                                "{} is encrypted, but its protection is suspended",
+                                volume.volume
+                            ),
+                            EncryptionStatus::Decrypting => {
+                                format!("{} is being decrypted", volume.volume)
+                            }
+                            _ => format!("{} isn't encrypted", volume.volume),
+                        },
+                    })
+                    .collect(),
+            )
+        }
+        Condition::FirewallOff => {
+            let Some(firewall) = device
+                .security
+                .and_then(|posture| posture.firewall.as_ref())
+            else {
+                return Verdict::Unknown;
+            };
+            if firewall.is_on() {
+                return Verdict::Known(Vec::new());
+            }
+            let off = firewall
+                .profiles
+                .iter()
+                .filter(|profile| !profile.enabled)
+                .map(|profile| profile.name.as_str())
+                .collect::<Vec<_>>();
+            let detail = match (off.as_slice(), &firewall.product) {
+                ([], _) => "No firewall is turned on".to_owned(),
+                ([one], Some(product)) if *one == product.as_str() => format!("{product} is off"),
+                ([one], Some(product)) => format!("{product} is off for the {one} profile"),
+                (off, Some(product)) => {
+                    format!("{product} is off for the {} profiles", off.join(", "))
+                }
+                (off, None) => format!("The firewall is off: {}", off.join(", ")),
+            };
+            Verdict::Known(vec![Breach {
+                subject: String::new(),
+                value: off.len() as f64,
+                detail,
+            }])
+        }
         // Failures are checked as runs finish, application rules in
         // super::applications, and monitors as their Agents report.
         Condition::ScriptFailed
@@ -560,6 +693,7 @@ mod tests {
             updating: false,
             latest,
             updates: None,
+            security: None,
         }
     }
 
@@ -570,6 +704,7 @@ mod tests {
             updating: false,
             latest: None,
             updates: None,
+            security: None,
         }
     }
 
@@ -1263,6 +1398,213 @@ mod tests {
         assert_eq!(
             judge(&restart, scanned(None), &tracker, START),
             Verdict::Known(vec![])
+        );
+    }
+
+    fn secured(posture: &SecurityPosture) -> DeviceState<'_> {
+        DeviceState {
+            security: Some(posture),
+            ..online(None)
+        }
+    }
+
+    fn defender(
+        enabled: bool,
+        real_time: Option<bool>,
+        updated_at: Option<i64>,
+    ) -> AntivirusProduct {
+        AntivirusProduct {
+            name: "Windows Defender".into(),
+            enabled,
+            real_time_protection: real_time,
+            definitions_up_to_date: None,
+            definitions_version: None,
+            definitions_updated_at_unix_ms: updated_at,
+        }
+    }
+
+    fn breaches(rule: &Rule, posture: &SecurityPosture) -> Vec<Breach> {
+        match judge(rule, secured(posture), &Tracker::default(), START) {
+            Verdict::Known(breaches) => breaches,
+            Verdict::Unknown => panic!("the posture is known"),
+        }
+    }
+
+    #[test]
+    fn security_rules_wait_for_a_posture_that_has_their_part() {
+        let tracker = Tracker::default();
+        for condition in [
+            Condition::AntivirusOff,
+            Condition::AntivirusOutdated,
+            Condition::DiskUnencrypted,
+            Condition::FirewallOff,
+        ] {
+            let rule = rule(condition, None, None);
+            assert_eq!(
+                judge(&rule, online(None), &tracker, START),
+                Verdict::Unknown
+            );
+            let unread = SecurityPosture::default();
+            assert_eq!(
+                judge(&rule, secured(&unread), &tracker, START),
+                Verdict::Unknown
+            );
+        }
+    }
+
+    #[test]
+    fn antivirus_is_off_unless_a_product_protects_in_real_time() {
+        let rule = rule(Condition::AntivirusOff, None, None);
+        let none = SecurityPosture {
+            antivirus: Some(vec![]),
+            ..Default::default()
+        };
+        assert_eq!(
+            breaches(&rule, &none)[0].detail,
+            "No antivirus is installed"
+        );
+        let paused = SecurityPosture {
+            antivirus: Some(vec![defender(true, Some(false), None)]),
+            ..Default::default()
+        };
+        assert_eq!(
+            breaches(&rule, &paused)[0].detail,
+            "Windows Defender: real-time protection is off"
+        );
+        let off = SecurityPosture {
+            antivirus: Some(vec![defender(false, None, None)]),
+            ..Default::default()
+        };
+        assert_eq!(breaches(&rule, &off)[0].detail, "Windows Defender is off");
+        let on = SecurityPosture {
+            antivirus: Some(vec![
+                defender(false, None, None),
+                defender(true, None, None),
+            ]),
+            ..Default::default()
+        };
+        assert!(breaches(&rule, &on).is_empty());
+    }
+
+    #[test]
+    fn definitions_are_outdated_after_the_rules_days() {
+        let mut rule = rule(Condition::AntivirusOutdated, None, None);
+        rule.days = Some(3);
+        let at = |days: i64| SecurityPosture {
+            antivirus: Some(vec![defender(
+                true,
+                Some(true),
+                Some(START - days * DAY_MS),
+            )]),
+            ..Default::default()
+        };
+        assert!(breaches(&rule, &at(2)).is_empty());
+        let stale = breaches(&rule, &at(4));
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].value, 4.0);
+        assert!(
+            stale[0]
+                .detail
+                .starts_with("Windows Defender's definitions are from ")
+        );
+        let undated = SecurityPosture {
+            antivirus: Some(vec![AntivirusProduct {
+                definitions_up_to_date: Some(false),
+                ..defender(true, None, None)
+            }]),
+            ..Default::default()
+        };
+        assert_eq!(
+            breaches(&rule, &undated)[0].detail,
+            "Windows Defender says its definitions are out of date"
+        );
+        // A product that's off is the antivirus_off rule's business.
+        let off = SecurityPosture {
+            antivirus: Some(vec![defender(false, None, Some(START - 30 * DAY_MS))]),
+            ..Default::default()
+        };
+        assert!(breaches(&rule, &off).is_empty());
+    }
+
+    #[test]
+    fn each_volume_not_encrypted_is_a_breach() {
+        use meshrmm_protocol_types::VolumeEncryption;
+        let rule = rule(Condition::DiskUnencrypted, None, None);
+        let volume = |name: &str, status| VolumeEncryption {
+            volume: name.into(),
+            status,
+            ..Default::default()
+        };
+        let posture = SecurityPosture {
+            encryption: Some(vec![
+                volume("C:", EncryptionStatus::Encrypted),
+                volume("D:", EncryptionStatus::Suspended),
+                volume("E:", EncryptionStatus::Unencrypted),
+                volume("F:", EncryptionStatus::Encrypting),
+            ]),
+            ..Default::default()
+        };
+        let found = breaches(&rule, &posture);
+        assert_eq!(
+            found
+                .iter()
+                .map(|breach| (breach.subject.as_str(), breach.detail.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("D:", "D: is encrypted, but its protection is suspended"),
+                ("E:", "E: isn't encrypted"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_firewall_is_off_when_any_profile_is() {
+        use meshrmm_protocol_types::{Firewall, FirewallProfile};
+        let rule = rule(Condition::FirewallOff, None, None);
+        let firewall = |product: Option<&str>, profiles: &[(&str, bool)]| SecurityPosture {
+            firewall: Some(Firewall {
+                product: product.map(Into::into),
+                profiles: profiles
+                    .iter()
+                    .map(|(name, enabled)| FirewallProfile {
+                        name: (*name).into(),
+                        enabled: *enabled,
+                    })
+                    .collect(),
+            }),
+            ..Default::default()
+        };
+        let windows = Some("Windows Firewall");
+        assert!(
+            breaches(
+                &rule,
+                &firewall(windows, &[("Domain", true), ("Public", true)])
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            breaches(
+                &rule,
+                &firewall(windows, &[("Domain", true), ("Public", false)])
+            )[0]
+            .detail,
+            "Windows Firewall is off for the Public profile"
+        );
+        assert_eq!(
+            breaches(
+                &rule,
+                &firewall(windows, &[("Domain", false), ("Public", false)])
+            )[0]
+            .detail,
+            "Windows Firewall is off for the Domain, Public profiles"
+        );
+        assert_eq!(
+            breaches(&rule, &firewall(Some("ufw"), &[("ufw", false)]))[0].detail,
+            "ufw is off"
+        );
+        assert_eq!(
+            breaches(&rule, &firewall(None, &[]))[0].detail,
+            "No firewall is turned on"
         );
     }
 }
