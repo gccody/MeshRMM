@@ -8,6 +8,7 @@ import { MoveDeviceDialog } from "../companies/company-dialogs";
 import { DeviceMonitors } from "../monitors/device-monitors";
 import { DeviceNotes } from "../notes/device-notes";
 import { CredentialsSection } from "../credentials/credentials-section";
+import { LocalAdminSection } from "../local-admin-passwords/device-section";
 import { FieldValues } from "../custom-fields/field-values";
 import type { FieldOwner } from "../custom-fields/fields-api";
 import { DeviceSecurity } from "../security/device-security";
@@ -204,6 +205,7 @@ export function DevicePage() {
         {agent && <DeviceNotes key={agent.id} agent={agent} />}
         {agent && <FieldValues key={agent.id} owner={fieldOwner} canEdit={can("devices.edit")} />}
         {agent && <CredentialsSection key={`credentials-${agent.id}`} owner={fieldOwner} companyName={companyName(companies, agent.company_id)} />}
+        {agent && <LocalAdminSection key={`local-admin-${agent.id}`} deviceId={agent.id} />}
 
         <nav className="toolbox-tabs area-tabs device-tabs" aria-label="Device">
           {tabs.map(({ id, label, icon: Icon }) => (

@@ -9,9 +9,10 @@ use axum::{
     response::Response,
 };
 use meshrmm_protocol_types::{
-    CredentialFill, DevicePlatform, FileDelivery, FileDeliveryDestination, RemoteSessionId,
-    ScriptRun, SessionBootstrap, SessionCredentials, StartFileDelivery, StartScriptRun,
-    ToolOperation, ToolReply, ToolboxFile, ToolboxListing, ToolboxScript,
+    CredentialFill, CredentialOwner, DevicePlatform, FileDelivery, FileDeliveryDestination,
+    RemoteSessionId, ScriptRun, SessionBootstrap, SessionCredential, SessionCredentials,
+    StartFileDelivery, StartScriptRun, ToolOperation, ToolReply, ToolboxFile, ToolboxListing,
+    ToolboxScript,
 };
 use sea_query::{Expr, ExprTrait, Query};
 use serde::Deserialize;
@@ -26,6 +27,7 @@ use crate::{
     credentials::{self, Credential},
     db::tables::{FileDeliveries, RemoteHandoffs, ScriptRuns},
     http::{ApiError, AppState, JsonBody, client_ip::ClientIp},
+    local_admin,
     rbac::Permission,
     realtime::sessions::{
         self, MAX_SIGNAL_BYTES, NewSession, Refusal, Role, SessionHandle, ended, user_access,
@@ -530,11 +532,29 @@ pub async fn session_credentials(
             credentials: Vec::new(),
         }));
     }
-    let offered =
-        credentials::offered(&mut &state.database, &device_id, company_id.as_deref()).await?;
+    let mut database = &state.database;
+    let offered = credentials::offered(&mut database, &device_id, company_id.as_deref()).await?;
+    let mut credentials = offered
+        .into_iter()
+        .map(Credential::for_session)
+        .collect::<Vec<_>>();
+    // The managed local administrator's, the pending one too while it may
+    // be the one in force; see docs/local-admin-passwords.md.
+    for fillable in local_admin::fillable(&mut database, &device_id).await? {
+        credentials.push(SessionCredential {
+            id: fillable.rotation_id,
+            name: if fillable.pending {
+                "Managed local administrator (unconfirmed new password)".to_owned()
+            } else {
+                "Managed local administrator".to_owned()
+            },
+            username: fillable.username,
+            owner: CredentialOwner::LocalAdmin,
+        });
+    }
     Ok(Json(SessionCredentials {
         unavailable: None,
-        credentials: offered.into_iter().map(Credential::for_session).collect(),
+        credentials,
     }))
 }
 
@@ -561,33 +581,78 @@ pub async fn session_fill_credential(
         .filter(|credential| match credentials::owner_of(credential) {
             credentials::Owner::Device(owner) => owner == device_id,
             credentials::Owner::Company(owner) => company_id.as_deref() == Some(owner),
-        })
-        .ok_or_else(|| {
-            ApiError::not_found("no such credential for this device")
-                .with_code("credential_not_found")
-        })?;
+        });
+    let not_found = || {
+        ApiError::not_found("no such credential for this device").with_code("credential_not_found")
+    };
     if !state.agents.is_connected(&device_id) {
+        // Known or not: nothing is opened for a device that can't fill it.
+        if credential.is_none()
+            && local_admin::fillable(&mut database, &device_id)
+                .await?
+                .iter()
+                .all(|fillable| fillable.rotation_id != credential_id)
+        {
+            return Err(not_found());
+        }
         return Err(crate::tools::device_offline());
     }
-    let password =
-        credentials::open_password(&mut database, &state.instance_key, &credential.id).await?;
+    let (username, password, metadata) = match credential {
+        Some(credential) => {
+            let password =
+                credentials::open_password(&mut database, &state.instance_key, &credential.id)
+                    .await?;
+            let metadata = json!({
+                "credential_id": credential.id,
+                "name": credential.name,
+                "username": credential.username,
+                "owner": credential.owner,
+                "session_id": session_id,
+            });
+            (credential.username, password, metadata)
+        }
+        None => {
+            // The managed local administrator's password, which a fill
+            // shows as a reveal does: it is rotated after, if its policy
+            // says so.
+            let mut transaction = state.database.begin().await?;
+            let after_hours = local_admin::management(&mut transaction, &device_id)
+                .await?
+                .policy
+                .and_then(|policy| policy.rotate_after_reveal_hours);
+            let opened = local_admin::open_for_fill(
+                &mut transaction,
+                &state.instance_key,
+                &device_id,
+                &credential_id,
+                after_hours,
+                now_ms(),
+            )
+            .await?
+            .ok_or_else(not_found)?;
+            transaction.commit().await?;
+            let metadata = json!({
+                "credential_id": credential_id,
+                "name": "Managed local administrator",
+                "username": opened.username,
+                "owner": CredentialOwner::LocalAdmin,
+                "unconfirmed": opened.pending,
+                "session_id": session_id,
+            });
+            (opened.username, opened.password.to_string(), metadata)
+        }
+    };
     audit::record(
         &mut database,
         &user.actor,
         "credential.fill",
         Target::device(&device_id),
-        json!({
-            "credential_id": credential.id,
-            "name": credential.name,
-            "username": credential.username,
-            "owner": credential.owner,
-            "session_id": session_id,
-        }),
+        metadata,
     )
     .await?;
     let fill = CredentialFill {
         session_id: RemoteSessionId::new(session_id),
-        username: credential.username,
+        username,
         password,
     };
     match crate::tools::ask(&state, &device_id, ToolOperation::FillCredential { fill }).await {

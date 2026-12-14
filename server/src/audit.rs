@@ -161,6 +161,13 @@ impl<'a> Target<'a> {
         Self { kind: "job", id }
     }
 
+    pub fn local_admin_policy(id: &'a str) -> Self {
+        Self {
+            kind: "local_admin_policy",
+            id,
+        }
+    }
+
     pub fn automation_policy(id: &'a str) -> Self {
         Self {
             kind: "automation_policy",

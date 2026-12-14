@@ -9,6 +9,7 @@ const GROUP_LABELS: Record<string, string> = {
   custom_fields: "Custom fields",
   recovery_keys: "Recovery keys",
   credentials: "Stored credentials",
+  local_admin_passwords: "Local admin passwords",
   sessions: "Remote sessions",
   scripts: "Scripts",
   files: "Files",

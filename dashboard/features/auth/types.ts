@@ -32,6 +32,8 @@ export type Permission =
   | "recovery_keys.reveal"
   | "credentials.manage"
   | "credentials.use"
+  | "local_admin_passwords.reveal"
+  | "local_admin_passwords.manage"
   | "devices.wake"
   | "devices.maintenance"
   | "sessions.connect"

@@ -67,6 +67,9 @@ device that was never enrolled):
 - remote tools: processes, services and the registry;
 - stored credentials for credential passthrough: a company's, and a
   device's by its company, to list, add, change, delete and fill;
+- local administrator passwords: a device's status, revealing its password
+  and rotating it; see [Local administrator
+  passwords](local-admin-passwords.md#permissions);
 - maintenance windows: the list, a device's windows, and starting, changing
   and ending them, with "every device" refused as for jobs;
 - reports: a limited user reports on chosen companies or tags in reach, never
@@ -91,6 +94,7 @@ while "Only some companies" is chosen. If one is on a limited role anyway
 | `companies.manage` | Creates and deletes companies and moves devices between any of them. |
 | `tags.manage` | Tags are shared by every company. |
 | `custom_fields.manage` | Field definitions are shared by every company. |
+| `local_admin_passwords.manage` | Policies cover devices in any company. |
 | `scripts.manage_shared`, `files.manage_shared` | Shared toolbox items run in every company. |
 | `automation.manage` | Policies run on any device. |
 | `applications.manage` | The application library and its custom installers are shared. |

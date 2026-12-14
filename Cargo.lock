@@ -3791,6 +3791,7 @@ dependencies = [
  "webauthn-rs",
  "webauthn-rs-proto",
  "webrtc-util",
+ "zeroize",
  "zip",
 ]
 

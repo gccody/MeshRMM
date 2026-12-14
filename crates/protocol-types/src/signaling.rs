@@ -232,6 +232,15 @@ pub enum AgentCommand {
     /// Checks the security posture now, and reports it even if it didn't
     /// change ([`AgentStatusMessage::SecurityPosture`]).
     CheckSecurity,
+    /// Sets the managed local administrator account's password; see
+    /// [`crate::LocalAdminPasswordRequest`]. The Agent posts how it went
+    /// over HTTPS ([`crate::LocalAdminPasswordResult`]), keeping the result
+    /// on disk until the server takes it. The same request may come again
+    /// when the server never heard how it went: setting the same password
+    /// twice is harmless.
+    SetLocalAdminPassword {
+        request: crate::LocalAdminPasswordRequest,
+    },
 }
 
 /// Agent-to-coordinator lifecycle notifications and reports.

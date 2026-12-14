@@ -135,6 +135,10 @@ input.
   and Developer ID signing of the macOS builds.
 - `secrets`: the instance key, which encrypts secrets in the database and
   signs TURN credentials.
+- `local_admin`: local administrator password policies, which one manages
+  each device, and the engine that rotates passwords with a two-phase
+  commit, sealing them with the instance key. See [local administrator
+  passwords](local-admin-passwords.md).
 - `custom_fields`: fields' types and the checks of their values, sealing
   secret values with the instance key, devices taking their company's
   values, and the fields a script run gets. See
@@ -372,7 +376,8 @@ Roles are built from these permissions (`server/src/rbac.rs`):
 `tags.manage`, `custom_fields.manage`, `custom_fields.reveal`,
 `recovery_keys.reveal`, `sessions.connect`,
 `sessions.connect_background`, `sessions.close_any`, `credentials.manage`,
-`credentials.use`, `terminal.connect`,
+`credentials.use`, `local_admin_passwords.reveal`,
+`local_admin_passwords.manage`, `terminal.connect`,
 `terminal.connect_system`, `scripts.run`,
 `scripts.manage_shared`, `files.deliver`, `files.manage_shared`,
 `files.browse`, `files.manage`, `files.system`,

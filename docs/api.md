@@ -96,7 +96,11 @@ enough:
   (`POST /v1/deployment-tokens`, `DELETE /v1/deployment-tokens/{id}`), which
   enroll devices until they expire; listing them works;
 - the website's event socket (`/v1/events`), terminals, and starting remote
-  sessions (`/v1/remote/handoffs`), which belong to a person at a browser.
+  sessions (`/v1/remote/handoffs`), which belong to a person at a browser;
+- revealing a device's [local administrator
+  password](local-admin-passwords.md#permissions)
+  (`POST /v1/agents/{id}/local-admin-password/reveal`), so a token kept in
+  a script can't read every one. Its status and rotating it work.
 
 The [file browser](files.md#how-it-works)'s routes, downloads and uploads
 included, take tokens, so a script can fetch a device's logs or put a file
@@ -383,6 +387,25 @@ created_at, updated_at, updated_by}`, never its password. Listing needs
 `credentials.manage` or `credentials.use`, changing `credentials.manage`,
 from a role that reaches the owner's company. See
 [credential passthrough](credential-passthrough.md#api) for the routes.
+
+### Local administrator passwords
+
+```sh
+# Every Acme device gets its own password for a "meshadmin" account on
+# macOS and Linux and the built-in Administrator on Windows.
+curl -fsS -H "Authorization: Bearer $MESHRMM_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name": "Acme", "target": "companies", "company_ids": ["'"$COMPANY"'"],
+       "unix_account": "meshadmin", "create_account": true, "rotate_after_reveal_hours": 8}' \
+  "$MESHRMM/v1/local-admin-passwords/policies"                              # local_admin_passwords.manage
+curl -fsS -H "Authorization: Bearer $MESHRMM_TOKEN" "$MESHRMM/v1/agents/$DEVICE/local-admin-password" |
+  jq '{managed, account, set_at, next_rotation_at, pending}'
+curl -fsS -X POST -H "Authorization: Bearer $MESHRMM_TOKEN" \
+  "$MESHRMM/v1/agents/$DEVICE/local-admin-password/rotate"                  # reveal or manage
+```
+
+A device's status never holds a password, and tokens can't reveal one: that
+takes the website. See [local administrator
+passwords](local-admin-passwords.md#api) for the routes.
 
 ### Updates
 

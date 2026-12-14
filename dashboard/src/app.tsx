@@ -12,6 +12,7 @@ import { DevicePage } from "../features/metrics/device-page";
 import { CompaniesPanel } from "../features/companies/companies-panel";
 import { CompanyPage } from "../features/companies/company-page";
 import { CustomFieldsPage } from "../features/custom-fields/custom-fields-page";
+import { LocalAdminPoliciesPage } from "../features/local-admin-passwords/policies-page";
 import { TagsPage } from "../features/tags/tags-page";
 import { MaintenancePage } from "../features/maintenance/maintenance-page";
 import { DeploymentPage } from "../features/deployment/deployment-page";
@@ -53,6 +54,7 @@ export function App() {
             <Route path="companies" element={<CompaniesPanel />} />
             <Route path="company" element={<CompanyPage />} />
             <Route path="custom-fields" element={<CustomFieldsPage />} />
+            <Route path="local-admin-passwords" element={<LocalAdminPoliciesPage />} />
             <Route path="tags" element={<TagsPage />} />
             <Route path="maintenance" element={<MaintenancePage />} />
             <Route path="deployment" element={<DeploymentPage />} />

@@ -114,6 +114,9 @@ macro_rules! permissions {
 // `credentials.manage` and `credentials.use` are `Company`: a credential
 // belongs to a company or a device and is judged by that company.
 // `recovery_keys.reveal` is `Company`: a recovery key is one device's.
+// `local_admin_passwords.reveal` is `Company`: it reveals and rotates one
+// device's password at a time. `local_admin_passwords.manage` is `Instance`:
+// a policy can cover every device.
 permissions! {
     DevicesView = "devices.view", Company: "See devices, their status and inventory.",
     DevicesEdit = "devices.edit", Company: "Add and remove devices' tags, edit their notes, and set their custom field values, one device or many.",
@@ -132,6 +135,8 @@ permissions! {
     SessionsCloseAny = "sessions.close_any", Company: "End other users' remote sessions.",
     CredentialsManage = "credentials.manage", Company: "Add, change and delete the stored credentials of devices and companies for credential passthrough. Passwords are never shown.",
     CredentialsUse = "credentials.use", Company: "Fill stored credentials into Windows sign-in and UAC prompts in remote sessions, without seeing the passwords. Each fill is recorded in the audit log.",
+    LocalAdminPasswordsReveal = "local_admin_passwords.reveal", Company: "See devices' managed local administrator accounts and their rotation history, reveal their passwords and rotate them now. Each reveal is recorded in the audit log.",
+    LocalAdminPasswordsManage = "local_admin_passwords.manage", Instance: "Create, change, reorder and delete local administrator password policies, which choose the devices whose local administrator password MeshRMM sets and rotates, and rotate any device's password now.",
     TerminalConnect = "terminal.connect", Company: "Open terminals on devices as the signed-in user.",
     TerminalConnectSystem = "terminal.connect_system", Company: "Open terminals on devices as SYSTEM or root, the Agent's own account.",
     ScriptsRun = "scripts.run", Company: "Run toolbox scripts on devices.",

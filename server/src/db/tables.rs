@@ -1107,3 +1107,88 @@ pub enum DeviceRecoveryKeys {
     FirstReportedAt,
     RemovedAt,
 }
+
+/// Local administrator password policies; see [`crate::local_admin`].
+#[derive(Iden, Clone, Copy)]
+pub enum LocalAdminPolicies {
+    Table,
+    Id,
+    Name,
+    Position,
+    Enabled,
+    Target,
+    TagMatch,
+    WindowsAccount,
+    UnixAccount,
+    CreateAccount,
+    EnableAccount,
+    PasswordLength,
+    CharacterSet,
+    RotationDays,
+    RotateAfterRevealHours,
+    Revision,
+    CreatedAt,
+    UpdatedAt,
+    UpdatedByUserId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum LocalAdminPolicyCompanies {
+    Table,
+    PolicyId,
+    CompanyId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum LocalAdminPolicyTags {
+    Table,
+    PolicyId,
+    TagId,
+}
+
+/// Each device's managed local administrator password.
+#[derive(Iden, Clone, Copy)]
+pub enum LocalAdminDevices {
+    Table,
+    DeviceId,
+    Account,
+    PasswordEncrypted,
+    PasswordRotationId,
+    PasswordSetAt,
+    PolicyId,
+    PolicyRevision,
+    PendingRotationId,
+    PendingPasswordEncrypted,
+    PendingState,
+    PendingSentAt,
+    PendingAccount,
+    PendingCreate,
+    PendingEnable,
+    PendingPolicyId,
+    PendingPolicyRevision,
+    PendingRevealed,
+    RequestedAt,
+    RequestedByUserId,
+    RotateAfterRevealAt,
+    Failures,
+    RetryAt,
+    LastError,
+    UpdatedAt,
+}
+
+/// Each rotation of a managed local administrator password.
+#[derive(Iden, Clone, Copy)]
+pub enum LocalAdminRotations {
+    Table,
+    Id,
+    DeviceId,
+    Reason,
+    RequestedByUserId,
+    PolicyId,
+    Account,
+    Outcome,
+    Error,
+    Attempts,
+    StartedAt,
+    FinishedAt,
+}

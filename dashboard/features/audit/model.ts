@@ -37,6 +37,8 @@ export const AUDIT_CATEGORIES: readonly { prefix: string; label: string }[] = [
   { prefix: "deployment_token.", label: "Deployment tokens" },
   { prefix: "tag.", label: "Tags" },
   { prefix: "credential.", label: "Stored credentials" },
+  { prefix: "local_admin_password.", label: "Local admin passwords" },
+  { prefix: "local_admin_policy.", label: "Local admin password policies" },
   { prefix: "remote.", label: "Remote sessions" },
   { prefix: "terminal.", label: "Terminals" },
   { prefix: "script.", label: "Script runs" },
@@ -123,6 +125,12 @@ const ACTION_LABELS: Record<string, string> = {
   "credential.update": "Changed a stored credential",
   "credential.delete": "Deleted a stored credential",
   "credential.fill": "Filled a stored credential into a Windows prompt",
+  "local_admin_password.reveal": "Revealed a local admin password",
+  "local_admin_password.rotate": "Asked for a new local admin password",
+  "local_admin_policy.create": "Created a local admin password policy",
+  "local_admin_policy.update": "Changed a local admin password policy",
+  "local_admin_policy.delete": "Deleted a local admin password policy",
+  "local_admin_policy.reorder": "Reordered the local admin password policies",
   "tag.create": "Created a tag",
   "tag.update": "Changed a tag",
   "tag.delete": "Deleted a tag",
@@ -210,6 +218,10 @@ export function eventLabel(event: Pick<AuditEvent, "action" | "metadata">) {
     const passwordChanged = event.action === "credential.update" && event.metadata.password_changed === true;
     return `${label}: ${event.metadata.name}${passwordChanged ? ", with a new password" : ""}`;
   }
+  // A reveal shows the unconfirmed new password too while the device may
+  // have either; the audit log keeps which, never a password.
+  if (event.action === "local_admin_password.reveal" && event.metadata.in_doubt === true) return `${label}, and its unconfirmed new one`;
+  if (event.action === "local_admin_policy.update" && event.metadata.rotates_devices === true) return `${label}, giving its devices new passwords`;
   if (event.action === "agent.tag") {
     const names = (value: unknown) => (Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : []);
     const parts = [
@@ -235,6 +247,7 @@ const TARGET_LABELS: Record<string, string> = {
   company: "Company",
   tag: "Tag",
   custom_field: "Custom field",
+  local_admin_policy: "Local admin password policy",
   toolbox_script: "Script",
   toolbox_file: "File",
   scim_group: "SCIM group",
@@ -262,12 +275,15 @@ export function targetLabel(event: Pick<AuditEvent, "actor_user_id" | "target_ty
       || event.target_id;
     return `${kind}: ${detail}`;
   }
+  if (event.action === "local_admin_policy.reorder") return "Local admin password policies";
   // Sign-ins and account changes name the user who acted.
   if (event.target_type === "user" && event.target_id === event.actor_user_id) return "Own account";
   const { name, email, display_name: displayName } = event.metadata;
   const detail = typeof name === "string" ? name
     : typeof email === "string" ? email
     : typeof displayName === "string" ? displayName
-    : (event.target_type === "agent" && deviceNames?.get(event.target_id)) || event.target_id;
+    : (event.target_type === "agent" && deviceNames?.get(event.target_id))
+      || (event.target_type === "agent" && typeof event.metadata.device_name === "string" && event.metadata.device_name)
+      || event.target_id;
   return `${kind}: ${detail}`;
 }

@@ -3,7 +3,7 @@
 // Imports carry the .ts extension so node:test can load this module directly.
 import { type Account, type Permission, canAny } from "../auth/types.ts";
 
-export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools";
+export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools";
 
 export const VIEW_PATHS: Record<View, string> = {
   devices: "/",
@@ -11,6 +11,7 @@ export const VIEW_PATHS: Record<View, string> = {
   companies: "/companies",
   company: "/company",
   "custom-fields": "/custom-fields",
+  "local-admin-passwords": "/local-admin-passwords",
   tags: "/tags",
   maintenance: "/maintenance",
   deployment: "/deployment",
@@ -46,6 +47,7 @@ export const VIEW_COPY: Record<View, { title: string }> = {
   companies: { title: "Companies" },
   company: { title: "Company" },
   "custom-fields": { title: "Custom fields" },
+  "local-admin-passwords": { title: "Local admin passwords" },
   tags: { title: "Tags" },
   maintenance: { title: "Maintenance" },
   deployment: { title: "Deployment tokens" },
@@ -83,6 +85,7 @@ const VIEW_ACCESS: Record<View, readonly Permission[]> = {
   companies: ["devices.view"],
   company: ["devices.view"],
   "custom-fields": ["custom_fields.manage"],
+  "local-admin-passwords": ["local_admin_passwords.manage", "local_admin_passwords.reveal"],
   tags: ["devices.view"],
   maintenance: ["devices.view"],
   deployment: ["devices.enroll"],
@@ -129,7 +132,7 @@ export function homeView(account: Pick<Account, "permissions" | "is_administrato
 // and a job and the policies under Jobs.
 export function navViewFor(view: View): View {
   if (view === "device" || view === "terminal" || view === "files" || view === "tools") return "devices";
-  if (view === "company" || view === "custom-fields" || view === "tags" || view === "maintenance" || view === "deployment") return "companies";
+  if (view === "company" || view === "custom-fields" || view === "local-admin-passwords" || view === "tags" || view === "maintenance" || view === "deployment") return "companies";
   if (view === "job" || view === "policies") return "jobs";
   if (view === "alert-rules" || view === "notification-channels") return "alerts";
   return view;

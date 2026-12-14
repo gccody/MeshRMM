@@ -44,6 +44,8 @@ mod input_block;
 mod keep_awake;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod local_admin;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -907,6 +909,17 @@ impl Coordinator {
                         "the server asked for a self-healing action"
                     );
                     self.monitors.act(action, self.link.activity());
+                    return Ok(ControlFlow::Continue(()));
+                }
+                AgentCommand::SetLocalAdminPassword { request } => {
+                    tracing::info!(
+                        rotation_id = %request.rotation_id,
+                        account = ?request.account,
+                        create = request.create,
+                        enable = request.enable,
+                        "the server asked to set the managed local administrator password"
+                    );
+                    local_admin::set(&self.outbox, request, self.link.activity());
                     return Ok(ControlFlow::Continue(()));
                 }
                 AgentCommand::FileTransfer { transfer } => {
