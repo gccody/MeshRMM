@@ -39,6 +39,9 @@ test("pages open to the permissions that use them", () => {
   assert.equal(canView(technician, "software"), true);
   assert.equal(canView(account(["audit.view"]), "software"), false);
   assert.equal(viewForPath("/software"), "software");
+  assert.equal(canView(technician, "security"), true);
+  assert.equal(canView(account(["audit.view"]), "security"), false);
+  assert.equal(viewForPath("/security"), "security");
   assert.equal(canView(technician, "tags"), true);
   assert.equal(canView(account(["audit.view"]), "tags"), false);
   assert.equal(viewForPath("/tags"), "tags");

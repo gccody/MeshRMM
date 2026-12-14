@@ -113,6 +113,7 @@ macro_rules! permissions {
 // roles over every company manage them.
 // `credentials.manage` and `credentials.use` are `Company`: a credential
 // belongs to a company or a device and is judged by that company.
+// `recovery_keys.reveal` is `Company`: a recovery key is one device's.
 permissions! {
     DevicesView = "devices.view", Company: "See devices, their status and inventory.",
     DevicesEdit = "devices.edit", Company: "Add and remove devices' tags, edit their notes, and set their custom field values, one device or many.",
@@ -124,6 +125,7 @@ permissions! {
     CompaniesManage = "companies.manage", Instance: "Create, rename and delete companies, move devices between them, and set companies' custom field values, which their devices inherit.",
     CustomFieldsManage = "custom_fields.manage", Instance: "Create, change, reorder and delete custom fields, including which fields toolbox scripts may read and write.",
     CustomFieldsReveal = "custom_fields.reveal", Company: "Reveal the values of secret custom fields. Each reveal is recorded in the audit log.",
+    RecoveryKeysReveal = "recovery_keys.reveal", Company: "Reveal the disk encryption recovery keys devices reported, such as BitLocker recovery passwords. Each reveal is recorded in the audit log.",
     TagsManage = "tags.manage", Instance: "Create, rename, recolor and delete tags.",
     SessionsConnect = "sessions.connect", Company: "Start remote sessions.",
     SessionsConnectBackground = "sessions.connect_background", Company: "Start remote sessions in the background, without the user seeing them.",

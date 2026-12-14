@@ -188,8 +188,8 @@ impl Engine {
         self.inner.soon.notify_one();
     }
 
-    /// The device's Agent reported something update or application rules
-    /// judge, already stored: its scans are read again, and the rules judged
+    /// The device's Agent reported something update, application or
+    /// security rules judge, already stored: its scans are read again, and the rules judged
     /// soon, with other devices' reports.
     pub fn device_reported(&self, device_id: &str) {
         self.changes().devices.insert(device_id.to_owned());
@@ -216,6 +216,7 @@ impl Engine {
         match rule.condition {
             Condition::UpdatesPending | Condition::RebootPending => changes.update_rules = true,
             Condition::AppUpdatesPending => changes.application_rules = true,
+            condition if condition.is_security() => changes.security_rules = true,
             _ => {}
         }
     }
@@ -372,6 +373,9 @@ pub async fn evaluate(state: &AppState, now: i64) -> anyhow::Result<()> {
     };
     let judges_updates = judges(&[Condition::UpdatesPending, Condition::RebootPending]);
     let judges_applications = judges(&[Condition::AppUpdatesPending]);
+    let judges_security = rules
+        .iter()
+        .any(|rule| rule.enabled && rule.condition.is_security());
     let active = devices
         .iter()
         .map(|device| device.id.as_str())
@@ -386,6 +390,7 @@ pub async fn evaluate(state: &AppState, now: i64) -> anyhow::Result<()> {
             &active,
             judges_updates,
             judges_applications,
+            judges_security,
         )
         .await;
     let rows = match refreshed {
@@ -441,6 +446,7 @@ pub async fn evaluate(state: &AppState, now: i64) -> anyhow::Result<()> {
                     updating: updating.contains(device_id),
                     latest: latest.get(device_id).map(|reading| &reading.metrics),
                     updates: facts.updates(device_id),
+                    security: facts.security(device_id),
                 };
                 let verdict = if rule.condition == Condition::AppUpdatesPending {
                     applications::judge(rule, facts.applications(device_id), &held, now)

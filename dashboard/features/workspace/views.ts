@@ -3,7 +3,7 @@
 // Imports carry the .ts extension so node:test can load this module directly.
 import { type Account, type Permission, canAny } from "../auth/types.ts";
 
-export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "tags" | "maintenance" | "deployment" | "software" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools";
+export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools";
 
 export const VIEW_PATHS: Record<View, string> = {
   devices: "/",
@@ -15,6 +15,7 @@ export const VIEW_PATHS: Record<View, string> = {
   maintenance: "/maintenance",
   deployment: "/deployment",
   software: "/software",
+  security: "/security",
   updates: "/updates",
   applications: "/applications",
   toolbox: "/toolbox",
@@ -49,6 +50,7 @@ export const VIEW_COPY: Record<View, { title: string }> = {
   maintenance: { title: "Maintenance" },
   deployment: { title: "Deployment tokens" },
   software: { title: "Software" },
+  security: { title: "Security" },
   updates: { title: "Updates" },
   applications: { title: "Applications" },
   toolbox: { title: "Toolbox" },
@@ -85,6 +87,7 @@ const VIEW_ACCESS: Record<View, readonly Permission[]> = {
   maintenance: ["devices.view"],
   deployment: ["devices.enroll"],
   software: ["devices.view"],
+  security: ["devices.view"],
   updates: ["updates.view"],
   applications: ["applications.view"],
   toolbox: ["scripts.run", "scripts.manage_shared", "files.deliver", "files.manage_shared"],

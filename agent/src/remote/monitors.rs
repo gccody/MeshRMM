@@ -46,7 +46,7 @@ pub(super) mod command;
 mod network;
 // Each operating system reads only its own tools' output.
 #[cfg_attr(not(test), allow(dead_code))]
-mod parse;
+pub(super) mod parse;
 
 #[cfg(target_os = "linux")]
 mod linux;

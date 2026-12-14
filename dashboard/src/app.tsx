@@ -26,6 +26,7 @@ import { SetupPage } from "../features/auth/setup-page";
 import { ReportsPage } from "../features/reports/reports-page";
 import { RolesPanel } from "../features/roles/roles-panel";
 import { SettingsPanel } from "../features/settings/settings-page";
+import { SecurityPage } from "../features/security/security-page";
 import { SoftwarePage } from "../features/system-info/software-page";
 import { TerminalPage } from "../features/terminal/terminal-page";
 import { FilesPage } from "../features/files/files-page";
@@ -56,6 +57,7 @@ export function App() {
             <Route path="maintenance" element={<MaintenancePage />} />
             <Route path="deployment" element={<DeploymentPage />} />
             <Route path="software" element={<SoftwarePage />} />
+            <Route path="security" element={<SecurityPage />} />
             <Route path="updates" element={<UpdatesPage />} />
             <Route path="applications" element={<ApplicationsPage />} />
             <Route path="toolbox" element={<ToolboxPanel />} />

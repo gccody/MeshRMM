@@ -1079,3 +1079,31 @@ pub enum StoredCredentials {
     UpdatedAt,
     UpdatedByUserId,
 }
+
+/// Devices' security postures; see [`crate::security`].
+#[derive(Iden, Clone, Copy)]
+pub enum DeviceSecurity {
+    Table,
+    DeviceId,
+    CollectedAt,
+    ReceivedAt,
+    Hash,
+    Antivirus,
+    DefinitionsUpdatedAt,
+    Firewall,
+    Encryption,
+    SecureBoot,
+    Details,
+}
+
+/// The recovery keys devices reported; see [`crate::security`].
+#[derive(Iden, Clone, Copy)]
+pub enum DeviceRecoveryKeys {
+    Table,
+    DeviceId,
+    KeyId,
+    Volume,
+    KeyEncrypted,
+    FirstReportedAt,
+    RemovedAt,
+}

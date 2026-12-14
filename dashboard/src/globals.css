@@ -1288,3 +1288,8 @@ button.outcome-chip:hover { color: var(--text); background: var(--raised); }
 .registry-number { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .registry-number input { flex: 1 1 160px; }
 .registry-editor textarea.mono-detail { font-family: var(--mono); }
+/* Security: a device's posture and the fleet's. */
+.security-list { margin: 0; padding: 0; display: grid; gap: 4px; list-style: none; font-size: 13.5px; }
+.security-keys td .link-button { margin-left: 10px; display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
+.security-keys td > code.recovery-key { display: block; margin-top: 4px; color: var(--text); font-size: 13.5px; user-select: all; }
+.fleet-security td .badge { margin: 2px 6px 2px 0; }

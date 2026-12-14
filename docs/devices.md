@@ -171,8 +171,8 @@ clear it. `POST /v1/device-tags` takes `{device_ids, add, remove}` (up to
 
 Tags are targets too: [jobs and automation policies](automation.md),
 [alert rules](alerts.md), and the filters of the
-[Updates](patch-management.md) and [Software](hardware-and-software.md)
-pages can choose the devices with any, or all, of some tags. Targets are
+[Updates](patch-management.md), [Software](hardware-and-software.md) and
+[Security](security-posture.md) pages can choose the devices with any, or all, of some tags. Targets are
 resolved when they are used, so a policy or rule also covers devices tagged
 after it was saved.
 
@@ -324,6 +324,14 @@ the Agent reports about its computer, and the **Software** page searches the
 installed applications of every device. The device wall's search matches
 the operating system, model, serial number and IP addresses too. See
 [hardware and software](hardware-and-software.md).
+
+## Security
+
+The device page's **Security** tab shows the computer's antivirus,
+firewall, disk encryption, local administrators and Secure Boot, and the
+recovery keys of its encrypted volumes, which users with
+`recovery_keys.reveal` can reveal. The **Security** page lists every device
+by those states. See [security posture](security-posture.md).
 
 ## Operating system updates
 

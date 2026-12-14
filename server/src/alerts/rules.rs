@@ -90,6 +90,15 @@ pub enum Condition {
     AppInstallFailed,
     /// Application updates have been pending for `days`.
     AppUpdatesPending,
+    /// No antivirus product protects the device: see
+    /// docs/security-posture.md.
+    AntivirusOff,
+    /// A protecting antivirus product's definitions are older than `days`.
+    AntivirusOutdated,
+    /// A volume worth encrypting isn't encrypted.
+    DiskUnencrypted,
+    /// The firewall is off, for some profile or entirely.
+    FirewallOff,
     /// Monitors, which the device's Agent checks: see docs/monitors.md.
     Service,
     Process,
@@ -114,6 +123,10 @@ impl Condition {
             Self::RebootPending => "reboot_pending",
             Self::AppInstallFailed => "app_install_failed",
             Self::AppUpdatesPending => "app_updates_pending",
+            Self::AntivirusOff => "antivirus_off",
+            Self::AntivirusOutdated => "antivirus_outdated",
+            Self::DiskUnencrypted => "disk_unencrypted",
+            Self::FirewallOff => "firewall_off",
             Self::Service => "service",
             Self::Process => "process",
             Self::EventLog => "event_log",
@@ -137,6 +150,10 @@ impl Condition {
             "reboot_pending" => Some(Self::RebootPending),
             "app_install_failed" => Some(Self::AppInstallFailed),
             "app_updates_pending" => Some(Self::AppUpdatesPending),
+            "antivirus_off" => Some(Self::AntivirusOff),
+            "antivirus_outdated" => Some(Self::AntivirusOutdated),
+            "disk_unencrypted" => Some(Self::DiskUnencrypted),
+            "firewall_off" => Some(Self::FirewallOff),
             "service" => Some(Self::Service),
             "process" => Some(Self::Process),
             "event_log" => Some(Self::EventLog),
@@ -155,6 +172,17 @@ impl Condition {
         !matches!(
             self,
             Self::ScriptFailed | Self::UpdateInstallFailed | Self::AppInstallFailed
+        )
+    }
+
+    /// Whether the condition judges devices' security postures.
+    pub fn is_security(self) -> bool {
+        matches!(
+            self,
+            Self::AntivirusOff
+                | Self::AntivirusOutdated
+                | Self::DiskUnencrypted
+                | Self::FirewallOff
         )
     }
 
@@ -236,7 +264,8 @@ pub struct Rule {
     pub nonzero_exit_fails: bool,
     /// For updates_pending: `any`, or the category that counts.
     pub update_category: Option<String>,
-    /// For updates_pending and reboot_pending.
+    /// For updates_pending, reboot_pending, app_updates_pending and
+    /// antivirus_outdated.
     pub days: Option<i64>,
     /// Every device, chosen companies, or the devices with chosen tags.
     #[serde(flatten)]
@@ -334,6 +363,13 @@ impl Rule {
                 "Application updates pending for {}",
                 plural(self.days.unwrap_or_default(), "day")
             ),
+            Condition::AntivirusOff => "No antivirus protects the device".to_owned(),
+            Condition::AntivirusOutdated => format!(
+                "Antivirus definitions older than {}",
+                plural(self.days.unwrap_or_default(), "day")
+            ),
+            Condition::DiskUnencrypted => "A volume isn't encrypted".to_owned(),
+            Condition::FirewallOff => "The firewall is off".to_owned(),
             _ => "A monitor fails".to_owned(),
         }
     }
@@ -464,6 +500,10 @@ impl RuleInput {
             | Condition::RebootPending
             | Condition::AppInstallFailed
             | Condition::AppUpdatesPending
+            | Condition::AntivirusOff
+            | Condition::AntivirusOutdated
+            | Condition::DiskUnencrypted
+            | Condition::FirewallOff
             | Condition::Service
             | Condition::Process
             | Condition::EventLog
@@ -498,9 +538,9 @@ impl RuleInput {
                     .to_owned();
                 (Some(category), Some(days(self.days)?))
             }
-            Condition::RebootPending | Condition::AppUpdatesPending => {
-                (None, Some(days(self.days)?))
-            }
+            Condition::RebootPending
+            | Condition::AppUpdatesPending
+            | Condition::AntivirusOutdated => (None, Some(days(self.days)?)),
             _ => (None, None),
         };
         if matches!(self.target, TargetKind::Devices | TargetKind::Outdated) {

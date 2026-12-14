@@ -33,7 +33,7 @@ use tokio::time::Instant;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 #[cfg(unix)]
 mod unix;
 pub(crate) mod upload;
@@ -80,11 +80,16 @@ impl Problems {
         }
     }
 
+    /// What could not be read, as a snapshot or posture lists it.
+    pub(crate) fn into_vec(self) -> Vec<String> {
+        self.0
+    }
+
     pub(crate) fn note(&mut self, part: &str, error: &anyhow::Error) {
         tracing::warn!(
             part,
             error = format!("{error:#}"),
-            "could not collect part of the system information"
+            "could not read part of the system information or security posture"
         );
         self.0.push(clean_text(&format!("{part}: {error:#}")));
     }

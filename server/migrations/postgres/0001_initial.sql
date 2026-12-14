@@ -527,6 +527,50 @@ CREATE TABLE stored_credentials (
 CREATE UNIQUE INDEX idx_stored_credentials_company_name ON stored_credentials (company_id, name_key);
 CREATE UNIQUE INDEX idx_stored_credentials_device_name ON stored_credentials (device_id, name_key);
 
+-- Each device's latest security posture (docs/security-posture.md), as its
+-- Agent last reported it, without the recovery keys, which have a table of
+-- their own.
+CREATE TABLE device_security (
+  device_id TEXT NOT NULL PRIMARY KEY REFERENCES agents (id) ON DELETE CASCADE,
+  -- When the Agent checked, by the device's clock, and when the server
+  -- received it, by its own: the posture has been this since then.
+  collected_at BIGINT NOT NULL,
+  received_at BIGINT NOT NULL,
+  -- SHA-256 of the posture as received, recovery keys included and the time
+  -- it was checked left out, so a report that changed nothing writes nothing.
+  hash TEXT NOT NULL CHECK (length(hash) = 64),
+  -- What the security page filters and counts by; NULL where the Agent
+  -- couldn't tell.
+  antivirus TEXT CHECK (antivirus IN ('protected', 'unprotected')),
+  -- The oldest definitions of the antivirus products that protect it.
+  definitions_updated_at BIGINT,
+  firewall TEXT CHECK (firewall IN ('on', 'off')),
+  encryption TEXT CHECK (encryption IN ('encrypted', 'unencrypted')),
+  secure_boot BOOLEAN,
+  details TEXT NOT NULL
+);
+
+CREATE INDEX idx_device_security_antivirus ON device_security (antivirus);
+CREATE INDEX idx_device_security_firewall ON device_security (firewall);
+CREATE INDEX idx_device_security_encryption ON device_security (encryption);
+
+-- The recovery keys devices reported, such as BitLocker recovery passwords.
+-- A key the device no longer reports is kept, with when it stopped, since a
+-- backup of the volume may still need it.
+CREATE TABLE device_recovery_keys (
+  device_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+  -- The key's own ID, such as its BitLocker protector GUID.
+  key_id TEXT NOT NULL,
+  volume TEXT NOT NULL,
+  -- AES-256-GCM with the instance key, bound to the device and the key's ID
+  -- (recovery-key:<device_id>:<key_id>).
+  key_encrypted BYTEA NOT NULL,
+  first_reported_at BIGINT NOT NULL,
+  -- When the device stopped reporting it; NULL while it does.
+  removed_at BIGINT,
+  PRIMARY KEY (device_id, key_id)
+);
+
 -- Each device's resource usage, one row per minute its Agent reported in.
 -- Rates and loads are averages over the minute's samples; storage is the
 -- minute's last sample, summed across the device's volumes.
@@ -861,7 +905,7 @@ CREATE TABLE alert_rules (
   name TEXT NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 120),
   severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
-  condition TEXT NOT NULL CHECK (condition IN ('device_offline', 'disk_space', 'cpu', 'memory', 'script_failed', 'updates_pending', 'update_install_failed', 'reboot_pending', 'app_install_failed', 'app_updates_pending', 'service', 'process', 'event_log', 'ping', 'tcp_port', 'http', 'certificate', 'script_check')),
+  condition TEXT NOT NULL CHECK (condition IN ('device_offline', 'disk_space', 'cpu', 'memory', 'script_failed', 'updates_pending', 'update_install_failed', 'reboot_pending', 'app_install_failed', 'app_updates_pending', 'service', 'process', 'event_log', 'ping', 'tcp_port', 'http', 'certificate', 'script_check', 'antivirus_off', 'antivirus_outdated', 'disk_unencrypted', 'firewall_off')),
   threshold DOUBLE PRECISION,
   threshold_unit TEXT CHECK (threshold_unit IS NULL OR threshold_unit IN ('percent', 'gb')),
   duration_minutes BIGINT,

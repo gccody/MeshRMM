@@ -32,6 +32,7 @@ mod reports;
 mod roles;
 mod runs;
 mod scim;
+mod security;
 mod settings;
 mod setup;
 mod sign_in;
@@ -355,6 +356,13 @@ fn device_routes() -> Router<AppState> {
             "/agents/{id}/application-changes",
             get(system_info::changes),
         )
+        .route("/agents/{id}/security", get(security::get))
+        .route("/agents/{id}/security/check", post(security::check))
+        .route(
+            "/agents/{id}/recovery-keys/{key_id}/reveal",
+            post(security::reveal_recovery_key),
+        )
+        .route("/security", get(security::devices))
         .route("/system-info", get(system_info::search_devices))
         .route("/software", get(system_info::software))
         .route("/software/devices", get(system_info::software_devices))
