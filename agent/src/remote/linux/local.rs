@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{
-    ClipboardContent, CursorShape, Display, DisplayId, RemoteInput, VideoFormat,
+    ClipboardContent, CursorShape, Display, DisplayId, HeadlessResolution, RemoteInput, VideoFormat,
 };
 
 use super::capture::{self, Backend, CaptureSettings, Stream};
@@ -45,12 +45,39 @@ pub(crate) struct Started {
     pub displays: Vec<Display>,
     pub active_display: Display,
     pub format: VideoFormat,
+    /// Whether the display is a virtual monitor added for the stream.
+    pub virtual_display: bool,
+}
+
+/// The name viewers show for a virtual monitor.
+const VIRTUAL_DISPLAY: &str = "Virtual display";
+
+/// The displays to offer: the session's, or when it has none, a virtual
+/// monitor of `headless`, the only display, which the capture adds.
+fn displays_or_virtual(
+    outputs: Vec<Output>,
+    headless: HeadlessResolution,
+) -> (Vec<Output>, Option<HeadlessResolution>) {
+    if !outputs.is_empty() {
+        return (outputs, None);
+    }
+    let output = Output {
+        name: VIRTUAL_DISPLAY.to_owned(),
+        x: 0,
+        y: 0,
+        width: headless.width,
+        height: headless.height,
+        primary: true,
+    };
+    (vec![output], Some(headless))
 }
 
 /// A running capture, and what it needs to start again with the same
 /// settings.
 struct Running {
     output: Output,
+    /// The size of the virtual monitor the capture added, if it shows one.
+    virtual_size: Option<HeadlessResolution>,
     settings: StreamSettings,
     /// The size of the frames the capture delivers, whose encoded size the
     /// stream announced.
@@ -72,6 +99,7 @@ impl Running {
     fn start(
         backend: &mut dyn Backend,
         output: Output,
+        virtual_size: Option<HeadlessResolution>,
         settings: StreamSettings,
         sink: FrameSink,
         announced: Option<((u32, u32), StreamProfile)>,
@@ -111,14 +139,21 @@ impl Running {
                 }
             })
         };
-        let mut stream = backend.start(
-            &output,
-            CaptureSettings {
-                frames_per_second: profile.frames_per_second,
-                capture_cursor: settings.capture_cursor,
-            },
-            frames,
-        )?;
+        let capture = CaptureSettings {
+            frames_per_second: profile.frames_per_second,
+            capture_cursor: settings.capture_cursor,
+        };
+        let mut stream = match virtual_size {
+            Some(size) => backend
+                .start_virtual(size, capture, frames)
+                .with_context(|| {
+                    format!(
+                        "the session has no monitor, and {} could not add a virtual one",
+                        backend.name()
+                    )
+                })?,
+            None => backend.start(&output, capture, frames)?,
+        };
         let size = match size {
             Some(size) => size,
             None => match gate.wait_for_size(first_frame, || stream.poll_ended())? {
@@ -136,6 +171,7 @@ impl Running {
         };
         Ok(Self {
             output,
+            virtual_size,
             settings,
             size,
             profile,
@@ -352,6 +388,14 @@ impl LocalScreen {
                 self.backend()?.outputs().context(format!("{error:#}"))?
             }
         };
+        let (outputs, virtual_size) = displays_or_virtual(outputs, settings.headless);
+        if let Some(size) = virtual_size {
+            tracing::info!(
+                width = size.width,
+                height = size.height,
+                "the session has no monitor; adding a virtual one"
+            );
+        }
         let output = super::display::choose(&outputs, display_id)?;
         let displays: Vec<Display> = outputs.iter().map(Output::display).collect();
         let active_display = output.display();
@@ -359,20 +403,23 @@ impl LocalScreen {
             .controller()?
             .set_active_display(active_display.clone(), displays.clone())?;
         // The format is announced once the first frame tells its size.
-        let running = self.capture(output, settings, Arc::new(sink), None)?;
+        let running = self.capture(output, virtual_size, settings, Arc::new(sink), None)?;
         let format = running.format();
         self.running = Some(running);
         Ok(Started {
             displays,
             active_display,
             format,
+            virtual_display: virtual_size.is_some(),
         })
     }
 
-    /// Starts capturing `output`; see [`Running::start`].
+    /// Starts capturing `output`, or a virtual monitor of `virtual_size`;
+    /// see [`Running::start`].
     fn capture(
         &mut self,
         output: Output,
+        virtual_size: Option<HeadlessResolution>,
         settings: StreamSettings,
         sink: FrameSink,
         announced: Option<((u32, u32), StreamProfile)>,
@@ -381,6 +428,7 @@ impl LocalScreen {
         let running = Running::start(
             backend,
             output,
+            virtual_size,
             settings,
             sink,
             announced,
@@ -394,6 +442,13 @@ impl LocalScreen {
 
     pub(crate) fn stop(&mut self) {
         self.running = None;
+    }
+
+    /// Stops capture and disconnects from the display server, which removes
+    /// any virtual monitor the backend added.
+    pub(crate) fn end_session(&mut self) {
+        self.running = None;
+        self.backend = None;
     }
 
     /// Stops capture and the encoder while the viewer shows no video. A
@@ -444,6 +499,7 @@ impl LocalScreen {
         }
         let Some(Running {
             output,
+            virtual_size,
             settings,
             size,
             profile,
@@ -455,7 +511,7 @@ impl LocalScreen {
         };
         // The restarted capture keeps to the announced format; a frame of
         // another size ends the stream.
-        match self.capture(output, settings, sink, Some((size, profile))) {
+        match self.capture(output, virtual_size, settings, sink, Some((size, profile))) {
             Ok(running) => self.running = Some(running),
             Err(error) => {
                 tracing::warn!(error = ?error, "could not restart capture for the pointer")
@@ -841,6 +897,7 @@ mod tests {
             chroma: ChromaMode::Yuv420,
             capture_cursor: true,
             grayscale: false,
+            headless: HeadlessResolution::HD,
         }
     }
 
@@ -878,6 +935,8 @@ mod tests {
         ended: Option<&'static str>,
         /// The capture's sink, for frames sent later.
         sink: Arc<Mutex<Option<capture::FrameSink>>>,
+        /// The sizes of the virtual monitors it was asked to add.
+        virtual_monitors: Vec<HeadlessResolution>,
     }
 
     impl Backend for Fake {
@@ -900,6 +959,18 @@ mod tests {
             }
             *self.sink.lock().unwrap() = Some(sink);
             Ok(Box::new(FakeStream { ended: self.ended }))
+        }
+
+        /// A virtual monitor delivers frames of its own size.
+        fn start_virtual(
+            &mut self,
+            size: HeadlessResolution,
+            _settings: CaptureSettings,
+            sink: capture::FrameSink,
+        ) -> anyhow::Result<Box<dyn Stream>> {
+            self.virtual_monitors.push(size);
+            deliver(&sink, (size.width, size.height));
+            Ok(Box::new(FakeStream { ended: None }))
         }
     }
 
@@ -926,11 +997,51 @@ mod tests {
         Running::start(
             fake,
             display,
+            None,
             settings(),
             Arc::new(|_| {}),
             size.map(|size| (size, StreamProfile::software(30))),
             first_frame,
         )
+    }
+
+    #[test]
+    fn a_session_without_a_monitor_streams_a_virtual_one() {
+        let size = HeadlessResolution::new(1366, 768);
+        // A session with a monitor shows it.
+        let (outputs, virtual_size) = displays_or_virtual(vec![output(1920, 1080)], size);
+        assert_eq!((outputs, virtual_size), (vec![output(1920, 1080)], None));
+        // One without shows a virtual monitor of the viewer's size.
+        let (outputs, virtual_size) = displays_or_virtual(Vec::new(), size);
+        assert_eq!(virtual_size, Some(size));
+        let display = outputs[0].display();
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(
+            (
+                display.name.as_str(),
+                display.x,
+                display.y,
+                display.width,
+                display.height
+            ),
+            (VIRTUAL_DISPLAY, 0, 0, 1366, 768)
+        );
+        assert!(display.primary);
+        // The capture adds it, and the stream has its size.
+        let mut fake = Fake::default();
+        let running = Running::start(
+            &mut fake,
+            outputs[0].clone(),
+            virtual_size,
+            settings(),
+            Arc::new(|_| {}),
+            None,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(fake.virtual_monitors, [size]);
+        assert_eq!(running.size, (1366, 768));
+        assert_eq!(running.virtual_size, Some(size));
     }
 
     #[test]

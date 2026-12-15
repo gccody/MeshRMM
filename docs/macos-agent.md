@@ -38,7 +38,9 @@ most of what the Windows Agent does, and this page says where it differs.
 - **[Toolbox](toolbox.md).** Shell (zsh) scripts run as the console user or
   as root, and files go to the user's Documents transfer folder.
 
-There is no background mode, credential autofill or virtual monitor on a Mac.
+There is no background mode or credential autofill on a Mac. A Mac without
+a display gets a virtual one for the session
+([video](video.md#computers-without-a-monitor)).
 
 ## Install
 

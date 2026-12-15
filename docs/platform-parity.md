@@ -386,7 +386,7 @@ yet.
 | Sessions offered | Console, each active Remote Desktop session, Background | Console | Console |
 | Follows the user to sign-in, lock and UAC screens | Yes | Login window yes; lock screen not verified | X11 yes; GNOME Wayland by unlocking; KDE and wlroots greeters not handled |
 | Follows a switch of user at the console | Yes | Yes | Yes |
-| Virtual monitor when none is connected | Yes (SudoVDA), x64 only | No | No |
+| Virtual monitor when none is connected | Yes (SudoVDA), x64 only | Yes (`CGVirtualDisplay`), not run on a Mac | Partly: GNOME, KDE and sway; not X11 |
 | Cursor shape shown in the viewer | Yes | Partly: standard AppKit cursors | Partly: theme cursors; none on wlroots |
 | User's own pointer drawn into the video while they move it | Yes | Yes | X11 only |
 | Display menu marks the monitor with the user's pointer (`➤`) | Yes | Yes | X11 only |
@@ -444,10 +444,18 @@ yet.
   session to unlock and can't be viewed. Other Wayland compositors without
   Mutter's, KWin's or wlroots' interfaces can't be captured at all without
   asking the user each time.
-- **Virtual monitor** relies on SudoVDA, a Windows Indirect Display Driver.
-  macOS and Linux have no equivalent bundled, so a headless Mac or a Linux
-  computer without a graphical session can't be viewed. The viewers offer
-  the size setting only for Windows devices.
+- **Virtual monitor.** Windows adds one through SudoVDA, an Indirect
+  Display Driver the Agent bundles. A Mac's session helper adds one with
+  CoreGraphics' private `CGVirtualDisplay` classes, which need nothing
+  installed; that code is built and linted but has not run on a Mac. On
+  Linux the compositor adds it: Mutter's `RecordVirtual` on GNOME, KWin's
+  `stream_virtual_output` on KDE, and sway's `create_output`, all at the
+  viewer's size. Mutter and KWin remove theirs whenever the stream stops,
+  so a paused or restarted stream adds it again. Other wlroots compositors
+  have no way to add an output that the Agent uses, X11 can't make a monitor
+  at all, and a computer with no graphical session has nothing to add one
+  to: the Agent does not start a session. The viewers offer the size setting
+  for every device ([video](video.md#computers-without-a-monitor)).
 - **Cursors on Linux.** X11 (through XFixes) names the current cursor.
   Mutter and KWin send only its image, beside the frames while the viewer
   draws its own pointer, and the Agent names it by matching the image's

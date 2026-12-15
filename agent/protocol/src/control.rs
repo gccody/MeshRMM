@@ -208,7 +208,7 @@ pub enum SessionMessage {
     },
 }
 
-/// Size of the virtual monitor a Windows Agent adds to a console that has no
+/// Size of the virtual monitor an Agent adds to a console that has no
 /// display attached, so there is a desktop to view. The viewer chooses it;
 /// the Agent ignores it while a real monitor is connected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

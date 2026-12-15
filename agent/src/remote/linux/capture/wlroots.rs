@@ -8,9 +8,11 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use meshrmm_protocol::HeadlessResolution;
 use wayland_client::Proxy;
 use wayland_client::protocol::{wl_buffer, wl_shm, wl_shm_pool};
 
+use super::sway::Sway;
 use super::wayland::{Client, FrameStatus};
 use super::{Backend, CaptureSettings, FrameSink, Stream};
 use crate::remote::linux::display::Output;
@@ -22,11 +24,75 @@ const POLL: Duration = Duration::from_millis(200);
 /// Failed copies in a row that end the capture.
 const MAX_FAILURES: u32 = 10;
 
-pub(crate) struct Wlroots;
+pub(crate) struct Wlroots {
+    /// The headless output sway added for a session with no monitor, and
+    /// its size; removed when this is dropped.
+    virtual_output: Option<(String, HeadlessResolution)>,
+}
 
 impl Wlroots {
     pub(crate) fn new() -> Self {
-        Self
+        Self {
+            virtual_output: None,
+        }
+    }
+
+    /// The headless output, added or resized to `size`.
+    fn virtual_output(&mut self, size: HeadlessResolution) -> anyhow::Result<Output> {
+        let mut sway = Sway::connect()?.context(
+            "of the wlroots compositors only sway can add a virtual monitor, through its IPC socket",
+        )?;
+        let name = match &self.virtual_output {
+            Some((name, current)) if *current == size => name.clone(),
+            Some((name, _)) => {
+                let name = name.clone();
+                sway.set_size(&name, size)?;
+                self.virtual_output = Some((name.clone(), size));
+                name
+            }
+            None => {
+                let name = sway.create_output(size)?;
+                tracing::info!(output = name, "sway added a headless output");
+                self.virtual_output = Some((name.clone(), size));
+                name
+            }
+        };
+        // The new output and its size reach Wayland clients shortly after.
+        let deadline = Instant::now() + START_TIMEOUT;
+        loop {
+            let output = Client::connect()?
+                .outputs()
+                .into_iter()
+                .find(|output| output.name == name);
+            if let Some(output) = output
+                && (output.width, output.height) == (size.width, size.height)
+            {
+                return Ok(output);
+            }
+            if Instant::now() >= deadline {
+                bail!("sway did not show its headless output {name}");
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+impl Drop for Wlroots {
+    fn drop(&mut self) {
+        let Some((name, _)) = self.virtual_output.take() else {
+            return;
+        };
+        let removed = Sway::connect()
+            .and_then(|sway| sway.context("the session no longer names sway's socket"))
+            .and_then(|mut sway| sway.remove_output(&name));
+        match removed {
+            Ok(()) => tracing::info!(output = name, "removed sway's headless output"),
+            Err(error) => tracing::warn!(
+                output = name,
+                error = format!("{error:#}"),
+                "could not remove sway's headless output"
+            ),
+        }
     }
 }
 
@@ -35,10 +101,27 @@ impl Backend for Wlroots {
         "wlroots (screencopy)"
     }
 
+    /// The outputs, without the headless output this backend added and
+    /// sway's `FALLBACK`, which holds the windows while no output does.
     fn outputs(&mut self) -> anyhow::Result<Vec<Output>> {
-        let outputs = Client::connect()?.outputs();
-        anyhow::ensure!(!outputs.is_empty(), "the compositor reported no displays");
-        Ok(outputs)
+        let virtual_output = self.virtual_output.as_ref().map(|(name, _)| name);
+        Ok(Client::connect()?
+            .outputs()
+            .into_iter()
+            .filter(|output| Some(&output.name) != virtual_output && output.name != "FALLBACK")
+            .collect())
+    }
+
+    /// Adds a headless output on sway, kept until this backend is dropped,
+    /// and captures it.
+    fn start_virtual(
+        &mut self,
+        size: HeadlessResolution,
+        settings: CaptureSettings,
+        sink: FrameSink,
+    ) -> anyhow::Result<Box<dyn Stream>> {
+        let output = self.virtual_output(size)?;
+        self.start(&output, settings, sink)
     }
 
     fn start(

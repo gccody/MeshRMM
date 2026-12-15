@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use meshrmm_protocol::CursorShape;
+use meshrmm_protocol::{CursorShape, HeadlessResolution};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::pipewire;
@@ -70,9 +70,21 @@ type State = (
     HashMap<String, OwnedValue>,
 );
 
-/// The displays in Mutter's layout. With the logical layout, which Wayland
-/// sessions use, a monitor's size in the layout is its mode's size over its
-/// scale.
+/// The vendor and product Mutter gives the virtual monitors screencasts
+/// create (`meta-virtual-monitor.c`).
+const VIRTUAL_MONITOR: (&str, &str) = ("MetaVendor", "Virtual remote monitor");
+
+/// Whether `monitor` is a virtual monitor that exists only while a
+/// screencast records it, such as the one the Agent adds to a session with
+/// no monitor: such a monitor is no reason not to add one, and goes away
+/// with the capture that made it.
+fn is_virtual(monitor: &MonitorId) -> bool {
+    (monitor.1.as_str(), monitor.2.as_str()) == VIRTUAL_MONITOR
+}
+
+/// The displays in Mutter's layout, without virtual monitors. With the
+/// logical layout, which Wayland sessions use, a monitor's size in the
+/// layout is its mode's size over its scale.
 fn outputs_from(state: State) -> Vec<Output> {
     let (_, monitors, logical_monitors, properties) = state;
     let logical_layout = properties
@@ -81,7 +93,7 @@ fn outputs_from(state: State) -> Vec<Output> {
         .is_none_or(|mode| mode == 1);
     let mut outputs = Vec::new();
     for (x, y, scale, transform, primary, members, _) in logical_monitors {
-        for member in members {
+        for member in members.into_iter().filter(|member| !is_virtual(member)) {
             let Some(mode) =
                 monitors
                     .iter()
@@ -137,14 +149,44 @@ impl Backend for Mutter {
             .context("Mutter did not describe its displays")?
             .body()
             .deserialize()?;
-        let outputs = outputs_from(state);
-        anyhow::ensure!(!outputs.is_empty(), "Mutter reported no displays");
-        Ok(outputs)
+        Ok(outputs_from(state))
     }
 
     fn start(
         &mut self,
         output: &Output,
+        settings: CaptureSettings,
+        sink: FrameSink,
+    ) -> anyhow::Result<Box<dyn Stream>> {
+        self.record(Source::Monitor(&output.name), settings, sink)
+    }
+
+    /// Records a new virtual monitor, which Mutter creates at the size the
+    /// PipeWire stream settles on and removes when the screencast session
+    /// stops.
+    fn start_virtual(
+        &mut self,
+        size: HeadlessResolution,
+        settings: CaptureSettings,
+        sink: FrameSink,
+    ) -> anyhow::Result<Box<dyn Stream>> {
+        self.record(Source::Virtual(size), settings, sink)
+    }
+}
+
+/// What a screencast records.
+#[derive(Debug, Clone, Copy)]
+enum Source<'a> {
+    /// The monitor on this connector.
+    Monitor(&'a str),
+    /// A new virtual monitor of this size.
+    Virtual(HeadlessResolution),
+}
+
+impl Mutter {
+    fn record(
+        &mut self,
+        source: Source<'_>,
         settings: CaptureSettings,
         sink: FrameSink,
     ) -> anyhow::Result<Box<dyn Stream>> {
@@ -184,9 +226,14 @@ impl Backend for Mutter {
             "cursor-mode",
             Value::from(if settings.capture_cursor { 1_u32 } else { 2 }),
         );
-        let stream_path: OwnedObjectPath = session_proxy
-            .call("RecordMonitor", &(output.name.as_str(), properties))
-            .with_context(|| format!("Mutter could not record {}", output.name))?;
+        let stream_path: OwnedObjectPath = match source {
+            Source::Monitor(connector) => session_proxy
+                .call("RecordMonitor", &(connector, properties))
+                .with_context(|| format!("Mutter could not record {connector}"))?,
+            Source::Virtual(_) => session_proxy
+                .call("RecordVirtual", &(properties,))
+                .context("Mutter could not add a virtual monitor")?,
+        };
         let stream_proxy = zbus::blocking::Proxy::new(
             &self.bus,
             SCREEN_CAST,
@@ -213,11 +260,16 @@ impl Backend for Mutter {
                 bail!("Mutter did not start the screencast's PipeWire stream");
             }
         };
-        tracing::info!(node, output = %output.name, "Mutter started a screencast");
+        tracing::info!(node, source = ?source, "Mutter started a screencast");
+        let size = match source {
+            Source::Monitor(_) => None,
+            Source::Virtual(size) => Some((size.width, size.height)),
+        };
         let cursor = Arc::default();
         let stream = pipewire::Stream::connect(
             None,
             node,
+            size,
             settings.frames_per_second,
             sink,
             Arc::clone(&cursor),
@@ -293,6 +345,36 @@ mod tests {
             String::new(),
             String::new(),
         )
+    }
+
+    #[test]
+    fn virtual_monitors_are_not_displays() {
+        let virtual_id = (
+            "Meta-0".to_owned(),
+            VIRTUAL_MONITOR.0.to_owned(),
+            VIRTUAL_MONITOR.1.to_owned(),
+            "0x000001".to_owned(),
+        );
+        let monitors = vec![(
+            virtual_id.clone(),
+            vec![mode(1280, 720, true)],
+            HashMap::new(),
+        )];
+        let logical = vec![(0, 0, 1.0, 0, true, vec![virtual_id], HashMap::new())];
+        assert!(outputs_from((1, monitors.clone(), logical.clone(), HashMap::new())).is_empty());
+        // Beside a real monitor, only the real one counts.
+        let mut monitors = monitors;
+        monitors.push((id("DP-1"), vec![mode(1920, 1080, true)], HashMap::new()));
+        let mut logical = logical;
+        logical.push((1280, 0, 1.0, 0, false, vec![id("DP-1")], HashMap::new()));
+        let outputs = outputs_from((1, monitors, logical, HashMap::new()));
+        assert_eq!(
+            outputs
+                .iter()
+                .map(|output| output.name.as_str())
+                .collect::<Vec<_>>(),
+            ["DP-1"]
+        );
     }
 
     #[test]

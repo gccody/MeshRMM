@@ -206,25 +206,90 @@ for example on a Windows N edition without the Media Feature Pack.
 
 ## Computers without a monitor
 
-Windows has no desktop to capture when no monitor is connected. When a
+A computer with no monitor connected has no desktop to capture. When a
 session finds the console in that state, the Agent adds a virtual monitor
-through [SudoVDA](https://github.com/SudoMaker/SudoVDA), an Indirect Display
-Driver bundled in the Agent executable (`agent/assets/sudovda`).
+and streams it. Its size is a viewer preference, 1280 × 720 by default,
+under **Display** in the Windows viewer's settings and **Remote computer** in
+the macOS and Linux viewers' session menus. Changing it resizes a connected
+computer's virtual monitor at once. The setting does nothing while a real
+monitor is connected, and viewers show it whatever the device's platform.
+The display menu names the monitor **Virtual display** on macOS and Linux.
+
+### Windows
+
+The Agent adds the monitor through
+[SudoVDA](https://github.com/SudoMaker/SudoVDA), an Indirect Display Driver
+bundled in the Agent executable (`agent/assets/sudovda`).
 
 - The Agent installs the driver the first time a computer needs it, trusting
   SudoMaker's code-signing certificate in the machine's `Root` and
   `TrustedPublisher` stores. If another application already installed
   SudoVDA, the Agent uses that copy.
 - Uninstalling the Agent removes only what the Agent installed.
-- The virtual monitor lasts until the session ends. Its size is a viewer
-  preference, 1280 × 720 by default, under **Display** in the Windows
-  viewer's settings or **Remote computer** in the macOS viewer's session
-  menu, which both viewers show only for Windows devices. Changing it
-  resizes a connected computer's virtual monitor at once.
-- The setting does nothing while a real monitor is connected.
+- The virtual monitor lasts until the session ends.
 - The bundled driver is x64 only, and Windows on ARM64 loads only ARM64
   drivers, so the ARM64 Agent has no virtual monitor of its own. It uses an
   ARM64 SudoVDA that another application installed.
+
+### macOS
+
+The session helper adds the monitor with CoreGraphics' `CGVirtualDisplay`
+classes (`agent/src/remote/macos/virtual_display.rs`). They are private but
+long stable; DeskPad, BetterDisplay and Chromium's display tests use them the
+same way. Nothing needs installing. A macOS without them fails the session
+with an error that says so.
+
+- A Mac counts as having no monitor when Quartz lists no connected display
+  (`CGGetOnlineDisplayList`); a display that is only asleep still counts.
+- The display shows one pixel a point, not Retina, at 60 Hz. A new size is
+  applied to the same display.
+- It lasts until the remote session ends or the session helper exits: macOS
+  removes a virtual display once nothing holds it.
+- This has been built and linted, but not run on a Mac. Whether the login
+  window's helper may add a display is not known.
+
+### Linux
+
+What adds the monitor depends on the session's compositor, and every case
+needs a graphical session to add it to.
+
+| Session | Virtual monitor | Lasts |
+|---|---|---|
+| GNOME on Wayland (GNOME 40 and later) | Mutter's `org.gnome.Mutter.ScreenCast` `RecordVirtual` | as long as the stream |
+| KDE Plasma on Wayland (5.24 and later) | KWin's `zkde_screencast_unstable_v1` `stream_virtual_output`, named `Virtual-MeshRMM` | as long as the stream |
+| sway 1.5 and later | a headless output from sway's `create_output` IPC command | until the session ends |
+| Other wlroots compositors, such as Hyprland | none | |
+| X11 | none | |
+
+- **GNOME** makes the monitor at the size the PipeWire stream settles on, so
+  the Agent's stream offers only the chosen size
+  (`agent/src/remote/linux/capture/mutter.rs`, `pipewire.rs`). Mutter removes
+  the monitor when the screencast stops, so pausing the video or anything
+  else that starts a new stream removes it and adds it again, and windows
+  move with it. Mutter's virtual monitors, its vendor `MetaVendor` and
+  product `Virtual remote monitor`, don't count as monitors when the Agent
+  decides whether to add one. GNOME still refuses capture at its login
+  screen, monitor or not.
+- **KDE** likewise removes the output when the stream closes.
+- **sway** adds `HEADLESS-`*n* beside its DRM outputs, which wlr-screencopy
+  captures like any other; the Agent gives it the chosen mode over sway's
+  IPC socket (`SWAYSOCK`, which helpers take from the session) and removes it
+  with `output … unplug` when the session ends. sway before 1.8 has no
+  `unplug`, so its headless output stays until sway restarts. wlroots has no
+  protocol that adds an output: `wlr-output-management` configures the
+  outputs there are, and a compositor's headless backend is its own to
+  start. Hyprland's own `hyprctl output create headless` is not used.
+- **X11** cannot add a monitor: RandR's `--setmonitor` names part of an
+  existing screen and can't create a CRTC, and a dummy video driver is the X
+  server's configuration. An X server with no monitor still has a screen,
+  which the Agent captures at the size X gave it.
+- **Without a graphical session**, such as a computer at a text console or a
+  display manager that started no greeter, there is nothing to add a
+  monitor to, and the Agent does not start a session itself: that would
+  sign a user in, or run a greeter, on the Agent's own authority.
+- The GNOME path is tested against a headless GNOME Shell 50, which the
+  ignored test `remote::linux::capture::tests::a_session_without_a_monitor_streams_a_virtual_one`
+  runs in. KDE and sway have not been run.
 
 ## Measuring
 

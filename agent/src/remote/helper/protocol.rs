@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use anyhow::{Context, bail};
 use meshrmm_protocol::{
     Annotation, ChromaMode, ClipboardContent, Codec, CursorShape, Display, DisplayId, FileMessage,
-    RemoteInput, VideoFormat,
+    HeadlessResolution, RemoteInput, VideoFormat,
 };
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,7 @@ use crate::remote::restart_notice::RestartNotice;
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// Bumped whenever a message changes; the coordinator refuses other helpers.
-pub(crate) const VERSION: u32 = 10;
+pub(crate) const VERSION: u32 = 11;
 /// A 2560x1600 keyframe is well under this.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -34,6 +34,9 @@ pub(crate) struct StreamSettings {
     pub chroma: ChromaMode,
     pub capture_cursor: bool,
     pub grayscale: bool,
+    /// The size of the virtual display the helper adds when the session has
+    /// no monitor.
+    pub headless: HeadlessResolution,
 }
 
 /// What the session shows the Mac's user.
@@ -124,6 +127,8 @@ pub(crate) enum Reply {
         displays: Vec<Display>,
         active_display: Display,
         format: VideoFormat,
+        /// Whether the helper added a virtual display for this stream.
+        virtual_display: bool,
     },
     Thumbnail(Capture),
     #[cfg(target_os = "linux")]

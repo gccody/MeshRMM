@@ -317,7 +317,14 @@ impl PodWriter {
 /// frames a second. A rate of 0/1 is a variable rate, a frame for each
 /// change, as Mutter and KWin send; they keep to the maximum the format
 /// settles on, which they offer as a range from 1/1 to the display's rate.
-fn enum_format(frames_per_second: u32) -> Vec<u8> {
+///
+/// With `size` the format takes that size only: Mutter creates a virtual
+/// monitor at the size its consumer settles on.
+fn enum_format(frames_per_second: u32, size: Option<(u32, u32)>) -> Vec<u8> {
+    let sizes: [&[u32]; 3] = match &size {
+        Some((width, height)) => [&[*width, *height], &[*width, *height], &[*width, *height]],
+        None => [&[1920, 1080], &[1, 1], &[8192, 8192]],
+    };
     let mut pod = PodWriter::default();
     pod.object(SPA_TYPE_OBJECT_FORMAT, SPA_PARAM_ENUM_FORMAT, |pod| {
         pod.property(SPA_FORMAT_MEDIA_TYPE);
@@ -342,12 +349,7 @@ fn enum_format(frames_per_second: u32) -> Vec<u8> {
             ],
         );
         pod.property(SPA_FORMAT_VIDEO_SIZE);
-        pod.choice(
-            SPA_CHOICE_RANGE,
-            SPA_TYPE_RECTANGLE,
-            8,
-            &[&[1920, 1080], &[1, 1], &[8192, 8192]],
-        );
+        pod.choice(SPA_CHOICE_RANGE, SPA_TYPE_RECTANGLE, 8, &sizes);
         pod.property(SPA_FORMAT_VIDEO_FRAMERATE);
         pod.choice(
             SPA_CHOICE_RANGE,
@@ -887,10 +889,12 @@ impl Stream {
     /// one out, or to the session's PipeWire daemon. `cursor` follows the
     /// pointer's shape when the compositor sends it as metadata. Frames are
     /// converted at most `frames_per_second` times a second, and no more
-    /// often than the encoder takes them.
+    /// often than the encoder takes them. With `size`, frames must have that
+    /// size, as for a virtual monitor the stream creates.
     pub(crate) fn connect(
         fd: Option<c_int>,
         node: u32,
+        size: Option<(u32, u32)>,
         frames_per_second: u32,
         sink: FrameSink,
         cursor: Arc<Mutex<CursorShape>>,
@@ -981,7 +985,7 @@ impl Stream {
                 &raw const *stream._events,
                 (&raw const *stream.callbacks).cast_mut().cast(),
             );
-            let format = enum_format(frames_per_second);
+            let format = enum_format(frames_per_second, size);
             let mut params = [format.as_ptr().cast::<c_void>()];
             let result = (api.stream_connect)(
                 stream.stream,
@@ -1063,7 +1067,7 @@ mod tests {
 
     #[test]
     fn the_offered_format_is_a_well_formed_pod() {
-        let pod = enum_format(30);
+        let pod = enum_format(30, None);
         assert_eq!(pod.len() % 8, 0);
         let size = u32::from_ne_bytes(pod[..4].try_into().unwrap()) as usize;
         assert_eq!(size + 8, pod.len());
@@ -1093,7 +1097,7 @@ mod tests {
             words.iter().flat_map(|word| word.to_ne_bytes()).collect()
         };
         // A variable rate, a frame for each change.
-        let pod = enum_format(24);
+        let pod = enum_format(24, None);
         assert_eq!(
             property_of(&pod, SPA_FORMAT_VIDEO_FRAMERATE),
             Some(
@@ -1135,6 +1139,30 @@ mod tests {
                     1
                 ])[..]
             )
+        );
+    }
+
+    #[test]
+    fn a_virtual_monitor_is_offered_one_size() {
+        let words = |words: &[u32]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_ne_bytes()).collect()
+        };
+        // A range: its default, minimum and maximum.
+        let range = |sizes: [u32; 6]| {
+            let mut pod = vec![0, 40, SPA_TYPE_CHOICE, SPA_CHOICE_RANGE, 0, 8];
+            pod.push(SPA_TYPE_RECTANGLE);
+            pod.extend(sizes);
+            words(&pod)
+        };
+        let any = enum_format(30, None);
+        assert_eq!(
+            property_of(&any, SPA_FORMAT_VIDEO_SIZE),
+            Some(&range([1920, 1080, 1, 1, 8192, 8192])[..])
+        );
+        let virtual_monitor = enum_format(30, Some((1366, 768)));
+        assert_eq!(
+            property_of(&virtual_monitor, SPA_FORMAT_VIDEO_SIZE),
+            Some(&range([1366, 768, 1366, 768, 1366, 768])[..])
         );
     }
 

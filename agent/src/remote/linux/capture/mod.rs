@@ -6,6 +6,7 @@ mod kwin;
 mod mutter;
 mod pacing;
 mod pipewire;
+mod sway;
 mod wayland;
 mod wlroots;
 mod x11;
@@ -13,7 +14,7 @@ mod x11;
 use std::sync::Arc;
 
 use anyhow::bail;
-use meshrmm_protocol::CursorShape;
+use meshrmm_protocol::{CursorShape, HeadlessResolution};
 
 use super::display::Output;
 use super::encoder::RawFrame;
@@ -43,7 +44,8 @@ pub(crate) trait Stream: Send {
 /// A display server's capture interface.
 pub(crate) trait Backend: Send {
     fn name(&self) -> &'static str;
-    /// The displays it can capture.
+    /// The displays it can capture, none when the session has no monitor.
+    /// A virtual monitor the backend added is not among them.
     fn outputs(&mut self) -> anyhow::Result<Vec<Output>>;
     /// Starts capturing `output`, sending frames to `sink` as the screen
     /// changes, at most `settings.frames_per_second` times a second.
@@ -53,6 +55,19 @@ pub(crate) trait Backend: Send {
         settings: CaptureSettings,
         sink: FrameSink,
     ) -> anyhow::Result<Box<dyn Stream>>;
+    /// Adds a virtual monitor of `size` and starts capturing it, for a
+    /// session with no monitor. Where the monitor belongs to the capture it
+    /// goes when the capture stops; otherwise the backend removes it when
+    /// dropped.
+    fn start_virtual(
+        &mut self,
+        size: HeadlessResolution,
+        settings: CaptureSettings,
+        sink: FrameSink,
+    ) -> anyhow::Result<Box<dyn Stream>> {
+        let _ = (size, settings, sink);
+        bail!("{} cannot add a virtual monitor", self.name())
+    }
 }
 
 /// Whether this process's session runs on Wayland, where `DISPLAY` may
@@ -99,4 +114,58 @@ pub(crate) fn detect() -> anyhow::Result<Box<dyn Backend>> {
             desktop.as_str()
         }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use meshrmm_protocol::HeadlessResolution;
+
+    use super::{CaptureSettings, FrameSink, detect};
+
+    /// Run inside a session with no monitor, such as
+    /// `dbus-run-session gnome-shell --headless --no-x11`, with
+    /// `WAYLAND_DISPLAY` and `DBUS_SESSION_BUS_ADDRESS` naming it.
+    #[test]
+    #[ignore = "adds a virtual monitor to the session in WAYLAND_DISPLAY"]
+    fn a_session_without_a_monitor_streams_a_virtual_one() {
+        let mut backend = detect().unwrap();
+        assert_eq!(backend.outputs().unwrap(), []);
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&sizes);
+        let sink: FrameSink = Arc::new(move |frame| {
+            seen.lock().unwrap().push((frame.width, frame.height));
+        });
+        let settings = CaptureSettings {
+            frames_per_second: 30,
+            capture_cursor: true,
+        };
+        for size in [
+            HeadlessResolution::new(1366, 768),
+            HeadlessResolution::new(1920, 1080),
+        ] {
+            sizes.lock().unwrap().clear();
+            let mut stream = backend
+                .start_virtual(size, settings, Arc::clone(&sink))
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while sizes.lock().unwrap().is_empty() {
+                assert!(stream.poll_ended().is_none());
+                assert!(Instant::now() < deadline, "no frame arrived");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(
+                sizes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|&frame| frame == (size.width, size.height))
+            );
+            // The virtual monitor is no reason not to add one.
+            assert_eq!(backend.outputs().unwrap(), []);
+            drop(stream);
+        }
+    }
 }

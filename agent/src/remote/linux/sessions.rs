@@ -39,6 +39,8 @@ const SESSION_VARIABLES: &[&str] = &[
     "XDG_CURRENT_DESKTOP",
     "XDG_SESSION_DESKTOP",
     "DESKTOP_SESSION",
+    // sway's IPC socket, through which a helper adds a virtual monitor.
+    "SWAYSOCK",
     "LANG",
     "LANGUAGE",
     "LC_ALL",
