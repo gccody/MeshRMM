@@ -278,6 +278,8 @@ pub enum ApplicationSource {
     Windows,
     /// A Windows program installed for one user.
     WindowsUser,
+    /// A Microsoft Store (MSIX or AppX) app, installed for one or more users.
+    WindowsStore,
     /// A macOS application bundle.
     MacosApp,
     Dpkg,
@@ -292,6 +294,7 @@ impl ApplicationSource {
         match self {
             Self::Windows => "windows",
             Self::WindowsUser => "windows_user",
+            Self::WindowsStore => "windows_store",
             Self::MacosApp => "macos_app",
             Self::Dpkg => "dpkg",
             Self::Rpm => "rpm",
@@ -305,6 +308,7 @@ impl ApplicationSource {
         Some(match value {
             "windows" => Self::Windows,
             "windows_user" => Self::WindowsUser,
+            "windows_store" => Self::WindowsStore,
             "macos_app" => Self::MacosApp,
             "dpkg" => Self::Dpkg,
             "rpm" => Self::Rpm,
@@ -782,6 +786,7 @@ mod tests {
         for source in [
             ApplicationSource::Windows,
             ApplicationSource::WindowsUser,
+            ApplicationSource::WindowsStore,
             ApplicationSource::MacosApp,
             ApplicationSource::Dpkg,
             ApplicationSource::Rpm,

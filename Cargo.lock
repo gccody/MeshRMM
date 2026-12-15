@@ -3531,6 +3531,7 @@ dependencies = [
  "openh264",
  "openh264-sys2",
  "postcard",
+ "quick-xml",
  "rustls",
  "serde",
  "serde_json",

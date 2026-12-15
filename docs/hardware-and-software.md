@@ -26,8 +26,8 @@ The wire format is `SystemInfo` in `crates/protocol-types/src/system_info.rs`.
 - **Signed-in users:** name, session (console, Remote Desktop, TTY, SSH),
   where a remote one connects from, and since when.
 - **Applications:** name, version, publisher, architecture, install date and
-  source (`windows`, `windows_user`, `macos_app`, `dpkg`, `rpm`, `pacman`,
-  `flatpak`, `snap`).
+  source (`windows`, `windows_user`, `windows_store`, `macos_app`, `dpkg`,
+  `rpm`, `pacman`, `flatpak`, `snap`).
 - **Problems:** the parts the Agent could not read, such as a package tool
   that failed. The rest of the snapshot still arrives.
 
@@ -96,13 +96,23 @@ no stable file format exists:
 | Adapters | `GetAdaptersAddresses`; adapters without the hardware flag, such as Hyper-V switches, are virtual | `getifaddrs`, SystemConfiguration for names, Wi-Fi, gateways and DNS | `getifaddrs`, `/sys/class/net`, `/proc/net/route` and `ipv6_route`, resolv.conf (systemd-resolved's real servers rather than its stub) |
 | Domain or workgroup | `NetGetJoinInformation` | Not collected | Not collected |
 | Signed-in users | `WTSEnumerateSessions` | utmpx | logind, utmpx without it |
-| Applications | Uninstall keys: 64-bit and 32-bit machine-wide, and each loaded user hive | `.app` bundles in `/Applications` and each `~/Applications`, publisher from the code signature | dpkg's status file, pacman's database, `rpm -qa`, `flatpak list`, `snap list` |
+| Applications | Uninstall keys: 64-bit and 32-bit machine-wide, and each loaded user hive; Microsoft Store (MSIX) apps from the package manager (`PackageManager.FindPackagesWithPackageTypes`), named from each package's manifest and resources | `.app` bundles in `/Applications` and each `~/Applications`, publisher from the code signature | dpkg's status file, pacman's database, `rpm -qa`, `flatpak list`, `snap list` |
 
 Windows leaves out system components and updates (`SystemComponent`,
-`ParentKeyName`, update release types). macOS names an application as Finder
-does, by its bundle's file name, and leaves out `/System/Applications`, which
-come with the operating system. See [platform parity](platform-parity.md#hardware-and-software)
-for what each platform can't report.
+`ParentKeyName`, update release types). Of the Store apps it lists the main
+packages installed for at least one user, without what Settings hides:
+frameworks, resource and optional packages, packages signed as part of
+Windows, and versions only staged (an update not yet in use, or an app every
+user removed). SYSTEM has none of these packages registered, so the package
+manager won't name them; the Agent reads `<DisplayName>` from the package's
+`AppxManifest.xml` and looks up an `ms-resource:` name in its
+`resources.pri` with `SHLoadIndirectString`, and falls back to the package
+name (`Microsoft.WindowsCalculator`) if that fails. A Store app's install
+date is when its version's folder was created. macOS names an application as
+Finder does, by its bundle's file name, and leaves out
+`/System/Applications`, which come with the operating system. See [platform
+parity](platform-parity.md#hardware-and-software) for what each platform
+can't report.
 
 ## Storing
 

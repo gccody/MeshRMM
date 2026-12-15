@@ -79,11 +79,12 @@ export type Snapshot = {
   problems: string[];
 };
 
-export type ApplicationSource = "windows" | "windows_user" | "macos_app" | "dpkg" | "rpm" | "pacman" | "flatpak" | "snap";
+export type ApplicationSource = "windows" | "windows_user" | "windows_store" | "macos_app" | "dpkg" | "rpm" | "pacman" | "flatpak" | "snap";
 
 export const SOURCE_LABELS: Record<ApplicationSource, string> = {
   windows: "Windows",
   windows_user: "Windows (user)",
+  windows_store: "Microsoft Store",
   macos_app: "Application",
   dpkg: "dpkg",
   rpm: "RPM",
