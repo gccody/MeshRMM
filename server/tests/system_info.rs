@@ -1383,7 +1383,7 @@ async fn each_device_keeps_its_application_count_with_its_list() {
         let mut admin = set_up(&app).await;
         let desk = app.enroll(&mut admin, "Desk").await;
         let id = desk.device_id.as_str();
-        // A first list, with one application from two sources.
+        // A first list, with applications from two sources each.
         let first = snapshot(
             "SER-1",
             "10.1.2.3",
@@ -1391,12 +1391,14 @@ async fn each_device_keeps_its_application_count_with_its_list() {
                 application("7-Zip", Some("23.01")),
                 published("Runtime", Some("1"), None, "windows"),
                 published("Runtime", Some("1"), None, "windows_user"),
+                published("Firefox", Some("131.0"), None, "flatpak"),
+                published("Firefox", Some("131.0"), None, "flatpak_user"),
             ],
         );
         store(&app, id, &first).await;
         assert_eq!(
             application_counts(&app, &mut admin, id).await,
-            [3; 3],
+            [5; 3],
             "{name}"
         );
         let second = snapshot(

@@ -79,7 +79,7 @@ export type Snapshot = {
   problems: string[];
 };
 
-export type ApplicationSource = "windows" | "windows_user" | "windows_store" | "macos_app" | "dpkg" | "rpm" | "pacman" | "flatpak" | "snap";
+export type ApplicationSource = "windows" | "windows_user" | "windows_store" | "macos_app" | "dpkg" | "rpm" | "pacman" | "flatpak" | "flatpak_user" | "snap";
 
 export const SOURCE_LABELS: Record<ApplicationSource, string> = {
   windows: "Windows",
@@ -90,6 +90,7 @@ export const SOURCE_LABELS: Record<ApplicationSource, string> = {
   rpm: "RPM",
   pacman: "pacman",
   flatpak: "Flatpak",
+  flatpak_user: "Flatpak (user)",
   snap: "Snap",
 };
 

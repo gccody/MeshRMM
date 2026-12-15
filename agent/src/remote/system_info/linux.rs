@@ -1,5 +1,7 @@
 //! System information from `/etc/os-release`, `/sys`, `/proc`, logind and
 //! the package databases.
+mod domain;
+mod flatpak;
 mod packages;
 
 use std::collections::{BTreeSet, HashMap};
@@ -486,11 +488,12 @@ fn network(problems: &mut Problems) -> Network {
             adapter.name.clone(),
         )
     });
+    let (domain, workgroup) = domain::collect();
     Network {
         fqdn: hostname.contains('.').then(|| hostname.clone()),
         hostname,
-        domain: None,
-        workgroup: None,
+        domain,
+        workgroup,
         adapters,
         dns_servers: problems
             .take("DNS servers", dns_servers())

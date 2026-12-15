@@ -285,7 +285,10 @@ pub enum ApplicationSource {
     Dpkg,
     Rpm,
     Pacman,
+    /// A Flatpak application in a system-wide installation.
     Flatpak,
+    /// A Flatpak application in one user's own installation.
+    FlatpakUser,
     Snap,
 }
 
@@ -300,6 +303,7 @@ impl ApplicationSource {
             Self::Rpm => "rpm",
             Self::Pacman => "pacman",
             Self::Flatpak => "flatpak",
+            Self::FlatpakUser => "flatpak_user",
             Self::Snap => "snap",
         }
     }
@@ -314,6 +318,7 @@ impl ApplicationSource {
             "rpm" => Self::Rpm,
             "pacman" => Self::Pacman,
             "flatpak" => Self::Flatpak,
+            "flatpak_user" => Self::FlatpakUser,
             "snap" => Self::Snap,
             _ => return None,
         })
@@ -792,6 +797,7 @@ mod tests {
             ApplicationSource::Rpm,
             ApplicationSource::Pacman,
             ApplicationSource::Flatpak,
+            ApplicationSource::FlatpakUser,
             ApplicationSource::Snap,
         ] {
             assert_eq!(ApplicationSource::parse(source.as_str()), Some(source));

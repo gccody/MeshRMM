@@ -767,7 +767,7 @@ CREATE TABLE device_applications (
   publisher TEXT,
   architecture TEXT,
   installed_at INTEGER,
-  source TEXT NOT NULL CHECK (source IN ('windows', 'windows_user', 'windows_store', 'macos_app', 'dpkg', 'rpm', 'pacman', 'flatpak', 'snap'))
+  source TEXT NOT NULL CHECK (source IN ('windows', 'windows_user', 'windows_store', 'macos_app', 'dpkg', 'rpm', 'pacman', 'flatpak', 'flatpak_user', 'snap'))
 );
 
 CREATE INDEX idx_device_applications_device ON device_applications (device_id);

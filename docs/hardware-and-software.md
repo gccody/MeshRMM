@@ -19,15 +19,15 @@ The wire format is `SystemInfo` in `crates/protocol-types/src/system_info.rs`.
 - **Hardware:** manufacturer, model, serial number, firmware version,
   processor with its cores and threads, installed memory, and the physical
   disks with their model, size, SSD or hard disk, and bus.
-- **Network:** host name, full DNS name, Windows domain or workgroup, the
-  system's DNS servers, and each adapter's name, description, MAC address,
+- **Network:** host name, full DNS name, the domain the computer joined
+  or its workgroup, the system's DNS servers, and each adapter's name, description, MAC address,
   kind (Ethernet, Wi-Fi or virtual), link state and speed, IPv4 and IPv6
   addresses with prefix lengths, gateways and DNS servers.
 - **Signed-in users:** name, session (console, Remote Desktop, TTY, SSH),
   where a remote one connects from, and since when.
 - **Applications:** name, version, publisher, architecture, install date and
   source (`windows`, `windows_user`, `windows_store`, `macos_app`, `dpkg`,
-  `rpm`, `pacman`, `flatpak`, `snap`).
+  `rpm`, `pacman`, `flatpak`, `flatpak_user`, `snap`).
 - **Problems:** the parts the Agent could not read, such as a package tool
   that failed. The rest of the snapshot still arrives.
 
@@ -93,10 +93,10 @@ no stable file format exists:
 | Manufacturer, model, serial, firmware | SMBIOS tables (`GetSystemFirmwareTable`), the baseboard when the system entry is an OEM placeholder | IOKit: `IOPlatformSerialNumber`, the device tree's product name and firmware version | `/sys/class/dmi/id` (the serial needs root), the board when the product is a placeholder, `/proc/device-tree` on boards without DMI |
 | Processor, memory | Registry, `GetLogicalProcessorInformationEx`, `GetPhysicallyInstalledSystemMemory` | `sysctl` | `/proc/cpuinfo`, sysfs topology, `/proc/meminfo` |
 | Disks | `\\.\PhysicalDriveN` storage properties | IOKit whole-disk media, without disk images and APFS containers | `/sys/block`, without loop, RAM, device-mapper and RAID devices |
-| Adapters | `GetAdaptersAddresses`; adapters without the hardware flag, such as Hyper-V switches, are virtual | `getifaddrs`, SystemConfiguration for names, Wi-Fi, gateways and DNS | `getifaddrs`, `/sys/class/net`, `/proc/net/route` and `ipv6_route`, resolv.conf (systemd-resolved's real servers rather than its stub) |
-| Domain or workgroup | `NetGetJoinInformation` | Not collected | Not collected |
+| Adapters | `GetAdaptersAddresses`; adapters without the hardware flag, such as Hyper-V switches, are virtual | `getifaddrs`, SystemConfiguration for names, Wi-Fi, gateways and DNS; the link speed from the controller's `IOLinkSpeed` in IOKit, else the interface's `ifi_baudrate` | `getifaddrs`, `/sys/class/net`, `/proc/net/route` and `ipv6_route`, resolv.conf (systemd-resolved's real servers rather than its stub) |
+| Domain or workgroup | `NetGetJoinInformation`: the domain's short name, or the workgroup | opendirectoryd's `com.apple.opendirectoryd.ActiveDirectory` state, else the binding's plist in `/Library/Preferences/OpenDirectory/Configurations/Active Directory`; unbound, the `Workgroup` in `com.apple.smb.server.plist` | `sssd.conf` and `conf.d`: the first `ad` or `ipa` domain served; else `smb.conf`'s `realm` (`security = ads`) or `workgroup` (`security = domain`) as the domain, or its `workgroup` otherwise |
 | Signed-in users | `WTSEnumerateSessions` | utmpx | logind, utmpx without it |
-| Applications | Uninstall keys: 64-bit and 32-bit machine-wide, and each loaded user hive; Microsoft Store (MSIX) apps from the package manager (`PackageManager.FindPackagesWithPackageTypes`), named from each package's manifest and resources | `.app` bundles in `/Applications` and each `~/Applications`, publisher from the code signature | dpkg's status file, pacman's database, `rpm -qa`, `flatpak list`, `snap list` |
+| Applications | Uninstall keys: 64-bit and 32-bit machine-wide, and each loaded user hive; Microsoft Store (MSIX) apps from the package manager (`PackageManager.FindPackagesWithPackageTypes`), named from each package's manifest and resources | `.app` bundles in `/Applications` and each `~/Applications`, publisher from the code signature | dpkg's status file, pacman's database, `rpm -qa`, `flatpak list` for the system-wide installations, each user's `~/.local/share/flatpak`, `snap list` |
 
 Windows leaves out system components and updates (`SystemComponent`,
 `ParentKeyName`, update release types). Of the Store apps it lists the main
@@ -110,9 +110,15 @@ manager won't name them; the Agent reads `<DisplayName>` from the package's
 name (`Microsoft.WindowsCalculator`) if that fails. A Store app's install
 date is when its version's folder was created. macOS names an application as
 Finder does, by its bundle's file name, and leaves out
-`/System/Applications`, which come with the operating system. See [platform
-parity](platform-parity.md#hardware-and-software) for what each platform
-can't report.
+`/System/Applications`, which come with the operating system. Linux reads
+each user's Flatpak installation (homes in `/etc/passwd` and `/home`) from
+its files, since `flatpak list` sees only its own user's: the architecture
+from `app/<id>/current`, and the name and version from the active
+deployment's AppStream file, as `flatpak list` shows them. Only regular
+files the home's owner owns are read, not through a final link, so a link
+planted in a home can't make the Agent read another's file. See
+[platform parity](platform-parity.md#hardware-and-software) for what each
+platform can't report.
 
 ## Storing
 

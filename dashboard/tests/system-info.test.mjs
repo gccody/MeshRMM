@@ -59,6 +59,7 @@ test("operating systems, sources and link speeds read naturally", () => {
   assert.equal(describeOs({ name: "Arch Linux", version: "rolling", build: null }), "Arch Linux rolling");
   assert.equal(sourceLabel("windows_user"), "Windows (user)");
   assert.equal(sourceLabel("windows_store"), "Microsoft Store");
+  assert.equal(sourceLabel("flatpak_user"), "Flatpak (user)");
   assert.equal(sourceLabel("something_new"), "something_new");
   assert.equal(formatLinkSpeed(10_000_000_000), "10 Gbps");
   assert.equal(formatLinkSpeed(2_500_000_000), "2.5 Gbps");
