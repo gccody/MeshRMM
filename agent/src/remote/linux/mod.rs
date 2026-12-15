@@ -12,6 +12,7 @@
 //! which every display server reads like a real keyboard and mouse.
 pub(crate) mod approval;
 mod capture;
+mod chat_window;
 mod cursor;
 pub(crate) mod display;
 mod encoder;
@@ -23,12 +24,14 @@ mod keymap;
 pub(crate) mod layout;
 pub(crate) mod local;
 mod pointer;
+mod raster;
 pub(crate) mod session_close;
 pub(crate) mod sessions;
 pub(crate) mod snapshot;
 pub(crate) mod tray;
 pub(crate) mod ui;
 mod wallpaper;
+mod window;
 mod xkb;
 
 use std::sync::Arc;

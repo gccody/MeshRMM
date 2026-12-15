@@ -1,15 +1,15 @@
-//! What a session shows the computer's user, with the desktop's own tools:
-//! notifications through the freedesktop notification service, which GNOME,
-//! KDE, Xfce and most others run, and dialogs through zenity or kdialog.
-//! The session banner is a notification that stays until the session ends;
-//! the technician's chat messages arrive as notifications with a Reply
-//! button, which asks for the answer in a dialog.
+//! What a session shows the computer's user: notifications through the
+//! freedesktop notification service, which GNOME, KDE, Xfce and most others
+//! run, and the helper's own chat window (`chat_window.rs`). The session
+//! banner is a notification that stays until the session ends, with a Chat
+//! button; the technician's messages open the chat window.
 use std::collections::HashMap;
-use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
 use zbus::zvariant::Value;
+
+use super::chat_window::ChatWindow;
 
 const DESTINATION: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -189,10 +189,11 @@ pub(crate) fn restart_notice(summary: &str, body: &str, urgent: bool) -> anyhow:
 /// The banner and chat of a remote session.
 pub(crate) struct SessionIndicator {
     viewer_name: String,
-    chat: meshrmm_chat::ChatSession,
+    chat: Arc<ChatWindow>,
     /// Shown for as long as the session lasts.
     _banner: Option<Notice>,
-    /// The latest message's notification, replaced by the next.
+    /// The latest message's notification, when the chat window cannot be
+    /// shown, replaced by the next.
     message: Mutex<Option<Notice>>,
 }
 
@@ -202,15 +203,15 @@ impl SessionIndicator {
         chat: meshrmm_chat::ChatSession,
         show_banner: bool,
     ) -> anyhow::Result<Self> {
+        let chat = Arc::new(ChatWindow::new(viewer_name, chat));
         let banner = if show_banner {
-            let replies = chat.clone();
-            let name = viewer_name.to_owned();
+            let opens = Arc::clone(&chat);
             Some(Notice::show(
                 "Remote session",
                 &format!("{viewer_name} is connected to this computer."),
                 true,
                 &[("chat", "Chat")],
-                Some(Box::new(move |_| ask_for_reply(&name, &replies))),
+                Some(Box::new(move |_| open_chat(&opens))),
             )?)
         } else {
             None
@@ -223,23 +224,31 @@ impl SessionIndicator {
         })
     }
 
-    /// Asks the user for a reply to the technician.
-    pub(crate) fn ask_for_reply(&self) {
-        ask_for_reply(&self.viewer_name, &self.chat);
+    /// Opens the chat window, as the user asked.
+    pub(crate) fn open_chat(&self) {
+        open_chat(&self.chat);
     }
 
-    /// Shows a message from the technician with a Reply button.
+    /// Shows the chat window's new state, as after the chat started or ended.
+    pub(crate) fn refresh_chat(&self) {
+        self.chat.refresh();
+    }
+
+    /// Shows a message from the technician: opens the chat window, or brings
+    /// it forward, without taking the keyboard focus. Without a window, the
+    /// message is a notification.
     pub(crate) fn show_message(&self, text: &str) {
-        let replies = self.chat.clone();
-        let name = self.viewer_name.clone();
-        let shown = Notice::show(
+        let Err(error) = self.chat.open(false) else {
+            return;
+        };
+        tracing::warn!(error = ?error, "could not show the chat window");
+        match Notice::show(
             &format!("Message from {}", self.viewer_name),
             text,
             false,
-            &[("reply", "Reply")],
-            Some(Box::new(move |_| ask_for_reply(&name, &replies))),
-        );
-        match shown {
+            &[],
+            None,
+        ) {
             Ok(notice) => {
                 *self.message.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice);
             }
@@ -248,122 +257,17 @@ impl SessionIndicator {
     }
 }
 
-/// Asks the user for a reply in a dialog, off the notification thread, and
-/// sends it.
-fn ask_for_reply(viewer_name: &str, chat: &meshrmm_chat::ChatSession) {
-    let (viewer_name, chat) = (viewer_name.to_owned(), chat.clone());
+/// Opens the chat window with the keyboard focus, off the caller's thread,
+/// which is a D-Bus handler.
+fn open_chat(chat: &Arc<ChatWindow>) {
+    let chat = Arc::clone(chat);
     let _ = std::thread::Builder::new()
-        .name("meshrmm-chat-reply".into())
+        .name("meshrmm-chat-open".into())
         .spawn(move || {
-            if !chat.available() {
-                return;
-            }
-            match dialog::entry("MeshRMM chat", &format!("Reply to {viewer_name}:")) {
-                Ok(Some(reply)) if !reply.trim().is_empty() => {
-                    if !chat.send(reply) {
-                        tracing::warn!("the chat reply was too long or the queue was full");
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(error = ?error, "could not ask for a chat reply"),
+            if let Err(error) = chat.open(true) {
+                tracing::warn!(error = ?error, "could not show the chat window");
             }
         });
-}
-
-/// Dialogs from zenity, which GTK desktops ship, or kdialog on KDE.
-pub(crate) mod dialog {
-    use super::*;
-
-    fn kde() -> bool {
-        std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.contains("KDE"))
-    }
-
-    fn installed(program: &str) -> bool {
-        std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path).any(|directory| directory.join(program).is_file())
-        })
-    }
-
-    /// Which dialog program to use, KDE's own on KDE.
-    fn program() -> Option<&'static str> {
-        let order: [&str; 2] = if kde() {
-            ["kdialog", "zenity"]
-        } else {
-            ["zenity", "kdialog"]
-        };
-        order.into_iter().find(|program| installed(program))
-    }
-
-    /// Starts a question with Accept and Deny buttons; it exits with 0 for
-    /// Accept.
-    pub(crate) fn question(
-        title: &str,
-        text: &str,
-        accept: &str,
-        deny: &str,
-    ) -> anyhow::Result<Child> {
-        let mut command = match program().context("this desktop has neither zenity nor kdialog")? {
-            "kdialog" => {
-                let mut command = Command::new("kdialog");
-                command.args([
-                    "--title",
-                    title,
-                    "--yes-label",
-                    accept,
-                    "--no-label",
-                    deny,
-                    "--yesno",
-                    text,
-                ]);
-                command
-            }
-            _ => {
-                let mut command = Command::new("zenity");
-                command.args([
-                    "--question",
-                    "--no-markup",
-                    "--title",
-                    title,
-                    "--text",
-                    text,
-                    "--ok-label",
-                    accept,
-                    "--cancel-label",
-                    deny,
-                ]);
-                command
-            }
-        };
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("could not show the dialog")
-    }
-
-    /// Asks for a line of text; `None` when the user cancels.
-    pub(crate) fn entry(title: &str, text: &str) -> anyhow::Result<Option<String>> {
-        let output = match program().context("this desktop has neither zenity nor kdialog")? {
-            "kdialog" => Command::new("kdialog")
-                .args(["--title", title, "--inputbox", text])
-                .stdin(Stdio::null())
-                .output(),
-            _ => Command::new("zenity")
-                .args(["--entry", "--title", title, "--text", text])
-                .stdin(Stdio::null())
-                .output(),
-        }
-        .context("could not show the dialog")?;
-        if !output.status.success() {
-            return Ok(None);
-        }
-        Ok(Some(
-            String::from_utf8_lossy(&output.stdout)
-                .trim_end_matches('\n')
-                .to_owned(),
-        ))
-    }
 }
 
 #[cfg(test)]

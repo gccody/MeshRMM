@@ -243,8 +243,10 @@ negotiate.
 
 The chat bubble in the viewer's toolbar opens a chat with the person at the
 computer. On the device, the MeshRMM Agent icon in the notification area
-opens it, and a message from the technician opens it by itself. A message
-from the device shows an unread mark on the viewer's chat icon instead.
+opens it, and a message from the technician opens it by itself. On a Mac it
+is the menu bar item, and on Linux the tray icon or the session banner's
+**Chat** button. A message from the device shows an unread mark on the
+viewer's chat icon instead.
 
 Messages go over their own peer-to-peer channel, never through the server.
 Each is limited to 4 KiB of UTF-8, the latest 200 are kept in memory, and

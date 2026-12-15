@@ -1,7 +1,8 @@
-//! The Linux connection approval prompt: a dialog with the message, the
-//! technician's reason, and Accept and Deny buttons, from zenity or kdialog.
-//! The policy answers for the user when the session has been locked, or is
-//! at the login screen, and idle, or when nobody answers in time.
+//! The Linux connection approval prompt: a window of the helper's own with
+//! the message, the technician's reason, and Accept and Deny buttons. The
+//! policy answers for the user when the session has been locked, or is at
+//! the login screen, and idle, or when nobody answers in time.
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::remote::connection_approval::{
@@ -23,45 +24,100 @@ pub(crate) fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Opti
     if let Some(decision) = automatic() {
         return Some(decision);
     }
-    let mut text = prompt.text.clone();
-    if !prompt.reason.is_empty() {
-        text.push_str("\n\nReason: ");
-        text.push_str(&prompt.reason);
-    }
-    text.push_str(&format!(
-        "\n\nThe connection is accepted automatically in {} seconds.",
-        remaining_seconds(prompt.timeout, started.elapsed())
-    ));
-    let mut dialog = super::ui::dialog::question(TITLE, &text, "Accept", "Deny")
-        .inspect_err(
-            |error| tracing::warn!(error = ?error, "could not show the connection approval prompt"),
-        )
-        .ok();
-    let answer = loop {
-        if let Some(child) = &mut dialog
-            && let Ok(Some(status)) = child.try_wait()
-        {
-            dialog = None;
-            // Closing the dialog is not an answer; the policy decides then.
-            match status.code() {
-                Some(0) => break Some(Decision::Accepted),
-                Some(1) => break Some(Decision::Declined),
-                _ => {}
-            }
+    let answer = Arc::new(Mutex::new(None));
+    // Closing the window is not an answer; the policy decides then.
+    let _window = super::window::show(
+        super::window::Spec {
+            title: TITLE.to_owned(),
+            size: (440.0, 220.0),
+            min_size: (360.0, 180.0),
+            resizable: true,
+            on_top: true,
+            activate: true,
+        },
+        Box::new(ApprovalView {
+            prompt: prompt.clone(),
+            started,
+            answer: Arc::clone(&answer),
+        }),
+    )
+    .inspect_err(
+        |error| tracing::warn!(error = ?error, "could not show the connection approval prompt"),
+    )
+    .ok();
+    loop {
+        if let Some(decision) = *answer.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Some(decision);
         }
         if cancelled() {
-            break None;
+            return None;
         }
         if let Some(decision) = automatic() {
-            break Some(decision);
+            return Some(decision);
         }
         std::thread::sleep(POLL);
-    };
-    if let Some(mut child) = dialog {
-        let _ = child.kill();
-        let _ = child.wait();
     }
-    answer
+}
+
+/// The prompt's window, which counts down to the automatic answer.
+struct ApprovalView {
+    prompt: ApprovalPrompt,
+    started: Instant,
+    answer: Arc<Mutex<Option<Decision>>>,
+}
+
+impl super::window::View for ApprovalView {
+    fn ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut chosen = None;
+        egui::Panel::bottom("buttons")
+            .resizable(false)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "The connection is accepted automatically in {} seconds.",
+                        remaining_seconds(self.prompt.timeout, self.started.elapsed())
+                    ))
+                    .weak(),
+                );
+                ui.add_space(6.0);
+                // One row high: a right-to-left layout takes all the height
+                // it is given, and the panel would grow into the window.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y + 10.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if ui.button("Accept").clicked() {
+                            chosen = Some(Decision::Accepted);
+                        }
+                        if ui.button("Deny").clicked() {
+                            chosen = Some(Decision::Declined);
+                        }
+                    },
+                );
+                ui.add_space(10.0);
+            });
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(&self.prompt.text).wrap());
+                    if !self.prompt.reason.is_empty() {
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(format!("Reason: {}", self.prompt.reason)).wrap());
+                    }
+                });
+        });
+        // The countdown changes each second.
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        if let Some(decision) = chosen {
+            *self.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(decision);
+            return false;
+        }
+        true
+    }
 }
 
 /// Reads whether this session is locked, and how long it has had no input.
@@ -142,4 +198,75 @@ fn read_logind(session: &zbus::blocking::Proxy<'_>) -> anyhow::Result<(bool, Dur
         Duration::ZERO
     };
     Ok((locked || class == "greeter", idle_for))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::linux::window::View;
+
+    fn prompt(timeout: Duration) -> ApprovalPrompt {
+        ApprovalPrompt {
+            text: "Ada Lovelace wants to connect to this computer.".into(),
+            reason: "The printer does not print.".into(),
+            timeout,
+            lock_idle: Duration::from_secs(300),
+        }
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Runs the prompt's window for a frame. Returns whether it stays open.
+    fn frame(context: &egui::Context, view: &mut ApprovalView, events: Vec<egui::Event>) -> bool {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(440.0, 220.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut open = true;
+        context
+            .run_ui(input, |ui| open &= view.ui(ui))
+            .textures_delta
+            .clear();
+        open
+    }
+
+    #[test]
+    fn a_button_answers_and_closes_the_prompt() {
+        for (presses, decision) in [(1, Decision::Accepted), (2, Decision::Declined)] {
+            let answer = Arc::new(Mutex::new(None));
+            let mut view = ApprovalView {
+                prompt: prompt(Duration::from_secs(30)),
+                started: Instant::now(),
+                answer: Arc::clone(&answer),
+            };
+            let context = egui::Context::default();
+            assert!(frame(&context, &mut view, Vec::new()));
+            // Tab moves the focus to Accept, then Deny; Enter presses it.
+            for _ in 0..presses {
+                assert!(frame(&context, &mut view, vec![key(egui::Key::Tab)]));
+            }
+            assert!(!frame(&context, &mut view, vec![key(egui::Key::Enter)]));
+            assert_eq!(*answer.lock().unwrap(), Some(decision));
+        }
+    }
+
+    /// Shows the prompt on this desktop until it times out, to look at it.
+    #[test]
+    #[ignore = "opens a window on the desktop in WAYLAND_DISPLAY or DISPLAY"]
+    fn shows_the_prompt() {
+        let answer = ask(&prompt(Duration::from_secs(8)), || false);
+        assert!(answer.is_some());
+    }
 }

@@ -53,15 +53,18 @@ With a graphical session on the computer's screen, remote sessions too:
   as both `text/uri-list` and GNOME's `x-special/gnome-copied-files`, the
   only format Thunar, Caja and Nemo paste. **Send files** asks with zenity or
   kdialog. Files dropped on the remote view go to the transfer folder.
-- **Chat.** The technician's messages show as desktop notifications with a
-  **Reply** button, which asks for the answer in a dialog.
+- **Chat.** A chat window shows the conversation, with a box to answer in:
+  Enter sends and Shift+Enter starts a new line. A message from the
+  technician opens it, and the tray icon or the banner's **Chat** button
+  opens it again. The session helper draws it itself on X11 and Wayland,
+  on the CPU, so it needs no GPU and no toolkit installed.
 - **Tray icon.** The Agent's icon stays in the desktop's tray while it
   runs, where the desktop shows StatusNotifierItems, as KDE Plasma and Ubuntu's
   GNOME do. During a session, clicking it, or its
-  menu's **Reply** item, asks for a chat reply.
+  menu's **Chat** item, opens the chat window.
 - **Company policy.** The session banner is a notification that stays until
   the session ends. The connection notification is a notification too, and
-  the approval prompt a zenity or kdialog dialog. logind tells the Agent
+  the approval prompt a window of the helper's own, like the chat window. logind tells the Agent
   whether the session is locked or at the login screen, and an X11 session's
   X server how long it has had no input (otherwise logind's idle hint). A
   console with no session at all, as on a server, counts as locked and idle.

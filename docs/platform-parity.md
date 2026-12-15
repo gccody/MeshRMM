@@ -509,7 +509,7 @@ yet.
 | Dropped files land at the drop position | Yes (OLE drag and drop) | No: transfer folder | No: transfer folder |
 | Progress window on the device | Yes | Yes | Yes, with zenity or kdialog |
 | Received files marked as downloaded | Mark of the Web | Quarantine attribute | No |
-| Chat on the device | Notification-area icon and chat window | Menu bar item and popover | Notifications with **Reply**, and the tray icon |
+| Chat on the device | Notification-area icon and chat window | Menu bar item and popover | Tray icon and chat window |
 
 - **macOS audio** uses a ScreenCaptureKit option added in macOS 13; see
   [Platforms and installation](#platforms-and-installation).
@@ -527,9 +527,17 @@ yet.
   shows the transfer's progress.
 - **No Linux download marking.** Linux has no quarantine mechanism for
   downloads that file managers or the shell honour.
-- **Chat on Linux** has no window of its own: messages are desktop
-  notifications, and **Reply** asks for the answer in a zenity or kdialog
-  dialog. Clicking the tray icon asks for a reply too. Without a notification daemon the user sees no messages.
+- **Chat on Linux** is a window the session helper draws itself, on X11
+  and Wayland alike: egui lays it out and draws it on the CPU into
+  softbuffer's shared memory, so it needs no GPU
+  (`agent/src/remote/linux/window.rs`, `chat_window.rs`). The tray icon and
+  the banner's **Chat** button open it, and a message from the technician
+  opens it without taking the keyboard focus. Wayland lets no program raise
+  its own window, so there a message only asks the desktop for attention
+  when the window is already open behind others. The window draws with
+  egui's built-in fonts, which lack most emoji and non-Latin scripts; those
+  show as boxes. When the window can't be shown, a message is a
+  notification with no way to answer.
 
 ## Company policy and maintenance controls
 
@@ -537,7 +545,7 @@ yet.
 |---|---|---|---|
 | Session banner | Yes | Yes | Partly: a persistent notification |
 | Connection notification | Yes | Yes | Yes, as a notification |
-| Connection approval | Yes | Yes | Partly: needs zenity or kdialog |
+| Connection approval | Yes | Yes | Yes |
 | Approval accepts at once when locked and idle | Yes, the login screen counts as locked | Yes | Yes, the login screen and an empty console count as locked |
 | Border on the viewed monitor | Yes | Yes | No |
 | Annotations | Yes | Yes | No |
@@ -557,8 +565,14 @@ yet.
   **Highlight viewed monitor** unchecked and disabled for Linux devices.
 - **Blackout on Windows** needs `WDA_EXCLUDEFROMCAPTURE`, added in Windows
   10 2004 (`agent/src/remote/blackout.rs`).
-- **Linux approval** with no zenity or kdialog, or no helper on the console,
-  can't show the prompt, so it waits out the timeout and then accepts. A
+- **The Linux session banner** is a notification that stays until the
+  session ends, with a **Chat** button. A banner window at the top of the
+  screen needs a place and a layer above other windows that only X11 and
+  wlroots' layer-shell offer; GNOME's Wayland session has neither.
+- **Linux approval** is a window of the session helper's own, like its chat
+  window, kept above other windows on X11; Wayland lets no program do that.
+  With no helper on the console, or no X11 or Wayland display to show it
+  on, nothing asks, so it waits out the timeout and then accepts. A
   login screen counts as locked, and seat0 with no session at all counts as
   locked and idle. Greeters report no idle time to logind, so X11 sessions
   use the X server's; a Wayland greeter that sets no idle hint keeps asking
@@ -628,7 +642,7 @@ yet.
   (`agent/src/remote/linux/tray.rs`), which KDE Plasma, Ubuntu's GNOME
   (through its AppIndicator extension) and other StatusNotifierItem trays
   show; GNOME without the extension shows none. A click, or its menu's
-  **Reply** item, asks for a chat reply during a session. Each Mac user's
+  **Chat** item, opens the chat window during a session. Each Mac user's
   helper keeps a menu bar item, which opens the chat during a session
   (`agent/src/remote/macos/ui.rs`); the login window shows none.
 
