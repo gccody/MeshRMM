@@ -39,6 +39,7 @@ use crate::remote::unsent::{ATTEMPTS, Report, Unsent};
 
 mod download;
 mod parse;
+mod removal;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -912,12 +913,30 @@ fn uninstall(
             };
             result(index, name, Some(package.clone()), attempt)
         }
-        UninstallItem::Inventory { name, version } => result(
-            index,
+        UninstallItem::Inventory {
             name,
-            None,
-            platform::uninstall_inventory(name, version.as_deref()),
-        ),
+            source,
+            version,
+            architecture,
+        } => {
+            let attempt = if source.platform() == meshrmm_protocol::DevicePlatform::current() {
+                platform::uninstall_inventory(
+                    tools,
+                    &Program {
+                        name,
+                        source: *source,
+                        version: version.as_deref(),
+                        architecture: architecture.as_deref(),
+                    },
+                )
+            } else {
+                Attempt::skipped(format!(
+                    "It is from another operating system's software list ({}).",
+                    source.as_str()
+                ))
+            };
+            result(index, name, None, attempt)
+        }
         UninstallItem::Command {
             name,
             command,
@@ -944,6 +963,16 @@ fn uninstall(
             result(index, name, None, attempt)
         }
     }
+}
+
+/// A program from the software inventory to uninstall, as the inventory
+/// lists it.
+pub(crate) struct Program<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) source: meshrmm_protocol::ApplicationSource,
+    pub(crate) version: Option<&'a str>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) architecture: Option<&'a str>,
 }
 
 /// Whether a detection rule finds its application.

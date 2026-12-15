@@ -83,7 +83,7 @@ export function ApplicationEditor({ application, files, returnFocus, onClose, on
           <label htmlFor="application-version">Pinned version
             <input id="application-version" value={draft.pinnedVersion} onChange={(event) => update({ pinnedVersion: event.target.value })} placeholder="Latest" />
           </label>
-          <small className="field-help">A pinned version installs exactly that version with winget and Chocolatey, and holds the application back from updates everywhere. Leave it empty to install and keep the latest.</small>
+          <small className="field-help">A pinned version installs exactly that version with winget and Chocolatey, and with Snap from the channel that offers it; a Flatpak pinned to a commit installs that commit. Everywhere it holds the application back from updates. Leave it empty to install and keep the latest.</small>
 
           {draft.sources.map((source, index) => (
             <SourceFields key={index} index={index} source={source} files={files} editsInstallers={editsInstallers} removable={draft.sources.length > 1} onChange={(change) => updateSource(index, change)} onRemove={() => removeSource(index)} />

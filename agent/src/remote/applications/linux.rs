@@ -1,17 +1,22 @@
 //! Applications on Linux: Flatpaks in the system installation, snaps, and
 //! package and script installers. Distribution packages are patch
 //! management's (docs/patch-management.md), so APT, DNF and pacman packages
-//! aren't listed here; a custom `.deb` or `.rpm` installs through them.
+//! aren't listed here; a custom `.deb` or `.rpm` installs through them, and
+//! a package the software inventory lists is uninstalled through its
+//! manager (see `inventory`).
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use meshrmm_protocol::{
-    APPLICATION_SCAN_TIMEOUT_SECONDS, PackageKey, PackageRef, PackageSource, ScannedPackage,
+    APPLICATION_SCAN_TIMEOUT_SECONDS, ItemOutcome, PackageKey, PackageRef, PackageSource,
+    ScannedPackage,
 };
 
-use super::{Attempt, ITEM_TIMEOUT, Verdict, extension, parse};
+use super::{Attempt, ITEM_TIMEOUT, Program, Verdict, extension, parse, removal};
 use crate::remote::process::{self, Ran};
+
+mod inventory;
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(APPLICATION_SCAN_TIMEOUT_SECONDS);
 const FOLDERS: [&str; 5] = [
@@ -234,41 +239,131 @@ fn attempt(tool: &Tool, args: &[&str]) -> Attempt {
 /// Installs a Flatpak from the system installation's remotes, such as
 /// Flathub, or a snap from its default channel. A snap that asks for
 /// classic confinement, which the library chose, gets it.
+///
+/// A pinned version is installed where the manager can: a Flatpak pinned to
+/// a commit is moved to it with `flatpak update --commit`, and a snap is
+/// installed from the channel that offers the version and held back from
+/// snapd's automatic refreshes. A Flatpak pinned to a version number is
+/// installed at its current commit, since Flatpak can't look a version up.
 pub(super) fn install(tool: &Tool, package: &PackageRef) -> Attempt {
     let id = package.id.as_str();
     match tool.source {
         PackageSource::Flatpak => {
-            let first = attempt(tool, &["install", "--system", "--noninteractive", "-y", id]);
-            // With several remotes that have it, such as Fedora's own and
-            // Flathub, Flatpak asks which to use, and fails without a
-            // terminal. Name one: Flathub first, then the others in the
-            // installation's order, past those that don't have it.
-            if first.outcome != meshrmm_protocol::ItemOutcome::Failed
-                || !first.output.contains("Multiple remotes")
-            {
-                return first;
-            }
-            for remote in flatpak_remotes(tool) {
-                let tried = attempt(
-                    tool,
-                    &["install", "--system", "--noninteractive", "-y", &remote, id],
-                );
-                if !tried.output.contains("Nothing matches") {
-                    return tried;
+            let installed = flatpak_install(tool, id);
+            match package.version.as_deref() {
+                Some(commit)
+                    if installed.outcome == ItemOutcome::Succeeded
+                        && removal::is_flatpak_commit(commit) =>
+                {
+                    let moved = attempt(
+                        tool,
+                        &removal::borrowed(&removal::flatpak_commit(id, commit)),
+                    );
+                    then(installed, moved, &format!("move it to commit {commit}"))
                 }
+                _ => installed,
             }
-            first
         }
-        _ => {
-            let first = attempt(tool, &["install", id]);
-            if first.outcome == meshrmm_protocol::ItemOutcome::Failed
-                && first.output.contains("classic confinement")
-            {
-                return attempt(tool, &["install", "--classic", id]);
+        _ => match package.version.as_deref() {
+            Some(version) => snap_install_pinned(tool, id, version),
+            None => snap_install(tool, id, None),
+        },
+    }
+}
+
+/// `first`, which worked, followed by `second`: their output together, and
+/// `second`'s failure as the item's, saying it couldn't `what`.
+fn then(first: Attempt, second: Attempt, what: &str) -> Attempt {
+    let output = format!("{}\n{}", first.output.trim_end(), second.output);
+    if second.outcome == ItemOutcome::Failed {
+        return Attempt {
+            error: Some(format!(
+                "Installed it, but could not {what}: {}",
+                second.error.unwrap_or_default()
+            )),
+            output,
+            ..second
+        };
+    }
+    Attempt { output, ..first }
+}
+
+/// Installs a snap from `channel`, or its default one, with classic
+/// confinement if it asks for it.
+fn snap_install(tool: &Tool, id: &str, channel: Option<&str>) -> Attempt {
+    let install = |classic| {
+        attempt(
+            tool,
+            &removal::borrowed(&removal::snap_install(id, channel, classic)),
+        )
+    };
+    let first = install(false);
+    if first.outcome == ItemOutcome::Failed && first.output.contains("classic confinement") {
+        return install(true);
+    }
+    first
+}
+
+/// Installs the version a snap's channel offers now, from the most stable
+/// channel that has it, and holds the snap back from snapd's automatic
+/// refreshes. snapd installs only what a channel offers: an older
+/// revision needs the publisher's access to the store.
+fn snap_install_pinned(tool: &Tool, id: &str, version: &str) -> Attempt {
+    let info = match tool.run(&["info", "--unicode=never", id], SCAN_TIMEOUT) {
+        Ok(ran) if ran.success() => ran,
+        Ok(ran) => return Attempt::failed(format!("snap info failed: {}", ran.complaint())),
+        Err(error) => return Attempt::failed(format!("{error:#}")),
+    };
+    let channels = removal::snap_channels(&info.stdout);
+    let Some(channel) = removal::snap_channel_for(&channels, version) else {
+        let mut offered = Vec::new();
+        for channel in &channels {
+            if !offered.contains(&channel.version.as_str()) {
+                offered.push(channel.version.as_str());
             }
-            first
+        }
+        offered.truncate(8);
+        return Attempt::failed(if offered.is_empty() {
+            format!("No channel of the snap offers version {version}.")
+        } else {
+            format!(
+                "No channel of the snap offers version {version} now; they offer {}.",
+                offered.join(", ")
+            )
+        });
+    };
+    let installed = snap_install(tool, id, Some(&channel.name));
+    if installed.outcome != ItemOutcome::Succeeded {
+        return installed;
+    }
+    let held = attempt(tool, &removal::borrowed(&removal::snap_hold(id)));
+    then(
+        installed,
+        held,
+        "hold it back from snapd's automatic refreshes",
+    )
+}
+
+/// Installs a Flatpak from the system installation's remotes.
+fn flatpak_install(tool: &Tool, id: &str) -> Attempt {
+    let first = attempt(tool, &["install", "--system", "--noninteractive", "-y", id]);
+    // With several remotes that have it, such as Fedora's own and Flathub,
+    // Flatpak asks which to use, and fails without a terminal. Name one:
+    // Flathub first, then the others in the installation's order, past
+    // those that don't have it.
+    if first.outcome != ItemOutcome::Failed || !first.output.contains("Multiple remotes") {
+        return first;
+    }
+    for remote in flatpak_remotes(tool) {
+        let tried = attempt(
+            tool,
+            &["install", "--system", "--noninteractive", "-y", &remote, id],
+        );
+        if !tried.output.contains("Nothing matches") {
+            return tried;
         }
     }
+    first
 }
 
 /// The system installation's remotes, Flathub first.
@@ -406,8 +501,8 @@ pub(super) fn run_command(line: &str) -> Attempt {
     Attempt::of(process::run(command, ITEM_TIMEOUT), Verdict::by_code)
 }
 
-pub(super) fn uninstall_inventory(_name: &str, _version: Option<&str>) -> Attempt {
-    Attempt::failed("Programs are uninstalled from the inventory on Windows only.")
+pub(super) fn uninstall_inventory(tools: &[Tool], program: &Program) -> Attempt {
+    inventory::uninstall(tools, program)
 }
 
 pub(super) fn registry_exists(_key: &str, _value: Option<&str>) -> bool {

@@ -13,15 +13,15 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use meshrmm_protocol::{
-    APPLICATION_SCAN_TIMEOUT_SECONDS, ItemOutcome, PackageKey, PackageRef, PackageSource,
-    ScannedPackage,
+    APPLICATION_SCAN_TIMEOUT_SECONDS, ApplicationSource, ItemOutcome, PackageKey, PackageRef,
+    PackageSource, ScannedPackage,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_WOW64_32KEY,
     KEY_WOW64_64KEY, REG_SAM_FLAGS,
 };
 
-use super::{Attempt, ITEM_TIMEOUT, Verdict, extension, parse};
+use super::{Attempt, ITEM_TIMEOUT, Program, Verdict, extension, parse};
 use crate::remote::process::{self, Ran};
 use crate::remote::system_info::windows::registry::Key;
 
@@ -542,7 +542,13 @@ fn quiet_command(entry: &Entry) -> Option<Command> {
 /// quiet uninstaller or its Windows Installer product code, and waits up to
 /// two minutes for its entry to go, since some uninstallers hand the work to
 /// a copy of themselves and exit at once.
-pub(super) fn uninstall_inventory(name: &str, version: Option<&str>) -> Attempt {
+pub(super) fn uninstall_inventory(_tools: &[Tool], program: &Program) -> Attempt {
+    if program.source != ApplicationSource::Windows {
+        return Attempt::failed(
+            "It is installed for one user, and programs installed per user can't be uninstalled.",
+        );
+    }
+    let (name, version) = (program.name, program.version);
     let found = entries(name, version);
     let Some(entry) = found.first() else {
         return Attempt::unchanged("It isn't installed for every user on this device.");

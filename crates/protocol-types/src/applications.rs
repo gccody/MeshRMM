@@ -19,7 +19,7 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DevicePlatform, clean_optional, clean_text};
+use crate::{ApplicationSource, DevicePlatform, clean_optional, clean_text};
 
 /// The most installed packages a scan lists.
 pub const MAX_SCANNED_PACKAGES: usize = 5_000;
@@ -526,12 +526,19 @@ impl UpdateChoice {
 pub enum UninstallItem {
     /// A package, by its manager.
     Package { name: String, package: PackageKey },
-    /// A Windows program from the inventory, by its quiet uninstaller or its
-    /// Windows Installer product code.
+    /// A program from the device's software inventory, as it lists it:
+    /// on Windows by its quiet uninstaller or its Windows Installer product
+    /// code, on Linux by the package manager `source` names, on macOS by the
+    /// bundle's Homebrew cask, its installer package's receipt, or itself.
     Inventory {
         name: String,
+        source: ApplicationSource,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
+        /// Where the source records one, such as dpkg's `i386`, which tells
+        /// apart a package installed for several architectures.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        architecture: Option<String>,
     },
     /// A custom installer's application, by its uninstall command.
     Command {

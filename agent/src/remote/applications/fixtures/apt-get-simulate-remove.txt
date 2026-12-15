@@ -1,0 +1,21 @@
+NOTE: This is only a simulation!
+      apt-get needs root privileges for real execution.
+      Keep also in mind that locking is deactivated,
+      so don't depend on the relevance to the real current situation!
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Solving dependencies...
+The following packages were automatically installed and are no longer required:
+  libexiv2-28 libexiv2-data libgexiv2-2 libglycin-gtk4-2-0 libgsf-1-114
+  libgsf-1-common libgxps2t64 libinireader0 libllvm21:i386
+  libtotem-plparser-common libtotem-plparser18 localsearch nautilus-data
+  tinysparql
+Use 'apt autoremove' to remove them.
+The following packages will be REMOVED:
+  nautilus ubuntu-desktop-minimal ubuntu-session xdg-desktop-portal-gnome
+0 upgraded, 0 newly installed, 4 to remove and 14 not upgraded.
+Remv ubuntu-desktop-minimal [1.570.4]
+Remv ubuntu-session [50.1-0ubuntu0.2]
+Remv xdg-desktop-portal-gnome [50.0-0ubuntu1]
+Remv nautilus [1:50.2.2-0ubuntu0.2]

@@ -1,5 +1,6 @@
-//! Applications on a Mac: Homebrew formulae and casks, and installer
-//! packages.
+//! Applications on a Mac: Homebrew formulae and casks, installer
+//! packages, and the application bundles the software inventory lists (see
+//! `inventory`).
 //!
 //! Homebrew refuses to run as root, so the Agent runs `brew` as the user who
 //! owns the Homebrew installation, through `sudo -n` (which never asks for
@@ -15,8 +16,10 @@ use meshrmm_protocol::{
     APPLICATION_SCAN_TIMEOUT_SECONDS, PackageKey, PackageRef, PackageSource, ScannedPackage,
 };
 
-use super::{Attempt, ITEM_TIMEOUT, Verdict, extension, parse};
+use super::{Attempt, ITEM_TIMEOUT, Program, Verdict, extension, parse};
 use crate::remote::process::{self, Ran};
+
+mod inventory;
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(APPLICATION_SCAN_TIMEOUT_SECONDS);
 /// Where Homebrew installs itself on Apple silicon and on Intel Macs.
@@ -157,7 +160,8 @@ fn attempt(tool: &Tool, args: &[&str]) -> Attempt {
 }
 
 /// Homebrew installs a formula's or cask's current version; a version the
-/// library pins can't be chosen.
+/// library pins can't be chosen. Versioned formulae such as `node@20` are
+/// packages of their own, which the library names as such.
 // Homebrew's names and taps are lowercase; it is given them so.
 pub(super) fn install(tool: &Tool, package: &PackageRef) -> Attempt {
     let id = package.id.to_ascii_lowercase();
@@ -207,8 +211,8 @@ pub(super) fn run_command(line: &str) -> Attempt {
     Attempt::of(process::run(command, ITEM_TIMEOUT), Verdict::by_code)
 }
 
-pub(super) fn uninstall_inventory(_name: &str, _version: Option<&str>) -> Attempt {
-    Attempt::failed("Programs are uninstalled from the inventory on Windows only.")
+pub(super) fn uninstall_inventory(tools: &[Tool], program: &Program) -> Attempt {
+    inventory::uninstall(tools, program)
 }
 
 pub(super) fn registry_exists(_key: &str, _value: Option<&str>) -> bool {
