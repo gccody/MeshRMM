@@ -400,6 +400,7 @@ pub enum DeviceApplications {
     Publisher,
     Architecture,
     InstalledAt,
+    UserName,
     Source,
 }
 

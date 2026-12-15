@@ -1,7 +1,7 @@
 //! Uninstalling what the software inventory lists, through the package
 //! manager that owns it: APT (or dpkg), DNF (or YUM, or rpm), pacman,
-//! Flatpak's system installation, or snapd. All run as root, without
-//! asking anything.
+//! Flatpak, or snapd. All run without asking anything: as root, but for
+//! Flatpak in a user's own installation, which runs as that user.
 //!
 //! What the system needs is refused before anything is removed: dpkg's
 //! essential, protected and required-priority packages, the packages DNF
@@ -58,6 +58,7 @@ fn remove(program: &Path, args: &[&str]) -> Attempt {
 pub(super) fn uninstall(tools: &[Tool], program: &Program) -> Attempt {
     match program.source {
         ApplicationSource::Flatpak => return flatpak(tools, program),
+        ApplicationSource::FlatpakUser => return flatpak_user(tools, program),
         ApplicationSource::Snap => return snap(tools, program),
         ApplicationSource::Dpkg | ApplicationSource::Rpm | ApplicationSource::Pacman => {}
         _ => return Attempt::failed("It isn't from a Linux software list."),
@@ -356,6 +357,103 @@ fn flatpak(tools: &[Tool], program: &Program) -> Attempt {
             some(&ids)
         )),
     }
+}
+
+/// A Flatpak in a user's own installation, found as the inventory found
+/// it: in the installations of the account's home folders, by the name or
+/// ID it lists, its version and architecture. Flatpak runs as the account,
+/// with that installation as its user installation; root's would be
+/// another, and would leave files in the home that the user doesn't own.
+fn flatpak_user(tools: &[Tool], program: &Program) -> Attempt {
+    use crate::remote::system_info::linux::flatpak;
+    use crate::remote::user_database::UserEntry;
+
+    let tool = match tool(tools, PackageSource::Flatpak) {
+        Ok(tool) => tool,
+        Err(attempt) => return attempt,
+    };
+    let Some(user) = program.user else {
+        return Attempt::failed("The software list doesn't say which user has it.");
+    };
+    // The inventory names an account the user database doesn't know by
+    // its ID; Flatpak can't run as one with no groups or home it knows.
+    let Some(account) =
+        UserEntry::named(user).or_else(|| user.parse().ok().and_then(UserEntry::of))
+    else {
+        return Attempt::failed(format!(
+            "The device's user database has no account {user}, so Flatpak can't run as it."
+        ));
+    };
+    let mut found = Vec::new();
+    for home in flatpak::homes() {
+        if home.owner != account.uid {
+            continue;
+        }
+        let installation = home.installation();
+        for deployed in flatpak::deployed(&installation, account.uid) {
+            if removal::flatpak_user_is(
+                &deployed.id,
+                &deployed.application,
+                program.name,
+                program.version,
+                program.architecture,
+            ) {
+                found.push((home.path.clone(), installation.clone(), deployed));
+            }
+        }
+    }
+    let (home, installation, deployed) = match found.as_slice() {
+        [] => {
+            return Attempt::unchanged(format!(
+                "It isn't installed in {user}'s own Flatpak installation."
+            ));
+        }
+        [one] => one,
+        _ => {
+            let places = found
+                .iter()
+                .map(|(home, _, deployed)| format!("{} in {}", deployed.id, home.display()))
+                .collect::<Vec<_>>();
+            return Attempt::failed(format!(
+                "Several of {user}'s Flatpaks are named {}: {}. Uninstall the one you mean with a script.",
+                program.name,
+                some(&places)
+            ));
+        }
+    };
+    let Some(reference) = deployed.reference() else {
+        return Attempt::failed(format!(
+            "Its deployment, {}, isn't one Flatpak can be told to uninstall.",
+            deployed.current.display()
+        ));
+    };
+    let runtime = PathBuf::from(format!("/run/user/{}", account.uid));
+    let runtime = std::fs::metadata(&runtime)
+        .is_ok_and(|metadata| {
+            use std::os::unix::fs::MetadataExt;
+            metadata.is_dir() && metadata.uid() == account.uid
+        })
+        .then_some(runtime);
+    let mut command = Command::new(&tool.program);
+    command
+        .args(removal::flatpak_user_uninstall(&reference))
+        .env_clear()
+        .envs(removal::flatpak_user_environment(
+            &account.name,
+            home,
+            installation,
+            runtime.as_deref(),
+            locale(),
+        ))
+        .current_dir(home);
+    let attempt = Attempt::of(
+        process::run_as(command, ITEM_TIMEOUT, &account),
+        Verdict::by_code,
+    );
+    let installed = flatpak::deployed(installation, account.uid)
+        .iter()
+        .any(|left| left.id == deployed.id);
+    still_installed(attempt, installed)
 }
 
 /// A snap that is an application: bases, the core, snapd, kernels, gadgets

@@ -24,18 +24,48 @@ use windows::core::HSTRING;
 
 pub(super) fn list() -> anyhow::Result<Vec<Application>> {
     let manager = PackageManager::new()?;
-    let mut applications = Vec::new();
+    Ok(listed(&manager)?
+        .into_iter()
+        .map(|listed| listed.application)
+        .collect())
+}
+
+/// A package the inventory lists, and how it lists it.
+pub(crate) struct Listed {
+    /// Such as `Microsoft.BingWeather_4.53.70822.0_x64__8wekyb3d8bbwe`.
+    pub(crate) full_name: String,
+    /// Such as `Microsoft.BingWeather_8wekyb3d8bbwe`.
+    pub(crate) family_name: String,
+    /// Signed as part of Windows. Settings hides these, and so does the
+    /// inventory.
+    pub(crate) system_signed: bool,
+    pub(crate) application: Application,
+}
+
+/// The packages the inventory lists, as it lists them.
+pub(crate) fn listed(manager: &PackageManager) -> windows::core::Result<Vec<Listed>> {
+    let mut listed = Vec::new();
     for package in manager.FindPackagesWithPackageTypes(PackageTypes::Main)? {
-        if let Some(application) = facts(&manager, &package).as_ref().and_then(application) {
-            applications.push(application);
+        let Some(facts) = facts(manager, &package) else {
+            continue;
+        };
+        if let Some(application) = application(&facts) {
+            listed.push(Listed {
+                system_signed: facts.signature == Some(PackageSignatureKind::System),
+                full_name: facts.full_name,
+                family_name: facts.family_name,
+                application,
+            });
         }
     }
-    Ok(applications)
+    Ok(listed)
 }
 
 /// What decides whether a package is listed, and how.
 #[derive(Debug, Default)]
 struct Facts {
+    full_name: String,
+    family_name: String,
     /// The package's name, such as `Microsoft.WindowsCalculator`.
     name: String,
     /// The name Settings shows, such as `Windows Calculator`, when it could
@@ -94,6 +124,11 @@ fn facts(manager: &PackageManager, package: &Package) -> Option<Facts> {
         })
         .flatten();
     Some(Facts {
+        family_name: id
+            .FamilyName()
+            .map(|name| name.to_string())
+            .unwrap_or_default(),
+        full_name,
         display_name,
         version: id.Version().ok(),
         publisher_display_name: package
@@ -254,6 +289,7 @@ fn application(facts: &Facts) -> Option<Application> {
             .map(str::to_owned),
         architecture: facts.architecture.and_then(architecture).map(str::to_owned),
         installed_at_unix_ms: facts.installed_at,
+        user: None,
         source: ApplicationSource::WindowsStore,
     })
 }
@@ -329,6 +365,8 @@ mod tests {
 
     fn calculator() -> Facts {
         Facts {
+            full_name: "Microsoft.WindowsCalculator_11.2607.0.0_x64__8wekyb3d8bbwe".into(),
+            family_name: "Microsoft.WindowsCalculator_8wekyb3d8bbwe".into(),
             name: "Microsoft.WindowsCalculator".into(),
             display_name: Some("Windows Calculator".into()),
             version: Some(PackageVersion {

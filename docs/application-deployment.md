@@ -269,9 +269,12 @@ dialog also offers chosen devices, companies, tags or every device instead.
 ### Uninstalling from the software list
 
 The request names each program as the software list does: its name, the
-source that found it (`windows`, `macos_app`, `dpkg`, `rpm`, `pacman`,
-`flatpak` or `snap`), its version and, where the source records one, its
-architecture. Each program goes to devices on its source's platform.
+source that found it (`windows`, `windows_store`, `macos_app`, `dpkg`,
+`rpm`, `pacman`, `flatpak`, `flatpak_user` or `snap`), its version, where
+the source records one its architecture, and for `flatpak_user` the user
+the list names (`400 invalid_application_run` without one; other sources'
+programs are sent without it). Each program goes to devices on its source's
+platform.
 Everything that would break the system is refused before anything is
 removed, and the item fails with the reason.
 
@@ -284,6 +287,35 @@ installed for one user (`windows_user`) are refused (`400
 invalid_application_run`): they live in their user's registry hive and
 often need that user signed in.
 
+**Microsoft Store** apps (`windows_store`), with Windows' package manager
+(`Windows.Management.Deployment.PackageManager`), as SYSTEM:
+
+1. The packages are found as the software list finds them, by name, version
+   and architecture. Packages of several families under one name fail,
+   naming the families; none is removed.
+2. Refused: what `Get-AppxPackage` reports as `NonRemovable`, decided the
+   way it decides it: a package signed as part of Windows
+   (`SignatureKind` `System`), or a family on Windows' uninstall blocklist,
+   as `IsPackageFamilyInUninstallBlocklist` in `appxalluserstore.dll`
+   answers (Windows Security and App Installer are on it). That export isn't
+   documented; where it is missing, Windows' own refusal decides. App
+   Installer (`Microsoft.DesktopAppInstaller_8wekyb3d8bbwe`) is refused in
+   any case: MeshRMM's winget comes with it.
+3. A family Windows provisions (`FindProvisionedPackages`), installing it
+   for each new user, is deprovisioned first
+   (`DeprovisionPackageForAllUsersAsync`), so a user signing in meanwhile
+   doesn't get it again.
+4. Each package is removed for every user who has it
+   (`RemovePackageAsync` with `RemovalOptions.RemoveForAllUsers`). Nothing
+   asks Windows to delete users' data: a user's folder in
+   `%LOCALAPPDATA%\Packages` stayed when this was tried with a user not
+   signed in at the console.
+5. A failure gives Windows' own text and its error code ("Deployment
+   DeStage operation … failed with error 0x80070032. See
+   http://go.microsoft.com/fwlink/?LinkId=235160 … (0x80070032)"). An
+   operation still running at the item's time limit is cancelled. A package
+   still installed for any user afterwards fails the item.
+
 **Linux**, as root, without asking anything:
 
 | Source | Found by | Dry run | Removed with |
@@ -292,6 +324,7 @@ often need that user signed in.
 | rpm | `rpm -q name-version-release.arch`, so one of several kernels can be chosen | `rpm -e --test` must find no package that needs it | `dnf remove -y`, else `yum remove -y`, else `rpm -e` |
 | pacman | `pacman -Q name` | `pacman -Rsp` must find no package that needs it | `pacman -Rs --noconfirm` |
 | Flatpak | Name or ID, and version, in `flatpak list --system --app` | | `flatpak uninstall --system --noninteractive -y` |
+| Flatpak, a user's own (`flatpak_user`) | Name or ID, version and architecture, among the applications deployed in the user's `~/.local/share/flatpak`, read as the [software list](hardware-and-software.md) reads them | | `flatpak uninstall --user --noninteractive -y app/<id>/<arch>/<branch>`, as the user (below) |
 | Snap | `snap list name` | | `snap remove` |
 
 - Refused: dpkg's `Essential: yes`, `Protected: yes` and `Priority:
@@ -317,7 +350,20 @@ often need that user signed in.
   `/sbin` are searched for the managers.
 - A package still installed afterwards fails the item. Several Flatpaks with
   the name fail, naming their IDs: uninstall the one meant from the
-  device's packages. A Flatpak in a user's installation isn't found.
+  device's packages.
+- A Flatpak in a user's own installation is removed by Flatpak running as
+  that user: the account the list names, looked up by name (or by ID, when
+  the list names it by ID) in the user database, with its groups, its home
+  folders' installations (homes it owns, from `/etc/passwd` and `/home`),
+  and an environment of its own (`HOME`, `USER`, `LOGNAME`, `PATH`, the
+  locale, `FLATPAK_USER_DIR` set to the installation the list read, and its
+  `XDG_RUNTIME_DIR` and session bus where `/run/user/<uid>` is the
+  account's). An account the user database doesn't know fails. It runs
+  outside a systemd scope, so it stops with the Agent's service. The ref
+  is built from where the app's `current` link points, and only from an
+  architecture and branch of letters, digits, `.`, `_` and `-` not starting
+  with `-` or `.`. The user's data in `~/.var/app/<id>` stays
+  (no `--delete-data`), as for the system installation and APT.
 
 **macOS**, as root, for the bundles the software list has under the name
 (and version), in `/Applications` and users' `~/Applications`, looking at
@@ -494,7 +540,7 @@ log records:
 | `DELETE /v1/applications/{id}` | `409 application_in_use` while a policy names it. |
 | `GET /v1/agents/{id}/packages` | `{device_id, status: {managers, scanned_at, received_at}, scanning, running, packages}`: each package's `source`, `package_id`, `name`, `version`, `available_version`, `outdated_since`, `application_id`, `application_name` and `held`. |
 | `POST /v1/agents/{id}/packages/scan` | Asks the online device to scan; returns the scan's run, or the scan already asked for. |
-| `POST /v1/agents/{id}/application-runs` | `{action: "install", application_ids}`, `{action: "update", mode: "all"}` or `{action: "update", mode: "only" or "except", application_ids, packages}`, or `{action: "uninstall", application_ids, packages, inventory: [{name, source, version, architecture}]}`, with packages as `source:id` and inventory programs as the [software list](hardware-and-software.md) gives them (`source` other than `windows_user`). Returns the run. `409 device_offline`, `409 application_run_running`, `409 application_pinned` when everything an update names is pinned, `400 not_applicable` when nothing is for the device. |
+| `POST /v1/agents/{id}/application-runs` | `{action: "install", application_ids}`, `{action: "update", mode: "all"}` or `{action: "update", mode: "only" or "except", application_ids, packages}`, or `{action: "uninstall", application_ids, packages, inventory: [{name, source, version, architecture, user}]}`, with packages as `source:id` and inventory programs as the [software list](hardware-and-software.md) gives them (`source` other than `windows_user`; `user` for `flatpak_user` only). Returns the run. `409 device_offline`, `409 application_run_running`, `409 application_pinned` when everything an update names is pinned, `400 not_applicable` when nothing is for the device. |
 | `GET /v1/application-runs?device_id=&action=&limit=` | Runs, newest first (50 by default, at most 200). |
 | `GET /v1/application-runs/{id}` | A run with each application's `outcome`, `version`, `exit_code`, `error` and `output`. |
 | `GET /v1/packages/outdated?query=&limit=&offset=` | A page of the fleet's outdated packages, on the most devices first, then by name: `{packages, matching, totals}`. Each package has `source`, `package_id`, `name`, `application_id`, `application_name`, `held` (pinned), `available_version` (the newest a scan offered) and `devices` (how many have it outdated). `query` matches part of the name, the ID or the library application's name, in any case; `matching` is how many packages it matches. `totals` is `{packages, updates}` of the packages that aren't held, whatever the search: how many, and how many devices have each outdated, added up. `limit` is 100 by default and at most 200; 0 returns only the counts. |
@@ -559,8 +605,8 @@ application history. A deleted device's packages go with it; its runs stay.
   at a time, and the results queue that outlives reconnects. The files in
   `agent/src/remote/applications/` are:
   - `windows.rs`, `macos.rs` and `linux.rs`: the managers and installers;
-  - `linux/inventory.rs` and `macos/inventory.rs`: uninstalling from the
-    software list;
+  - `linux/inventory.rs`, `macos/inventory.rs` and `windows/store.rs`:
+    uninstalling from the software list;
   - `removal.rs`: what those read and refuse, and the command lines they
     and pinned installs run, tested on every platform;
   - `parse.rs`: the managers' output, tested on captured output in

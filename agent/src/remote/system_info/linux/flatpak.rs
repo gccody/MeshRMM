@@ -19,34 +19,65 @@ const MOST_PER_USER: usize = 1000;
 /// AppStream files are a few kilobytes; a larger one isn't read.
 const MOST_METAINFO_BYTES: u64 = 1024 * 1024;
 
-/// Every user's own Flatpak applications. Homes come from `/etc/passwd` and
-/// the folders in `/home`, which also covers directory accounts that have
-/// signed in on this computer.
+/// Every user's own Flatpak applications, each with the account it is
+/// installed for.
 pub(super) fn user_applications() -> Vec<Application> {
-    let mut homes = BTreeSet::new();
-    if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
-        homes.extend(passwd_homes(&passwd));
-    }
-    if let Ok(entries) = std::fs::read_dir("/home") {
-        homes.extend(entries.flatten().map(|entry| entry.path()));
-    }
-    let mut seen = BTreeSet::new();
     let mut applications = Vec::new();
-    for home in homes {
-        // The same folder by two names, such as Silverblue's /home and
-        // /var/home, is read once.
-        let Ok(metadata) = std::fs::metadata(&home) else {
-            continue;
-        };
-        if !metadata.is_dir() || !seen.insert((metadata.dev(), metadata.ino())) {
-            continue;
-        }
-        applications.extend(installation_applications(
-            &home.join(USER_INSTALLATION),
-            metadata.uid(),
+    for home in homes() {
+        // An account the user database doesn't know is named by its ID.
+        let user = crate::remote::user_database::UserEntry::of(home.owner)
+            .map_or_else(|| home.owner.to_string(), |account| account.name);
+        applications.extend(deployed(&home.installation(), home.owner).into_iter().map(
+            |deployed| Application {
+                user: Some(user.clone()),
+                ..deployed.application
+            },
         ));
     }
     applications
+}
+
+/// A home folder, and the account that owns it, whose installation is the
+/// account's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Home {
+    pub(crate) path: PathBuf,
+    pub(crate) owner: u32,
+}
+
+impl Home {
+    /// Its Flatpak installation.
+    pub(crate) fn installation(&self) -> PathBuf {
+        self.path.join(USER_INSTALLATION)
+    }
+}
+
+/// Every home folder: those in `/etc/passwd` and the folders in `/home`,
+/// which also covers directory accounts that have signed in on this
+/// computer. The same folder by two names, such as Silverblue's /home and
+/// /var/home, is listed once.
+pub(crate) fn homes() -> Vec<Home> {
+    let mut paths = BTreeSet::new();
+    if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
+        paths.extend(passwd_homes(&passwd));
+    }
+    if let Ok(entries) = std::fs::read_dir("/home") {
+        paths.extend(entries.flatten().map(|entry| entry.path()));
+    }
+    let mut seen = BTreeSet::new();
+    let mut homes = Vec::new();
+    for path in paths {
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() && seen.insert((metadata.dev(), metadata.ino())) {
+            homes.push(Home {
+                path,
+                owner: metadata.uid(),
+            });
+        }
+    }
+    homes
 }
 
 /// The home folders in `/etc/passwd`, without the `/` and nonexistent homes
@@ -61,10 +92,44 @@ fn passwd_homes(passwd: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// An application deployed in a user's installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Deployed {
+    pub(crate) id: String,
+    /// Where `current` points, such as `x86_64/stable`: the architecture
+    /// and branch of the deployment in use.
+    pub(crate) current: PathBuf,
+    /// As the inventory lists it, without its user.
+    pub(crate) application: Application,
+}
+
+impl Deployed {
+    /// Its ref, such as `app/org.mozilla.firefox/x86_64/stable`, which
+    /// Flatpak is given: `None` unless `current` is an architecture and a
+    /// branch of the characters Flatpak allows, neither starting with `-`.
+    pub(crate) fn reference(&self) -> Option<String> {
+        let mut parts = self.current.iter().map(|part| part.to_str());
+        let (Some(Some(architecture)), Some(Some(branch)), None) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        let part_ok = |part: &str| {
+            !part.is_empty()
+                && !part.starts_with(['-', '.'])
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        };
+        (valid_id(&self.id) && part_ok(architecture) && part_ok(branch))
+            .then(|| format!("app/{}/{architecture}/{branch}", self.id))
+    }
+}
+
 /// The applications deployed in one user's installation. Only files the
 /// home's owner owns are read, so a link planted in a home can't make the
 /// Agent, which runs as root, read anything the user couldn't.
-fn installation_applications(installation: &Path, owner: u32) -> Vec<Application> {
+pub(crate) fn deployed(installation: &Path, owner: u32) -> Vec<Deployed> {
     let Ok(entries) = std::fs::read_dir(installation.join("app")) else {
         return Vec::new();
     };
@@ -94,13 +159,18 @@ fn installation_applications(installation: &Path, owner: u32) -> Vec<Application
         .find_map(|file| read_owned(&active.join(file), owner))
         .map(|xml| parse_metainfo(&xml))
         .unwrap_or_default();
-        applications.push(Application {
-            name: metainfo.name.unwrap_or_else(|| id.clone()),
-            version: metainfo.version,
-            publisher: None,
-            architecture: architecture(&current),
-            installed_at_unix_ms: None,
-            source: ApplicationSource::FlatpakUser,
+        applications.push(Deployed {
+            application: Application {
+                name: metainfo.name.unwrap_or_else(|| id.clone()),
+                version: metainfo.version,
+                publisher: None,
+                architecture: architecture(&current),
+                installed_at_unix_ms: None,
+                user: None,
+                source: ApplicationSource::FlatpakUser,
+            },
+            id,
+            current,
         });
     }
     applications
@@ -326,11 +396,47 @@ alice:x:1000:1000:Alice:/home/alice:/bin/bash\n";
     }
 
     #[test]
+    fn only_plain_deployments_become_refs() {
+        let at = |id: &str, current: &str| Deployed {
+            id: id.into(),
+            current: PathBuf::from(current),
+            application: Application {
+                name: id.into(),
+                version: None,
+                publisher: None,
+                architecture: None,
+                installed_at_unix_ms: None,
+                user: None,
+                source: ApplicationSource::FlatpakUser,
+            },
+        };
+        assert_eq!(
+            at("org.gnome.Maps", "x86_64/stable").reference().as_deref(),
+            Some("app/org.gnome.Maps/x86_64/stable")
+        );
+        assert_eq!(
+            at("org.gnome.Maps", "aarch64/3.38").reference().as_deref(),
+            Some("app/org.gnome.Maps/aarch64/3.38")
+        );
+        for (id, current) in [
+            ("org.gnome.Maps", "x86_64"),
+            ("org.gnome.Maps", "x86_64/stable/extra"),
+            ("org.gnome.Maps", "/x86_64/stable"),
+            ("org.gnome.Maps", "../stable"),
+            ("org.gnome.Maps", "x86_64/--delete-data"),
+            ("org.gnome.Maps", "x86_64/sta ble"),
+            ("nodot", "x86_64/stable"),
+        ] {
+            assert_eq!(at(id, current).reference(), None, "{id} {current}");
+        }
+    }
+
+    #[test]
     fn a_users_installation_is_read() {
         let root = std::env::temp_dir().join(format!("meshrmm-flatpak-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let deployed = root.join("app/org.example.App/x86_64/stable/abc123");
-        let metainfo = deployed.join("files/share/metainfo");
+        let deployment = root.join("app/org.example.App/x86_64/stable/abc123");
+        let metainfo = deployment.join("files/share/metainfo");
         std::fs::create_dir_all(&metainfo).unwrap();
         std::fs::write(
             metainfo.join("org.example.App.metainfo.xml"),
@@ -359,8 +465,28 @@ alice:x:1000:1000:Alice:/home/alice:/bin/bash\n";
 
         // SAFETY: getuid has no preconditions.
         let me = unsafe { libc::getuid() };
-        let mut applications = installation_applications(&root, me);
-        applications.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut found = deployed(&root, me);
+        found.sort_by(|a, b| a.application.name.cmp(&b.application.name));
+        assert_eq!(
+            found
+                .iter()
+                .map(|deployed| (deployed.id.as_str(), deployed.reference()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "org.example.App",
+                    Some("app/org.example.App/x86_64/stable".to_owned())
+                ),
+                (
+                    "org.example.Bare",
+                    Some("app/org.example.Bare/aarch64/beta".to_owned())
+                ),
+            ]
+        );
+        let applications = found
+            .into_iter()
+            .map(|deployed| deployed.application)
+            .collect::<Vec<_>>();
         assert_eq!(applications.len(), 2, "{applications:?}");
         assert_eq!(applications[0].name, "Example");
         assert_eq!(applications[0].version.as_deref(), Some("2.1"));
@@ -371,8 +497,12 @@ alice:x:1000:1000:Alice:/home/alice:/bin/bash\n";
         assert_eq!(applications[1].architecture.as_deref(), Some("aarch64"));
 
         // Files someone else owns aren't read: the name falls back to the ID.
-        let other = installation_applications(&root, me.wrapping_add(1));
-        assert!(other.iter().any(|app| app.name == "org.example.App"));
+        let other = deployed(&root, me.wrapping_add(1));
+        assert!(
+            other
+                .iter()
+                .any(|deployed| deployed.application.name == "org.example.App")
+        );
         // A final link isn't followed either.
         let file = metainfo.join("org.example.App.metainfo.xml");
         std::fs::rename(&file, root.join("elsewhere.xml")).unwrap();

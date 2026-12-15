@@ -11,6 +11,9 @@ pub struct StoredApplication {
     pub publisher: Option<String>,
     pub architecture: Option<String>,
     pub installed_at: Option<i64>,
+    /// The account a per-user source installed it for.
+    #[sqlx(rename = "user_name")]
+    pub user: Option<String>,
     pub source: String,
 }
 
@@ -152,6 +155,7 @@ mod tests {
             publisher: None,
             architecture: None,
             installed_at: None,
+            user: None,
             source: "windows".into(),
         }
     }

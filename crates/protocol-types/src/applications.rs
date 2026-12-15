@@ -527,9 +527,10 @@ pub enum UninstallItem {
     /// A package, by its manager.
     Package { name: String, package: PackageKey },
     /// A program from the device's software inventory, as it lists it:
-    /// on Windows by its quiet uninstaller or its Windows Installer product
-    /// code, on Linux by the package manager `source` names, on macOS by the
-    /// bundle's Homebrew cask, its installer package's receipt, or itself.
+    /// on Windows by its quiet uninstaller, its Windows Installer product
+    /// code, or the package manager for a Microsoft Store app; on Linux by
+    /// the package manager `source` names; on macOS by the bundle's
+    /// Homebrew cask, its installer package's receipt, or itself.
     Inventory {
         name: String,
         source: ApplicationSource,
@@ -539,6 +540,10 @@ pub enum UninstallItem {
         /// apart a package installed for several architectures.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         architecture: Option<String>,
+        /// For a source that installs for one user, the account the
+        /// inventory lists it for (see [`ApplicationSource::per_user`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
     },
     /// A custom installer's application, by its uninstall command.
     Command {

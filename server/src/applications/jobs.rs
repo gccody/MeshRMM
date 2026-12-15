@@ -50,9 +50,9 @@ impl RunAction {
 }
 
 /// A program from a device's software inventory, to uninstall: its name,
-/// version and architecture as the inventory lists them, and the source
-/// that found it, which says how the Agent removes it and on which
-/// platform.
+/// version and architecture as the inventory lists them, the source that
+/// found it, which says how the Agent removes it and on which platform,
+/// and for a per-user source the account it is installed for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InventoryProgram {
@@ -62,6 +62,8 @@ pub struct InventoryProgram {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub architecture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// An install, update or uninstall, as the website asks for it.
@@ -163,11 +165,19 @@ pub async fn build(executor: &mut impl Executor, request: Request) -> Result<Spe
                     && !value.chars().any(char::is_control)
             })
         };
+        // Only a per-user source's programs belong to an account.
+        let user = text(program.user, 256).filter(|_| program.source.per_user());
+        if program.source.per_user() && user.is_none() {
+            return Err(invalid(format!(
+                "{name} is installed for one user; name the user it is installed for"
+            )));
+        }
         inventory.push(InventoryProgram {
             name,
             source: program.source,
             version: text(program.version, 100),
             architecture: text(program.architecture, 32),
+            user,
         });
     }
     if ids.len() + packages.len() + inventory.len() > MAX_RUN_ITEMS {
@@ -451,6 +461,7 @@ impl Spec {
                             source: program.source,
                             version: program.version.clone(),
                             architecture: program.architecture.clone(),
+                            user: program.user.clone(),
                         }),
                 );
                 if items.is_empty() {
@@ -656,12 +667,18 @@ mod tests {
             source,
             version: Some("1.0".into()),
             architecture: None,
+            user: None,
         };
         let mut uninstall = spec(RunAction::Uninstall, Vec::new());
         uninstall.inventory = vec![
             program("Old App", ApplicationSource::Windows),
             program("htop", ApplicationSource::Dpkg),
             program("Zoom", ApplicationSource::MacosApp),
+            program("Weather", ApplicationSource::WindowsStore),
+            InventoryProgram {
+                user: Some("alice".into()),
+                ..program("Maps", ApplicationSource::FlatpakUser)
+            },
         ];
         let names = |platform| match uninstall.operation(platform, &[]).unwrap() {
             ApplicationOperation::Uninstall { items } => items
@@ -675,12 +692,28 @@ mod tests {
         };
         assert_eq!(
             names(DevicePlatform::Windows),
-            [("Old App".to_owned(), ApplicationSource::Windows)]
+            [
+                ("Old App".to_owned(), ApplicationSource::Windows),
+                ("Weather".to_owned(), ApplicationSource::WindowsStore),
+            ]
         );
         assert_eq!(
             names(DevicePlatform::Linux),
-            [("htop".to_owned(), ApplicationSource::Dpkg)]
+            [
+                ("htop".to_owned(), ApplicationSource::Dpkg),
+                ("Maps".to_owned(), ApplicationSource::FlatpakUser),
+            ]
         );
+        // The account a per-user program is installed for goes with it.
+        let Ok(ApplicationOperation::Uninstall { items }) =
+            uninstall.operation(DevicePlatform::Linux, &[])
+        else {
+            panic!("an uninstall");
+        };
+        assert!(matches!(
+            &items[1],
+            UninstallItem::Inventory { user: Some(user), .. } if user == "alice"
+        ));
         assert_eq!(
             names(DevicePlatform::Macos),
             [("Zoom".to_owned(), ApplicationSource::MacosApp)]

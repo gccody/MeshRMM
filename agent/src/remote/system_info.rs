@@ -294,6 +294,7 @@ mod tests {
             publisher: Some("p".repeat(200)),
             architecture: None,
             installed_at_unix_ms: None,
+            user: None,
             source: ApplicationSource::Dpkg,
         };
         let info = SystemInfo {
@@ -319,6 +320,7 @@ mod tests {
                     publisher: None,
                     architecture: None,
                     installed_at_unix_ms: None,
+                    user: None,
                     source: ApplicationSource::Dpkg,
                 })
                 .collect(),
