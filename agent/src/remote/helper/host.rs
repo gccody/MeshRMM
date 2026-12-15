@@ -60,6 +60,11 @@ pub fn run(socket: &Path) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 pub fn run_started(stream: UnixStream, login_window: bool) -> anyhow::Result<()> {
     let input = Arc::new(LocalInput::new()?);
+    // A session with a display server of its own is driven through that
+    // server; the coordinator's uinput devices reach only seat0's.
+    if super::platform::display::offered_session().is_some() {
+        input.inject_into_display_server();
+    }
     // The login screen has no tray, and nobody to chat with there.
     let _tray = (!login_window)
         .then(|| {
@@ -287,9 +292,13 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         Request::BeginSession(session) => {
             active.store(true, Ordering::SeqCst);
             // On Linux the coordinator holds the uinput descriptors, so a file
-            // paste's Ctrl+V is sent to it rather than injected here.
+            // paste's Ctrl+V is sent to it rather than injected here. A
+            // session offered as one of its own has a display server that
+            // reads no uinput device, and its helper injects there itself.
             #[cfg(target_os = "linux")]
-            input.use_coordinator_paste(events.clone());
+            if super::platform::display::offered_session().is_none() {
+                input.use_coordinator_paste(events.clone());
+            }
             input.begin_session(&session);
         }
         Request::SetDisplayBorder(enabled) => screen
@@ -332,6 +341,15 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
             settings,
         } => return served.start_capture(display_id, settings),
         Request::StopCapture => screen.lock().unwrap_or_else(|e| e.into_inner()).stop(),
+        #[cfg(target_os = "linux")]
+        Request::Displays => {
+            return Ok(Reply::Displays(
+                screen
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .displays()?,
+            ));
+        }
         Request::PauseCapture => screen.lock().unwrap_or_else(|e| e.into_inner()).pause(),
         Request::Keyframe => screen
             .lock()

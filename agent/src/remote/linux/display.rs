@@ -1,11 +1,38 @@
 //! Displays as the viewer sees them. Positions and sizes are in the desktop's
 //! logical layout, the coordinates the display server places windows and the
 //! pointer in, so they match the input device's mapping even with scaling.
+//!
+//! A helper serves either a session the console can show, whose displays are
+//! the console's, or a session with a display server of its own, such as an
+//! xrdp session, whose displays it offers under that session. Their IDs keep
+//! apart: the console's have the top bit clear, the others have it set and
+//! also hash the session's ID, since two xrdp sessions name their monitors
+//! alike.
+use std::sync::OnceLock;
+
 use anyhow::Context;
 use meshrmm_protocol::{DesktopSession, Display, DisplayId};
 
 /// The name of the output that shows every display at once.
 pub(crate) const ALL_DISPLAYS: &str = "All monitors";
+/// The top bit, set in the IDs of a session the console does not show.
+const OFFERED_SESSION_BIT: u32 = 0x8000_0000;
+
+/// The session this helper offers its displays under, when it is not one
+/// the console shows. Set once, as the helper starts.
+static OFFERED_SESSION: OnceLock<DesktopSession> = OnceLock::new();
+
+/// Offers this process's displays under `session`, a session with a display
+/// server of its own.
+pub(crate) fn offer_under(session: DesktopSession) {
+    let _ = OFFERED_SESSION.set(session);
+}
+
+/// The session this process's displays are offered under, when it is not
+/// the console's.
+pub(crate) fn offered_session() -> Option<&'static DesktopSession> {
+    OFFERED_SESSION.get()
+}
 
 /// A display a capture backend found, with the output name it captures by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,16 +49,28 @@ pub(crate) struct Output {
 impl Output {
     /// The display's ID, the same for as long as the connector keeps its name.
     pub(crate) fn id(&self) -> DisplayId {
-        if self.name == ALL_DISPLAYS {
-            return meshrmm_protocol::ALL_DISPLAYS_ID;
+        self.id_in(offered_session())
+    }
+
+    /// The display's ID in `session`, or the console's when `None`.
+    fn id_in(&self, session: Option<&DesktopSession>) -> DisplayId {
+        match session {
+            Some(DesktopSession::Graphical { id, .. }) => {
+                DisplayId(offered_id(&format!("{id}\n{}", self.name)))
+            }
+            _ if self.name == ALL_DISPLAYS => meshrmm_protocol::ALL_DISPLAYS_ID,
+            _ => DisplayId(stable_id(&self.name)),
         }
-        DisplayId(stable_id(&self.name))
     }
 
     pub(crate) fn display(&self) -> Display {
+        self.display_in(offered_session())
+    }
+
+    fn display_in(&self, session: Option<&DesktopSession>) -> Display {
         Display {
-            session: DesktopSession::Console,
-            id: self.id(),
+            session: session.cloned().unwrap_or(DesktopSession::Console),
+            id: self.id_in(session),
             name: self.name.clone(),
             x: self.x,
             y: self.y,
@@ -42,15 +81,23 @@ impl Output {
     }
 }
 
-/// FNV-1a of the connector name, which stays the same across helpers and
-/// never takes a reserved ID.
-fn stable_id(name: &str) -> u32 {
-    let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+/// FNV-1a of `text`.
+fn fnv1a(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-    });
-    // IDs 0, the background desktop's and All displays' are reserved.
-    match hash {
-        0 => 1,
+    })
+}
+
+/// A console display's ID: the hash of its connector name, which stays the
+/// same across helpers, with the top bit clear. ID 0 is reserved.
+fn stable_id(name: &str) -> u32 {
+    (fnv1a(name) & !OFFERED_SESSION_BIT).max(1)
+}
+
+/// The ID of a display of another session, from its session and connector:
+/// the top bit set, and never the background desktop's or All displays'.
+fn offered_id(session_and_name: &str) -> u32 {
+    match fnv1a(session_and_name) | OFFERED_SESSION_BIT {
         hash if hash == meshrmm_protocol::BACKGROUND_DISPLAY_ID.0
             || hash == meshrmm_protocol::ALL_DISPLAYS_ID.0 =>
         {
@@ -95,6 +142,7 @@ pub(crate) fn at(displays: &[Display], x: i32, y: i32) -> Option<DisplayId> {
         .iter()
         .find(|display| {
             display.id != meshrmm_protocol::ALL_DISPLAYS_ID
+                && display.name != ALL_DISPLAYS
                 && (display.x..display.x + display.width as i32).contains(&x)
                 && (display.y..display.y + display.height as i32).contains(&y)
         })
@@ -186,6 +234,34 @@ mod tests {
         assert_eq!(displays[2].selection_label(2), "All displays");
         // The pointer is on a real display, not on All displays.
         assert_eq!(at(&displays, 1925, 0), Some(displays[1].id));
+    }
+
+    #[test]
+    fn another_sessions_displays_are_offered_under_it_with_ids_of_their_own() {
+        let session = |id: &str| DesktopSession::Graphical {
+            id: id.to_owned(),
+            user: "alice".to_owned(),
+            kind: "xrdp :10".to_owned(),
+        };
+        let (ten, eleven) = (session("x11:10"), session("x11:11"));
+        let monitor = output("rdp0", 0, 0, true);
+        let console = monitor.display_in(None);
+        let in_ten = monitor.display_in(Some(&ten));
+        let in_eleven = monitor.display_in(Some(&eleven));
+        assert_eq!(console.session, DesktopSession::Console);
+        assert_eq!(console.id.0 & OFFERED_SESSION_BIT, 0);
+        assert_eq!(in_ten.session, ten);
+        assert_ne!(in_ten.id.0 & OFFERED_SESSION_BIT, 0);
+        // Two xrdp sessions name their monitors alike; their IDs differ.
+        assert_ne!(in_ten.id, in_eleven.id);
+        assert_eq!(in_ten.id, monitor.id_in(Some(&ten)));
+        let all = output(ALL_DISPLAYS, 0, 0, false);
+        assert_eq!(all.id_in(None), meshrmm_protocol::ALL_DISPLAYS_ID);
+        let all_in_ten = all.display_in(Some(&ten));
+        assert_ne!(all_in_ten.id, meshrmm_protocol::ALL_DISPLAYS_ID);
+        assert_eq!(all_in_ten.selection_label(1), "All displays");
+        // The pointer is never on All displays.
+        assert_eq!(at(&[all_in_ten, in_ten.clone()], 5, 5), Some(in_ten.id));
     }
 
     #[test]

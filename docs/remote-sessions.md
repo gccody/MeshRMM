@@ -89,6 +89,12 @@ The toolbar has a user-session menu (person icon) and a display menu
 - **Console** lists the monitors of the computer's own desktop.
 - Each active **Remote Desktop** session lists its own monitors as Display 1,
   2, 3 and so on.
+- On Linux, each session with a display server of its own, such as an xrdp
+  or VNC session, a user's own `Xvfb`, a GNOME remote login session or
+  another seat's, is listed by its user and kind, `alice (xrdp :10)`, with
+  its own monitors (see
+  [the Linux Agent](linux-agent.md#other-sessions)). A Mac offers only the
+  console.
 - **Background** is the [background desktop](background-mode.md), with one
   display.
 
@@ -102,11 +108,13 @@ it in X11 sessions, scaling it down to fit its encoder: 3840 × 2160 in
 software, larger with NVENC.
 
 Choosing a session selects its primary monitor. The service looks for
-arriving and departing sessions every five seconds. When the session
+arriving and departing sessions every five seconds; a Linux Agent lists the
+other sessions' monitors as often. When the session
 changes, the capture, input, clipboard, file transfer and chat helpers move
 together, and a switch that fails goes back to the previous session. Console
 audio and Ctrl+Alt+Del are unavailable while viewing a Remote Desktop
-session or the background desktop.
+session, a Linux session other than the console's, or the background
+desktop.
 
 The viewer title shows the active display. While the computer's own user has
 control of the mouse, the display menu marks the monitor their pointer is on

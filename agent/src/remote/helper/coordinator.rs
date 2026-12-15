@@ -3,7 +3,9 @@
 //! and each connects to the coordinator's socket, and on Linux the
 //! coordinator starts them over a socket pair. A remote session uses the
 //! helper of the session on the console and moves to another helper when the
-//! console changes.
+//! console changes. On Linux it also offers the sessions with a display
+//! server of their own, such as xrdp's, and moves to one's helper when the
+//! viewer picks one of its displays.
 use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
 #[cfg(target_os = "macos")]
@@ -22,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{
-    Annotation, ClipboardContent, CursorShape, DisplayId, FileMessage, RemoteInput,
+    Annotation, ClipboardContent, CursorShape, DesktopSession, DisplayId, FileMessage, RemoteInput,
 };
 use tokio::sync::Notify;
 
@@ -266,16 +268,19 @@ impl Registry {
                 peer_executable.display()
             );
         }
-        self.attach(stream, uid, None).map(|_| ())
+        self.attach(stream, uid, None, None).map(|_| ())
     }
 
     /// Adds the helper at the other end of `stream`, which runs as `uid` in
     /// `login_session` (logind's ID, on Linux), once it has said hello.
+    /// `offered` is the session it serves when that session has a display
+    /// server of its own, offered as a session of its own.
     pub(crate) fn attach(
         self: &Arc<Self>,
         stream: UnixStream,
         uid: u32,
         login_session: Option<String>,
+        offered: Option<DesktopSession>,
     ) -> anyhow::Result<Arc<Connection>> {
         stream.set_read_timeout(Some(CALL_TIMEOUT))?;
         let hello: Hello = protocol::read(&mut &stream)?.context("the helper closed at once")?;
@@ -291,6 +296,7 @@ impl Registry {
             uid,
             login_window: hello.login_window,
             login_session,
+            offered,
             registry: Arc::downgrade(self),
             writer: Mutex::new(stream.try_clone()?),
             next_id: AtomicU64::new(1),
@@ -304,6 +310,7 @@ impl Registry {
             uid,
             login_window = hello.login_window,
             login_session = connection.login_session.as_deref(),
+            offered = connection.offered.as_ref().map(DesktopSession::label),
             "session helper connected"
         );
         self.helpers
@@ -373,14 +380,19 @@ impl Registry {
         restart.clone()
     }
 
-    /// The helper of `uid`'s graphical session.
+    /// The helper of `uid`'s graphical session: the one seat0 can show
+    /// rather than an xrdp or VNC session of theirs, when they have both.
     pub(crate) fn user_helper(&self, uid: u32) -> anyhow::Result<Arc<Connection>> {
-        self.helpers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .rev()
-            .find(|helper| helper.uid == uid && !helper.login_window)
+        let helpers = self.helpers.lock().unwrap_or_else(|e| e.into_inner());
+        let theirs = || {
+            helpers
+                .iter()
+                .rev()
+                .filter(|helper| helper.uid == uid && !helper.login_window)
+        };
+        theirs()
+            .find(|helper| helper.offered.is_none())
+            .or_else(|| theirs().next())
             .cloned()
             .with_context(|| format!("no session helper is running for user {uid}"))
     }
@@ -405,13 +417,68 @@ impl Registry {
 
     /// The newest connected helper of the session `console` names.
     fn helper_of(&self, console: &Console) -> Option<Arc<Connection>> {
+        self.helper_for(&Target::Console(console.clone()))
+    }
+
+    /// The newest connected helper of the session `target` names.
+    fn helper_for(&self, target: &Target) -> Option<Arc<Connection>> {
         self.helpers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .rev()
-            .find(|helper| console.served_by(helper) && !helper.closed.load(Ordering::SeqCst))
+            .find(|helper| target.served_by(helper) && !helper.closed.load(Ordering::SeqCst))
             .cloned()
+    }
+
+    /// Every connected helper.
+    #[cfg(target_os = "linux")]
+    fn connected(&self) -> Vec<Arc<Connection>> {
+        self.helpers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|helper| !helper.closed.load(Ordering::SeqCst))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The session whose helper a remote session uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// The console's, followed as it changes.
+    Console(Console),
+    /// A session with a display server of its own, by its ID.
+    #[cfg(target_os = "linux")]
+    Offered(String),
+}
+
+impl Target {
+    fn served_by(&self, helper: &Connection) -> bool {
+        match self {
+            Self::Console(console) => helper.offered.is_none() && console.served_by(helper),
+            #[cfg(target_os = "linux")]
+            Self::Offered(id) => helper.offered_id() == Some(id.as_str()),
+        }
+    }
+
+    fn no_helper(&self) -> anyhow::Error {
+        match self {
+            Self::Console(console) => console.no_helper(),
+            #[cfg(target_os = "linux")]
+            Self::Offered(id) => anyhow::anyhow!("no session helper is running in session {id}"),
+        }
+    }
+
+    fn waiting_notice(&self) -> String {
+        match self {
+            Self::Console(console) => console.waiting_notice(),
+            #[cfg(target_os = "linux")]
+            Self::Offered(_) => "The session the remote session showed ended. The remote \
+                session shows the console again."
+                .to_owned(),
+        }
     }
 }
 
@@ -462,6 +529,13 @@ pub(crate) struct Connection {
     login_window: bool,
     /// The logind session the helper serves, on Linux.
     login_session: Option<String>,
+    /// The session it serves when that has a display server of its own,
+    /// offered as a session of its own, on Linux.
+    #[cfg_attr(
+        target_os = "macos",
+        allow(dead_code, reason = "a Mac offers only the console")
+    )]
+    offered: Option<DesktopSession>,
     /// The registry the helper belongs to, for the console check that gates
     /// a paste on Linux. Weak to avoid a cycle with the registry's helpers.
     #[cfg_attr(
@@ -483,6 +557,15 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
+    /// The ID of the session it is offered as.
+    #[cfg(target_os = "linux")]
+    fn offered_id(&self) -> Option<&str> {
+        match &self.offered {
+            Some(DesktopSession::Graphical { id, .. }) => Some(id),
+            _ => None,
+        }
+    }
+
     fn read_events(self: &Arc<Self>, mut reader: BufReader<UnixStream>) {
         let _ = self.reader.set(std::thread::current().id());
         loop {
@@ -652,6 +735,11 @@ impl Connection {
     }
 
     fn call(&self, request: Request) -> anyhow::Result<Reply> {
+        self.call_within(request, CALL_TIMEOUT)
+    }
+
+    /// Runs `request`, waiting for the reply as long as `timeout`.
+    fn call_within(&self, request: Request, timeout: Duration) -> anyhow::Result<Reply> {
         if self.reader.get() == Some(&std::thread::current().id()) {
             #[cfg(not(test))]
             debug_assert!(false, "the session helper's reader waited for a reply");
@@ -673,7 +761,7 @@ impl Connection {
                 .remove(&id);
             return Err(error.context("could not reach the session helper"));
         }
-        match receiver.recv_timeout(CALL_TIMEOUT) {
+        match receiver.recv_timeout(timeout) {
             Ok(result) => result.map_err(anyhow::Error::msg),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.pending
@@ -819,7 +907,10 @@ struct Desired {
 /// A remote session's view of the console's helper. The session follows the
 /// console: when another session takes it, the session leaves the helper it
 /// used, undoing there what it changed, and moves to the console's helper, or
-/// waits for one while the console's session has none.
+/// waits for one while the console's session has none. On Linux the viewer
+/// may pick a display of a session with a display server of its own, such
+/// as an xrdp session; the session then uses that session's helper until
+/// the viewer picks a console display or the session ends.
 pub(crate) struct Remote {
     registry: Arc<Registry>,
     current: Mutex<Option<Arc<Connection>>>,
@@ -835,10 +926,17 @@ pub(crate) struct Remote {
     /// Set when the session left a session that lost the console, until
     /// capture starts in another: a display chosen there does not carry over.
     moved: AtomicBool,
-    /// The console whose session the remote session waits to have a helper.
-    waiting: Mutex<Option<Console>>,
+    /// The session whose helper the remote session waits for.
+    waiting: Mutex<Option<Target>>,
     /// What the technician is still to be told.
     notice: Mutex<Option<String>>,
+    /// The offered session the viewer picked, whose helper the session uses
+    /// instead of the console's.
+    #[cfg(target_os = "linux")]
+    offered: Mutex<Option<String>>,
+    /// The displays of every session, offered to the viewer.
+    #[cfg(target_os = "linux")]
+    catalog: Mutex<Catalog>,
     /// The locked GNOME session the remote session unlocked, locked again
     /// when the remote session ends or leaves it.
     #[cfg(target_os = "linux")]
@@ -851,9 +949,74 @@ pub(crate) struct Remote {
 #[cfg(target_os = "linux")]
 type LockSession = Box<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>;
 
+/// How often the displays of the sessions not shown are listed again, as
+/// often as a Windows Agent lists RDP sessions.
+#[cfg(target_os = "linux")]
+const CATALOG_INTERVAL: Duration = Duration::from_secs(5);
+/// How long a helper may take to list its displays.
+#[cfg(target_os = "linux")]
+const DISPLAYS_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The displays offered to the viewer: the shown session's, as its capture
+/// reported them, and every other session's, as its helper lists them.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Catalog {
+    shown: Vec<meshrmm_protocol::Display>,
+    others: Vec<meshrmm_protocol::Display>,
+    /// The list the viewer was last given.
+    offered: Vec<meshrmm_protocol::Display>,
+}
+
+#[cfg(target_os = "linux")]
+impl Catalog {
+    /// Every display: the console's first, then each other session's.
+    fn displays(&self) -> Vec<meshrmm_protocol::Display> {
+        let mut displays: Vec<_> = self.shown.iter().chain(&self.others).cloned().collect();
+        displays.sort_by_key(|display| match &display.session {
+            DesktopSession::Graphical { id, .. } => Some(id.clone()),
+            _ => None,
+        });
+        displays
+    }
+
+    /// The offered session a display belongs to.
+    fn session_of(&self, display_id: DisplayId) -> Option<String> {
+        self.others
+            .iter()
+            .chain(&self.shown)
+            .find(|display| display.id == display_id)
+            .and_then(|display| match &display.session {
+                DesktopSession::Graphical { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+    }
+}
+
+/// `displays` as `helper` serves them: under the session it is offered as,
+/// or the console. The coordinator, not the helper, says which session a
+/// display belongs to.
+#[cfg(target_os = "linux")]
+fn served_displays(
+    helper: &Connection,
+    displays: Vec<meshrmm_protocol::Display>,
+) -> Vec<meshrmm_protocol::Display> {
+    let session = helper.offered.clone().unwrap_or(DesktopSession::Console);
+    displays
+        .into_iter()
+        .map(|display| meshrmm_protocol::Display {
+            session: session.clone(),
+            ..display
+        })
+        .collect()
+}
+
 impl Remote {
     pub(crate) fn new(ui: SessionUi) -> anyhow::Result<Arc<Self>> {
-        Ok(Arc::new(Self::with_registry(registry()?, ui)))
+        let remote = Arc::new(Self::with_registry(registry()?, ui));
+        #[cfg(target_os = "linux")]
+        Self::keep_catalog(&remote)?;
+        Ok(remote)
     }
 
     fn with_registry(registry: Arc<Registry>, ui: SessionUi) -> Self {
@@ -869,6 +1032,10 @@ impl Remote {
             waiting: Mutex::default(),
             notice: Mutex::default(),
             #[cfg(target_os = "linux")]
+            offered: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            catalog: Mutex::default(),
+            #[cfg(target_os = "linux")]
             unlocked: Mutex::default(),
             #[cfg(target_os = "linux")]
             lock_session: Box::new(|session| {
@@ -877,7 +1044,32 @@ impl Remote {
         }
     }
 
-    /// The helper the session uses, or the console's when it has none or
+    /// The session whose helper the remote session should use. An offered
+    /// session whose helper is gone gives way to the console, and the
+    /// technician is told.
+    fn target(&self) -> Target {
+        #[cfg(target_os = "linux")]
+        {
+            let mut offered = self.offered.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(id) = offered.clone() {
+                let target = Target::Offered(id);
+                if self.registry.helper_for(&target).is_some() {
+                    return target;
+                }
+                tracing::info!(
+                    ?target,
+                    "the offered session the remote session showed has no helper any more; showing the console"
+                );
+                *self.notice.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(target.waiting_notice());
+                *offered = None;
+                self.moved.store(true, Ordering::SeqCst);
+            }
+        }
+        Target::Console((self.registry.console)())
+    }
+
+    /// The helper the session uses, or the target's when it has none or
     /// its helper left. Input stays with the helper the session uses until
     /// capture's next check, at most 100 ms, sees the console move.
     fn helper(&self) -> anyhow::Result<Arc<Connection>> {
@@ -888,44 +1080,45 @@ impl Remote {
         {
             return Ok(Arc::clone(helper));
         }
-        let console = (self.registry.console)();
-        self.leave(current.take(), &console);
-        self.attach(&mut current, console)
+        let target = self.target();
+        self.leave(current.take(), &target);
+        self.attach(&mut current, target)
     }
 
-    /// The console's helper, leaving the one the session uses when its
-    /// session no longer has the console.
-    fn follow_console(&self) -> anyhow::Result<Arc<Connection>> {
+    /// The target's helper, leaving the one the session uses when its
+    /// session is no longer the target: it lost the console, or the viewer
+    /// picked another session.
+    fn follow_target(&self) -> anyhow::Result<Arc<Connection>> {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        let console = (self.registry.console)();
+        let target = self.target();
         if let Some(helper) = current
             .as_ref()
-            .filter(|helper| !helper.closed.load(Ordering::SeqCst) && console.served_by(helper))
+            .filter(|helper| !helper.closed.load(Ordering::SeqCst) && target.served_by(helper))
         {
             return Ok(Arc::clone(helper));
         }
-        self.leave(current.take(), &console);
-        self.attach(&mut current, console)
+        self.leave(current.take(), &target);
+        self.attach(&mut current, target)
     }
 
-    /// Begins the session in the helper of `console`'s session, or, when it
+    /// Begins the session in the helper of `target`'s session, or, when it
     /// has none yet, tells the technician once that the session waits for it.
     fn attach(
         &self,
         current: &mut Option<Arc<Connection>>,
-        console: Console,
+        target: Target,
     ) -> anyhow::Result<Arc<Connection>> {
-        let Some(helper) = self.registry.helper_of(&console) else {
-            let error = console.no_helper();
+        let Some(helper) = self.registry.helper_for(&target) else {
+            let error = target.no_helper();
             let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-            if waiting.as_ref() != Some(&console) {
+            if waiting.as_ref() != Some(&target) {
                 tracing::info!(
-                    ?console,
-                    "the console's session has no session helper yet; waiting for it"
+                    ?target,
+                    "the session to show has no session helper yet; waiting for it"
                 );
                 *self.notice.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(console.waiting_notice());
-                *waiting = Some(console);
+                    Some(target.waiting_notice());
+                *waiting = Some(target);
             }
             return Err(error);
         };
@@ -964,41 +1157,51 @@ impl Remote {
         tracing::info!(
             uid = helper.uid,
             login_window = helper.login_window,
+            ?target,
             "remote session uses a session helper"
         );
         *current = Some(Arc::clone(&helper));
         Ok(helper)
     }
 
-    /// Stops using `helper`, whose session's helper left or which is not on
-    /// `console` any more. Ending the session there stops its capture and
+    /// Stops using `helper`, whose session's helper left or which is not
+    /// `target`'s any more. Ending the session there stops its capture and
     /// audio and releases what the session held or changed in it: keys and
     /// buttons, the idle-lock inhibition, the wallpaper, a Mac's blackout and
     /// blocked input, chat and file transfers. A Linux computer's keyboard
     /// and pointer are blocked by the coordinator, for the whole computer,
     /// and stay blocked. A session unlocked for the technician is locked
-    /// again once it lost the console.
-    fn leave(&self, helper: Option<Arc<Connection>>, console: &Console) {
+    /// again once the remote session left it for another.
+    fn leave(&self, helper: Option<Arc<Connection>>, target: &Target) {
         let Some(helper) = helper else {
             return;
         };
-        let lost_console = !console.served_by(&helper);
+        let left_for_another = !target.served_by(&helper);
         self.detach(&helper);
         *self
             .events
             .input_state
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = InputState::default();
-        if !lost_console {
+        if !left_for_another {
             return;
         }
-        self.moved.store(true, Ordering::SeqCst);
+        // The console moved to another session: a display chosen in the one
+        // that lost it does not carry over. A session the viewer picked
+        // shows the display picked.
+        #[cfg(target_os = "linux")]
+        let console_moved = helper.offered.is_none() && matches!(target, Target::Console(_));
+        #[cfg(target_os = "macos")]
+        let console_moved = true;
+        if console_moved {
+            self.moved.store(true, Ordering::SeqCst);
+        }
         tracing::info!(
             uid = helper.uid,
             login_window = helper.login_window,
             login_session = helper.login_session.as_deref(),
-            ?console,
-            "remote session left a session helper whose session lost the console"
+            ?target,
+            "remote session left a session helper whose session it no longer shows"
         );
         #[cfg(target_os = "linux")]
         {
@@ -1059,8 +1262,10 @@ impl Remote {
         }
     }
 
-    /// Starts capture in the console's helper. After the session moved to
-    /// another session, capture shows that session's main display.
+    /// Starts capture in the target's helper: the console's, or the offered
+    /// session's whose display the viewer picked. After the session moved
+    /// to another session with the console, capture shows that session's
+    /// main display.
     pub(crate) fn start(
         self: &Arc<Self>,
         display_id: Option<DisplayId>,
@@ -1068,8 +1273,12 @@ impl Remote {
         publish: impl Fn(Frame) + Send + 'static,
     ) -> anyhow::Result<Started> {
         self.paused.store(false, Ordering::SeqCst);
-        let helper = self.follow_console()?;
-        let display_id = display_id.filter(|_| !self.moved.load(Ordering::SeqCst));
+        #[cfg(target_os = "linux")]
+        let picked = self.pick_session(display_id);
+        #[cfg(target_os = "macos")]
+        let picked = false;
+        let helper = self.follow_target()?;
+        let display_id = display_id.filter(|_| picked || !self.moved.load(Ordering::SeqCst));
         *self.events.frames.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(FrameSink::new(publish));
         *self
@@ -1090,11 +1299,23 @@ impl Remote {
                 format,
             } => {
                 self.moved.store(false, Ordering::SeqCst);
-                *self.capturing.lock().unwrap_or_else(|e| e.into_inner()) = Some(helper);
-                // The coordinator injects input, so it needs the geometry the
-                // capture just reported to place the viewer's pointer.
+                *self.capturing.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Arc::clone(&helper));
                 #[cfg(target_os = "linux")]
-                self.inject_active_display(active_display.clone(), displays.clone());
+                let (displays, active_display) = {
+                    let active_display = served_displays(&helper, vec![active_display])
+                        .pop()
+                        .expect("one display");
+                    let shown = served_displays(&helper, displays);
+                    // The coordinator injects input on seat0, so it needs the
+                    // geometry the capture just reported to place the
+                    // viewer's pointer. An offered session's helper injects
+                    // into its own display server.
+                    if helper.offered.is_none() {
+                        self.inject_active_display(active_display.clone(), shown.clone());
+                    }
+                    (self.offer_with(&helper, shown), active_display)
+                };
                 Ok(Started {
                     displays,
                     active_display,
@@ -1201,6 +1422,7 @@ impl Remote {
     /// session moves there now. Each is reported once. Capture control asks
     /// every 100 ms; on Linux the console is logind's as the session
     /// supervisor reads it every second, on macOS the console user at the time.
+    /// A session the viewer picked on Linux does not follow the console.
     pub(crate) fn poll_ended(&self) -> Option<anyhow::Error> {
         if let Some(error) = self
             .events
@@ -1236,13 +1458,13 @@ impl Remote {
                 "the session moved to another session helper"
             ));
         }
-        let console = (self.registry.console)();
-        if !console.served_by(&capturing) {
-            self.leave(current.take(), &console);
+        let target = self.target();
+        if !target.served_by(&capturing) {
+            self.leave(current.take(), &target);
             // A paused session moves now, so that what goes on besides the
             // video, such as chat and the clipboard, follows the console.
             let next = if self.paused.load(Ordering::SeqCst) {
-                self.attach(&mut current, console).ok()
+                self.attach(&mut current, target).ok()
             } else {
                 None
             };
@@ -1273,26 +1495,170 @@ impl Remote {
     }
 }
 
+/// The sessions with a display server of their own, offered beside the
+/// console's on Linux.
+#[cfg(target_os = "linux")]
+impl Remote {
+    /// Keeps the display catalog current while the remote session lasts.
+    fn keep_catalog(remote: &Arc<Self>) -> anyhow::Result<()> {
+        let remote = Arc::downgrade(remote);
+        std::thread::Builder::new()
+            .name("meshrmm-display-catalog".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(CATALOG_INTERVAL);
+                    let Some(remote) = remote.upgrade() else {
+                        return;
+                    };
+                    remote.refresh_catalog();
+                }
+            })?;
+        Ok(())
+    }
+
+    /// Picks the session `display_id` belongs to: an offered session's
+    /// display moves the session to that session's helper, and a console
+    /// display back to the console's. With no display named, or one the
+    /// catalog does not know, the session stays where it is, except that a
+    /// computer whose console shows nothing, such as a server with only
+    /// xrdp sessions, shows the first offered session. Returns whether the
+    /// viewer picked a session, whose display then carries over.
+    fn pick_session(&self, display_id: Option<DisplayId>) -> bool {
+        let catalog_session = display_id.and_then(|id| {
+            self.catalog
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .session_of(id)
+        });
+        let mut offered = self.offered.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(id) = catalog_session {
+            let picked = offered.as_deref() != Some(id.as_str());
+            *offered = Some(id);
+            return picked;
+        }
+        let console_display = display_id
+            .is_some_and(|id| id.0 & 0x8000_0000 == 0 || id == meshrmm_protocol::ALL_DISPLAYS_ID);
+        if console_display && offered.is_some() {
+            *offered = None;
+            return true;
+        }
+        if offered.is_none()
+            && (self.registry.console)() == Console::Nobody
+            && let Some(first) = self.first_offered()
+        {
+            tracing::info!(
+                session = %first,
+                "the console shows no session; showing a session with a display server of its own"
+            );
+            *offered = Some(first);
+        }
+        false
+    }
+
+    /// The first offered session that has a helper, by ID.
+    fn first_offered(&self) -> Option<String> {
+        self.registry
+            .connected()
+            .iter()
+            .filter_map(|helper| helper.offered_id().map(str::to_owned))
+            .min()
+    }
+
+    /// Lists the displays of every session but the one shown, from their
+    /// helpers: the offered sessions', and the console's while an offered
+    /// session is shown.
+    fn refresh_catalog(&self) {
+        let target = self.target();
+        let console = Target::Console((self.registry.console)());
+        let mut others = Vec::new();
+        for helper in self.registry.connected() {
+            if target.served_by(&helper)
+                || !(helper.offered.is_some() || console.served_by(&helper))
+            {
+                continue;
+            }
+            match helper.call_within(Request::Displays, DISPLAYS_TIMEOUT) {
+                Ok(Reply::Displays(displays)) => {
+                    others.extend(served_displays(&helper, displays));
+                }
+                Ok(_) => {}
+                Err(error) => tracing::debug!(
+                    error = ?error,
+                    offered = helper.offered.as_ref().map(DesktopSession::label),
+                    "a session helper did not list its displays"
+                ),
+            }
+        }
+        self.catalog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .others = others;
+    }
+
+    /// Every display to offer, now that `helper`'s capture started on the
+    /// displays `shown`.
+    fn offer_with(
+        &self,
+        _helper: &Connection,
+        shown: Vec<meshrmm_protocol::Display>,
+    ) -> Vec<meshrmm_protocol::Display> {
+        self.refresh_catalog();
+        let mut catalog = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
+        catalog.shown = shown;
+        catalog.offered = catalog.displays();
+        catalog.offered.clone()
+    }
+
+    /// The displays to offer, when they changed since the viewer was last
+    /// given them: a session started or ended, or a session's monitors
+    /// changed.
+    pub(crate) fn take_display_catalog(&self) -> Option<Vec<meshrmm_protocol::Display>> {
+        let mut catalog = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
+        if catalog.shown.is_empty() {
+            return None;
+        }
+        let displays = catalog.displays();
+        if displays == catalog.offered {
+            return None;
+        }
+        catalog.offered = displays.clone();
+        Some(displays)
+    }
+
+    /// Whether the session shows the console rather than an offered session.
+    pub(crate) fn shows_console(&self) -> bool {
+        self.offered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+    }
+}
+
 /// Input injection on Linux, where the coordinator holds the uinput
 /// descriptors instead of handing them to a session helper.
 #[cfg(target_os = "linux")]
 impl Remote {
     /// Injects the viewer's input, but only while the session's current helper
-    /// is the one on the console. The coordinator knows which session a
-    /// request is for from the helper the session uses; it refuses to inject
-    /// when that helper is not on the console, so input never reaches another
-    /// user's session or the login screen. Input for a session that is between
-    /// helpers, or waiting for the console's helper, is dropped, not sent
-    /// elsewhere.
+    /// is the target's: the console's, or the offered session's the viewer
+    /// picked. The coordinator knows which session a request is for from the
+    /// helper the session uses; it refuses to inject when that helper is not
+    /// the target's, so input never reaches another user's session or the
+    /// login screen. Input for a session that is between helpers, or waiting
+    /// for the console's helper, is dropped, not sent elsewhere. An offered
+    /// session's display server reads no uinput device, so its helper
+    /// injects there itself (XTEST, or Mutter's remote desktop session).
     fn inject(&self, input: RemoteInput) -> anyhow::Result<()> {
         let current = self
             .current
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let console = (self.registry.console)();
+        let target = self.target();
         match current {
-            Some(helper) if !helper.closed.load(Ordering::SeqCst) && console.served_by(&helper) => {
+            Some(helper) if !helper.closed.load(Ordering::SeqCst) && target.served_by(&helper) => {
+                if helper.offered.is_some() {
+                    return helper.run(Request::Input(input));
+                }
                 match input {
                     RemoteInput::TypeText { display_id, text } => {
                         self.type_text(&helper, display_id, &text)
@@ -1338,6 +1704,23 @@ impl Remote {
     fn release_injected(&self) {
         if let Err(error) = (self.registry.inject)(Injection::Release) {
             tracing::warn!(error = ?error, "could not release the injected keys and buttons");
+        }
+    }
+
+    /// Releases every key and button the session holds: the coordinator's,
+    /// and those an offered session's helper injected.
+    fn release_input(&self) {
+        self.release_injected();
+        let current = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(helper) = current
+            .filter(|helper| helper.offered.is_some() && !helper.closed.load(Ordering::SeqCst))
+            && let Err(error) = helper.run(Request::ReleaseInput)
+        {
+            tracing::warn!(error = ?error, "could not release the session's keys and buttons");
         }
     }
 
@@ -1452,6 +1835,13 @@ impl Drop for HelperAudio {
 }
 
 impl ScreenInput for HelperInput {
+    /// Audio and Ctrl+Alt+Del are the console's, as on Windows they are
+    /// not a Remote Desktop session's.
+    #[cfg(target_os = "linux")]
+    fn is_console_session(&self) -> bool {
+        self.0.shows_console()
+    }
+
     fn start_audio(
         &self,
         send: crate::remote::platform::AudioSink,
@@ -1530,7 +1920,7 @@ impl ScreenInput for HelperInput {
         {
             // The coordinator holds the injected input and grabs the local
             // devices, both as root; the helper does neither.
-            self.0.release_injected();
+            self.0.release_input();
             super::platform::input_block::set_blocked(blocked)
         }
         #[cfg(target_os = "macos")]
@@ -1564,10 +1954,11 @@ impl ScreenInput for HelperInput {
         self.0.done(Request::Annotate(annotation))
     }
     fn release_all(&self) -> anyhow::Result<()> {
-        // On Linux the coordinator holds the injected keys and buttons.
+        // On Linux the coordinator holds the injected keys and buttons, but
+        // for a session with a display server of its own.
         #[cfg(target_os = "linux")]
         {
-            self.0.release_injected();
+            self.0.release_input();
             Ok(())
         }
         #[cfg(target_os = "macos")]
@@ -1673,7 +2064,7 @@ mod tests {
             },
         );
         let connection = Arc::new(Registry::default())
-            .attach(coordinator, 501, None)
+            .attach(coordinator, 501, None, None)
             .unwrap();
         helper.set_read_timeout(Some(PROMPTLY)).unwrap();
         (connection, helper)
@@ -1930,6 +2321,22 @@ mod tests {
 
         /// A helper in the login window's session when `login_window`.
         fn connect_to(registry: &Arc<Registry>, seat: Seat, login_window: bool) -> Self {
+            Self::connect_as(registry, seat, login_window, None)
+        }
+
+        /// A helper of a session with a display server of its own, offered
+        /// as a session of its own.
+        #[cfg(target_os = "linux")]
+        fn connect_offered(registry: &Arc<Registry>, seat: Seat) -> Self {
+            Self::connect_as(registry, seat, false, Some(offered(seat)))
+        }
+
+        fn connect_as(
+            registry: &Arc<Registry>,
+            seat: Seat,
+            login_window: bool,
+            offered: Option<DesktopSession>,
+        ) -> Self {
             let (coordinator, helper) = UnixStream::pair().unwrap();
             send(
                 &helper,
@@ -1939,7 +2346,12 @@ mod tests {
                 },
             );
             let connection = registry
-                .attach(coordinator, seat.uid, Some(seat.session.to_owned()))
+                .attach(
+                    coordinator,
+                    seat.uid,
+                    Some(seat.session.to_owned()),
+                    offered.clone(),
+                )
                 .unwrap();
             // A clone of the helper's socket, kept so a test can close the
             // connection as a helper that exits would.
@@ -1949,7 +2361,9 @@ mod tests {
                 let mut calls = BufReader::new(helper.try_clone().unwrap());
                 while let Ok(Some(call)) = protocol::read::<Call>(&mut calls) {
                     let reply = match call.request {
-                        Request::Start { .. } => started(),
+                        Request::Start { .. } => started_in(offered.as_ref()),
+                        #[cfg(target_os = "linux")]
+                        Request::Displays => Reply::Displays(vec![display_in(offered.as_ref())]),
                         _ => Reply::Done,
                     };
                     // Reported before the reply, so whoever has the reply
@@ -1990,17 +2404,43 @@ mod tests {
         }
     }
 
-    fn started() -> Reply {
-        let display = meshrmm_protocol::Display {
-            session: meshrmm_protocol::DesktopSession::Console,
-            id: DisplayId(1),
+    /// The offered session of a fake helper's seat.
+    #[cfg(target_os = "linux")]
+    fn offered(seat: Seat) -> DesktopSession {
+        DesktopSession::Graphical {
+            id: seat.session.to_owned(),
+            user: format!("user{}", seat.uid),
+            kind: "xrdp :10".to_owned(),
+        }
+    }
+
+    /// The ID of an offered session's display.
+    #[cfg(target_os = "linux")]
+    const OFFERED_DISPLAY: DisplayId = DisplayId(0x8000_0010);
+
+    /// A fake helper's one display: display 1 of the console, or an offered
+    /// session's.
+    fn display_in(offered: Option<&DesktopSession>) -> meshrmm_protocol::Display {
+        let session = offered.cloned().unwrap_or(DesktopSession::Console);
+        let id = match &session {
+            #[cfg(target_os = "linux")]
+            DesktopSession::Graphical { .. } => OFFERED_DISPLAY,
+            _ => DisplayId(1),
+        };
+        meshrmm_protocol::Display {
+            session,
+            id,
             name: "Display".into(),
             x: 0,
             y: 0,
             width: 1920,
             height: 1080,
             primary: true,
-        };
+        }
+    }
+
+    fn started_in(offered: Option<&DesktopSession>) -> Reply {
+        let display = display_in(offered);
         Reply::Started {
             displays: vec![display.clone()],
             active_display: display,
@@ -2558,5 +2998,248 @@ mod tests {
         let after = FakeHelper::connect(&registry, B);
         assert!(after.next_request(Duration::from_millis(200)).is_none());
         assert_eq!(*registry.restart.lock().unwrap(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn click_on(display_id: DisplayId, pressed: bool) -> RemoteInput {
+        RemoteInput::PointerButton {
+            display_id,
+            button: meshrmm_protocol::PointerButton::Left,
+            pressed,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_offered_sessions_displays_are_offered_and_picking_one_moves_the_session_there() {
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let xrdp = FakeHelper::connect_offered(&registry, C);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let input = HelperInput(Arc::clone(&remote));
+
+        // The console's capture offers the xrdp session's display beside it.
+        let started = start(&remote, None).unwrap();
+        assert_eq!(names(&a.received()), ["BeginSession", "Start"]);
+        assert_eq!(names(&xrdp.received()), ["Displays"]);
+        let sessions: Vec<_> = started
+            .displays
+            .iter()
+            .map(|display| (display.session.clone(), display.id))
+            .collect();
+        assert_eq!(
+            sessions,
+            [
+                (DesktopSession::Console, DisplayId(1)),
+                (offered(C), OFFERED_DISPLAY)
+            ]
+        );
+        assert!(input.is_console_session());
+        input.apply(click(true)).unwrap();
+        input.apply(click(false)).unwrap();
+        assert_eq!(injected.inputs(), [click(true), click(false)]);
+
+        // Picking its display moves the session to its helper, which injects
+        // the viewer's input into its own display server.
+        let started = start(&remote, Some(OFFERED_DISPLAY)).unwrap();
+        assert_eq!(started.active_display.session, offered(C));
+        assert_eq!(names(&a.received()), ["EndSession", "Displays"]);
+        let requests = xrdp.received();
+        assert_eq!(names(&requests), ["BeginSession", "Start"]);
+        assert!(matches!(
+            requests[1],
+            Request::Start {
+                display_id: Some(OFFERED_DISPLAY),
+                ..
+            }
+        ));
+        assert_eq!(started.displays.len(), 2);
+        assert!(!input.is_console_session());
+        input.apply(click_on(OFFERED_DISPLAY, true)).unwrap();
+        input.release_all().unwrap();
+        assert_eq!(names(&xrdp.received()), ["Input", "ReleaseInput"]);
+        assert_eq!(injected.inputs().len(), 2, "uinput injected for xrdp");
+
+        // It does not follow the console.
+        let b = FakeHelper::connect(&registry, B);
+        *console.lock().unwrap() = B.console();
+        assert!(remote.poll_ended().is_none());
+
+        // A console display takes it back to the console's helper.
+        start(&remote, Some(DisplayId(1))).unwrap();
+        assert_eq!(names(&xrdp.received()), ["EndSession", "Displays"]);
+        let requests = b.received();
+        assert_eq!(names(&requests), ["BeginSession", "Start"]);
+        assert!(matches!(
+            requests[1],
+            Request::Start {
+                display_id: Some(DisplayId(1)),
+                ..
+            }
+        ));
+        assert!(input.is_console_session());
+        assert!(a.received().is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_offered_session_that_ends_gives_way_to_the_console() {
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, _injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let xrdp = FakeHelper::connect_offered(&registry, C);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let input = HelperInput(Arc::clone(&remote));
+        start(&remote, None).unwrap();
+        start(&remote, Some(OFFERED_DISPLAY)).unwrap();
+        a.received();
+        xrdp.received();
+        assert!(!is_notice(input.maintenance_state()));
+
+        xrdp.disconnect();
+        let deadline = Instant::now() + PROMPTLY;
+        while !xrdp.connection.closed() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(remote.poll_ended().is_some());
+        // The restart shows the console's main display, and the technician
+        // is told why.
+        let started = start(&remote, Some(OFFERED_DISPLAY)).unwrap();
+        assert_eq!(started.active_display.session, DesktopSession::Console);
+        let requests = a.received();
+        assert_eq!(names(&requests), ["BeginSession", "Start"]);
+        assert!(matches!(
+            requests[1],
+            Request::Start {
+                display_id: None,
+                ..
+            }
+        ));
+        assert!(is_notice(input.maintenance_state()));
+        assert!(input.is_console_session());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_console_that_shows_nothing_shows_an_offered_session() {
+        let console = Arc::new(Mutex::new(Console::Nobody));
+        let (registry, _injected) = registry_on(&console);
+        let xrdp = FakeHelper::connect_offered(&registry, C);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let started = start(&remote, None).unwrap();
+        assert_eq!(started.active_display.session, offered(C));
+        assert_eq!(started.displays.len(), 1);
+        assert_eq!(names(&xrdp.received()), ["BeginSession", "Start"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_starting_elsewhere_changes_the_displays_offered() {
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, _injected) = registry_on(&console);
+        let _a = FakeHelper::connect(&registry, A);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        assert_eq!(start(&remote, None).unwrap().displays.len(), 1);
+        remote.refresh_catalog();
+        assert!(remote.take_display_catalog().is_none());
+
+        let xrdp = FakeHelper::connect_offered(&registry, C);
+        remote.refresh_catalog();
+        let displays = remote.take_display_catalog().expect("a session started");
+        assert_eq!(displays.len(), 2);
+        assert_eq!(displays[1].session, offered(C));
+        remote.refresh_catalog();
+        assert!(remote.take_display_catalog().is_none());
+
+        xrdp.disconnect();
+        let deadline = Instant::now() + PROMPTLY;
+        while !xrdp.connection.closed() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        remote.refresh_catalog();
+        assert_eq!(remote.take_display_catalog().map(|d| d.len()), Some(1));
+    }
+
+    /// The whole path without root: a real helper serves an Xvfb as a
+    /// session of its own, the coordinator streams it and the viewer's
+    /// pointer lands there through XTEST. Run alone, since it sets the
+    /// process's display.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "starts Xvfb, and sets this process's DISPLAY"]
+    fn streams_and_drives_an_x_server_offered_as_a_session_of_its_own() {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let xvfb = crate::remote::linux::xtest::tests::Xvfb::start();
+        // SAFETY: this test runs alone in its process.
+        unsafe {
+            std::env::set_var("DISPLAY", &xvfb.display);
+            std::env::remove_var("WAYLAND_DISPLAY");
+            std::env::set_var("XDG_SESSION_TYPE", "x11");
+        }
+        let id = format!("display{}", xvfb.display);
+        let session = DesktopSession::Graphical {
+            id: id.clone(),
+            user: "tester".into(),
+            kind: format!("Xvfb {}", xvfb.display),
+        };
+        super::super::platform::display::offer_under(session.clone());
+        let (coordinator, helper) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || super::super::host::run_started(helper, false));
+        let console = Arc::new(Mutex::new(Console::Nobody));
+        let (registry, injected) = registry_on(&console);
+        registry
+            .attach(coordinator, 1000, Some(id), Some(session.clone()))
+            .unwrap();
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let (frames, received) = mpsc::channel();
+        let started = remote
+            .start(None, settings(), move |frame| {
+                let _ = frames.send(frame.keyframe);
+            })
+            .unwrap();
+        assert_eq!(started.active_display.session, session);
+        assert_ne!(started.active_display.id.0 & 0x8000_0000, 0);
+        assert_eq!(
+            (started.active_display.width, started.active_display.height),
+            (800, 600)
+        );
+        assert_eq!(received.recv_timeout(Duration::from_secs(10)), Ok(true));
+
+        let input = HelperInput(Arc::clone(&remote));
+        input
+            .apply(RemoteInput::PointerMove {
+                display_id: started.active_display.id,
+                x: u16::MAX / 2,
+                y: u16::MAX / 4,
+            })
+            .unwrap();
+        let (x11, screen) =
+            x11rb::rust_connection::RustConnection::connect(Some(&xvfb.display)).unwrap();
+        let root = x11.setup().roots[screen].root;
+        let pointer = x11.query_pointer(root).unwrap().reply().unwrap();
+        // Half of the picture's 0 to 799 is 399.5, a quarter of 0 to 599 149.75.
+        assert_eq!((pointer.root_x, pointer.root_y), (399, 150));
+        assert!(injected.inputs().is_empty(), "uinput injected for Xvfb");
+        remote.stop().unwrap();
     }
 }

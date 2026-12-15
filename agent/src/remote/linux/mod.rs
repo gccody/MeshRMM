@@ -30,6 +30,7 @@ pub(crate) mod tray;
 pub(crate) mod ui;
 mod wallpaper;
 mod xkb;
+pub(crate) mod xtest;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -205,6 +206,15 @@ impl ScreenStreamer for PlatformScreenStreamer {
             Backend::Helper(remote) => remote.poll_ended(),
         }
         .map(Err)
+    }
+
+    /// The console's and every other session's displays, when they changed:
+    /// an xrdp session started or ended, for one.
+    fn take_display_catalog(&mut self) -> Option<Vec<meshrmm_protocol::Display>> {
+        match &self.backend {
+            Backend::Direct { .. } => None,
+            Backend::Helper(remote) => remote.take_display_catalog(),
+        }
     }
 
     fn request_keyframe(&self) -> anyhow::Result<()> {

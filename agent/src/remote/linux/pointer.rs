@@ -1,7 +1,9 @@
 //! Who is using an X11 session's keyboard and pointer, and where the pointer
 //! is. XInput 2 raw events name the device each event came from, so events
 //! from the viewer's uinput devices are told apart from the user's own, as
-//! the event tap's tag does on Windows and macOS. The X server also tells
+//! the event tap's tag does on Windows and macOS. In a session offered as
+//! one of its own, such as xrdp's, the viewer's input comes through XTEST
+//! instead, so there XTEST's devices are the viewer's. The X server also tells
 //! where the pointer is, for the display menu's marker. Wayland compositors
 //! tell clients neither.
 use std::collections::HashMap;
@@ -147,12 +149,19 @@ fn viewer_device_map(connection: &RustConnection) -> anyhow::Result<HashMap<u16,
         .reply()?
         .infos
         .into_iter()
-        .map(|device| (device.deviceid, is_viewer_device(&device.name)))
+        .map(|device| {
+            let xtest = super::display::offered_session().is_some();
+            (device.deviceid, is_viewer_device(&device.name, xtest))
+        })
         .collect())
 }
 
-fn is_viewer_device(name: &[u8]) -> bool {
+/// Whether a device is the viewer's: its uinput devices, or, where the
+/// viewer's input comes through XTEST, XTEST's.
+fn is_viewer_device(name: &[u8], xtest: bool) -> bool {
     name.starts_with(VIEWER_DEVICE_PREFIX)
+        || (xtest && name.ends_with(b" XTEST pointer"))
+        || (xtest && name.ends_with(b" XTEST keyboard"))
 }
 
 #[cfg(test)]
@@ -161,9 +170,16 @@ mod tests {
 
     #[test]
     fn the_viewers_uinput_devices_are_recognized_by_name() {
-        assert!(is_viewer_device(b"MeshRMM virtual pointer"));
-        assert!(is_viewer_device(b"MeshRMM virtual keyboard"));
-        assert!(!is_viewer_device(b"Virtual core XTEST pointer"));
-        assert!(!is_viewer_device(b"Microsoft Vmbus HID-compliant Mouse"));
+        assert!(is_viewer_device(b"MeshRMM virtual pointer", false));
+        assert!(is_viewer_device(b"MeshRMM virtual keyboard", false));
+        assert!(!is_viewer_device(b"Virtual core XTEST pointer", false));
+        assert!(!is_viewer_device(
+            b"Microsoft Vmbus HID-compliant Mouse",
+            false
+        ));
+        // Where the viewer types through XTEST, as in an xrdp session.
+        assert!(is_viewer_device(b"Virtual core XTEST pointer", true));
+        assert!(is_viewer_device(b"Virtual core XTEST keyboard", true));
+        assert!(!is_viewer_device(b"xrdpMouse", true));
     }
 }

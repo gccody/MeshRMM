@@ -13,7 +13,7 @@ use crate::remote::restart_notice::RestartNotice;
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// Bumped whenever a message changes; the coordinator refuses other helpers.
-pub(crate) const VERSION: u32 = 10;
+pub(crate) const VERSION: u32 = 11;
 /// A 2560x1600 keyframe is well under this.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -59,6 +59,10 @@ pub(crate) enum Request {
         settings: StreamSettings,
     },
     StopCapture,
+    /// The session's displays, without capturing: what the coordinator
+    /// offers the viewer of a session that is not the one it shows.
+    #[cfg(target_os = "linux")]
+    Displays,
     /// Stops capture and the encoder until the next `Start`, keeping what
     /// the session shows, such as the display border.
     PauseCapture,
@@ -126,6 +130,8 @@ pub(crate) enum Reply {
         format: VideoFormat,
     },
     Thumbnail(Capture),
+    #[cfg(target_os = "linux")]
+    Displays(Vec<Display>),
     #[cfg(target_os = "linux")]
     Typing(crate::remote::linux::layout::KeyPlan),
 }
