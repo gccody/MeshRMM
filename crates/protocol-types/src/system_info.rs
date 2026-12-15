@@ -327,19 +327,28 @@ impl ApplicationSource {
     /// The platform whose inventory lists it.
     pub fn platform(self) -> crate::DevicePlatform {
         match self {
-            Self::Windows | Self::WindowsUser => crate::DevicePlatform::Windows,
-            Self::MacosApp => crate::DevicePlatform::Macos,
-            Self::Dpkg | Self::Rpm | Self::Pacman | Self::Flatpak | Self::Snap => {
-                crate::DevicePlatform::Linux
+            Self::Windows | Self::WindowsUser | Self::WindowsStore => {
+                crate::DevicePlatform::Windows
             }
+            Self::MacosApp => crate::DevicePlatform::Macos,
+            Self::Dpkg
+            | Self::Rpm
+            | Self::Pacman
+            | Self::Flatpak
+            | Self::FlatpakUser
+            | Self::Snap => crate::DevicePlatform::Linux,
         }
     }
 
     /// Whether MeshRMM can uninstall what the inventory lists from it: every
     /// source but Windows' per-user programs, which live in their user's
-    /// registry hive and often need that user signed in.
+    /// registry hive and often need that user signed in, Microsoft Store
+    /// apps and per-user Flatpak apps.
     pub fn uninstallable(self) -> bool {
-        self != Self::WindowsUser
+        !matches!(
+            self,
+            Self::WindowsUser | Self::WindowsStore | Self::FlatpakUser
+        )
     }
 }
 

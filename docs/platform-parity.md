@@ -218,7 +218,7 @@ yet.
 | Install a pinned version | Yes | No: holds it back from updates | Snap: the version a channel offers now; Flatpak: a commit. Otherwise holds it back from updates |
 | Custom installers | `.msi`, `.exe`, `.ps1`, `.cmd`, `.bat` | `.pkg`, `.sh` | `.deb`, `.rpm`, `.sh`, `.run`, `.bin` |
 | Detection rules | Application, file, registry | Application, file | Application, file |
-| Uninstall any listed program | Yes, installed for every user, with a quiet uninstaller or as a Windows Installer package | Yes: with Homebrew for a cask's app, with its installer package's files for a package's, else the bundle alone; never Apple's | Yes, with APT (or dpkg), DNF (or YUM, or rpm), pacman, Flatpak or snapd; never what the system needs |
+| Uninstall any listed program | Partly: programs installed for every user, with a quiet uninstaller or as a Windows Installer package; not Microsoft Store apps | Yes: with Homebrew for a cask's app, with its installer package's files for a package's, else the bundle alone; never Apple's | Yes, with APT (or dpkg), DNF (or YUM, or rpm), pacman, Flatpak or snapd; never what the system needs; not per-user Flatpak apps |
 
 - **Windows:** winget is registered for signed-in users only, so the SYSTEM
   service runs the App Installer package's `winget.exe` directly. Per-user

@@ -405,9 +405,11 @@ export const chosenUpdates = (packages: readonly Pick<OutdatedPackage, "devices"
   packages.reduce((sum, pkg) => sum + pkg.devices, 0);
 
 // Programs from the inventory that MeshRMM can uninstall: all but Windows
-// programs installed for one user, which need their user signed in.
+// programs installed for one user, which need their user signed in,
+// Microsoft Store apps and per-user Flatpak apps.
+const NOT_UNINSTALLABLE = new Set(["windows_user", "windows_store", "flatpak_user"]);
 export const uninstallableInventory = <T extends { source: string }>(programs: readonly T[]) =>
-  programs.filter((program) => program.source !== "windows_user");
+  programs.filter((program) => !NOT_UNINSTALLABLE.has(program.source));
 
 // An inventory entry as a run asks to uninstall it.
 export const inventoryProgram = (program: { name: string; source: string; version: string | null; architecture: string | null }): InventoryProgram => ({
