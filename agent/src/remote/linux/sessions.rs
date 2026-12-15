@@ -2,12 +2,23 @@
 //! computer's sessions, and starts a session helper in each X11 or Wayland
 //! session, the login screen's included, as the session's user and with the
 //! session's environment, which it reads from the session's own processes.
-//! A helper inherits one end of a socket pair, its link to the coordinator.
-//! The coordinator keeps the uinput descriptors and injects input itself, so
-//! a helper, which runs as the session's user, never holds them.
+//! It also starts one for each X server a user runs outside logind, such as
+//! an `Xvfb` or a `vncserver` started from a shell. A helper inherits one end
+//! of a socket pair, its link to the coordinator. The coordinator keeps the
+//! uinput descriptors and injects input itself, so a helper, which runs as
+//! the session's user, never holds them.
 //!
 //! The session on seat0 that logind calls active is the console: remote
-//! sessions and thumbnails use its helper.
+//! sessions and thumbnails use its helper. The other sessions on seat0 wait
+//! on their virtual terminals and draw nothing until they are switched to,
+//! so they are not offered. A session with a display server of its own,
+//! which draws while it is not on the console, is offered as a session of
+//! its own (see [`Placement`]): xrdp and VNC sessions, an X server run
+//! outside logind, a GNOME remote login or headless session, and the active
+//! session of another seat. Its helper captures it, and injects the viewer's
+//! input into its display server itself: XTEST on X11, Mutter's remote
+//! desktop interface on GNOME. uinput devices reach only seat0's display
+//! server.
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -18,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use meshrmm_protocol::DesktopSession;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use crate::remote::helper::coordinator::{Connection, Registry};
@@ -30,6 +42,22 @@ const RESTART_DELAY: Duration = Duration::from_secs(5);
 const SOCKET_VARIABLE: &str = "MESHRMM_HELPER_FD";
 /// Set for a helper at a login screen.
 const LOGIN_WINDOW_VARIABLE: &str = "MESHRMM_LOGIN_WINDOW";
+/// Set for a helper of a session offered as one of its own: the session's ID
+/// and what kind of session it is.
+const OFFERED_SESSION_VARIABLE: &str = "MESHRMM_OFFERED_SESSION";
+const OFFERED_KIND_VARIABLE: &str = "MESHRMM_OFFERED_KIND";
+/// X servers by program name. Xwayland is not one: its Wayland compositor
+/// is captured instead.
+const X_SERVERS: &[&str] = &[
+    "X",
+    "Xorg",
+    "Xorg.bin",
+    "Xvfb",
+    "Xvnc",
+    "Xtigervnc",
+    "Xephyr",
+    "Xnest",
+];
 /// Session variables a helper takes from the session's processes.
 const SESSION_VARIABLES: &[&str] = &[
     "DISPLAY",
@@ -50,9 +78,11 @@ const SESSION_VARIABLES: &[&str] = &[
 /// The console session's ID, as the supervisor last saw it.
 static CONSOLE: Mutex<Option<String>> = Mutex::new(None);
 
-/// A logind session with a display.
+/// A graphical session: a logind session with a display, or an X server a
+/// user runs outside logind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Session {
+    /// logind's ID, or `display:N` for an X server outside logind.
     pub id: String,
     pub uid: u32,
     pub user: String,
@@ -62,8 +92,267 @@ pub(crate) struct Session {
     pub greeter: bool,
     /// The X display logind recorded, for X11 sessions.
     pub display: String,
+    /// Empty for a session on no seat, such as xrdp's.
     pub seat: String,
     pub active: bool,
+    /// Whether logind counts it as remote, as xrdp's, VNC's and GNOME's
+    /// remote login sessions are.
+    pub remote: bool,
+    /// The PAM service that opened it, such as `xrdp-sesman`.
+    pub service: String,
+    /// The desktop logind recorded, such as `GNOME`.
+    pub desktop: String,
+    /// Whether logind knows it.
+    pub logind: bool,
+}
+
+/// What a graphical session is to a remote session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// On seat0, where only the active session draws: the console.
+    Seat0,
+    /// It draws on a display server of its own, which the Agent captures
+    /// and drives, and is offered as a session of its own, named by what
+    /// it is, such as `xrdp :10`.
+    Own(String),
+    /// It draws nothing the Agent can capture and drive: an inactive session
+    /// on another seat, a login screen off seat0, or a Wayland session off
+    /// seat0 whose compositor is not GNOME's.
+    Unavailable,
+}
+
+impl Session {
+    /// The session from logind's description of it: `None` unless it runs
+    /// a display server and is not closing.
+    fn from_logind(
+        id: String,
+        uid: u32,
+        user: String,
+        seat: String,
+        properties: &HashMap<String, OwnedValue>,
+    ) -> Option<Self> {
+        let text = |name: &str| {
+            properties
+                .get(name)
+                .and_then(|value| String::try_from(value.try_clone().ok()?).ok())
+                .unwrap_or_default()
+        };
+        let flag = |name: &str| {
+            properties
+                .get(name)
+                .and_then(|value| bool::try_from(value).ok())
+                .unwrap_or(false)
+        };
+        let kind = text("Type");
+        if !matches!(kind.as_str(), "x11" | "wayland") || text("State") == "closing" {
+            return None;
+        }
+        Some(Self {
+            id,
+            uid,
+            user,
+            greeter: text("Class") == "greeter",
+            display: text("Display"),
+            kind,
+            seat,
+            active: flag("Active"),
+            remote: flag("Remote"),
+            service: text("Service"),
+            desktop: text("Desktop"),
+            logind: true,
+        })
+    }
+
+    /// The session of an X server a user runs outside logind.
+    fn of_x_server(server: &XServer, user: String) -> Self {
+        Self {
+            id: format!("display{}", server.display),
+            uid: server.uid,
+            user,
+            kind: "x11".to_owned(),
+            greeter: false,
+            display: server.display.clone(),
+            seat: String::new(),
+            active: true,
+            remote: false,
+            service: String::new(),
+            desktop: String::new(),
+            logind: false,
+        }
+    }
+
+    /// Where the session draws. `x_server` is the X server of its display,
+    /// when one runs on this computer.
+    pub(crate) fn placement(&self, x_server: Option<&XServer>) -> Placement {
+        if self.seat == "seat0" {
+            return Placement::Seat0;
+        }
+        if self.greeter {
+            return Placement::Unavailable;
+        }
+        let gnome = self
+            .desktop
+            .split(':')
+            .any(|desktop| desktop.eq_ignore_ascii_case("gnome"));
+        let drivable = self.kind == "x11" || gnome;
+        if !self.seat.is_empty() {
+            // Another seat's active session draws on that seat's monitors.
+            return if self.active && drivable {
+                Placement::Own(self.seat.clone())
+            } else {
+                Placement::Unavailable
+            };
+        }
+        if self.kind == "x11" {
+            return Placement::Own(x11_kind(&self.service, &self.display, x_server));
+        }
+        if gnome {
+            return Placement::Own(
+                if self.remote {
+                    "GNOME remote login"
+                } else {
+                    "GNOME headless"
+                }
+                .to_owned(),
+            );
+        }
+        Placement::Unavailable
+    }
+}
+
+/// What an X11 session off seat0 is, by the PAM service that opened it or
+/// the X server that draws it, and its display: `xrdp :10`, `VNC :2`.
+fn x11_kind(service: &str, display: &str, x_server: Option<&XServer>) -> String {
+    let program = x_server.map_or("", |server| server.program.as_str());
+    let name = if service.starts_with("xrdp") || x_server.is_some_and(|server| server.xrdp) {
+        "xrdp"
+    } else if service.contains("vnc") || matches!(program, "Xvnc" | "Xtigervnc") {
+        "VNC"
+    } else if matches!(program, "Xvfb" | "Xephyr" | "Xnest") {
+        program
+    } else {
+        "X11"
+    };
+    if display.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name} {display}")
+    }
+}
+
+/// An X server process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct XServer {
+    pub uid: u32,
+    /// The program's name, such as `Xorg` or `Xvfb`.
+    pub program: String,
+    /// The display it serves, such as `:10`.
+    pub display: String,
+    /// The authority file it reads, from `-auth`.
+    pub authority: Option<String>,
+    /// Whether it runs on a virtual terminal (`vtN`), as seat0's do: such a
+    /// server draws only while its terminal is the active one.
+    pub on_terminal: bool,
+    /// Whether it is xrdp's Xorg, which reads xrdp's configuration.
+    pub xrdp: bool,
+}
+
+impl XServer {
+    /// The server a process's command line runs, if it is one that names
+    /// its display.
+    fn parse(uid: u32, command_line: &[u8]) -> Option<Self> {
+        let mut arguments = command_line
+            .split(|&byte| byte == 0)
+            .filter(|argument| !argument.is_empty())
+            .map(String::from_utf8_lossy);
+        let executable = arguments.next()?;
+        let program = executable.rsplit('/').next().unwrap_or_default().to_owned();
+        if !X_SERVERS.contains(&program.as_str()) {
+            return None;
+        }
+        let arguments: Vec<_> = arguments.collect();
+        let display = arguments
+            .iter()
+            .find(|argument| display_number(argument).is_some())?
+            .to_string();
+        let value_of = |flag: &str| {
+            arguments
+                .iter()
+                .position(|argument| argument == flag)
+                .and_then(|index| arguments.get(index + 1))
+                .map(|value| value.to_string())
+        };
+        let on_terminal = arguments.iter().any(|argument| {
+            argument.strip_prefix("vt").is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
+        let xrdp = executable.contains("xrdp")
+            || value_of("-config").is_some_and(|config| config.contains("xrdp"));
+        Some(Self {
+            uid,
+            program,
+            display,
+            authority: value_of("-auth"),
+            on_terminal,
+            xrdp,
+        })
+    }
+}
+
+/// The display number of an X display name, `:10` or `:10.0`.
+fn display_number(display: &str) -> Option<u32> {
+    let number = display.strip_prefix(':')?;
+    let number = number.split_once('.').map_or(number, |(number, _)| number);
+    number.parse().ok()
+}
+
+/// Whether two X display names name the same display.
+fn same_display(a: &str, b: &str) -> bool {
+    display_number(a).is_some_and(|number| display_number(b) == Some(number))
+}
+
+/// Every X server running under `proc`, the proc file system's root.
+pub(crate) fn x_servers(proc: &std::path::Path) -> Vec<XServer> {
+    use std::os::unix::fs::MetadataExt;
+
+    std::fs::read_dir(proc)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+        .filter_map(|entry| {
+            let uid = entry.metadata().ok()?.uid();
+            let command_line = std::fs::read(entry.path().join("cmdline")).ok()?;
+            XServer::parse(uid, &command_line)
+        })
+        .collect()
+}
+
+/// The X servers that serve no logind session: a user's own `Xvfb` or
+/// `vncserver`, started from a shell. Servers on a virtual terminal belong
+/// to seat0, and root's serve nobody's desktop the Agent could stand in for.
+fn servers_outside_logind<'a>(
+    servers: &'a [XServer],
+    sessions: &[Session],
+) -> impl Iterator<Item = &'a XServer> {
+    let displays: Vec<&str> = sessions
+        .iter()
+        .filter(|session| session.kind == "x11")
+        .map(|session| session.display.as_str())
+        .collect();
+    servers.iter().filter(move |server| {
+        !server.on_terminal
+            && server.uid != 0
+            && !displays
+                .iter()
+                .any(|display| same_display(display, &server.display))
+    })
 }
 
 /// Talks to logind on the system bus.
@@ -117,31 +406,7 @@ impl Logind {
             else {
                 continue;
             };
-            let text = |name: &str| {
-                properties
-                    .get(name)
-                    .and_then(|value| String::try_from(value.try_clone().ok()?).ok())
-                    .unwrap_or_default()
-            };
-            let kind = text("Type");
-            let state = text("State");
-            if !matches!(kind.as_str(), "x11" | "wayland") || state == "closing" {
-                continue;
-            }
-            let active = properties
-                .get("Active")
-                .and_then(|value| bool::try_from(value).ok())
-                .unwrap_or(false);
-            sessions.push(Session {
-                id,
-                uid,
-                user,
-                greeter: text("Class") == "greeter",
-                display: text("Display"),
-                kind,
-                seat,
-                active,
-            });
+            sessions.extend(Session::from_logind(id, uid, user, seat, &properties));
         }
         Ok(sessions)
     }
@@ -247,6 +512,9 @@ pub(crate) fn supervise() -> anyhow::Result<()> {
 
 struct Helper {
     session: Session,
+    /// The session it is offered as, for a session with a display server of
+    /// its own.
+    offered: Option<DesktopSession>,
     child: Child,
     connection: Arc<Mutex<Option<Arc<Connection>>>>,
 }
@@ -260,11 +528,49 @@ struct Supervisor {
     failed: HashMap<String, Instant>,
 }
 
+/// The session offered for `session`, which draws on a display server of
+/// its own, named by its user and `kind`.
+fn offered_session(session: &Session, kind: String) -> DesktopSession {
+    DesktopSession::Graphical {
+        id: session.id.clone(),
+        user: session.user.clone(),
+        kind,
+    }
+}
+
+/// Every graphical session, those of X servers outside logind included, each
+/// with the session it is offered as when it has a display server of its own.
+fn every_session(
+    logind: Vec<Session>,
+    servers: &[XServer],
+) -> Vec<(Session, Option<DesktopSession>)> {
+    let outside: Vec<Session> = servers_outside_logind(servers, &logind)
+        .filter_map(|server| {
+            let user = Account::of(server.uid).ok()?.name;
+            Some(Session::of_x_server(server, user))
+        })
+        .collect();
+    logind
+        .into_iter()
+        .chain(outside)
+        .map(|session| {
+            let server = servers.iter().find(|server| {
+                session.kind == "x11" && same_display(&server.display, &session.display)
+            });
+            let offered = match session.placement(server) {
+                Placement::Own(kind) => Some(offered_session(&session, kind)),
+                Placement::Seat0 | Placement::Unavailable => None,
+            };
+            (session, offered)
+        })
+        .collect()
+}
+
 impl Supervisor {
     fn poll(&mut self) -> anyhow::Result<()> {
-        let sessions = self.logind.graphical_sessions()?;
+        let logind = self.logind.graphical_sessions()?;
         let active = self.logind.active_session()?;
-        let console = active.filter(|id| sessions.iter().any(|session| session.id == *id));
+        let console = active.filter(|id| logind.iter().any(|session| session.id == *id));
         let mut current = CONSOLE.lock().unwrap_or_else(|e| e.into_inner());
         if *current != console {
             tracing::info!(
@@ -274,10 +580,15 @@ impl Supervisor {
             *current = console;
         }
         drop(current);
+        let servers = x_servers(std::path::Path::new("/proc"));
+        let sessions = every_session(logind, &servers);
 
-        // Helpers whose session ended, or that stopped.
+        // Helpers whose session ended or changed what it is offered as, or
+        // that stopped.
         self.helpers.retain(|id, helper| {
-            let ended = !sessions.iter().any(|session| session.id == *id);
+            let ended = !sessions
+                .iter()
+                .any(|(session, offered)| session.id == *id && *offered == helper.offered);
             let exited = helper.child.try_wait().ok().flatten();
             let disconnected = helper
                 .connection
@@ -297,9 +608,9 @@ impl Supervisor {
             true
         });
         self.failed
-            .retain(|id, _| sessions.iter().any(|session| session.id == *id));
+            .retain(|id, _| sessions.iter().any(|(session, _)| session.id == *id));
 
-        for session in sessions {
+        for (session, offered) in sessions {
             if self.helpers.contains_key(&session.id)
                 || self
                     .failed
@@ -308,7 +619,10 @@ impl Supervisor {
             {
                 continue;
             }
-            match self.start(&session) {
+            let server = servers.iter().find(|server| {
+                session.kind == "x11" && same_display(&server.display, &session.display)
+            });
+            match self.start(&session, offered, server) {
                 Ok(Some(helper)) => {
                     self.failed.remove(&session.id);
                     self.helpers.insert(session.id.clone(), helper);
@@ -325,9 +639,15 @@ impl Supervisor {
     }
 
     /// Starts `session`'s helper, or returns `None` while the session's
-    /// display server is not running yet.
-    fn start(&self, session: &Session) -> anyhow::Result<Option<Helper>> {
-        let Some(environment) = session_environment(session) else {
+    /// display server is not running yet. `offered` is the session it is
+    /// offered as, and `server` the X server of its display.
+    fn start(
+        &self,
+        session: &Session,
+        offered: Option<DesktopSession>,
+        server: Option<&XServer>,
+    ) -> anyhow::Result<Option<Helper>> {
+        let Some(environment) = session_environment(session, server) else {
             return Ok(None);
         };
         let account = Account::of(session.uid)?;
@@ -342,6 +662,7 @@ impl Supervisor {
         let mut command = helper_command(
             &self.executable,
             session,
+            offered.as_ref(),
             &account,
             &environment,
             socket.as_raw_fd(),
@@ -355,19 +676,21 @@ impl Supervisor {
             user = %session.user,
             kind = %session.kind,
             greeter = session.greeter,
+            offered = offered.as_ref().map(DesktopSession::label),
             pid = child.id(),
             "started a session helper"
         );
         let connection = Arc::new(Mutex::new(None));
-        let (registry, slot, id, uid) = (
+        let (registry, slot, id, uid, attached_as) = (
             Arc::clone(&self.registry),
             Arc::clone(&connection),
             session.id.clone(),
             session.uid,
+            offered.clone(),
         );
         std::thread::Builder::new()
             .name("meshrmm-helper-attach".into())
-            .spawn(move || match registry.attach(coordinator, uid, Some(id.clone())) {
+            .spawn(move || match registry.attach(coordinator, uid, Some(id.clone()), attached_as) {
                 Ok(attached) => {
                     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(attached);
                 }
@@ -377,6 +700,7 @@ impl Supervisor {
             })?;
         Ok(Some(Helper {
             session: session.clone(),
+            offered,
             child,
             connection,
         }))
@@ -390,6 +714,7 @@ impl Supervisor {
 fn helper_command(
     executable: &std::path::Path,
     session: &Session,
+    offered: Option<&DesktopSession>,
     account: &Account,
     environment: &HashMap<String, String>,
     socket_fd: std::os::fd::RawFd,
@@ -408,15 +733,23 @@ fn helper_command(
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         )
         .env("XDG_RUNTIME_DIR", runtime_directory(session.uid))
-        .env("XDG_SESSION_ID", &session.id)
         .env("XDG_SESSION_TYPE", &session.kind)
         .env(SOCKET_VARIABLE, "3")
         .current_dir(&account.home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // An X server outside logind has no logind session to name.
+    if session.logind {
+        command.env("XDG_SESSION_ID", &session.id);
+    }
     if session.greeter {
         command.env(LOGIN_WINDOW_VARIABLE, "1");
+    }
+    if let Some(DesktopSession::Graphical { id, kind, .. }) = offered {
+        command
+            .env(OFFERED_SESSION_VARIABLE, id)
+            .env(OFFERED_KIND_VARIABLE, kind);
     }
     if !environment.contains_key("DBUS_SESSION_BUS_ADDRESS") {
         command.env(
@@ -464,6 +797,7 @@ fn runtime_directory(uid: u32) -> PathBuf {
 /// A user's account details from the password and group databases.
 struct Account {
     uid: u32,
+    name: String,
     gid: u32,
     home: PathBuf,
     shell: String,
@@ -518,6 +852,7 @@ impl Account {
         }
         Ok(Self {
             uid,
+            name,
             gid: entry.pw_gid,
             home: PathBuf::from(text(entry.pw_dir)),
             shell: text(entry.pw_shell),
@@ -528,8 +863,14 @@ impl Account {
 
 /// The session's display variables, from the session's processes: those
 /// logind placed in the session, else those of the user's service manager,
-/// where GNOME and KDE keep them. `None` until the display server is up.
-fn session_environment(session: &Session) -> Option<HashMap<String, String>> {
+/// where GNOME and KDE keep them. An X11 session's processes must name its
+/// display. `None` until the display server is up. `server` is the X server
+/// of the session's display, whose authority file is the session's when its
+/// processes name none.
+fn session_environment(
+    session: &Session,
+    server: Option<&XServer>,
+) -> Option<HashMap<String, String>> {
     let needed = if session.kind == "wayland" {
         "WAYLAND_DISPLAY"
     } else {
@@ -541,16 +882,14 @@ fn session_environment(session: &Session) -> Option<HashMap<String, String>> {
             continue;
         };
         let environment = parse_environment(&raw);
-        if !environment.contains_key(needed) {
+        let Some(rank) =
+            environment_rank(session, &environment, || in_user_manager(pid, session.uid))
+        else {
             continue;
-        }
-        let rank = match environment.get("XDG_SESSION_ID") {
-            Some(id) if *id == session.id => 3,
-            Some(_) => continue,
-            None if in_user_manager(pid, session.uid) => 2,
-            None => 1,
         };
-        if best.as_ref().is_none_or(|(ranked, _)| rank > *ranked) {
+        if environment.contains_key(needed)
+            && best.as_ref().is_none_or(|(ranked, _)| rank > *ranked)
+        {
             best = Some((rank, environment));
         }
     }
@@ -567,7 +906,38 @@ fn session_environment(session: &Session) -> Option<HashMap<String, String>> {
             .entry("DISPLAY".to_owned())
             .or_insert_with(|| session.display.clone());
     }
+    if let Some(authority) = server.and_then(|server| server.authority.clone()) {
+        chosen.entry("XAUTHORITY".to_owned()).or_insert(authority);
+    }
     Some(chosen)
+}
+
+/// How well a process's `environment` describes `session`: 3 for one of
+/// the session's own processes, 2 for the user's service manager, 1 for
+/// another of the user's processes, `None` for one that belongs to another
+/// session or, in an X11 session whose display is known, names another
+/// display. An X server outside logind has no session of its own, so the
+/// processes of the shell that started it count.
+fn environment_rank(
+    session: &Session,
+    environment: &HashMap<String, String>,
+    in_user_manager: impl FnOnce() -> bool,
+) -> Option<u8> {
+    if session.kind == "x11"
+        && !session.display.is_empty()
+        && environment
+            .get("DISPLAY")
+            .is_some_and(|display| !same_display(display, &session.display))
+    {
+        return None;
+    }
+    match environment.get("XDG_SESSION_ID") {
+        Some(id) if *id == session.id => Some(3),
+        Some(_) if session.logind => None,
+        Some(_) => Some(1),
+        None if in_user_manager() => Some(2),
+        None => Some(1),
+    }
 }
 
 /// Without a process to copy from: the session's Wayland socket, or its X
@@ -638,6 +1008,17 @@ pub(crate) fn run_helper() -> anyhow::Result<()> {
     // owns from here on.
     let stream = unsafe { UnixStream::from_raw_fd(fd) };
     let login_window = std::env::var_os(LOGIN_WINDOW_VARIABLE).is_some();
+    if let (Ok(id), Ok(kind)) = (
+        std::env::var(OFFERED_SESSION_VARIABLE),
+        std::env::var(OFFERED_KIND_VARIABLE),
+    ) {
+        tracing::info!(session = %id, %kind, "the session is offered as one of its own");
+        super::display::offer_under(DesktopSession::Graphical {
+            id,
+            user: std::env::var("USER").unwrap_or_default(),
+            kind,
+        });
+    }
     tracing::info!(
         session = std::env::var("XDG_SESSION_ID").unwrap_or_default(),
         kind = std::env::var("XDG_SESSION_TYPE").unwrap_or_default(),
@@ -650,6 +1031,7 @@ pub(crate) fn run_helper() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zbus::zvariant::Value;
 
     #[test]
     fn reads_a_process_environment() {
@@ -682,12 +1064,17 @@ mod tests {
             display: String::new(),
             seat: "seat0".to_owned(),
             active: true,
+            remote: false,
+            service: String::new(),
+            desktop: String::new(),
+            logind: true,
         };
         let mut environment = HashMap::new();
         environment.insert("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned());
         let command = helper_command(
             std::path::Path::new("/proc/self/exe"),
             &session,
+            None,
             &account,
             &environment,
             3,
@@ -717,5 +1104,355 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, ["--session-helper"]);
+    }
+
+    fn logind_properties(entries: &[(&str, Value<'_>)]) -> HashMap<String, OwnedValue> {
+        entries
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.try_to_owned().unwrap()))
+            .collect()
+    }
+
+    /// A session as logind describes one, on `seat`.
+    fn logind_session(seat: &str, entries: &[(&str, Value<'_>)]) -> Option<Session> {
+        Session::from_logind(
+            "7".to_owned(),
+            1000,
+            "alice".to_owned(),
+            seat.to_owned(),
+            &logind_properties(entries),
+        )
+    }
+
+    fn x_server(command_line: &str) -> Option<XServer> {
+        XServer::parse(1000, command_line.replace(' ', "\0").as_bytes())
+    }
+
+    #[test]
+    fn reads_a_logind_session() {
+        let session = logind_session(
+            "",
+            &[
+                ("Type", Value::from("x11")),
+                ("State", Value::from("active")),
+                ("Class", Value::from("user")),
+                ("Display", Value::from(":10")),
+                ("Active", Value::from(true)),
+                ("Remote", Value::from(true)),
+                ("Service", Value::from("xrdp-sesman")),
+                ("Desktop", Value::from("")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(session.id, "7");
+        assert_eq!(session.display, ":10");
+        assert!(session.remote && session.active && session.logind && !session.greeter);
+        assert_eq!(session.service, "xrdp-sesman");
+        // Sessions without a display server, or closing ones, are left out.
+        assert!(logind_session("", &[("Type", Value::from("tty"))]).is_none());
+        assert!(
+            logind_session(
+                "seat0",
+                &[
+                    ("Type", Value::from("wayland")),
+                    ("State", Value::from("closing"))
+                ]
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn sessions_on_seat0_are_the_consoles_and_others_with_their_own_display_server_are_offered() {
+        let session = |seat: &str, entries: &[(&str, Value<'_>)]| {
+            let mut entries = entries.to_vec();
+            entries.push(("State", Value::from("online")));
+            logind_session(seat, &entries).unwrap()
+        };
+        // Every session on seat0 is the console's, active or not.
+        for active in [true, false] {
+            let console = session(
+                "seat0",
+                &[
+                    ("Type", Value::from("x11")),
+                    ("Active", Value::from(active)),
+                ],
+            );
+            assert_eq!(console.placement(None), Placement::Seat0);
+        }
+        let xrdp = session(
+            "",
+            &[
+                ("Type", Value::from("x11")),
+                ("Display", Value::from(":10")),
+                ("Service", Value::from("xrdp-sesman")),
+                ("Remote", Value::from(true)),
+            ],
+        );
+        assert_eq!(xrdp.placement(None), Placement::Own("xrdp :10".into()));
+        let vnc = session(
+            "",
+            &[
+                ("Type", Value::from("x11")),
+                ("Display", Value::from(":2")),
+                ("Service", Value::from("tigervnc")),
+            ],
+        );
+        assert_eq!(vnc.placement(None), Placement::Own("VNC :2".into()));
+        // Without a service that says, the X server does.
+        let plain = session(
+            "",
+            &[
+                ("Type", Value::from("x11")),
+                ("Display", Value::from(":10")),
+            ],
+        );
+        let xorgxrdp = x_server(
+            "/usr/lib/xorg/Xorg :10 -auth .Xauthority -config xrdp/xorg.conf -noreset -nolisten tcp",
+        );
+        assert_eq!(
+            plain.placement(xorgxrdp.as_ref()),
+            Placement::Own("xrdp :10".into())
+        );
+        assert_eq!(
+            plain.placement(x_server("/usr/bin/Xtigervnc :10 -rfbport 5910").as_ref()),
+            Placement::Own("VNC :10".into())
+        );
+        assert_eq!(plain.placement(None), Placement::Own("X11 :10".into()));
+        let gnome = |remote: bool| {
+            session(
+                "",
+                &[
+                    ("Type", Value::from("wayland")),
+                    ("Desktop", Value::from("gnome")),
+                    ("Remote", Value::from(remote)),
+                ],
+            )
+        };
+        assert_eq!(
+            gnome(true).placement(None),
+            Placement::Own("GNOME remote login".into())
+        );
+        assert_eq!(
+            gnome(false).placement(None),
+            Placement::Own("GNOME headless".into())
+        );
+        // A Wayland compositor off seat0 that the Agent cannot drive.
+        let sway = session(
+            "",
+            &[
+                ("Type", Value::from("wayland")),
+                ("Desktop", Value::from("sway")),
+            ],
+        );
+        assert_eq!(sway.placement(None), Placement::Unavailable);
+        // A login screen off seat0.
+        let greeter = session(
+            "",
+            &[
+                ("Type", Value::from("wayland")),
+                ("Class", Value::from("greeter")),
+            ],
+        );
+        assert_eq!(greeter.placement(None), Placement::Unavailable);
+        // Another seat's active session draws there; an inactive one does not.
+        let seat1 = |active: bool| {
+            session(
+                "seat1",
+                &[
+                    ("Type", Value::from("x11")),
+                    ("Active", Value::from(active)),
+                ],
+            )
+        };
+        assert_eq!(seat1(true).placement(None), Placement::Own("seat1".into()));
+        assert_eq!(seat1(false).placement(None), Placement::Unavailable);
+    }
+
+    #[test]
+    fn recognizes_x_servers_by_their_command_line() {
+        let xvfb =
+            x_server("Xvfb :99 -screen 0 1280x1024x24 -auth /tmp/xvfb-run.abc/Xauthority").unwrap();
+        assert_eq!(xvfb.program, "Xvfb");
+        assert_eq!(xvfb.display, ":99");
+        assert_eq!(
+            xvfb.authority.as_deref(),
+            Some("/tmp/xvfb-run.abc/Xauthority")
+        );
+        assert!(!xvfb.on_terminal && !xvfb.xrdp);
+        let gdm = x_server(
+            "/usr/lib/xorg/Xorg vt1 -displayfd 3 -auth /run/user/120/gdm/Xauthority -nolisten tcp -background none -noreset -keeptty -novtswitch -verbose 3 :0",
+        )
+        .unwrap();
+        assert_eq!(gdm.display, ":0");
+        assert!(gdm.on_terminal);
+        let xrdp = x_server("/usr/lib/xorg/Xorg :10 -config xrdp/xorg.conf -noreset").unwrap();
+        assert!(xrdp.xrdp);
+        // Xwayland, other programs, and servers that name no display.
+        assert!(x_server("/usr/bin/Xwayland :1 -rootless").is_none());
+        assert!(x_server("/usr/bin/bash -c Xvfb :1").is_none());
+        assert!(x_server("Xvfb -screen 0 640x480x24").is_none());
+        assert!(x_server("").is_none());
+        assert!(same_display(":10.0", ":10") && !same_display(":1", ":10"));
+    }
+
+    #[test]
+    fn finds_x_servers_in_the_process_table() {
+        let root = std::env::temp_dir().join(format!(
+            "meshrmm-x-servers-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        for (pid, command_line) in [
+            ("100", &b"Xvnc\0:2\0-auth\0/home/alice/.Xauthority\0"[..]),
+            ("101", b"/usr/bin/gnome-shell\0"),
+            ("102", b"/usr/bin/Xwayland\0:0\0"),
+            ("self", b"Xvfb\0:5\0"),
+        ] {
+            std::fs::create_dir_all(root.join(pid)).unwrap();
+            std::fs::write(root.join(pid).join("cmdline"), command_line).unwrap();
+        }
+        std::fs::write(root.join("uptime"), b"1 1").unwrap();
+        let servers = x_servers(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(servers.len(), 1, "{servers:?}");
+        assert_eq!(servers[0].program, "Xvnc");
+        assert_eq!(servers[0].display, ":2");
+        // SAFETY: getuid has no preconditions.
+        assert_eq!(servers[0].uid, unsafe { libc::getuid() });
+    }
+
+    #[test]
+    fn x_servers_outside_logind_are_offered_as_sessions_of_their_own() {
+        let console = logind_session(
+            "seat0",
+            &[
+                ("Type", Value::from("x11")),
+                ("Display", Value::from(":0")),
+                ("Active", Value::from(true)),
+            ],
+        )
+        .unwrap();
+        let mut servers = vec![
+            // seat0's own server, on a virtual terminal.
+            x_server("/usr/lib/xorg/Xorg vt2 :0 -auth /run/user/1000/gdm/Xauthority").unwrap(),
+            // A user's Xvfb, and the same display named another way.
+            x_server("Xvfb :99 -screen 0 1280x1024x24").unwrap(),
+        ];
+        // root's server serves nobody's desktop.
+        let mut root_server = x_server("Xvfb :98").unwrap();
+        root_server.uid = 0;
+        servers.push(root_server);
+        let outside: Vec<_> = servers_outside_logind(&servers, std::slice::from_ref(&console))
+            .map(|server| server.display.clone())
+            .collect();
+        assert_eq!(outside, [":99"]);
+        let session = Session::of_x_server(&servers[1], "alice".into());
+        assert_eq!(session.id, "display:99");
+        assert!(!session.logind && session.seat.is_empty());
+        assert_eq!(
+            session.placement(Some(&servers[1])),
+            Placement::Own("Xvfb :99".into())
+        );
+        // An X server that serves an xrdp session in logind is not offered
+        // twice.
+        let xrdp = logind_session(
+            "",
+            &[
+                ("Type", Value::from("x11")),
+                ("Display", Value::from(":99.0")),
+            ],
+        )
+        .unwrap();
+        assert_eq!(servers_outside_logind(&servers, &[xrdp]).count(), 0);
+    }
+
+    #[test]
+    fn an_x11_sessions_environment_comes_from_processes_on_its_display() {
+        let environment = |entries: &[(&str, &str)]| -> HashMap<String, String> {
+            entries
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let xrdp = logind_session(
+            "",
+            &[
+                ("Type", Value::from("x11")),
+                ("Display", Value::from(":10")),
+            ],
+        )
+        .unwrap();
+        let own = environment(&[("DISPLAY", ":10.0"), ("XDG_SESSION_ID", "7")]);
+        assert_eq!(environment_rank(&xrdp, &own, || false), Some(3));
+        // The user's console session, on another display.
+        let console = environment(&[("DISPLAY", ":0"), ("XDG_SESSION_ID", "2")]);
+        assert_eq!(environment_rank(&xrdp, &console, || false), None);
+        // The service manager, which GNOME on the console told of display :0.
+        let manager = environment(&[("DISPLAY", ":0")]);
+        assert_eq!(environment_rank(&xrdp, &manager, || true), None);
+        let manager = environment(&[("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")]);
+        assert_eq!(environment_rank(&xrdp, &manager, || true), Some(2));
+        // A shell in an SSH session started an Xvfb outside logind.
+        let xvfb = Session::of_x_server(&x_server("Xvfb :99").unwrap(), "alice".into());
+        let shell = environment(&[("DISPLAY", ":99"), ("XDG_SESSION_ID", "12")]);
+        assert_eq!(environment_rank(&xvfb, &shell, || false), Some(1));
+    }
+
+    #[test]
+    fn an_offered_sessions_helper_is_told_what_it_is() {
+        // SAFETY: getuid has no preconditions.
+        let account = Account::of(unsafe { libc::getuid() }).unwrap();
+        let session = Session::of_x_server(&x_server("Xvfb :99").unwrap(), account.name.clone());
+        let offered = offered_session(&session, "Xvfb :99".into());
+        let command = helper_command(
+            std::path::Path::new("/proc/self/exe"),
+            &session,
+            Some(&offered),
+            &account,
+            &HashMap::from([("DISPLAY".to_owned(), ":99".to_owned())]),
+            3,
+        );
+        let envs: HashMap<String, Option<String>> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs[OFFERED_SESSION_VARIABLE].as_deref(),
+            Some("display:99")
+        );
+        assert_eq!(envs[OFFERED_KIND_VARIABLE].as_deref(), Some("Xvfb :99"));
+        // An X server outside logind has no logind session to name.
+        assert!(!envs.contains_key("XDG_SESSION_ID"));
+    }
+
+    #[test]
+    #[ignore = "starts Xvfb"]
+    fn a_running_xvfb_is_found_and_offered() {
+        let xvfb = crate::remote::linux::xtest::tests::Xvfb::start();
+        let servers = x_servers(std::path::Path::new("/proc"));
+        let server = servers
+            .iter()
+            .find(|server| server.display == xvfb.display)
+            .expect("the Xvfb is found");
+        assert_eq!(server.program, "Xvfb");
+        // SAFETY: getuid has no preconditions.
+        assert_eq!(server.uid, unsafe { libc::getuid() });
+        let sessions = every_session(Vec::new(), &servers);
+        let (session, offered) = sessions
+            .iter()
+            .find(|(session, _)| session.display == xvfb.display)
+            .expect("the Xvfb is a session");
+        assert_eq!(session.id, format!("display{}", xvfb.display));
+        assert!(matches!(
+            offered,
+            Some(DesktopSession::Graphical { kind, .. }) if *kind == format!("Xvfb {}", xvfb.display)
+        ));
     }
 }

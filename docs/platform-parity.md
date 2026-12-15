@@ -392,7 +392,7 @@ yet.
 | Quality presets, grayscale Ultra data saver | Yes | Yes | Yes |
 | Choose a monitor | Yes | Yes | Yes |
 | All displays in one view | Yes | Yes | X11 only |
-| Sessions offered | Console, each active Remote Desktop session, Background | Console | Console |
+| Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, another seat's |
 | Follows the user to sign-in, lock and UAC screens | Yes | Login window yes; lock screen not verified | X11 yes; GNOME Wayland by unlocking; KDE and wlroots greeters not handled |
 | Follows a switch of user at the console | Yes | Yes | Yes |
 | Virtual monitor when none is connected | Yes (SudoVDA), x64 only | Yes (`CGVirtualDisplay`), not run on a Mac | Partly: GNOME, KDE and sway; not X11 |
@@ -442,11 +442,32 @@ yet.
   ScreenCaptureKit stream, scaled to its place in one picture that fits
   3840 × 2160, and draws them together (`agent/src/remote/macos/capture.rs`).
   Wayland compositors capture one output at a time.
-- **Sessions.** Remote Desktop sessions and the background desktop are
-  Windows concepts. A Mac or Linux Agent starts helpers in every graphical
-  session but offers only the console's (on Linux, logind's active session
-  on `seat0`). Other users' sessions, such as fast-user-switched Macs or a
-  second X server, are not offered.
+- **Sessions.** The background desktop is a Windows concept. A Linux
+  Agent offers, beside the console (logind's active session on `seat0`),
+  every session whose display server draws while it is not on the console,
+  as Windows offers Remote Desktop sessions, named by user and kind, such
+  as `alice (xrdp :10)`: xrdp and VNC sessions, an X server a user runs
+  outside logind (`Xvfb`, a `vncserver` started from a shell), GNOME remote
+  login and headless sessions (Wayland with no seat), and the active
+  session of another seat. Their helpers capture them as any session, and
+  inject the viewer's input into their display server, which reads no
+  uinput device: XTEST on X11, Mutter's remote desktop session on GNOME
+  (`agent/src/remote/linux/sessions.rs`, `agent/src/remote/linux/xtest.rs`).
+  Not offered: the other sessions on `seat0`, which wait on their virtual
+  terminals and draw nothing until switched to; a login screen off
+  `seat0`; Wayland sessions off `seat0` whose compositor is not GNOME's,
+  which have no way in for input; and X servers run as root. As for Remote
+  Desktop sessions, audio and Ctrl+Alt+Del are the console's, and close
+  actions act on the console's user.
+  A Mac offers only the console. WindowServer composites only the session
+  on the console: a fast-user-switched session's helper gets no frames
+  from ScreenCaptureKit, which captures displays that exist and creates
+  none, and events it posts go nowhere. macOS 14's High Performance Screen
+  Sharing builds its virtual displays with private CoreGraphics interfaces
+  only Apple's Screen Sharing uses; Apple documents no API or entitlement
+  that creates a display or a login session for another app. Neither is
+  reachable without private interfaces, so no other Mac session is
+  offered.
 - **GNOME on Wayland** refuses capture while locked and at its login screen.
   A locked session is unlocked through logind for the session and locked
   again when it ends, and the banner tells the user. The login screen has no

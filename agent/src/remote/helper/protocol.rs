@@ -62,6 +62,10 @@ pub(crate) enum Request {
         settings: StreamSettings,
     },
     StopCapture,
+    /// The session's displays, without capturing: what the coordinator
+    /// offers the viewer of a session that is not the one it shows.
+    #[cfg(target_os = "linux")]
+    Displays,
     /// Stops capture and the encoder until the next `Start`, keeping what
     /// the session shows, such as the display border.
     PauseCapture,
@@ -131,6 +135,8 @@ pub(crate) enum Reply {
         virtual_display: bool,
     },
     Thumbnail(Capture),
+    #[cfg(target_os = "linux")]
+    Displays(Vec<Display>),
     #[cfg(target_os = "linux")]
     Typing(crate::remote::linux::layout::KeyPlan),
 }

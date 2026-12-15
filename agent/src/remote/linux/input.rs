@@ -228,11 +228,31 @@ impl Devices {
     }
 }
 
+/// A display server's own way to take input, for a session whose display
+/// server reads no uinput device: an xrdp, VNC or headless session, or
+/// another seat's. Keys and buttons are evdev codes.
+pub(crate) trait DisplayServerInput: Send {
+    fn key(&mut self, code: u16, pressed: bool) -> anyhow::Result<()>;
+    fn button(&mut self, code: u16, pressed: bool) -> anyhow::Result<()>;
+    /// Moves the pointer to a point of the desktop's logical layout on
+    /// `display`, the display the viewer sees.
+    fn move_to(&mut self, x: i32, y: i32, display: &Display) -> anyhow::Result<()>;
+    /// Turns the wheel by whole notches: up and right are positive.
+    fn wheel(&mut self, horizontal: i32, vertical: i32) -> anyhow::Result<()>;
+}
+
+/// Where the controller sends input.
+enum Sink {
+    /// uinput devices, created the first time input is injected.
+    Uinput(Option<Devices>),
+    DisplayServer(Box<dyn DisplayServerInput>),
+}
+
 /// The session's input, and the display the viewer sees. The uinput devices
 /// are opened the first time input is injected, so a controller that only
 /// tracks the displays never touches `/dev/uinput`.
 pub(crate) struct InputController {
-    devices: Option<Devices>,
+    sink: Sink,
     active_display: Option<Display>,
     displays: Vec<Display>,
     pressed_keys: BTreeSet<u16>,
@@ -244,8 +264,18 @@ pub(crate) struct InputController {
 
 impl InputController {
     pub(crate) fn new() -> Self {
+        Self::with_sink(Sink::Uinput(None))
+    }
+
+    /// A controller that injects through the display server's own
+    /// interface rather than uinput.
+    pub(crate) fn through(display_server: Box<dyn DisplayServerInput>) -> Self {
+        Self::with_sink(Sink::DisplayServer(display_server))
+    }
+
+    fn with_sink(sink: Sink) -> Self {
         Self {
-            devices: None,
+            sink,
             active_display: None,
             displays: Vec::new(),
             pressed_keys: BTreeSet::new(),
@@ -277,45 +307,52 @@ impl InputController {
         &self.displays
     }
 
-    fn devices(&mut self) -> anyhow::Result<&Devices> {
-        if self.devices.is_none() {
+    fn devices(devices: &mut Option<Devices>) -> anyhow::Result<&Devices> {
+        if devices.is_none() {
             let files = UinputFiles::open()
                 .context("remote input is unavailable: the Agent could not open /dev/uinput")?;
-            self.devices = Some(Devices::create(files)?);
+            *devices = Some(Devices::create(files)?);
         }
-        Ok(self
-            .devices
-            .as_ref()
-            .expect("the devices were just created"))
+        Ok(devices.as_ref().expect("the devices were just created"))
     }
 
-    /// The pointer's axis values for a point on the active display.
+    /// The point of the desktop's logical layout for a point on the active
+    /// display.
     ///
     /// The viewer sends the point as a fraction of the picture, 0 to
     /// `u16::MAX` each way, and the picture shows the whole display, so the
     /// fraction is the same of the display in the desktop's logical layout,
     /// whatever the stream's pixel size: at 200%, the stream's pixel
     /// (1920, 1080) of 3840x2160 is the point (960, 540) of a 1920x1080
-    /// display. The point is then placed in the bounding box of every
-    /// display, offsets included, which the absolute axes span; the display
-    /// server maps them onto that same logical layout.
-    fn position(&self, x: u16, y: u16) -> anyhow::Result<(i32, i32)> {
+    /// display.
+    fn point(&self, x: u16, y: u16) -> anyhow::Result<(f64, f64)> {
         let display = self
             .active_display
             .as_ref()
             .context("remote input arrived before a display was selected")?;
-        let (left, top, width, height) =
-            display::bounds(&self.displays).context("the desktop has no displays")?;
-        let scale = |offset: i32, size: u32, value: u16, origin: i32, extent: u32| {
-            let point = f64::from(offset - origin)
-                + f64::from(value) / f64::from(u16::MAX) * f64::from(size.saturating_sub(1));
-            ((point + 0.5) * f64::from(AXIS_MAX + 1) / f64::from(extent))
-                .clamp(0.0, f64::from(AXIS_MAX)) as i32
+        let along = |offset: i32, size: u32, value: u16| {
+            f64::from(offset)
+                + f64::from(value) / f64::from(u16::MAX) * f64::from(size.saturating_sub(1))
         };
         Ok((
-            scale(display.x, display.width, x, left, width),
-            scale(display.y, display.height, y, top, height),
+            along(display.x, display.width, x),
+            along(display.y, display.height, y),
         ))
+    }
+
+    /// The pointer's axis values for a point on the active display: the
+    /// point placed in the bounding box of every display, offsets included,
+    /// which the absolute axes span; the display server maps them onto that
+    /// same logical layout.
+    fn position(&self, x: u16, y: u16) -> anyhow::Result<(i32, i32)> {
+        let (x, y) = self.point(x, y)?;
+        let (left, top, width, height) =
+            display::bounds(&self.displays).context("the desktop has no displays")?;
+        let scale = |point: f64, origin: i32, extent: u32| {
+            ((point - f64::from(origin) + 0.5) * f64::from(AXIS_MAX + 1) / f64::from(extent))
+                .clamp(0.0, f64::from(AXIS_MAX)) as i32
+        };
+        Ok((scale(x, left, width), scale(y, top, height)))
     }
 
     /// Fails for input meant for a display other than the active one.
@@ -348,14 +385,19 @@ impl InputController {
                 pressed,
                 ..
             } => {
-                let (x, y) = self.position(x, y)?;
                 let code = button_code(button);
-                self.track_button(code, pressed);
-                self.devices()?.pointer.send(&[
-                    (EV_ABS, ABS_X, x),
-                    (EV_ABS, ABS_Y, y),
-                    (EV_KEY, code, pressed.into()),
-                ])
+                if matches!(self.sink, Sink::Uinput(_)) {
+                    // One report, so local movement cannot split the click.
+                    let (x, y) = self.position(x, y)?;
+                    self.track_button(code, pressed);
+                    return self.pointer_events(&[
+                        (EV_ABS, ABS_X, x),
+                        (EV_ABS, ABS_Y, y),
+                        (EV_KEY, code, pressed.into()),
+                    ]);
+                }
+                self.move_pointer(x, y)?;
+                self.button(code, pressed)
             }
             RemoteInput::Wheel {
                 horizontal,
@@ -390,10 +432,27 @@ impl InputController {
     }
 
     fn move_pointer(&mut self, x: u16, y: u16) -> anyhow::Result<()> {
+        if matches!(self.sink, Sink::DisplayServer(_)) {
+            let (x, y) = self.point(x, y)?;
+            let display = self
+                .active_display
+                .clone()
+                .context("remote input arrived before a display was selected")?;
+            let Sink::DisplayServer(display_server) = &mut self.sink else {
+                unreachable!("the sink is the display server");
+            };
+            return display_server.move_to(x.round() as i32, y.round() as i32, &display);
+        }
         let (x, y) = self.position(x, y)?;
-        self.devices()?
-            .pointer
-            .send(&[(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)])
+        self.pointer_events(&[(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)])
+    }
+
+    /// Sends uinput pointer events; only the uinput sink takes them.
+    fn pointer_events(&mut self, events: &[(u16, u16, i32)]) -> anyhow::Result<()> {
+        match &mut self.sink {
+            Sink::Uinput(devices) => Self::devices(devices)?.pointer.send(events),
+            Sink::DisplayServer(_) => bail!("the display server takes no uinput events"),
+        }
     }
 
     fn track_button(&mut self, code: u16, pressed: bool) {
@@ -406,13 +465,18 @@ impl InputController {
 
     fn button(&mut self, code: u16, pressed: bool) -> anyhow::Result<()> {
         self.track_button(code, pressed);
-        self.devices()?
-            .pointer
-            .send(&[(EV_KEY, code, pressed.into())])
+        match &mut self.sink {
+            Sink::Uinput(devices) => {
+                Self::devices(devices)?
+                    .pointer
+                    .send(&[(EV_KEY, code, pressed.into())])
+            }
+            Sink::DisplayServer(display_server) => display_server.button(code, pressed),
+        }
     }
 
     /// Sends the wheel in hi-res units, and whole notches for programs that
-    /// read only those.
+    /// read only those; a display server's own interface takes the notches.
     fn wheel(&mut self, horizontal: i16, vertical: i16) -> anyhow::Result<()> {
         let (horizontal, vertical) = (i32::from(horizontal), i32::from(vertical));
         self.wheel.0 += horizontal;
@@ -420,6 +484,12 @@ impl InputController {
         let notches = (self.wheel.0 / WHEEL_NOTCH, self.wheel.1 / WHEEL_NOTCH);
         self.wheel.0 -= notches.0 * WHEEL_NOTCH;
         self.wheel.1 -= notches.1 * WHEEL_NOTCH;
+        if let Sink::DisplayServer(display_server) = &mut self.sink {
+            if notches == (0, 0) {
+                return Ok(());
+            }
+            return display_server.wheel(notches.0, notches.1);
+        }
         let mut events = Vec::with_capacity(4);
         if vertical != 0 {
             events.push((EV_REL, REL_WHEEL_HI_RES, vertical));
@@ -436,7 +506,7 @@ impl InputController {
         if events.is_empty() {
             return Ok(());
         }
-        self.devices()?.pointer.send(&events)
+        self.pointer_events(&events)
     }
 
     fn key(&mut self, code: u16, pressed: bool) -> anyhow::Result<()> {
@@ -445,9 +515,17 @@ impl InputController {
         } else {
             self.pressed_keys.remove(&code);
         }
-        self.devices()?
-            .keyboard
-            .send(&[(EV_KEY, code, pressed.into())])
+        self.send_key(code, pressed.into())
+    }
+
+    /// Sends a key event without tracking it.
+    fn send_key(&mut self, code: u16, value: i32) -> anyhow::Result<()> {
+        match &mut self.sink {
+            Sink::Uinput(devices) => Self::devices(devices)?
+                .keyboard
+                .send(&[(EV_KEY, code, value)]),
+            Sink::DisplayServer(display_server) => display_server.key(code, value != 0),
+        }
     }
 
     /// Types a piece of the viewer's text with the keys the session planned
@@ -467,10 +545,9 @@ impl InputController {
     /// Keys.
     fn press_plan(&mut self, plan: &KeyPlan) -> anyhow::Result<()> {
         self.release_all()?;
-        let keyboard = &self.devices()?.keyboard;
         type_keys(
             &plan.strokes,
-            |code, value| keyboard.send(&[(EV_KEY, code, value)]),
+            |code, value| self.send_key(code, value),
             || std::thread::sleep(TYPING_INTERVAL),
         )?;
         if plan.skipped > 0 {
@@ -483,7 +560,7 @@ impl InputController {
     }
 
     pub(crate) fn release_all(&mut self) -> anyhow::Result<()> {
-        if self.devices.is_none() {
+        if matches!(self.sink, Sink::Uinput(None)) {
             return Ok(());
         }
         let mut failure = None;
@@ -594,15 +671,7 @@ mod tests {
     }
 
     fn controller(active: Display, displays: Vec<Display>) -> InputController {
-        let mut controller = InputController {
-            devices: None,
-            active_display: None,
-            displays: Vec::new(),
-            pressed_keys: BTreeSet::new(),
-            pressed_buttons: BTreeSet::new(),
-            wheel: (0, 0),
-            blocked: false,
-        };
+        let mut controller = InputController::new();
         controller.set_active_display(active, displays).unwrap();
         controller
     }

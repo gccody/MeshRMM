@@ -363,6 +363,18 @@ impl LocalScreen {
             .expect("the backend was just connected"))
     }
 
+    /// The session's displays, without capturing.
+    pub(crate) fn displays(&mut self) -> anyhow::Result<Vec<Display>> {
+        let outputs = match self.backend()?.outputs() {
+            Ok(outputs) => outputs,
+            Err(error) => {
+                self.backend = None;
+                self.backend()?.outputs().context(format!("{error:#}"))?
+            }
+        };
+        Ok(outputs.iter().map(Output::display).collect())
+    }
+
     /// Linux display servers draw nothing the capture could leave out, so
     /// there is no border around the shared display. Viewers don't ask for
     /// one from a Linux device.
@@ -595,6 +607,19 @@ impl LocalInput {
             paste_events: Mutex::default(),
             keyboard: Mutex::default(),
         })
+    }
+
+    /// Injects the viewer's input through the session's display server
+    /// rather than uinput, for a session whose display server reads no
+    /// uinput device: XTEST on X11, Mutter's remote desktop session on GNOME.
+    pub(crate) fn inject_into_display_server(&self) {
+        let display_server: Box<dyn input::DisplayServerInput> = if capture::x11_session() {
+            Box::new(super::xtest::Xtest::new())
+        } else {
+            Box::new(capture::MutterInput)
+        };
+        *self.controller.lock().unwrap_or_else(|e| e.into_inner()) =
+            input::InputController::through(display_server);
     }
 
     /// The keys that type the start of `text` in the session's keyboard

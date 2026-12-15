@@ -96,6 +96,45 @@ monitor for a computer without one comes from GNOME, KDE or sway, not X11
 | KDE Plasma on Wayland | KWin's `zkde_screencast_unstable_v1` and PipeWire | `libpipewire-0.3`, the Agent's desktop file |
 | sway, Hyprland and other wlroots compositors | `zwlr_screencopy_manager_v1` | nothing more |
 
+### Other sessions
+
+Besides the console's, a remote session can show every session whose
+display server draws while it is not on the screen, which the viewer's
+user-session menu lists by user and kind, as it lists a Windows computer's
+Remote Desktop sessions:
+
+| Session | Found as | Named | Input |
+|---|---|---|---|
+| xrdp (xorgxrdp or Xvnc) | a logind X11 session with no seat, or xrdp's Xorg | `xrdp :10` | XTEST |
+| TigerVNC and other VNC servers | a logind X11 session with no seat, or an `Xvnc` process | `VNC :2` | XTEST |
+| A user's own `Xvfb`, `Xephyr` or `Xnest` | its process, serving no logind session | `Xvfb :99` | XTEST |
+| GNOME remote login (GNOME 46 and later) | a logind Wayland session with no seat, marked remote | `GNOME remote login` | Mutter's remote desktop session |
+| GNOME headless (`gnome-shell --headless`) | a logind Wayland session with no seat | `GNOME headless` | Mutter's remote desktop session |
+| Another seat's active session | a logind session on a seat other than `seat0` | the seat, `seat1` | XTEST; GNOME through Mutter |
+
+Choosing one of its displays moves the session there: capture, input,
+clipboard, files and chat use that session's helper, and the console's
+helper is left as when the console changes. The viewer's input goes to the
+session's own display server, which reads none of the coordinator's uinput
+devices: XTEST makes the X server deliver it from its `Virtual core XTEST`
+devices, which the session's helper then counts as the viewer's, and a GNOME
+session's capture runs inside a Mutter remote desktop session that also
+takes the input, as GNOME's own remote desktop server does. The helper runs
+as the session's user, so it reaches no other session. Audio and
+Ctrl+Alt+Del are the console's, Block input blocks the computer's own
+keyboard and pointer, and close actions act on the console's user. When such a session ends, the remote session shows the console again
+and the technician is told. When the console shows no session at all, as on
+a server with only xrdp sessions, a remote session starts on the first
+offered session.
+
+Not offered: the other sessions on `seat0`, such as a user switched away
+from, which wait on their virtual terminals and draw nothing until they are
+switched to; a login screen off `seat0`, such as GNOME's remote login
+greeter; Wayland sessions off `seat0` whose compositor is not GNOME's
+(KDE's KRdp, a headless sway), whose compositors offer the Agent no way to
+inject input; another seat's inactive session; and X servers run as root,
+which serve no user's desktop.
+
 KWin lends its screencast interface only to programs a desktop file names,
 so the installer adds `/usr/share/applications/meshrmm-agent.desktop`. KWin
 renders the frames with OpenGL; where it renders with llvmpipe and the
@@ -143,17 +182,22 @@ reason when enrollment fails.
 
 - systemd runs the **root coordinator**, which keeps the signaling
   connection and the WebRTC session.
-- The coordinator asks logind for the computer's sessions every second, and
-  starts a **session helper** in each X11 or Wayland session, login screens
-  included, as the session's user. A helper gets the session's display
-  variables from the session's own processes (GNOME and KDE keep them in the
-  user's systemd services), one end of a socket pair to talk to the
-  coordinator on, and two `/dev/uinput` descriptors, which only root can
-  open. A helper that stops starts again after five seconds, and every
-  helper ends with the coordinator.
+- The coordinator asks logind for the computer's sessions every second,
+  looks for X servers that serve none (by their processes' command lines),
+  and starts a **session helper** in each X11 or Wayland session, login
+  screens included, and for each such X server, as the session's user. A
+  helper gets the session's display variables from the session's own
+  processes (GNOME and KDE keep them in the user's systemd services; an X11
+  session's must name its display), the X server's `-auth` file when they
+  name none, and one end of a socket pair to talk to the coordinator on. The
+  coordinator keeps the `/dev/uinput` descriptors, which only root can open,
+  and injects the console's input itself. A helper that stops starts again
+  after five seconds, and every helper ends with the coordinator.
 - The console is the active session on `seat0`. Remote sessions and
   thumbnails use its helper, and a session moves to another helper when the
-  console changes.
+  console changes. A session with a display server of its own (see
+  [Other sessions](#other-sessions)) is offered beside it, its displays
+  listed by its helper every five seconds.
 - Blocking the user's input needs root, so the coordinator grabs the
   devices itself.
 

@@ -11,6 +11,8 @@ mod wayland;
 mod wlroots;
 mod x11;
 
+pub(crate) use mutter::MutterInput;
+
 use std::sync::Arc;
 
 use anyhow::bail;
