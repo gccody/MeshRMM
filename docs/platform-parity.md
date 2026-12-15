@@ -693,7 +693,11 @@ yet.
   open and which hands what is typed back to it, so the Linux Agent fills
   only GNOME's login and lock screens and refuses its dialogs. Qt prompts
   (SDDM, KDE's polkit agent, Plasma's lock screen) are on the accessibility
-  bus only while the desktop's accessibility support is on.
+  bus only while the desktop's accessibility support is on. Linux lock
+  screens and polkit agents run as the signed-in user, as does the helper
+  that fills them, so that user could read a credential filled there; on
+  Windows and macOS they can't. See [credential
+  passthrough](credential-passthrough.md#linux).
 - **Credential autofill** keeps a credential the person at the computer
   typed, which needs a dialog of the Agent's own, a check of the password,
   and storage only the system reads. On macOS and Linux that would be a

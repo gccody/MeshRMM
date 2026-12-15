@@ -169,11 +169,19 @@ accessibility bus only while the desktop's accessibility support is on,
 for example for a screen reader; otherwise their prompts don't count as
 showing.
 
-Unlike the Windows prompts, which run as the system, and the macOS ones,
-which macOS protects from other programs, a Linux polkit agent and lock
-screen run as the session's user. A program
-already running as that user, with control of the desktop, could read what
-is filled, as it could read what the technician types there.
+**The signed-in user can read what is filled into their own session.**
+Windows prompts run as the system, and macOS protects its prompts and the
+Agent's helper from other programs, so on both the person at the computer
+never gets the password. On Linux, a polkit agent and a lock screen run as
+the signed-in user, and so does the Agent's helper in that session, which
+receives the password in plaintext to fill it. That user, or malware
+running as them, could read a credential filled there, such as a domain
+administrator's password, as they could read what the technician types
+there. A login screen runs as the display manager's own account, not a
+user's, and has no such exposure. Fill a user's lock screen or polkit
+dialog only on a computer whose user you trust with that credential, or
+use a credential meant for that computer alone, such as its [managed
+local administrator password](local-admin-passwords.md).
 
 ## Audit
 
