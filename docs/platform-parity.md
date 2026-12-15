@@ -182,10 +182,10 @@ yet.
 | [Package managers](application-deployment.md#package-managers) | winget, Chocolatey | Homebrew formulae and casks | Flatpak (system installation), Snap |
 | Runs as | SYSTEM | The Homebrew installation's owner | root |
 | List installed and outdated | Yes | Yes | Yes; Flatpak updates without a version show as "a newer build" |
-| Install a pinned version | Yes | No | No |
+| Install a pinned version | Yes | No: holds it back from updates | Snap: the version a channel offers now; Flatpak: a commit. Otherwise holds it back from updates |
 | Custom installers | `.msi`, `.exe`, `.ps1`, `.cmd`, `.bat` | `.pkg`, `.sh` | `.deb`, `.rpm`, `.sh`, `.run`, `.bin` |
 | Detection rules | Application, file, registry | Application, file | Application, file |
-| Uninstall any listed program | Yes, installed for every user, with a quiet uninstaller or as a Windows Installer package | No | No |
+| Uninstall any listed program | Yes, installed for every user, with a quiet uninstaller or as a Windows Installer package | Yes: with Homebrew for a cask's app, with its installer package's files for a package's, else the bundle alone; never Apple's | Yes, with APT (or dpkg), DNF (or YUM, or rpm), pacman, Flatpak or snapd; never what the system needs |
 
 - **Windows:** winget is registered for signed-in users only, so the SYSTEM
   service runs the App Installer package's `winget.exe` directly. Per-user
@@ -195,13 +195,31 @@ yet.
   owner of its installation with `sudo -n`; a Homebrew owned by root is
   refused, and a cask whose installer asks for a password fails. Homebrew
   installs only its current version, so a pinned version holds the
-  application back from updates but can't be installed.
-- **Linux:** distribution packages are
-  [patch management](patch-management.md)'s. Flatpak and Snap install their
-  current version only. Snap is used only where `snapd` runs.
-- Uninstalling a program that no package manager knows needs the Windows
-  registry's uninstall entries; macOS and Linux have no equivalent, so a
-  custom installer's uninstall command does it there.
+  application back from updates but can't be installed. Versioned formulae
+  (`node@20`) are packages of their own: the library names them as such,
+  since `node` pinned to `20.11.1` doesn't name one.
+- **macOS uninstalls** cover the bundles the software list has, in
+  `/Applications` and users' `~/Applications`. Applications under `/System`,
+  protected by System Integrity Protection, on the read-only system volume,
+  signed by Apple as part of macOS, or installed by Apple's packages are
+  refused, and so is MeshRMM's Agent. A bundle with no cask and no receipt
+  is removed alone: macOS records nothing else it installed. Not run on a
+  Mac yet: removing another developer's application may need the Agent to
+  have the App Management or Full Disk Access permission.
+- **Linux:** Flatpak and Snap install their current version, unless the
+  library pins one they can install: snapd installs what a channel offers
+  (an older revision needs the publisher's access to the store), so a snap
+  is installed from the most stable channel that offers the pinned version
+  and held from snapd's automatic refreshes, and Flatpak installs commits,
+  not versions, so only a pinned commit (64 hexadecimal digits) is
+  installed. Snap is used only where `snapd` runs.
+- **Linux uninstalls** cover the inventory's dpkg, rpm and pacman packages,
+  the system installation's Flatpaks and application snaps. Refused: dpkg's
+  essential, protected and required-priority packages, DNF's protected
+  packages, pacman's `HoldPkg`, the running kernel's packages, a package
+  that owns MeshRMM's Agent, snaps that aren't applications, and any
+  package another installed package needs (APT's dry run would remove
+  something else, or rpm's or pacman's fails).
 
 ## Toolbox
 

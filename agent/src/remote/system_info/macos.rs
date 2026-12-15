@@ -16,6 +16,8 @@ pub(super) use super::unix::local_ipv4_addresses;
 
 mod applications;
 mod disks;
+
+pub(crate) use applications::{InstalledBundle, installed_bundles};
 mod network;
 mod registry;
 

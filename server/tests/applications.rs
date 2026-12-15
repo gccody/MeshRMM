@@ -596,7 +596,7 @@ async fn scans_install_update_and_uninstall_on_a_device() {
                 json!({
                     "action": "uninstall",
                     "packages": ["chocolatey:7zip"],
-                    "inventory": [{ "name": "Old Toolbar", "version": "1.0" }],
+                    "inventory": [{ "name": "Old Toolbar", "source": "windows", "version": "1.0" }],
                 }),
             )
             .await;
@@ -611,7 +611,7 @@ async fn scans_install_update_and_uninstall_on_a_device() {
             command["run"]["operation"]["items"],
             json!([
                 { "method": "package", "name": "7-Zip", "package": { "source": "chocolatey", "id": "7zip" } },
-                { "method": "inventory", "name": "Old Toolbar", "version": "1.0" },
+                { "method": "inventory", "name": "Old Toolbar", "source": "windows", "version": "1.0" },
             ]),
             "{name}"
         );
@@ -1680,6 +1680,66 @@ async fn what_a_device_cant_use_is_skipped_without_alerts() {
             "{name}: {:?}",
             refused.body
         );
+        // Programs from the software inventory are uninstalled on their own
+        // platform, by the source that lists them; a Windows program
+        // isn't sent to Linux, and per-user Windows programs are refused.
+        let uninstall = admin
+            .post(
+                &format!("/v1/agents/{}/application-runs", tux.device_id),
+                json!({
+                    "action": "uninstall",
+                    "inventory": [
+                        { "name": "htop", "source": "dpkg", "version": "3.3.0-4", "architecture": "amd64" },
+                        { "name": "Old Toolbar", "source": "windows" },
+                    ],
+                }),
+            )
+            .await;
+        assert_eq!(
+            uninstall.status,
+            StatusCode::ACCEPTED,
+            "{name}: {:?}",
+            uninstall.body
+        );
+        let command = command_of(&mut tux_control, "run_applications").await;
+        assert_eq!(
+            command["run"]["operation"]["items"],
+            json!([{
+                "method": "inventory", "name": "htop", "source": "dpkg",
+                "version": "3.3.0-4", "architecture": "amd64",
+            }]),
+            "{name}"
+        );
+        let uninstall_id = uninstall.body["id"].as_str().unwrap().to_owned();
+        tux.report(
+            &format!("application-runs/{uninstall_id}/result"),
+            json!({ "status": "succeeded", "items": [] }),
+        )
+        .await;
+        run_where(&mut admin, &uninstall_id, |run| {
+            run["status"] == "succeeded"
+        })
+        .await;
+        let per_user = admin
+            .post(
+                &format!("/v1/agents/{}/application-runs", tux.device_id),
+                json!({
+                    "action": "uninstall",
+                    "inventory": [{ "name": "Tool", "source": "windows_user" }],
+                }),
+            )
+            .await;
+        assert_eq!(per_user.code(), "invalid_application_run", "{name}");
+        let only_windows = admin
+            .post(
+                &format!("/v1/agents/{}/application-runs", tux.device_id),
+                json!({
+                    "action": "uninstall",
+                    "inventory": [{ "name": "Old Toolbar", "source": "windows" }],
+                }),
+            )
+            .await;
+        assert_eq!(only_windows.code(), "not_applicable", "{name}");
         let job = admin
             .post(
                 "/v1/jobs",
