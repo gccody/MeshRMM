@@ -7,7 +7,7 @@
 //! chat window or a document could otherwise receive it. The platform code
 //! reads the prompt's process and fields through the accessibility API
 //! (`macos/prompt.rs`, `linux/prompt.rs`); these rules decide.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 use std::path::Path;
 
 /// A system prompt that takes a password.
@@ -108,7 +108,7 @@ pub(crate) fn linux_prompt(name: &str, login_window: bool) -> Option<PromptKind>
 /// whose file and every directory above it root owns and nobody else may
 /// change, so no user could have put it there or replaced it. `owner`
 /// gives a path's owner and mode, without following a last symbolic link.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 pub(crate) fn installed_by_system(
     path: &Path,
     owner: impl Fn(&Path) -> Option<(u32, u32)>,
@@ -289,6 +289,9 @@ mod tests {
         }
     }
 
+    // Linux paths: on Windows `/usr/bin/…` isn't absolute, so none would
+    // count as installed by the system.
+    #[cfg(unix)]
     #[test]
     fn a_prompt_program_must_be_installed_by_the_system() {
         let system = |path: &Path| match path.to_str()? {
