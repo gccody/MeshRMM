@@ -9,7 +9,8 @@
 //!   arrives (a chain on the input hook that drops by default or has rules).
 //! - **Encryption:** each mounted local block device but `/boot` and the EFI
 //!   partition, encrypted when dm-crypt (LUKS or plain) is under it, however
-//!   deep (LVM on LUKS, say).
+//!   deep (LVM on LUKS, say). The root service gives each LUKS2 container a
+//!   recovery key of MeshRMM's and escrows it ([`super::luks`]).
 //! - **Administrators:** root and the members of `sudo`, `wheel` and `admin`
 //!   in `/etc/passwd` and `/etc/group`; directory accounts aren't listed.
 //! - **Secure Boot:** the firmware's `SecureBoot` variable.
@@ -48,12 +49,12 @@ const SKIPPED_DEVICES: &[&str] = &["loop", "ram", "zram", "sr"];
 const SECURE_BOOT_VARIABLE: &str =
     "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c";
 
-pub(super) fn check(problems: &mut Problems) -> SecurityPosture {
+pub(super) fn check(problems: &mut Problems, context: &super::Context) -> SecurityPosture {
     let processes = process_names();
     SecurityPosture {
         antivirus: Some(antivirus(&processes)),
         firewall: problems.take("firewall", firewall(&processes)),
-        encryption: problems.take("encryption", encryption()),
+        encryption: problems.take("encryption", encryption(context)),
         local_administrators: problems.take("local administrators", administrators()),
         secure_boot: secure_boot(),
         ..Default::default()
@@ -317,10 +318,19 @@ fn unescape(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The dm-crypt method under the block device at `sysfs` (its directory in
+/// The dm-crypt mapping under a block device.
+#[derive(Debug, Clone)]
+struct Crypt {
+    /// `LUKS1`, `LUKS2`, `BitLocker (dm-crypt)` or `dm-crypt`.
+    method: String,
+    /// The mapping's directory in `/sys`.
+    sysfs: PathBuf,
+}
+
+/// The dm-crypt mapping under the block device at `sysfs` (its directory in
 /// `/sys`), looking through device-mapper layers; `None` when there is
 /// none.
-fn crypt_method(sysfs: &Path, depth: usize) -> Option<String> {
+fn crypt_under(sysfs: &Path, depth: usize) -> Option<Crypt> {
     if depth > 8 {
         return None;
     }
@@ -328,17 +338,90 @@ fn crypt_method(sysfs: &Path, depth: usize) -> Option<String> {
         && let Some(rest) = uuid.trim().strip_prefix("CRYPT-")
     {
         let kind = rest.split('-').next().unwrap_or_default();
-        return Some(match kind {
-            "LUKS1" | "LUKS2" => kind.to_owned(),
-            "BITLK" => "BitLocker (dm-crypt)".to_owned(),
-            _ => "dm-crypt".to_owned(),
+        return Some(Crypt {
+            method: match kind {
+                "LUKS1" | "LUKS2" => kind.to_owned(),
+                "BITLK" => "BitLocker (dm-crypt)".to_owned(),
+                _ => "dm-crypt".to_owned(),
+            },
+            sysfs: sysfs.to_owned(),
         });
     }
     let slaves = std::fs::read_dir(sysfs.join("slaves")).ok()?;
     slaves.flatten().find_map(|slave| {
         let target = std::fs::canonicalize(slave.path()).ok()?;
-        crypt_method(&target, depth + 1)
+        crypt_under(&target, depth + 1)
     })
+}
+
+/// Why a volume encrypted by `method` gets no recovery key of MeshRMM's.
+fn unescrowable(method: &str) -> &'static str {
+    match method {
+        "LUKS1" => {
+            "LUKS1 has no tokens to mark MeshRMM's key slot with, so only LUKS2 volumes get a recovery key."
+        }
+        "BitLocker (dm-crypt)" => {
+            "A BitLocker volume opened by dm-crypt gets its recovery key from Windows."
+        }
+        _ => "Plain dm-crypt has no key slots, so it can't have a recovery key.",
+    }
+}
+
+/// Gives each LUKS2 container under `volumes` a recovery key of MeshRMM's
+/// and records what came of it on each volume on the container.
+fn escrow_keys(
+    volumes: &mut [VolumeEncryption],
+    crypts: &[Option<Crypt>],
+    context: &super::Context,
+) {
+    let mut containers: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
+    for (index, crypt) in crypts.iter().enumerate() {
+        let Some(crypt) = crypt else { continue };
+        if crypt.method == "LUKS2" {
+            containers
+                .entry(crypt.sysfs.clone())
+                .or_default()
+                .push(index);
+        } else {
+            volumes[index].escrow_problem = Some(unescrowable(&crypt.method).to_owned());
+        }
+    }
+    for (sysfs, indexes) in containers {
+        let outcome = match &context.escrow {
+            None => super::luks::Outcome {
+                key_ids: Vec::new(),
+                problem: Some(
+                    "Only the Agent's root service makes and escrows LUKS recovery keys.".into(),
+                ),
+            },
+            Some((escrow, directory)) => {
+                let mapping = std::fs::read_to_string(sysfs.join("dm/name"))
+                    .map(|name| name.trim().to_owned())
+                    .unwrap_or_default();
+                match super::luks::header_device(&sysfs) {
+                    Some(device) if !mapping.is_empty() => super::luks::ensure(
+                        &super::luks::System,
+                        escrow.as_ref(),
+                        &super::luks::Store::new(directory.clone()),
+                        &super::luks::Container {
+                            mapping,
+                            device,
+                            volume: volumes[indexes[0]].volume.clone(),
+                        },
+                        &context.replace,
+                    ),
+                    _ => super::luks::Outcome {
+                        key_ids: Vec::new(),
+                        problem: Some("The device the LUKS header is on couldn't be found.".into()),
+                    },
+                }
+            }
+        };
+        for index in indexes {
+            volumes[index].escrowed_key_ids = outcome.key_ids.clone();
+            volumes[index].escrow_problem = outcome.problem.clone();
+        }
+    }
 }
 
 /// Whether the disk the block device at `sysfs` is on is removable, such as
@@ -351,9 +434,10 @@ fn removable(sysfs: &Path) -> bool {
             .is_some_and(|disk| read(disk.join("removable")))
 }
 
-fn encryption() -> anyhow::Result<Vec<VolumeEncryption>> {
+fn encryption(context: &super::Context) -> anyhow::Result<Vec<VolumeEncryption>> {
     let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")?;
     let mut volumes = Vec::new();
+    let mut crypts = Vec::new();
     for mount in parse_mounts(&mountinfo) {
         let (major, minor) = mount.device;
         let Ok(sysfs) = std::fs::canonicalize(format!("/sys/dev/block/{major}:{minor}")) else {
@@ -368,19 +452,21 @@ fn encryption() -> anyhow::Result<Vec<VolumeEncryption>> {
         if skipped || removable(&sysfs) {
             continue;
         }
-        let method = crypt_method(&sysfs, 0);
+        let crypt = crypt_under(&sysfs, 0);
         volumes.push(VolumeEncryption {
             system: mount.mount_point == "/",
             volume: mount.mount_point,
-            status: if method.is_some() {
+            status: if crypt.is_some() {
                 EncryptionStatus::Encrypted
             } else {
                 EncryptionStatus::Unencrypted
             },
-            method,
-            recovery_keys: Vec::new(),
+            method: crypt.as_ref().map(|crypt| crypt.method.clone()),
+            ..Default::default()
         });
+        crypts.push(crypt);
     }
+    escrow_keys(&mut volumes, &crypts, context);
     Ok(volumes)
 }
 
@@ -550,7 +636,7 @@ table inet filter {
     #[test]
     fn this_computer_is_checked() {
         let mut problems = Problems::default();
-        let posture = check(&mut problems);
+        let posture = check(&mut problems, &super::super::Context::default());
         let posture = SecurityPosture {
             problems: problems.into_vec(),
             ..posture

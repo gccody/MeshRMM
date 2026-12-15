@@ -428,7 +428,7 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
             metrics: metrics::Reports::new(),
             system_info: system_info::Collector::new(),
             // Likewise, so a reconnect sends the posture already checked.
-            security: security::Checker::new(),
+            security: security::Checker::new(security::escrow(mode, &config, &results_credential)),
             snapshots,
             receipts,
             // Likewise, so a scan that finishes while offline is sent on
@@ -787,6 +787,14 @@ impl Coordinator {
                 AgentCommand::CheckSecurity => {
                     tracing::info!("the server asked for the security posture");
                     self.security.request();
+                    return Ok(ControlFlow::Continue(()));
+                }
+                AgentCommand::ReplaceRecoveryKeys { key_ids } => {
+                    tracing::info!(
+                        keys = key_ids.len(),
+                        "the server asked to replace escrowed recovery keys it doesn't hold"
+                    );
+                    self.security.replace(key_ids);
                     return Ok(ControlFlow::Continue(()));
                 }
                 AgentCommand::StoredApplications { applications_hash } => {

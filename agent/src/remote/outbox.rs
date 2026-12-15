@@ -620,10 +620,19 @@ pub(crate) struct Https {
 
 impl Https {
     pub(crate) fn new(config: &crate::remote::config::Config) -> Self {
+        Self::sharing(config, Arc::new(Mutex::new(config.agent_token.clone())))
+    }
+
+    /// One that posts with `token`, the credential another one holds, so
+    /// both follow its rotations.
+    pub(crate) fn sharing(
+        config: &crate::remote::config::Config,
+        token: Arc<Mutex<String>>,
+    ) -> Self {
         Self {
             server: config.server.clone(),
             device_id: config.device_id.clone(),
-            token: Arc::new(Mutex::new(config.agent_token.clone())),
+            token,
             http: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(60)))
                 .http_status_as_error(false)

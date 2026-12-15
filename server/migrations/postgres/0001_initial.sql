@@ -559,7 +559,8 @@ CREATE INDEX idx_device_security_encryption ON device_security (encryption);
 -- backup of the volume may still need it.
 CREATE TABLE device_recovery_keys (
   device_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
-  -- The key's own ID, such as its BitLocker protector GUID.
+  -- The key's own ID, such as its BitLocker protector GUID, or that of the
+  -- LUKS recovery key the Agent made and escrowed.
   key_id TEXT NOT NULL,
   volume TEXT NOT NULL,
   -- AES-256-GCM with the instance key, bound to the device and the key's ID

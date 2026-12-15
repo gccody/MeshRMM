@@ -150,17 +150,25 @@ yet.
 | Real-time protection | Defender; others no | No | ClamAV (`clamonacc`) |
 | Firewall | Windows Firewall's three profiles, or another firewall Security Center lists | Application Firewall | firewalld, ufw, nftables or iptables |
 | Disk encryption | BitLocker, each fixed drive | FileVault, the startup volume | dm-crypt (LUKS), each mounted local device |
-| Recovery key escrow | BitLocker recovery passwords | No | No |
+| Recovery key escrow | BitLocker recovery passwords | No | A recovery key MeshRMM adds to each LUKS2 container, when the volume key or a TPM2 can authorize it |
 | Local administrators | Administrators group | `admin` group | root, `sudo`, `wheel`, `admin` |
 | Secure Boot | Yes | No | Yes, on UEFI |
 
-- **macOS** can't read back a FileVault personal recovery key once made,
-  so none is escrowed (not implemented: generating a new one to escrow).
-  Secure Boot's policy needs tools that ask for a password (not
-  implemented).
-- **Linux** LUKS keys aren't escrowed (not implemented: adding a key slot
-  to escrow). Directory accounts with administrator rights through sudoers
-  rules aren't listed.
+- **macOS** escrows no FileVault recovery key, and can't: a personal
+  recovery key can't be read back once made, and making a new personal or
+  institutional one needs a FileVault user's password or the current
+  recovery key, which root doesn't have (see
+  [Security posture](security-posture.md#macos)). The website says so on
+  the volume. Secure Boot's policy needs tools that ask for a password
+  (not implemented).
+- **Linux** can't read a LUKS passphrase either, so the Agent adds a key
+  slot of its own. Adding one without a passphrase takes the volume key
+  (readable when the container was opened without the kernel keyring, as
+  cryptsetup before 2.0 did) or a TPM2 key slot without a PIN and
+  systemd 256. A LUKS2 container opened by a current cryptsetup or systemd
+  with neither gets no key, and the website says why. LUKS1 gets none, as
+  it has no tokens to mark MeshRMM's slot with. Directory accounts with
+  administrator rights through sudoers rules aren't listed.
 
 ## Patch management
 

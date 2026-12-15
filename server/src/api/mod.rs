@@ -361,6 +361,10 @@ fn device_routes() -> Router<AppState> {
         .route("/agents/{id}/security", get(security::get))
         .route("/agents/{id}/security/check", post(security::check))
         .route(
+            "/agents/{id}/recovery-keys",
+            post(security::escrow_recovery_key),
+        )
+        .route(
             "/agents/{id}/recovery-keys/{key_id}/reveal",
             post(security::reveal_recovery_key),
         )

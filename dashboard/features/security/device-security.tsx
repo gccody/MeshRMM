@@ -16,6 +16,7 @@ import {
   definitionsAgeDays,
   firewallSummary,
   protects,
+  recoveryKeyState,
 } from "./model";
 import { fetchPosture, requestCheck, revealRecoveryKey } from "./security-api";
 
@@ -171,7 +172,7 @@ function PostureView({ agent, posture }: { agent: Agent; posture: DevicePosture 
         <div className="panel-header"><div><h2>Disk encryption</h2></div></div>
         {posture.encryption === null ? <p className="table-message field-help">Disk encryption couldn’t be checked.</p>
           : posture.encryption.length === 0 ? <p className="table-message field-help">No fixed volumes were reported.</p>
-          : <EncryptionTable volumes={posture.encryption} />}
+          : <EncryptionTable volumes={posture.encryption} keys={posture.recovery_keys} />}
       </section>
 
       {posture.recovery_keys.length > 0 && <RecoveryKeys agent={agent} keys={posture.recovery_keys} />}
@@ -225,19 +226,23 @@ function AntivirusTable({ products }: { products: AntivirusProduct[] }) {
   );
 }
 
-function EncryptionTable({ volumes }: { volumes: VolumeEncryption[] }) {
+function EncryptionTable({ volumes, keys }: { volumes: VolumeEncryption[]; keys: RecoveryKeyInfo[] }) {
   return (
     <div className="table-scroll">
       <table className="data-table">
-        <thead><tr><th scope="col">Volume</th><th scope="col">State</th><th scope="col">Method</th></tr></thead>
+        <thead><tr><th scope="col">Volume</th><th scope="col">State</th><th scope="col">Method</th><th scope="col">Recovery key</th></tr></thead>
         <tbody>
-          {volumes.map((volume) => (
-            <tr key={volume.volume}>
-              <td className="mono">{volume.volume}{volume.system && <span className="badge badge-muted">System</span>}</td>
-              <td>{countsAsEncrypted(volume.status) ? <span className="badge badge-good">{ENCRYPTION_LABELS[volume.status]}</span> : <span className="badge badge-warn">{ENCRYPTION_LABELS[volume.status]}</span>}</td>
-              <td>{volume.method ?? "—"}</td>
-            </tr>
-          ))}
+          {volumes.map((volume) => {
+            const recovery = recoveryKeyState(volume, keys);
+            return (
+              <tr key={volume.volume}>
+                <td className="mono">{volume.volume}{volume.system && <span className="badge badge-muted">System</span>}</td>
+                <td>{countsAsEncrypted(volume.status) ? <span className="badge badge-good">{ENCRYPTION_LABELS[volume.status]}</span> : <span className="badge badge-warn">{ENCRYPTION_LABELS[volume.status]}</span>}</td>
+                <td>{volume.method ?? "—"}</td>
+                <td>{recovery === null ? "—" : recovery.escrowed ? <span className="badge badge-good">{recovery.text}</span> : <span className="field-help">{recovery.text}</span>}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
