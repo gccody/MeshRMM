@@ -4,7 +4,7 @@
 import { type PagedList, applyPage } from "../../lib/paged-list.ts";
 import type { DevicePlatform } from "../agents/types.ts";
 
-export type UpdateManager = "windows_update" | "softwareupdate" | "apt" | "dnf" | "yum" | "pacman";
+export type UpdateManager = "windows_update" | "softwareupdate" | "apt" | "dnf" | "yum" | "pacman" | "zypper";
 
 export type UpdateCategory =
   | "security"
@@ -143,6 +143,7 @@ export const MANAGER_LABELS: Record<UpdateManager, string> = {
   dnf: "DNF",
   yum: "YUM",
   pacman: "pacman",
+  zypper: "zypper",
 };
 
 // In the order the website lists them: the most urgent first.

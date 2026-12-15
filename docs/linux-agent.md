@@ -165,8 +165,8 @@ Package managers the Agent runs for update and application scans, installs
 and uninstalls start in a transient systemd scope of their own (`systemd-run
 --scope`), outside the service's control group, and write to unnamed files
 rather than pipes. So when the Agent stops anyway, by a crash, a
-`systemctl restart` or an update past its 24 hours, an `apt-get` or `dnf`
-transaction runs to its end instead of being killed halfway; its result is
+`systemctl restart` or an update past its 24 hours, an `apt-get`, `dnf` or
+`zypper` transaction runs to its end instead of being killed halfway; its result is
 lost with the Agent. The Agent still stops it at its time limit, and systemd
 a minute after that if the Agent is gone. This needs systemd recent enough to
 stop a scope at a time limit (`RuntimeMaxSec=` on scopes); without it, or

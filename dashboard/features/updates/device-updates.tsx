@@ -157,7 +157,7 @@ function UpdatesBody({ agent, data, canInstall, onScanning, onInstalling }: {
           <ServerOff size={22} aria-hidden="true" />
           <strong>{status.supported ? "Not scanned yet" : "No supported update manager"}</strong>
           <span>{!status.supported
-            ? "The device has no update service or package manager MeshRMM supports. Windows Update, macOS Software Update, APT, DNF, YUM and pacman are."
+            ? "The device has no update service or package manager MeshRMM supports. Windows Update, macOS Software Update, APT, DNF, YUM, pacman and zypper are."
             : agent.connected
               ? "The device looks for updates on the server’s schedule. Scan now asks it to look at once."
               : "The device looks for updates when it next connects."}</span>
@@ -166,7 +166,7 @@ function UpdatesBody({ agent, data, canInstall, onScanning, onInstalling }: {
         <div className="empty-state compact">
           <ServerOff size={22} aria-hidden="true" />
           <strong>No supported update manager</strong>
-          <span>The device has no update service or package manager MeshRMM supports. Windows Update, macOS Software Update, APT, DNF, YUM and pacman are.</span>
+          <span>The device has no update service or package manager MeshRMM supports. Windows Update, macOS Software Update, APT, DNF, YUM, pacman and zypper are.</span>
         </div>
       ) : updates.length === 0 ? (
         status.scanned_at !== null && (

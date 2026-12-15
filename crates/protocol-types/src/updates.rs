@@ -63,16 +63,18 @@ pub enum UpdateManager {
     Dnf,
     Yum,
     Pacman,
+    Zypper,
 }
 
 impl UpdateManager {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::WindowsUpdate,
         Self::Softwareupdate,
         Self::Apt,
         Self::Dnf,
         Self::Yum,
         Self::Pacman,
+        Self::Zypper,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -83,6 +85,7 @@ impl UpdateManager {
             Self::Dnf => "dnf",
             Self::Yum => "yum",
             Self::Pacman => "pacman",
+            Self::Zypper => "zypper",
         }
     }
 
@@ -100,6 +103,7 @@ impl UpdateManager {
             Self::Dnf => "DNF",
             Self::Yum => "YUM",
             Self::Pacman => "pacman",
+            Self::Zypper => "zypper",
         }
     }
 
