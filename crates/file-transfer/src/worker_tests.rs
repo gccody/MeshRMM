@@ -13,7 +13,7 @@ use super::*;
 use crate::{
     pick::Picker,
     tests::Sandbox,
-    worker::{Desktop, DropFiles, Worker, serve},
+    worker::{Desktop, Worker, serve},
 };
 
 /// Long enough for anything here to happen on a loaded machine; reaching it

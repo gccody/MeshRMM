@@ -240,9 +240,10 @@ impl PlatformScreenStreamer {
             capture_cursor: true,
             next_frame_id: Arc::new(AtomicU64::new(1)),
             direct_files: (!capture_as_active_user).then(|| {
-                meshrmm_file_transfer::TransferSession::agent(Box::new(
-                    meshrmm_file_transfer::windows::paste_files,
-                ))
+                meshrmm_file_transfer::TransferSession::agent(
+                    Box::new(meshrmm_file_transfer::windows::paste_files),
+                    Box::new(meshrmm_file_transfer::windows::drop_files),
+                )
             }),
             direct_chat: meshrmm_chat::ChatSession::with_peer("Viewer"),
             direct_input: Arc::new(Mutex::new(super::input::WindowsInputController::new())),

@@ -517,6 +517,25 @@ fn paste_with_controller(
     })
 }
 
+/// Drags files the viewer dropped onto the app at the drop point, on the
+/// display the viewer last saw (`meshrmm_file_transfer::linux::drop_files`).
+fn drop_on_display(
+    controller: &Arc<Mutex<input::InputController>>,
+) -> meshrmm_file_transfer::DropFiles {
+    let controller = Arc::clone(controller);
+    Box::new(move |paths, display_id, x, y| {
+        let display = controller
+            .lock()
+            .map_err(|_| anyhow::anyhow!("input controller lock was poisoned"))?
+            .displays()
+            .iter()
+            .find(|display| display.id == display_id)
+            .cloned()
+            .context("the drop targeted a display the viewer no longer shows")?;
+        meshrmm_file_transfer::linux::drop_files(paths, &display, x, y)
+    })
+}
+
 impl LocalInput {
     pub(crate) fn new() -> anyhow::Result<Self> {
         wallpaper::restore_interrupted();
@@ -592,9 +611,11 @@ impl LocalInput {
                 Err(error) => tracing::warn!(error = ?error, "could not watch the session's input"),
             }
         }
-        *self.files.lock().unwrap_or_else(|e| e.into_inner()) = Some(
-            meshrmm_file_transfer::TransferSession::agent(self.paste_shortcut()),
-        );
+        *self.files.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(meshrmm_file_transfer::TransferSession::agent(
+                self.paste_shortcut(),
+                drop_on_display(&self.controller),
+            ));
         match ui::SessionIndicator::show(
             &session.viewer_name,
             self.chat.clone(),

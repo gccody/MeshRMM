@@ -27,6 +27,8 @@ pub use native::{available_space, mark_received};
 pub use rename::rename_no_replace;
 
 mod budget;
+#[cfg(any(target_os = "macos", test))]
+mod drag;
 mod pick;
 mod receive;
 mod rename;
@@ -52,6 +54,26 @@ pub fn clipboard_has_files() -> bool {
 /// Presses the paste shortcut on a display, once files the viewer pasted are
 /// on this computer's clipboard.
 pub type PasteShortcut = Box<dyn Fn(meshrmm_protocol::DisplayId) -> anyhow::Result<()> + Send>;
+/// Drags files onto the app under a point of a display, given as a fraction
+/// of the display (0 to `u16::MAX` each way); true when an app took them.
+/// Files no app took are saved to the transfer folder in Documents.
+pub type DropFiles =
+    Box<dyn Fn(&[PathBuf], meshrmm_protocol::DisplayId, u16, u16) -> anyhow::Result<bool> + Send>;
+
+/// The point of the desktop, in the display server's coordinates, at a
+/// fraction of `display` (0 to `u16::MAX` each way), as the viewer sends
+/// pointer positions.
+#[cfg(not(windows))]
+fn display_point(display: &meshrmm_protocol::Display, x: u16, y: u16) -> (f64, f64) {
+    let axis = |position: u16, origin: i32, length: u32| {
+        f64::from(origin)
+            + f64::from(position) * f64::from(length.saturating_sub(1)) / f64::from(u16::MAX)
+    };
+    (
+        axis(x, display.x, display.width),
+        axis(y, display.y, display.height),
+    )
+}
 
 /// Folder, under Documents or the cache, that receives transferred files.
 pub const TRANSFER_FOLDER: &str = "MeshRMM Transferred Files";
@@ -131,18 +153,24 @@ pub struct TransferSession {
     clipboard_enabled: fn() -> bool,
 }
 impl TransferSession {
-    /// The endpoint's worker, which answers the viewer's pick requests and
-    /// presses `paste` for files the viewer pasted.
-    pub fn agent(paste: PasteShortcut) -> Self {
-        Self::spawn(Role::Agent, || true, Some(paste))
+    /// The endpoint's worker, which answers the viewer's pick requests,
+    /// presses `paste` for files the viewer pasted and hands files the viewer
+    /// dropped to `drop_files`.
+    pub fn agent(paste: PasteShortcut, drop_files: DropFiles) -> Self {
+        Self::spawn(Role::Agent, || true, Some(paste), Some(drop_files))
     }
     /// The technician's worker. Clipboard file copies are skipped, not sent,
     /// and rejected on receipt while `clipboard_enabled` returns false; other
     /// transfers are unaffected.
     pub fn viewer(clipboard_enabled: fn() -> bool) -> Self {
-        Self::spawn(Role::Viewer, clipboard_enabled, None)
+        Self::spawn(Role::Viewer, clipboard_enabled, None, None)
     }
-    fn spawn(role: Role, clipboard_enabled: fn() -> bool, paste: Option<PasteShortcut>) -> Self {
+    fn spawn(
+        role: Role,
+        clipboard_enabled: fn() -> bool,
+        paste: Option<PasteShortcut>,
+        drop_files: Option<DropFiles>,
+    ) -> Self {
         let (tx, commands) = mpsc::sync_channel(COMMAND_QUEUE);
         let (sender, rx) = mpsc::sync_channel(8);
         let ready = Arc::new(tokio::sync::Notify::new());
@@ -153,7 +181,15 @@ impl TransferSession {
         let status = Arc::new(Mutex::new("Waiting for file-transfer support…".into()));
         let worker_status = status.clone();
         std::thread::spawn(move || {
-            worker::run(role, commands, out, worker_status, clipboard_enabled, paste)
+            worker::run(
+                role,
+                commands,
+                out,
+                worker_status,
+                clipboard_enabled,
+                paste,
+                drop_files,
+            )
         });
         Self {
             tx,
@@ -168,6 +204,7 @@ impl TransferSession {
     /// to cancellation.
     pub fn run_on_current_thread<T: Send + 'static>(
         paste: PasteShortcut,
+        drop_files: DropFiles,
         client: impl FnOnce(Self) -> T + Send + 'static,
     ) -> T {
         let (tx, commands) = mpsc::sync_channel(COMMAND_QUEUE);
@@ -186,7 +223,15 @@ impl TransferSession {
             clipboard_enabled: || true,
         };
         let transport = std::thread::spawn(move || client(session));
-        worker::run(Role::Agent, commands, out, status, || true, Some(paste));
+        worker::run(
+            Role::Agent,
+            commands,
+            out,
+            status,
+            || true,
+            Some(paste),
+            Some(drop_files),
+        );
         transport.join().expect("file transport thread panicked")
     }
     pub fn command(&self, command: Command) {
