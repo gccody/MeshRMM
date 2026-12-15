@@ -346,6 +346,10 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
             .unwrap_or_else(|e| e.into_inner())
             .set_cursor_capture(enabled),
         Request::Input(remote) => input.apply(remote)?,
+        #[cfg(target_os = "linux")]
+        Request::PlanTyping(text) => return Ok(Reply::Typing(input.plan_typing(&text))),
+        #[cfg(target_os = "linux")]
+        Request::RestoreKeyboard => input.restore_keyboard(),
         Request::ReleaseInput => input.release_all()?,
         Request::Annotate(annotation) => input.annotate(annotation)?,
         Request::SetWallpaperHidden(hidden) => input.set_wallpaper_hidden(hidden)?,

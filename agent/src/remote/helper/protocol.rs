@@ -66,6 +66,14 @@ pub(crate) enum Request {
     SetBitrate(u32),
     SetCursorCapture(bool),
     Input(RemoteInput),
+    /// The keys that type the start of this text in the session's keyboard
+    /// layout, for the coordinator to press. On X11 the helper may bind spare
+    /// keys for the plan, which it keeps until `RestoreKeyboard`.
+    #[cfg(target_os = "linux")]
+    PlanTyping(String),
+    /// Unbinds the spare keys bound for the last `PlanTyping`.
+    #[cfg(target_os = "linux")]
+    RestoreKeyboard,
     ReleaseInput,
     Annotate(Annotation),
     SetWallpaperHidden(bool),
@@ -118,6 +126,8 @@ pub(crate) enum Reply {
         format: VideoFormat,
     },
     Thumbnail(Capture),
+    #[cfg(target_os = "linux")]
+    Typing(crate::remote::linux::layout::KeyPlan),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

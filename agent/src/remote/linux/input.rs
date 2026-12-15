@@ -16,10 +16,11 @@ use std::io::Write;
 use std::os::fd::AsRawFd;
 
 use anyhow::{Context, bail};
-use meshrmm_protocol::{Display, PointerButton, RemoteInput};
+use meshrmm_protocol::{Display, DisplayId, PointerButton, RemoteInput};
 
 use super::display;
 use super::keymap;
+use super::layout::{KeyPlan, Stroke};
 
 /// The pointer's axes run from zero to this across the whole desktop.
 const AXIS_MAX: i32 = 65_535;
@@ -44,7 +45,6 @@ const BTN_RIGHT: u16 = 0x111;
 const BTN_MIDDLE: u16 = 0x112;
 const BTN_SIDE: u16 = 0x113;
 const BTN_EXTRA: u16 = 0x114;
-const KEY_LEFTSHIFT: u16 = 42;
 const BUS_VIRTUAL: u16 = 0x06;
 
 /// `_IO('U', n)` and `_IOW('U', n, int)` from linux/uinput.h.
@@ -318,18 +318,24 @@ impl InputController {
         ))
     }
 
-    pub(crate) fn apply(&mut self, input: RemoteInput) -> anyhow::Result<()> {
+    /// Fails for input meant for a display other than the active one.
+    fn check_display(&self, display_id: DisplayId) -> anyhow::Result<()> {
         let display = self
             .active_display
             .as_ref()
             .context("remote input arrived before a display was selected")?;
-        if input.display_id() != display.id {
+        if display_id != display.id {
             bail!(
                 "input targeted stale display {} while display {} is active",
-                input.display_id().0,
+                display_id.0,
                 display.id.0
             );
         }
+        Ok(())
+    }
+
+    pub(crate) fn apply(&mut self, input: RemoteInput) -> anyhow::Result<()> {
+        self.check_display(input.display_id())?;
         match input {
             RemoteInput::PointerMove { x, y, .. } => self.move_pointer(x, y),
             RemoteInput::PointerButton {
@@ -378,7 +384,8 @@ impl InputController {
                 };
                 self.key(code, pressed)
             }
-            RemoteInput::TypeText { text, .. } => self.type_text(&text),
+            // Text typed without the session's layout: see `type_plan`.
+            RemoteInput::TypeText { text, .. } => self.press_plan(&KeyPlan::us(&text)),
         }
     }
 
@@ -443,20 +450,34 @@ impl InputController {
             .send(&[(EV_KEY, code, pressed.into())])
     }
 
-    /// Types `text`, a piece of the viewer's text, with the keys of a US
-    /// keyboard. Keys go out a few milliseconds apart: the display server
-    /// reads the device's queue in batches, and a queue that overflows drops
-    /// keys, which can leave Shift taps that turn on Sticky Keys.
-    fn type_text(&mut self, text: &str) -> anyhow::Result<()> {
+    /// Types a piece of the viewer's text with the keys the session planned
+    /// for it in its keyboard layout (`layout.rs`).
+    pub(crate) fn type_plan(
+        &mut self,
+        display_id: DisplayId,
+        plan: &KeyPlan,
+    ) -> anyhow::Result<()> {
+        self.check_display(display_id)?;
+        self.press_plan(plan)
+    }
+
+    /// Presses a plan's keys. Keys go out a few milliseconds apart: the
+    /// display server reads the device's queue in batches, and a queue that
+    /// overflows drops keys, which can leave Shift taps that turn on Sticky
+    /// Keys.
+    fn press_plan(&mut self, plan: &KeyPlan) -> anyhow::Result<()> {
         self.release_all()?;
         let keyboard = &self.devices()?.keyboard;
-        let skipped = type_keys(
-            text,
+        type_keys(
+            &plan.strokes,
             |code, value| keyboard.send(&[(EV_KEY, code, value)]),
             || std::thread::sleep(TYPING_INTERVAL),
         )?;
-        if skipped > 0 {
-            tracing::info!(skipped, "typed text had characters without a US key");
+        if plan.skipped > 0 {
+            tracing::info!(
+                skipped = plan.skipped,
+                "typed text had characters the session's keyboard layout cannot type"
+            );
         }
         Ok(())
     }
@@ -498,42 +519,49 @@ impl InputController {
     }
 }
 
-/// Types `text` with the keys of a US keyboard, sending each key event with
-/// `send` and pausing with `pace` after all but a final Shift release.
-/// Characters without a key are skipped and counted. Shift stays down across
-/// a run of shifted characters and is up again at the end, so no key is left
-/// down: at most three paced events a character.
+/// Presses `strokes`, sending each key event with `send` and pausing with
+/// `pace` after all but the final modifier releases. A stroke's modifiers
+/// stay down across a run of strokes that hold the same ones and are up again
+/// at the end, so no key is left down: a character on a US keyboard takes at
+/// most three paced events.
 fn type_keys(
-    text: &str,
+    strokes: &[Stroke],
     mut send: impl FnMut(u16, i32) -> anyhow::Result<()>,
     mut pace: impl FnMut(),
-) -> anyhow::Result<usize> {
-    let mut skipped = 0;
-    let mut shifted = false;
+) -> anyhow::Result<()> {
+    let mut held: Vec<u16> = Vec::new();
     let mut typed = || -> anyhow::Result<()> {
-        for character in text.chars() {
-            let character = if character == '\r' { '\n' } else { character };
-            let Some((shift, code)) = keymap::us_keys(character) else {
-                skipped += 1;
-                continue;
-            };
-            if shift != shifted {
-                send(KEY_LEFTSHIFT, shift.into())?;
-                shifted = shift;
-                pace();
+        for stroke in strokes {
+            if held != stroke.modifiers {
+                while let Some(&modifier) = held.last() {
+                    if stroke.modifiers.starts_with(&held) {
+                        break;
+                    }
+                    send(modifier, 0)?;
+                    held.pop();
+                    pace();
+                }
+                for &modifier in &stroke.modifiers[held.len()..] {
+                    send(modifier, 1)?;
+                    held.push(modifier);
+                    pace();
+                }
             }
-            send(code, 1)?;
+            send(stroke.key, 1)?;
             pace();
-            send(code, 0)?;
+            send(stroke.key, 0)?;
             pace();
         }
         Ok(())
     };
     let typed = typed();
-    if shifted {
-        send(KEY_LEFTSHIFT, 0)?;
+    let mut released = Ok(());
+    while let Some(modifier) = held.pop() {
+        if let Err(error) = send(modifier, 0) {
+            released = Err(error);
+        }
     }
-    typed.map(|()| skipped)
+    typed.and(released)
 }
 
 fn button_code(button: PointerButton) -> u16 {
@@ -549,6 +577,7 @@ fn button_code(button: PointerButton) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::linux::keymap::KEY_LEFTSHIFT;
     use meshrmm_protocol::{DesktopSession, DisplayId};
 
     fn display(id: u32, x: i32, y: i32, width: u32, height: u32) -> Display {
@@ -605,12 +634,13 @@ mod tests {
         assert_eq!(std::mem::size_of::<Event>(), 24);
     }
 
-    /// The keys `text` is typed with, and how many pauses it takes.
-    fn typed_keys(text: &str) -> (Vec<(u16, i32)>, u32, usize) {
+    /// The key events `strokes` are typed with, and how many pauses they
+    /// take.
+    fn typed_keys(strokes: &[Stroke]) -> (Vec<(u16, i32)>, u32) {
         let mut events = Vec::new();
         let mut paces = 0;
-        let skipped = type_keys(
-            text,
+        type_keys(
+            strokes,
             |code, value| {
                 events.push((code, value));
                 Ok(())
@@ -618,34 +648,80 @@ mod tests {
             || paces += 1,
         )
         .unwrap();
-        (events, paces, skipped)
+        (events, paces)
+    }
+
+    fn left_down(events: &[(u16, i32)]) -> BTreeSet<u16> {
+        let mut down = BTreeSet::new();
+        for &(code, value) in events {
+            if value == 1 {
+                down.insert(code);
+            } else {
+                down.remove(&code);
+            }
+        }
+        down
     }
 
     #[test]
-    fn a_piece_of_typed_text_leaves_no_key_down_and_types_in_well_under_a_second() {
+    fn a_piece_of_us_text_leaves_no_key_down_and_types_in_well_under_a_second() {
         let alternating: String = "aB"
             .chars()
             .cycle()
             .take(crate::remote::transport::typing::TYPING_PIECE_CHARS)
             .collect();
         for text in ["Hello, World!", "ABc", alternating.as_str(), "ç"] {
-            let (events, paces, _) = typed_keys(text);
-            let mut down = BTreeSet::new();
-            for (code, value) in events {
-                if value == 1 {
-                    down.insert(code);
-                } else {
-                    down.remove(&code);
-                }
-            }
+            let (events, paces) = typed_keys(&KeyPlan::us(text).strokes);
+            let down = left_down(&events);
             assert!(down.is_empty(), "{text:?} left {down:?} down");
             assert!(paces <= 3 * text.chars().count() as u32);
         }
-        let (events, paces, _) = typed_keys(&alternating);
+        let (events, paces) = typed_keys(&KeyPlan::us(&alternating).strokes);
         assert_eq!(events.last(), Some(&(KEY_LEFTSHIFT, 0)));
-        // A piece takes at most 0.77 s, a twentieth of a helper's call timeout.
         assert!(paces * TYPING_INTERVAL < std::time::Duration::from_millis(800));
-        assert_eq!(typed_keys("ç").2, 1);
+        assert_eq!(KeyPlan::us("ç").skipped, 1);
+    }
+
+    #[test]
+    fn modifiers_change_between_strokes_and_none_is_left_down() {
+        const ALT_GR: u16 = 100;
+        let stroke = |modifiers: &[u16], key| Stroke {
+            modifiers: modifiers.to_vec(),
+            key,
+        };
+        // German: { is AltGr+7, } AltGr+0, É the dead ´ then Shift+E.
+        let strokes = [
+            stroke(&[ALT_GR], 8),
+            stroke(&[ALT_GR], 11),
+            stroke(&[KEY_LEFTSHIFT, ALT_GR], 30),
+            stroke(&[], 13),
+            stroke(&[KEY_LEFTSHIFT], 18),
+        ];
+        let (events, _) = typed_keys(&strokes);
+        assert_eq!(
+            events,
+            [
+                (ALT_GR, 1),
+                (8, 1),
+                (8, 0),
+                (11, 1),
+                (11, 0),
+                (ALT_GR, 0),
+                (KEY_LEFTSHIFT, 1),
+                (ALT_GR, 1),
+                (30, 1),
+                (30, 0),
+                (ALT_GR, 0),
+                (KEY_LEFTSHIFT, 0),
+                (13, 1),
+                (13, 0),
+                (KEY_LEFTSHIFT, 1),
+                (18, 1),
+                (18, 0),
+                (KEY_LEFTSHIFT, 0),
+            ]
+        );
+        assert!(left_down(&events).is_empty());
     }
 
     /// Needs root, or write access to /dev/uinput.

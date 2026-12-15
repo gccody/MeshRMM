@@ -36,8 +36,12 @@ With a graphical session on the computer's screen, remote sessions too:
 - **Input.** A virtual keyboard and pointer from uinput carry the viewer's
   keys and pointer. The display server reads them like real devices, so
   input reaches the lock and login screens too, and the session's own
-  keyboard layout applies. **Type clipboard** types the characters a US
-  keyboard has. In X11 sessions, the Agent tells the user's own
+  keyboard layout applies. **Type clipboard** presses the keys that type
+  each character in the session's keyboard layout, which the session's
+  helper reads from the X server or the Wayland compositor and maps with
+  libxkbcommon, dead keys included. On X11 a character the layout lacks is
+  bound to a spare keycode while it is typed; on Wayland it is skipped. In
+  X11 sessions, the Agent tells the user's own
   keyboard and mouse from the viewer's, so the viewer shows the user's
   pointer while they use it and marks the monitor it is on.
 - **Audio.** The default output's sound is captured through the PulseAudio
