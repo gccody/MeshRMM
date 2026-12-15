@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use meshrmm_protocol::CursorShape;
+use meshrmm_protocol::{CursorShape, HeadlessResolution};
+use wayland_client::Proxy;
 use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v1::Pointer;
 
 use super::wayland::Client;
@@ -15,6 +16,11 @@ use super::{Backend, CaptureSettings, FrameSink, Stream, pipewire};
 use crate::remote::linux::display::Output;
 
 pub(crate) const SCREENCAST_GLOBAL: &str = "zkde_screencast_unstable_v1";
+/// The name the Agent gives the virtual output it adds to a session with no
+/// monitor.
+const VIRTUAL_OUTPUT: &str = "MeshRMM";
+/// The screencast version that adds virtual outputs, KWin 5.24's.
+const VIRTUAL_OUTPUT_VERSION: u32 = 2;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(200);
 
@@ -32,9 +38,7 @@ impl Backend for KWin {
     }
 
     fn outputs(&mut self) -> anyhow::Result<Vec<Output>> {
-        let outputs = Client::connect()?.outputs();
-        anyhow::ensure!(!outputs.is_empty(), "KWin reported no displays");
-        Ok(outputs)
+        Ok(real_outputs(Client::connect()?.outputs()))
     }
 
     fn start(
@@ -43,13 +47,55 @@ impl Backend for KWin {
         settings: CaptureSettings,
         sink: FrameSink,
     ) -> anyhow::Result<Box<dyn Stream>> {
+        self.record(Source::Output(output.name.clone()), settings, sink)
+    }
+
+    /// Records a new virtual output, which KWin removes when the stream
+    /// closes.
+    fn start_virtual(
+        &mut self,
+        size: HeadlessResolution,
+        settings: CaptureSettings,
+        sink: FrameSink,
+    ) -> anyhow::Result<Box<dyn Stream>> {
+        self.record(Source::Virtual(size), settings, sink)
+    }
+}
+
+/// What a screencast records.
+#[derive(Debug, Clone)]
+enum Source {
+    /// The output of this name.
+    Output(String),
+    /// A new virtual output of this size.
+    Virtual(HeadlessResolution),
+}
+
+/// `outputs` without the Agent's own virtual output, which KWin names
+/// `Virtual-MeshRMM` and removes with its capture. (KWin's placeholder for
+/// a session without a monitor is not offered to clients.)
+fn real_outputs(outputs: Vec<Output>) -> Vec<Output> {
+    let virtual_output = format!("Virtual-{VIRTUAL_OUTPUT}");
+    outputs
+        .into_iter()
+        .filter(|output| output.name != virtual_output)
+        .collect()
+}
+
+impl KWin {
+    fn record(
+        &mut self,
+        source: Source,
+        settings: CaptureSettings,
+        sink: FrameSink,
+    ) -> anyhow::Result<Box<dyn Stream>> {
         let shared = Arc::new(Shared::default());
         let (started_sender, started) = mpsc::channel();
-        let (worker, name) = (Arc::clone(&shared), output.name.clone());
+        let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("meshrmm-kwin-capture".into())
             .spawn(move || {
-                let result = capture(&worker, &name, settings, sink, &started_sender);
+                let result = capture(&worker, &source, settings, sink, &started_sender);
                 if let Err(error) = result {
                     let reason = format!("{error:#}");
                     if started_sender.send(Err(reason.clone())).is_err() {
@@ -81,15 +127,12 @@ struct Shared {
 /// Runs the screencast until it is stopped or ends.
 fn capture(
     shared: &Shared,
-    name: &str,
+    source: &Source,
     settings: CaptureSettings,
     sink: FrameSink,
     started: &mpsc::Sender<Result<(), String>>,
 ) -> anyhow::Result<()> {
     let mut client = Client::connect()?;
-    let output = client
-        .output_proxy(name)
-        .with_context(|| format!("KWin has no display named {name}"))?;
     let screencast = client.state.kde_screencast.clone().context(
         "KWin did not offer its screencast interface; reinstall the MeshRMM Agent so KDE authorizes it",
     )?;
@@ -101,7 +144,36 @@ fn capture(
         Pointer::Metadata
     };
     let handle = client.handle();
-    let stream = screencast.stream_output(&output, pointer as u32, &handle, ());
+    let (stream, size) = match source {
+        Source::Output(name) => {
+            let output = client
+                .output_proxy(name)
+                .with_context(|| format!("KWin has no display named {name}"))?;
+            (
+                screencast.stream_output(&output, pointer as u32, &handle, ()),
+                None,
+            )
+        }
+        Source::Virtual(size) => {
+            if screencast.version() < VIRTUAL_OUTPUT_VERSION {
+                bail!("this version of KWin cannot add a virtual monitor");
+            }
+            let stream = screencast.stream_virtual_output(
+                VIRTUAL_OUTPUT.to_owned(),
+                size.width as i32,
+                size.height as i32,
+                1.0,
+                pointer as u32,
+                &handle,
+                (),
+            );
+            (stream, Some((size.width, size.height)))
+        }
+    };
+    let name = match source {
+        Source::Output(name) => name.as_str(),
+        Source::Virtual(_) => VIRTUAL_OUTPUT,
+    };
     let deadline = Instant::now() + START_TIMEOUT;
     let node = loop {
         client.dispatch(POLL)?;
@@ -119,6 +191,7 @@ fn capture(
     let pipewire = pipewire::Stream::connect(
         None,
         node,
+        size,
         settings.frames_per_second,
         sink,
         Arc::clone(&shared.cursor),
@@ -178,5 +251,37 @@ impl Drop for KWinStream {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output(name: &str) -> Output {
+        Output {
+            name: name.to_owned(),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            primary: true,
+        }
+    }
+
+    #[test]
+    fn the_agents_virtual_output_is_not_a_monitor() {
+        let outputs = real_outputs(vec![
+            output(&format!("Virtual-{VIRTUAL_OUTPUT}")),
+            output("DP-1"),
+            output("Virtual-Other"),
+        ]);
+        assert_eq!(
+            outputs
+                .iter()
+                .map(|output| output.name.as_str())
+                .collect::<Vec<_>>(),
+            ["DP-1", "Virtual-Other"]
+        );
     }
 }

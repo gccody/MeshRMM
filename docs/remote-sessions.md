@@ -112,6 +112,12 @@ The viewer title shows the active display. While the computer's own user has
 control of the mouse, the display menu marks the monitor their pointer is on
 with `➤`.
 
+A computer with no monitor connected gets a virtual one for the session, at
+the size chosen under **Display** in the Windows viewer's settings or
+**Remote computer** in the macOS and Linux viewers' session menus
+(**Size without a monitor**). Windows, macOS, and GNOME, KDE and sway on
+Linux add one; [video](video.md#computers-without-a-monitor) says how.
+
 ## Minimised viewer
 
 When no window of a session shows the video for two seconds, the viewer asks

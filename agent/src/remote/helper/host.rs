@@ -269,6 +269,7 @@ impl Served {
             displays: started.displays,
             active_display: started.active_display,
             format: started.format,
+            virtual_display: started.virtual_display,
         })
     }
 }
@@ -324,7 +325,10 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         Request::EndSession => {
             active.store(false, Ordering::SeqCst);
             audio.lock().unwrap_or_else(|e| e.into_inner()).take();
-            screen.lock().unwrap_or_else(|e| e.into_inner()).stop();
+            screen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .end_session();
             input.end_session();
         }
         Request::Start {

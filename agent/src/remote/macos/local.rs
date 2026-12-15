@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::Context;
 use meshrmm_protocol::{
-    ClipboardContent, CursorShape, Display, DisplayId, PixelFormat, RemoteInput, VideoFormat,
+    ClipboardContent, CursorShape, Display, DisplayId, HeadlessResolution, PixelFormat,
+    RemoteInput, VideoFormat,
 };
 
 use super::capture::{Capture, CaptureConfig};
 use super::encoder::EncodedAccessUnit;
 use super::platform::ScreenInput;
+use super::virtual_display::VirtualDisplay;
 use super::{display, input, keep_awake, ui, wallpaper};
 use crate::remote::helper::protocol::{InputState, SessionUi, StreamSettings};
 
@@ -20,7 +22,12 @@ pub(crate) struct Started {
     pub displays: Vec<Display>,
     pub active_display: Display,
     pub format: VideoFormat,
+    /// Whether the displays are a virtual display added for the stream.
+    pub virtual_display: bool,
 }
+
+/// The name viewers show for the virtual display.
+const VIRTUAL_DISPLAY: &str = "Virtual display";
 
 /// Windows the capture leaves out: the display border and the blackout,
 /// which only the Mac's user sees.
@@ -72,6 +79,9 @@ pub(crate) struct LocalScreen {
     borders: Vec<ui::DisplayBorder>,
     /// The displays the capture shows: one, or each of All displays.
     members: Vec<meshrmm_protocol::Display>,
+    /// Added when a stream found no display, and kept until the remote
+    /// session ends.
+    virtual_display: Option<VirtualDisplay>,
 }
 
 impl LocalScreen {
@@ -82,7 +92,41 @@ impl LocalScreen {
             border_enabled: false,
             borders: Vec::new(),
             members: Vec::new(),
+            virtual_display: None,
         }
+    }
+
+    /// The active displays. A Mac without one gets a virtual display of
+    /// `headless`, which a later stream resizes to its own size.
+    fn displays(&mut self, headless: HeadlessResolution) -> anyhow::Result<Vec<Display>> {
+        match &mut self.virtual_display {
+            Some(virtual_display) => virtual_display
+                .resize(headless)
+                .context("could not resize the virtual display")?,
+            None if display::online_ids()?.is_empty() => {
+                tracing::info!(
+                    width = headless.width,
+                    height = headless.height,
+                    "the Mac has no display; adding a virtual display"
+                );
+                self.virtual_display =
+                    Some(VirtualDisplay::add(headless).context(
+                        "the Mac has no display, and a virtual display could not be added",
+                    )?);
+            }
+            None => {}
+        }
+        let mut displays = display::enumerate()?;
+        if let Some(virtual_display) = &self.virtual_display {
+            name_virtual_display(&mut displays, virtual_display.id());
+        }
+        Ok(displays)
+    }
+
+    /// Removes the virtual display, once the remote session no longer needs it.
+    pub(crate) fn end_session(&mut self) {
+        self.stop();
+        self.virtual_display = None;
     }
 
     /// Shows or hides the outline around each shared display.
@@ -116,7 +160,7 @@ impl LocalScreen {
     ) -> anyhow::Result<Started> {
         self.capture = None;
         self.borders.clear();
-        let displays = display::enumerate()?;
+        let displays = self.displays(settings.headless)?;
         let active_display = display::choose(&displays, display_id)?;
         self.input
             .controller()?
@@ -152,6 +196,7 @@ impl LocalScreen {
                 pixel_format: PixelFormat::Nv12,
                 bitrate_bits_per_second: format.bitrate_bits_per_second,
             },
+            virtual_display: self.virtual_display.is_some(),
         })
     }
 
@@ -192,6 +237,13 @@ impl LocalScreen {
         if let Some(capture) = &self.capture {
             capture.set_cursor_capture(enabled);
         }
+    }
+}
+
+/// Names the virtual display `id` as viewers show it.
+fn name_virtual_display(displays: &mut [Display], id: u32) {
+    if let Some(display) = displays.iter_mut().find(|display| display.id.0 == id) {
+        display.name = VIRTUAL_DISPLAY.to_owned();
     }
 }
 

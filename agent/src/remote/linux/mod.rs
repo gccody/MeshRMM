@@ -74,6 +74,7 @@ pub struct PlatformScreenStreamer {
     codec: Codec,
     chroma: ChromaMode,
     capture_cursor: bool,
+    headless: crate::remote::helper::VirtualDisplaySize,
     next_frame_id: Arc<AtomicU64>,
     backend: Backend,
 }
@@ -112,6 +113,7 @@ impl PlatformScreenStreamer {
             codec: Codec::H264,
             chroma: ChromaMode::Yuv420,
             capture_cursor: true,
+            headless: Default::default(),
             next_frame_id: Arc::new(AtomicU64::new(1)),
             backend,
         })
@@ -130,6 +132,7 @@ impl PlatformScreenStreamer {
             chroma: self.chroma,
             capture_cursor: self.capture_cursor,
             grayscale: self.quality.grayscale(),
+            headless: self.headless.resolution,
         }
     }
 }
@@ -172,6 +175,7 @@ impl ScreenStreamer for PlatformScreenStreamer {
                 );
             })?,
         };
+        self.headless.shown = started.virtual_display;
         Ok(StartedScreen {
             displays: started.displays,
             active_display: started.active_display,
@@ -267,8 +271,8 @@ impl ScreenStreamer for PlatformScreenStreamer {
         }
     }
 
-    fn set_headless_resolution(&mut self, _resolution: HeadlessResolution) -> bool {
-        false
+    fn set_headless_resolution(&mut self, resolution: HeadlessResolution) -> bool {
+        self.headless.set(resolution)
     }
 
     fn input_controller(&self) -> Arc<dyn ScreenInput> {

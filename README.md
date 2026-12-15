@@ -29,7 +29,8 @@ MeshRMM is in heavy development and not production ready.
 - System audio, local session recording to MKV, and on-screen annotations.
 - Sessions reconnect by themselves, survive a restart of the remote computer,
   and can restart it into Safe Mode with Networking and back.
-- A virtual monitor for Windows computers that have none connected.
+- A virtual monitor for computers that have none connected: Windows, macOS,
+  and GNOME, KDE and sway on Linux.
 
 **Unattended and background work**
 

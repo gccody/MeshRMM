@@ -1088,6 +1088,7 @@ impl Remote {
                 displays,
                 active_display,
                 format,
+                virtual_display,
             } => {
                 self.moved.store(false, Ordering::SeqCst);
                 *self.capturing.lock().unwrap_or_else(|e| e.into_inner()) = Some(helper);
@@ -1099,6 +1100,7 @@ impl Remote {
                     displays,
                     active_display,
                     format,
+                    virtual_display,
                 })
             }
             _ => bail!("the session helper did not start capture"),
@@ -2012,6 +2014,7 @@ mod tests {
                 pixel_format: meshrmm_protocol::PixelFormat::Nv12,
                 bitrate_bits_per_second: 4_000_000,
             },
+            virtual_display: false,
         }
     }
 
@@ -2036,6 +2039,7 @@ mod tests {
             chroma: meshrmm_protocol::ChromaMode::Yuv420,
             capture_cursor: true,
             grayscale: false,
+            headless: meshrmm_protocol::HeadlessResolution::HD,
         }
     }
 
@@ -2470,6 +2474,7 @@ mod tests {
                     chroma: meshrmm_protocol::ChromaMode::Yuv420,
                     capture_cursor: true,
                     grayscale: false,
+                    headless: meshrmm_protocol::HeadlessResolution::HD,
                 },
                 move |frame| {
                     let _ = sender.send(frame);
