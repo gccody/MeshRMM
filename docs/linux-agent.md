@@ -72,6 +72,9 @@ With a graphical session on the computer's screen, remote sessions too:
   user's session.
 - **Restart.** The viewer offers only **Restart…**; Linux has no Safe Mode
   for the Agent, and no Ctrl+Alt+Del button.
+- **Restarts after updates** show a desktop notification to every signed-in
+  user, again as the restart nears, besides `shutdown`'s terminal warning
+  ([patch management](patch-management.md#installing)).
 - **[Screen thumbnails](screen-thumbnails.md)** of the console's session.
   GNOME and KDE show their screen-sharing indicator for the moment a
   thumbnail is captured.

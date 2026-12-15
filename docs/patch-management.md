@@ -141,7 +141,7 @@ install_running`).
 | Chosen updates | Yes | Yes | Yes; pacman only everything |
 | Per-update outcome | The installer's result for each | Whether its label is still pending | Whether the new version is installed |
 | Progress | Per update | Per update | Per install |
-| Restart notice | Windows' countdown notification with the message | `shutdown` warns users at a terminal | `shutdown` warns users at a terminal (`wall`) |
+| Restart notice | Windows' countdown notification with the message | A panel on the desktop, shown again as the restart nears; `shutdown` warns users at a terminal | A desktop notification, shown again as the restart nears; `shutdown` warns users at a terminal (`wall`) |
 
 - **Windows:** once an update says the computer must restart before it can
   install more, the remaining ones fail with that reason. Licence terms are
@@ -161,11 +161,27 @@ install_running`).
 - **Restarts** use the platform's scheduled shutdown (`InitiateShutdownW`
   with a grace period on Windows, `shutdown -r +N` on macOS and Linux), so
   the countdown survives the Agent restarting. The message tells the user
-  their IT administrator installed updates and to save their work. Desktop
-  users on macOS and Linux see no window; that would need a notice in the
-  session helpers, which isn't implemented. After the restart the Agent
-  reconnects and scans within a few minutes, and the website shows the
-  restart done.
+  their IT administrator installed updates and to save their work. On macOS
+  and Linux the coordinator also asks the session helper of every user
+  signed in to a desktop (not the login screen's) to show it, with the time
+  left and the time of the restart ("Restart in 5 minutes … It restarts at
+  14:35."), and tells the helper of anybody who signs in before the
+  restart. Each helper shows it again 60, 30, 15, 10, 5, 2 and 1 minutes
+  before the restart, replacing the last one
+  (`agent/src/remote/restart_notice.rs`):
+
+  - **Linux:** a desktop notification through the session's notification
+    service; from 15 minutes before, it stays until the user closes it. A
+    desktop without the service shows nothing, and the coordinator logs
+    that.
+  - **macOS:** a panel in the main display's corner for 15 seconds, like the
+    connection notification; the last one stays until the restart.
+
+  The coordinator keeps the restart in memory only: if the Agent restarts
+  during the countdown, Linux helpers (which stop with it) show no more
+  reminders, and nobody who signs in after that is told. After the restart
+  the Agent reconnects and scans within a few minutes, and the website shows
+  the restart done.
 
 ### Time limits
 
@@ -310,7 +326,10 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
   `linux.rs` and `linux/` (`apt.rs`, `rpm.rs`, `pacman.rs`, `reboot.rs`),
   and `process.rs` (tools with time limits, through
   `agent/src/remote/process.rs`, which application runs use too). Restarts
-  are `power::schedule_restart`.
+  are `power::schedule_restart`, which on macOS and Linux passes the restart
+  to `agent/src/remote/restart_notice.rs`: the coordinator's registry
+  (`helper/coordinator.rs`) remembers it and sends each user's helper
+  `ShowRestartNotice`, and the helper counts down.
 - Server: `server/src/updates/` (`store.rs` for status and pending lists,
   `runs.rs` for runs and their items, `mod.rs` for the engine, reports and
   events) and `server/src/api/updates.rs`. Jobs and policies gained update
@@ -351,4 +370,9 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
   they run on (as root or SYSTEM); `real_scan_stops_at_its_deadline` checks
   Windows Update stops a search that runs out of time; `real_install_installs_the_chosen_updates`
   installs on a Linux test machine (`MESHRMM_TEST_INSTALL=ids|all`).
+- `cargo test -p meshrmm-agent restart` (macOS and Linux) checks the restart
+  notice: when it shows again, the time left and the restart's time and
+  day it says, when it grows urgent, and that the coordinator tells every
+  signed-in user's helper and one that connects before the restart, but
+  not the login screen's or one that connects after it.
 - `npm test` in `dashboard` covers the updates model.

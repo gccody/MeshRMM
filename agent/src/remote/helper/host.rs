@@ -311,6 +311,7 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         Request::LockScreen => super::platform::session_close::lock_here()?,
         Request::LogOut => super::platform::session_close::log_out_here()?,
         Request::ShowTerminalNotice(text) => crate::remote::terminal::show_notice_here(text)?,
+        Request::ShowRestartNotice(notice) => crate::remote::restart_notice::show_here(notice)?,
         Request::Thumbnail(previous) => {
             return Ok(Reply::Thumbnail(super::platform::snapshot::main_display(
                 previous.as_ref(),

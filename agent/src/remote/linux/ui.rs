@@ -180,6 +180,12 @@ pub(crate) fn connection_notification(text: &str) -> anyhow::Result<Notice> {
     Notice::show("Remote connection", text, false, &[], None)
 }
 
+/// Warns the user that the computer will restart. An urgent one stays until
+/// the user closes it.
+pub(crate) fn restart_notice(summary: &str, body: &str, urgent: bool) -> anyhow::Result<Notice> {
+    Notice::show(summary, body, urgent, &[], None)
+}
+
 /// The banner and chat of a remote session.
 pub(crate) struct SessionIndicator {
     viewer_name: String,

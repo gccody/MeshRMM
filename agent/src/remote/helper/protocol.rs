@@ -9,10 +9,11 @@ use meshrmm_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::remote::restart_notice::RestartNotice;
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// Bumped whenever a message changes; the coordinator refuses other helpers.
-pub(crate) const VERSION: u32 = 9;
+pub(crate) const VERSION: u32 = 10;
 /// A 2560x1600 keyframe is well under this.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -96,6 +97,9 @@ pub(crate) enum Request {
     /// Tells the user a terminal opened on their computer, with the
     /// company's connection notification.
     ShowTerminalNotice(String),
+    /// Tells the user the computer will restart, and again as it nears,
+    /// replacing any restart notice already counting down.
+    ShowRestartNotice(RestartNotice),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,5 +1,5 @@
 //! What the Mac's user sees of the Agent and a session: the menu bar item,
-//! which shows the Agent runs and opens the chat during a session, the session banner, the connection notification, the display border
+//! which shows the Agent runs and opens the chat during a session, the session banner, the connection and restart notices, the display border
 //! and the technician's annotations.
 //!
 //! AppKit objects live on the main thread, in a registry keyed by the IDs the
@@ -367,17 +367,33 @@ fn card(mtm: MainThreadMarker, size: NSSize, radius: f64) -> Retained<NSView> {
     view
 }
 
-/// "Remote session started" in the main display's bottom right corner, for
-/// 15 seconds. The capture includes it, so the technician sees it too.
-pub(crate) struct ConnectionNotification(MainThreadBox);
+/// A notice in the main display's bottom right corner, which clicks pass
+/// through. The capture includes it, so a technician sees it too.
+pub(crate) struct Notice(MainThreadBox);
 
-impl ConnectionNotification {
-    pub(crate) fn show(text: &str) -> anyhow::Result<Self> {
-        let text = text.to_owned();
+/// "Remote session started", for 15 seconds.
+pub(crate) fn connection_notification(text: &str) -> anyhow::Result<Notice> {
+    Notice::show(
+        "Remote session started",
+        text,
+        Some(NOTIFICATION_VISIBLE_FOR),
+    )
+}
+
+/// Warns the user that the computer will restart, for 15 seconds, or until
+/// the notice is dropped when it `stays`.
+pub(crate) fn restart_notice(title: &str, text: &str, stays: bool) -> anyhow::Result<Notice> {
+    Notice::show(title, text, (!stays).then_some(NOTIFICATION_VISIBLE_FOR))
+}
+
+impl Notice {
+    /// Shows `title` and `text`, closing by itself after `visible_for`.
+    fn show(title: &str, text: &str, visible_for: Option<Duration>) -> anyhow::Result<Self> {
+        let (title, text) = (title.to_owned(), text.to_owned());
         let notification = MainThreadBox::new(move |mtm| {
             let white = NSColor::whiteColor();
             let body_color = NSColor::colorWithSRGBRed_green_blue_alpha(0.886, 0.898, 0.922, 1.0);
-            let title = label(mtm, "Remote session started", 15.0, true, &white);
+            let title = label(mtm, &title, 15.0, true, &white);
             let body = label(mtm, &text, 13.0, false, &body_color);
             let inner = NOTIFICATION_WIDTH - 32.0;
             body.setPreferredMaxLayoutWidth(inner);
@@ -408,30 +424,34 @@ impl ConnectionNotification {
             content.addSubview(&title);
             content.addSubview(&body);
             panel.setContentView(Some(&content));
-            // Clicks pass through; it closes by itself.
+            // Clicks pass through; it closes by itself or when dropped.
             panel.setIgnoresMouseEvents(true);
             panel.orderFrontRegardless();
-            let closing = panel.clone();
-            let block = RcBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| closing.close());
-            // SAFETY: the block closes the panel once.
-            let timer = unsafe {
-                NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-                    NOTIFICATION_VISIBLE_FOR.as_secs_f64(),
-                    false,
-                    &block,
-                )
-            };
+            let timer = visible_for.map(|visible_for| {
+                let closing = panel.clone();
+                let block = RcBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| closing.close());
+                // SAFETY: the block closes the panel once.
+                unsafe {
+                    NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                        visible_for.as_secs_f64(),
+                        false,
+                        &block,
+                    )
+                }
+            });
             Ok((panel, timer))
         })?;
         Ok(Self(notification))
     }
 }
 
-impl Drop for ConnectionNotification {
+impl Drop for Notice {
     fn drop(&mut self) {
         self.0.with(
-            |(panel, timer): &mut (Retained<NSPanel>, Retained<NSTimer>)| {
-                timer.invalidate();
+            |(panel, timer): &mut (Retained<NSPanel>, Option<Retained<NSTimer>>)| {
+                if let Some(timer) = timer {
+                    timer.invalidate();
+                }
                 panel.close();
             },
         );

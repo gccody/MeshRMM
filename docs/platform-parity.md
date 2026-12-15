@@ -156,7 +156,7 @@ yet.
 | Restart pending | Yes | No | Yes |
 | Install chosen updates | Yes | Partly: not macOS itself on Apple silicon | Yes; pacman installs everything only |
 | Progress per update | Yes | Yes | Per install |
-| Restart after installing, with a delay | Yes, with Windows' countdown notification | Partly: terminal warning only | Partly: terminal warning only |
+| Restart after installing, with a delay | Yes, with Windows' countdown notification | Yes, with a notice on the desktop as it nears | Yes, with a desktop notification as it nears |
 
 - **Windows** reports no download size: Windows Update's `MaxDownloadSize`
   is the largest of every package variant, tens of gigabytes for a
@@ -171,9 +171,13 @@ yet.
   advisories at all, and supports only upgrading everything at once. Only DNF
   and YUM advisories rate severity. The package managers install in one
   transaction, so progress is per install, not per package.
-- **macOS and Linux** warn signed-in users of the restart through
-  `shutdown`, which reaches terminals (`wall`) but shows nothing on the
-  desktop; a desktop notice would need the session helpers (not implemented).
+- **macOS and Linux** have no countdown of their own: `shutdown` warns
+  terminals (`wall`), and each signed-in user's session helper shows a
+  notice when the restart is set (or when they sign in before it) and again
+  as it nears, rather than one that counts down live. Linux needs the
+  desktop's notification service for it. If the Agent itself restarts during
+  the countdown, Linux desktops get no more reminders, and on either platform
+  people who sign in after that see none.
 
 ## Application deployment
 

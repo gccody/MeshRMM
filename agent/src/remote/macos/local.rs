@@ -212,7 +212,7 @@ pub(crate) struct LocalInput {
     blackout_message: Mutex<String>,
     /// Whether the technician blocked local input, apart from the blackout.
     manually_blocked: AtomicBool,
-    notification: Mutex<Option<ui::ConnectionNotification>>,
+    notification: Mutex<Option<ui::Notice>>,
     annotations: Mutex<Option<(meshrmm_protocol::DisplayId, ui::AnnotationOverlay)>>,
 }
 
@@ -289,7 +289,7 @@ impl LocalInput {
             Err(error) => tracing::warn!(error = ?error, "could not show the session indicator"),
         }
         if let Some(text) = &session.notification {
-            match ui::ConnectionNotification::show(text) {
+            match ui::connection_notification(text) {
                 Ok(notification) => {
                     *self.notification.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(notification)

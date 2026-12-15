@@ -30,6 +30,9 @@ most of what the Windows Agent does, and this page says where it differs.
 - **Restart.** The viewer offers only **Restart…**: Apple silicon Macs enter
   Safe Mode only from the power button at startup. Macs have no Ctrl+Alt+Del,
   so the viewer leaves that button out.
+- **Restarts after updates** show a notice on every signed-in user's desktop,
+  again as the restart nears, besides `shutdown`'s terminal warning
+  ([patch management](patch-management.md#installing)).
 - **[Screen thumbnails](screen-thumbnails.md)** and
   **[resource monitoring](devices.md#resource-monitoring)**.
 - **[Toolbox](toolbox.md).** Shell (zsh) scripts run as the console user or

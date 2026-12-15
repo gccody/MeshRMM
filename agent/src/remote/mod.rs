@@ -60,6 +60,8 @@ mod outbox;
 mod platform;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod process;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod restart_notice;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod secure_attention;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

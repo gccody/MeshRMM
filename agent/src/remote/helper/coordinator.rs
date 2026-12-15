@@ -32,6 +32,7 @@ use super::protocol::{
 };
 use crate::remote::connection_approval::{ApprovalPrompt, Decision};
 use crate::remote::platform::ScreenInput;
+use crate::remote::restart_notice::RestartNotice;
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// How long a helper may take to answer a request. Starting capture is the
@@ -54,6 +55,9 @@ pub(crate) struct Registry {
     /// `/dev/uinput`; a test substitutes one that records what it is asked.
     #[cfg(target_os = "linux")]
     inject: Injector,
+    /// The restart the Agent set, which helpers that connect before it are
+    /// told of.
+    restart: Mutex<Option<RestartNotice>>,
 }
 
 impl Default for Registry {
@@ -63,6 +67,7 @@ impl Default for Registry {
             console: Box::new(Console::now),
             #[cfg(target_os = "linux")]
             inject: uinput_injector(),
+            restart: Mutex::default(),
         }
     }
 }
@@ -319,7 +324,49 @@ impl Registry {
                     "session helper disconnected"
                 );
             })?;
+        // Somebody who signs in during a restart's countdown sees it too.
+        if !connection.login_window
+            && let Some(notice) = self.pending_restart()
+        {
+            connection.show_restart(notice);
+        }
         Ok(connection)
+    }
+
+    /// Tells every signed-in user's helper that the computer restarts as
+    /// `notice` says, and every helper that connects before then. Returns at
+    /// once; a helper that can't show it only logs.
+    pub(crate) fn announce_restart(&self, notice: RestartNotice) {
+        *self.restart.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice.clone());
+        let helpers: Vec<_> = self
+            .helpers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|helper| !helper.login_window && !helper.closed.load(Ordering::SeqCst))
+            .cloned()
+            .collect();
+        tracing::info!(
+            helpers = helpers.len(),
+            restart_at_unix_ms = notice.restart_at_unix_ms,
+            "telling the signed-in desktop users about the restart"
+        );
+        for helper in helpers {
+            helper.show_restart(notice.clone());
+        }
+    }
+
+    /// The restart still ahead, if the Agent set one.
+    fn pending_restart(&self) -> Option<RestartNotice> {
+        let mut restart = self.restart.lock().unwrap_or_else(|e| e.into_inner());
+        let now = crate::remote::updates::now_unix_ms();
+        if restart
+            .as_ref()
+            .is_some_and(|notice| notice.restart_at_unix_ms <= now)
+        {
+            *restart = None;
+        }
+        restart.clone()
     }
 
     /// The helper of `uid`'s graphical session.
@@ -532,6 +579,27 @@ impl Connection {
 
     #[cfg(target_os = "macos")]
     fn inject_paste(self: &Arc<Self>, _display_id: DisplayId) {}
+
+    /// Asks the helper to show `notice`, from a thread of its own, since
+    /// the caller may be the thread that admits helpers.
+    fn show_restart(self: &Arc<Self>, notice: RestartNotice) {
+        let helper = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("meshrmm-restart-notice".into())
+            .spawn(move || {
+                if let Err(error) = helper.run(Request::ShowRestartNotice(notice)) {
+                    tracing::warn!(
+                        uid = helper.uid,
+                        login_session = helper.login_session.as_deref(),
+                        error = %format!("{error:#}"),
+                        "could not show the restart notice"
+                    );
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "could not show the restart notice");
+        }
+    }
 
     /// Whether the helper went away.
     #[cfg(target_os = "linux")]
@@ -1790,6 +1858,7 @@ mod tests {
                 log.log.lock().unwrap().push(injection);
                 Ok(())
             }),
+            restart: Mutex::default(),
         });
         (registry, recorder)
     }
@@ -1800,6 +1869,7 @@ mod tests {
         let registry = Arc::new(Registry {
             helpers: Mutex::default(),
             console: Box::new(move || console.lock().unwrap().clone()),
+            restart: Mutex::default(),
         });
         (registry, ())
     }
@@ -1816,12 +1886,17 @@ mod tests {
 
     impl FakeHelper {
         fn connect(registry: &Arc<Registry>, seat: Seat) -> Self {
+            Self::connect_to(registry, seat, false)
+        }
+
+        /// A helper in the login window's session when `login_window`.
+        fn connect_to(registry: &Arc<Registry>, seat: Seat, login_window: bool) -> Self {
             let (coordinator, helper) = UnixStream::pair().unwrap();
             send(
                 &helper,
                 &Hello {
                     version: protocol::VERSION,
-                    login_window: false,
+                    login_window,
                 },
             );
             let connection = registry
@@ -1862,6 +1937,11 @@ mod tests {
         /// The requests received since the last look.
         fn received(&self) -> Vec<Request> {
             self.requests.try_iter().collect()
+        }
+
+        /// The next request, waiting for it as long as `wait`.
+        fn next_request(&self, wait: Duration) -> Option<Request> {
+            self.requests.recv_timeout(wait).ok()
         }
 
         /// Closes the connection, as a helper process that exits does.
@@ -2396,5 +2476,46 @@ mod tests {
         remote.stop().unwrap();
         drop(remote);
         let _ = std::fs::remove_file(socket);
+    }
+
+    #[test]
+    fn every_signed_in_user_hears_of_the_restart_and_so_does_whoever_signs_in_before_it() {
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, _injected) = registry_on(&console);
+        let signed_in = FakeHelper::connect(&registry, A);
+        let off_console = FakeHelper::connect(&registry, B);
+        let login_window = FakeHelper::connect_to(&registry, C, true);
+        let notice = RestartNotice {
+            message: "Save your work.".into(),
+            restart_at_unix_ms: crate::remote::updates::now_unix_ms() + 5 * 60 * 1000,
+        };
+        registry.announce_restart(notice.clone());
+        for helper in [&signed_in, &off_console] {
+            assert!(matches!(
+                helper.next_request(PROMPTLY),
+                Some(Request::ShowRestartNotice(shown)) if shown == notice
+            ));
+        }
+        // Somebody who signs in during the countdown is told at once.
+        let later = FakeHelper::connect(&registry, C);
+        assert!(matches!(
+            later.next_request(PROMPTLY),
+            Some(Request::ShowRestartNotice(shown)) if shown == notice
+        ));
+        // The login window has nobody to tell.
+        assert!(
+            login_window
+                .next_request(Duration::from_millis(200))
+                .is_none()
+        );
+        // Once the restart is due nobody else is.
+        registry.announce_restart(RestartNotice {
+            restart_at_unix_ms: crate::remote::updates::now_unix_ms() - 1,
+            ..notice
+        });
+        assert!(signed_in.next_request(PROMPTLY).is_some());
+        let after = FakeHelper::connect(&registry, B);
+        assert!(after.next_request(Duration::from_millis(200)).is_none());
+        assert_eq!(*registry.restart.lock().unwrap(), None);
     }
 }
