@@ -12,31 +12,44 @@ use macos as native;
 #[cfg(windows)]
 use windows as native;
 
+/// One message of the conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    /// Who wrote it: "You", or the other side's name.
+    pub from: String,
+    pub text: String,
+    /// Whether the local user wrote it.
+    pub outgoing: bool,
+}
+
 #[derive(Default)]
 struct State {
-    transcript: VecDeque<String>,
+    transcript: VecDeque<Message>,
     outgoing: VecDeque<String>,
     outgoing_ready: Arc<tokio::sync::Notify>,
     revision: u64,
     available: bool,
     visible: bool,
     unread: usize,
-    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     draft: String,
 }
 impl State {
-    fn append(&mut self, who: &str, text: &str) {
+    fn append(&mut self, who: &str, text: &str, outgoing: bool) {
         if self.transcript.len() == 200 {
             self.transcript.pop_front();
         }
-        self.transcript.push_back(format!("{who}: {text}"));
+        self.transcript.push_back(Message {
+            from: who.to_owned(),
+            text: text.to_owned(),
+            outgoing,
+        });
         self.revision += 1;
     }
     fn send(&mut self, text: String) -> bool {
         if !valid_chat_text(&text) || self.outgoing.len() >= 32 {
             return false;
         }
-        self.append("You", &text);
+        self.append("You", &text, true);
         self.outgoing.push_back(text);
         self.outgoing_ready.notify_one();
         true
@@ -45,7 +58,7 @@ impl State {
     fn text(&self) -> String {
         self.transcript
             .iter()
-            .cloned()
+            .map(|message| format!("{}: {}", message.from, message.text))
             .collect::<Vec<_>>()
             .join("\n\n")
     }
@@ -102,6 +115,7 @@ impl ChatSession {
                 &self.peer
             },
             &text,
+            false,
         );
         if !state.visible {
             state.unread = state.unread.saturating_add(1);
@@ -134,7 +148,47 @@ impl ChatSession {
     /// for a viewer that draws the chat itself.
     pub fn transcript(&self) -> Vec<String> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .transcript
+            .iter()
+            .map(|message| format!("{}: {}", message.from, message.text))
+            .collect()
+    }
+    /// The conversation so far, oldest first.
+    pub fn messages(&self) -> Vec<Message> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.transcript.iter().cloned().collect()
+    }
+    /// Counts changes to the conversation, so a view redraws only when it
+    /// changed.
+    pub fn revision(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .revision
+    }
+    /// The unsent message, kept while the chat's window is closed.
+    pub fn draft(&self) -> String {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .draft
+            .clone()
+    }
+    pub fn set_draft(&self, draft: String) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).draft = draft;
+    }
+    /// Sends the draft, as a Send button does: an empty draft sends nothing,
+    /// and a draft that cannot be sent (too long, or the queue is full) stays.
+    /// Returns whether it was sent.
+    pub fn send_draft(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let text = state.draft.trim().to_owned();
+        if text.is_empty() || !state.send(text) {
+            return false;
+        }
+        state.draft.clear();
+        true
     }
 }
 
@@ -166,7 +220,7 @@ impl ChatWindow {
             self.state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .append(&self.peer, &text);
+                .append(&self.peer, &text, false);
             self.refresh();
         }
     }
@@ -202,10 +256,10 @@ mod tests {
     fn transcript_is_bounded_and_incoming_does_not_echo() {
         let mut state = State::default();
         for i in 0..250 {
-            state.append("Peer", &i.to_string());
+            state.append("Peer", &i.to_string(), false);
         }
         assert_eq!(state.transcript.len(), 200);
-        assert_eq!(state.transcript.front().unwrap(), "Peer: 50");
+        assert_eq!(state.transcript.front().unwrap().text, "50");
         assert!(state.outgoing.is_empty());
     }
 }
@@ -239,6 +293,42 @@ mod popup_tests {
         chat.receive("Hello 👋".into());
         assert_eq!(chat.state.lock().unwrap().text(), "Viewer: Hello 👋");
         assert_eq!(chat.unread(), 1);
+        assert_eq!(chat.transcript(), ["Viewer: Hello 👋"]);
+    }
+    #[test]
+    fn messages_say_who_wrote_them() {
+        let chat = ChatSession::with_peer("Ada");
+        chat.receive("Hi".into());
+        assert!(chat.send("Hello".into()));
+        assert_eq!(
+            chat.messages(),
+            [
+                Message {
+                    from: "Ada".into(),
+                    text: "Hi".into(),
+                    outgoing: false
+                },
+                Message {
+                    from: "You".into(),
+                    text: "Hello".into(),
+                    outgoing: true
+                },
+            ]
+        );
+        assert_eq!(chat.revision(), 2);
+    }
+    #[test]
+    fn sending_the_draft_clears_it_only_when_it_is_sent() {
+        let chat = ChatSession::default();
+        chat.set_draft("  \n ".into());
+        assert!(!chat.send_draft());
+        chat.set_draft("x".repeat(4097));
+        assert!(!chat.send_draft());
+        assert_eq!(chat.draft().len(), 4097);
+        chat.set_draft("  Hello there \n".into());
+        assert!(chat.send_draft());
+        assert_eq!(chat.draft(), "");
+        assert_eq!(chat.poll().as_deref(), Some("Hello there"));
     }
     #[test]
     fn invalid_and_outgoing_messages_do_not_mark_unread() {

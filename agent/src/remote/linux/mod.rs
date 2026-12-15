@@ -12,6 +12,7 @@
 //! which every display server reads like a real keyboard and mouse.
 pub(crate) mod approval;
 mod capture;
+mod chat_window;
 mod cursor;
 pub(crate) mod display;
 mod encoder;
@@ -24,12 +25,14 @@ pub(crate) mod layout;
 pub(crate) mod local;
 mod pointer;
 pub(crate) mod prompt;
+mod raster;
 pub(crate) mod session_close;
 pub(crate) mod sessions;
 pub(crate) mod snapshot;
 pub(crate) mod tray;
 pub(crate) mod ui;
 mod wallpaper;
+mod window;
 mod xkb;
 pub(crate) mod xtest;
 

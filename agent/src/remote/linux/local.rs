@@ -758,7 +758,15 @@ impl LocalInput {
     }
 }
 
-/// The tray icon opens a chat reply while a session offers chat.
+impl LocalInput {
+    fn refresh_chat(&self) {
+        if let Some(indicator) = &*self.indicator.lock().unwrap_or_else(|e| e.into_inner()) {
+            indicator.refresh_chat();
+        }
+    }
+}
+
+/// The tray icon opens the chat window while a session offers chat.
 impl super::tray::TrayChat for LocalInput {
     fn chat_available(&self) -> bool {
         self.chat.available()
@@ -768,9 +776,9 @@ impl super::tray::TrayChat for LocalInput {
                 .unwrap_or_else(|e| e.into_inner())
                 .is_some()
     }
-    fn ask_for_reply(&self) {
+    fn open_chat(&self) {
         if let Some(indicator) = &*self.indicator.lock().unwrap_or_else(|e| e.into_inner()) {
-            indicator.ask_for_reply();
+            indicator.open_chat();
         }
     }
 }
@@ -886,10 +894,12 @@ impl ScreenInput for LocalInput {
     }
     fn start_chat(&self) -> anyhow::Result<()> {
         self.chat.set_available(true);
+        self.refresh_chat();
         Ok(())
     }
     fn stop_chat(&self) {
         self.chat.set_available(false);
+        self.refresh_chat();
     }
     fn apply_chat(&self, text: String) -> anyhow::Result<()> {
         if self.chat.available() {
