@@ -3,24 +3,27 @@
 //! their antivirus, firewall and encryption. Seeing a posture needs
 //! `devices.view`, and so does asking for a check, which only makes the
 //! Agent check again; revealing a recovery key needs `recovery_keys.reveal`
-//! in the device's company, and is recorded in the audit log.
+//! in the device's company, and is recorded in the audit log. The Agent
+//! escrows the recovery keys it makes with its own credential.
 use axum::{
     Json,
+    body::Body,
     extract::{Path, Query, State, rejection::QueryRejection},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
 };
-use meshrmm_protocol_types::AgentCommand;
+use meshrmm_protocol_types::{AgentCommand, RecoveryKeyEscrow};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::agent::read_report;
 use super::system_info::{company_filter, parameters, search_text};
 use crate::{
-    agents::parse_id,
+    agents::{self, parse_id},
     audit::{self, Target},
     auth::Authorized,
     http::{ApiError, AppState},
     rbac::Permission,
-    security::{self, DevicePage, DevicePosture, Filter, RevealedKey, StateFilter},
+    security::{self, DevicePage, DevicePosture, Escrowed, Filter, RevealedKey, StateFilter},
     time::{DAY_MS, now_ms},
 };
 
@@ -79,6 +82,42 @@ pub async fn check(
         StatusCode::ACCEPTED,
         Json(json!({ "device_id": id, "status": "requested" })),
     ))
+}
+
+/// `POST /v1/agents/{id}/recovery-keys`: a recovery key the Agent made,
+/// escrowed before it commits it (`{volume, key_id, key}`). The success is
+/// the Agent's acknowledgement; the same key sent again is answered the
+/// same way.
+pub async fn escrow_recovery_key(
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<StatusCode, ApiError> {
+    let agent = agents::authenticate(&state, &headers, &device_id).await?;
+    let escrowed: RecoveryKeyEscrow = read_report(&state, &headers, body).await?;
+    if !escrowed.is_valid() {
+        return Err(ApiError::bad_request("invalid recovery key").with_code("invalid_recovery_key"));
+    }
+    match security::escrow(
+        &state.database,
+        &state.instance_key,
+        &agent.device_id,
+        &escrowed,
+    )
+    .await?
+    {
+        Escrowed::Stored => {
+            tracing::info!(
+                device_id = agent.device_id,
+                key_id = escrowed.key_id,
+                volume = escrowed.volume,
+                "the device escrowed a recovery key"
+            );
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Escrowed::Gone => Err(crate::access::device_not_found()),
+    }
 }
 
 /// A recovery key's ID as a path names it: one line of at most 256

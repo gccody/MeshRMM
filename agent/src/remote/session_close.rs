@@ -368,6 +368,9 @@ fn user_session(target: &DesktopSession) -> anyhow::Result<(Logon, OwnedHandle)>
         DesktopSession::Console => unsafe { WTSGetActiveConsoleSessionId() },
         DesktopSession::Rdp { id, .. } => *id,
         DesktopSession::Background => anyhow::bail!("the background desktop has no user"),
+        DesktopSession::Graphical { .. } => {
+            anyhow::bail!("Windows does not offer Linux graphical sessions")
+        }
     };
     anyhow::ensure!(
         session != u32::MAX,

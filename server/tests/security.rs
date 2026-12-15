@@ -66,6 +66,7 @@ fn volume(
                 key: (*key).into(),
             })
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -335,6 +336,138 @@ async fn recovery_keys_are_sealed_kept_after_removal_and_revealed_with_permissio
                 .unwrap();
             assert_eq!(count, 0, "{name}: {table}");
         }
+        app.finish().await;
+    }
+}
+
+/// A Linux computer whose root and home volumes share one LUKS2 container
+/// with MeshRMM's escrowed key `key_ids`.
+fn luks(key_ids: &[&str]) -> SecurityPosture {
+    let volume = |name: &str, system| VolumeEncryption {
+        volume: name.into(),
+        system,
+        status: EncryptionStatus::Encrypted,
+        method: Some("LUKS2".into()),
+        escrowed_key_ids: key_ids.iter().map(|id| (*id).to_owned()).collect(),
+        ..Default::default()
+    };
+    SecurityPosture {
+        encryption: Some(vec![volume("/", true), volume("/home", false)]),
+        ..healthy()
+    }
+}
+
+const LUKS_KEY: &str = "cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv-cbdefghi-jklnrtuv";
+
+#[tokio::test]
+async fn agents_escrow_the_keys_they_make_before_listing_them_by_id() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let penguin = app.enroll_on(&mut admin, "Penguin", "linux").await;
+        let escrow =
+            |key_id: &str, key: &str| json!({ "volume": "/", "key_id": key_id, "key": key });
+
+        // Only with the Agent's own credential, and only a sensible key.
+        let stranger = admin
+            .post(
+                &format!("/v1/agents/{}/recovery-keys", penguin.device_id),
+                escrow("u:1", LUKS_KEY),
+            )
+            .await;
+        assert_eq!(stranger.status, StatusCode::UNAUTHORIZED, "{name}");
+        let invalid = penguin
+            .report("recovery-keys", escrow("u:1", "line\nbreak"))
+            .await;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST, "{name}");
+        assert_eq!(invalid.code(), "invalid_recovery_key");
+
+        // Escrowed, and again: the answer the Agent never got.
+        for _ in 0..2 {
+            let escrowed = penguin
+                .report("recovery-keys", escrow("u:1", LUKS_KEY))
+                .await;
+            assert_eq!(
+                escrowed.status,
+                StatusCode::NO_CONTENT,
+                "{name}: {:?}",
+                escrowed.body
+            );
+        }
+        let mut connection = app.state.agents.connect(&penguin.device_id);
+        security::reported(&app.state, &penguin.device_id, luks(&["u:1"])).await;
+        assert!(
+            connection.commands.try_recv().is_err(),
+            "{name}: the server has it"
+        );
+        let posture = posture_of(&mut admin, &penguin.device_id).await;
+        let keys = posture["recovery_keys"].as_array().unwrap().clone();
+        assert_eq!(keys.len(), 1, "{name}: {keys:?}");
+        assert_eq!(keys[0]["key_id"], "u:1");
+        assert_eq!(keys[0]["volume"], "/");
+        assert_eq!(keys[0]["removed_at"], Value::Null);
+        assert_eq!(posture["encryption"][1]["escrowed_key_ids"], json!(["u:1"]));
+        let revealed = admin
+            .post(
+                &format!("/v1/agents/{}/recovery-keys/u:1/reveal", penguin.device_id),
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            revealed.body["key"], LUKS_KEY,
+            "{name}: {:?}",
+            revealed.body
+        );
+
+        // A key the server doesn't hold, as after the device was enrolled
+        // again: the Agent is asked to replace it, changed report or not.
+        for _ in 0..2 {
+            security::reported(&app.state, &penguin.device_id, luks(&["u:1", "u:lost"])).await;
+            let command = tokio::time::timeout(
+                Duration::from_secs(5),
+                common::next_command(&mut connection),
+            )
+            .await
+            .expect("no command arrived")
+            .expect("the connection was replaced");
+            assert_eq!(
+                command,
+                meshrmm_protocol_types::AgentCommand::ReplaceRecoveryKeys {
+                    key_ids: vec!["u:lost".into()]
+                },
+                "{name}"
+            );
+        }
+
+        // Replaced: the new key escrowed first, then the old one no longer
+        // listed, and kept as removed.
+        penguin
+            .report("recovery-keys", escrow("u:2", LUKS_KEY))
+            .await;
+        security::reported(&app.state, &penguin.device_id, luks(&["u:2"])).await;
+        let keys = posture_of(&mut admin, &penguin.device_id).await["recovery_keys"].clone();
+        let state = |id: &str| {
+            keys.as_array()
+                .unwrap()
+                .iter()
+                .find(|key| key["key_id"] == id)
+                .unwrap_or_else(|| panic!("{name}: no {id} in {keys}"))["removed_at"]
+                .clone()
+        };
+        assert_eq!(state("u:2"), Value::Null);
+        assert!(state("u:1").is_i64(), "{name}: {keys}");
+        // Escrowed again, a removed key is in use again.
+        penguin
+            .report("recovery-keys", escrow("u:1", LUKS_KEY))
+            .await;
+        let keys = posture_of(&mut admin, &penguin.device_id).await["recovery_keys"].clone();
+        assert!(
+            keys.as_array()
+                .unwrap()
+                .iter()
+                .all(|key| key["removed_at"].is_null()),
+            "{name}: {keys}"
+        );
         app.finish().await;
     }
 }

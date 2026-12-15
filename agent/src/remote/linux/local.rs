@@ -7,13 +7,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{
-    ClipboardContent, Codec, CursorShape, Display, DisplayId, PixelFormat, RemoteInput, VideoFormat,
+    ClipboardContent, CursorShape, Display, DisplayId, HeadlessResolution, RemoteInput, VideoFormat,
 };
 
 use super::capture::{self, Backend, CaptureSettings, Stream};
 use super::display::Output;
-use super::encoder::{EncodedAccessUnit, EncoderSettings, FrameSink, RawFrame, VideoEncoder};
-use super::{input, keep_awake, pointer, ui, wallpaper};
+use super::encoder::{
+    EncodedAccessUnit, EncoderSettings, FrameSink, RawFrame, StreamProfile, VideoEncoder,
+};
+use super::layout::{self, KeyPlan};
+use super::{input, keep_awake, keyboard, pointer, ui, wallpaper};
 use crate::remote::helper::protocol::{Event, InputState, SessionUi, StreamSettings};
 use crate::remote::platform::ScreenInput;
 
@@ -34,7 +37,7 @@ const FIRST_FRAME_POLL: Duration = Duration::from_millis(50);
 
 /// A started stream. The displays are in the desktop's logical layout (see
 /// [`super::display`]), which the viewer's normalized pointer positions are
-/// mapped onto; the format is the size of the H.264 pictures, from the
+/// mapped onto; the format is the size of the encoded pictures, from the
 /// frames the capture delivers. With display scaling on Wayland the two
 /// differ: a 3840x2160 panel at 200% is a 1920x1080 display streamed at
 /// 3840x2160.
@@ -42,16 +45,45 @@ pub(crate) struct Started {
     pub displays: Vec<Display>,
     pub active_display: Display,
     pub format: VideoFormat,
+    /// Whether the display is a virtual monitor added for the stream.
+    pub virtual_display: bool,
+}
+
+/// The name viewers show for a virtual monitor.
+const VIRTUAL_DISPLAY: &str = "Virtual display";
+
+/// The displays to offer: the session's, or when it has none, a virtual
+/// monitor of `headless`, the only display, which the capture adds.
+fn displays_or_virtual(
+    outputs: Vec<Output>,
+    headless: HeadlessResolution,
+) -> (Vec<Output>, Option<HeadlessResolution>) {
+    if !outputs.is_empty() {
+        return (outputs, None);
+    }
+    let output = Output {
+        name: VIRTUAL_DISPLAY.to_owned(),
+        x: 0,
+        y: 0,
+        width: headless.width,
+        height: headless.height,
+        primary: true,
+    };
+    (vec![output], Some(headless))
 }
 
 /// A running capture, and what it needs to start again with the same
 /// settings.
 struct Running {
     output: Output,
+    /// The size of the virtual monitor the capture added, if it shows one.
+    virtual_size: Option<HeadlessResolution>,
     settings: StreamSettings,
     /// The size of the frames the capture delivers, whose encoded size the
     /// stream announced.
     size: (u32, u32),
+    /// What the encoder produces.
+    profile: StreamProfile,
     gate: Arc<SizeGate>,
     stream: Box<dyn Stream>,
     encoder: Arc<VideoEncoder>,
@@ -62,13 +94,15 @@ impl Running {
     /// Starts capturing `output` into a new encoder. Without `size`, waits up
     /// to `first_frame` for the first frame, whose size the stream then
     /// keeps; with it, the capture must keep that size, as when a capture
-    /// starts again under a format already announced.
+    /// starts again under a format already announced, and the encoder must
+    /// produce what that format says.
     fn start(
         backend: &mut dyn Backend,
         output: Output,
+        virtual_size: Option<HeadlessResolution>,
         settings: StreamSettings,
         sink: FrameSink,
-        size: Option<(u32, u32)>,
+        announced: Option<((u32, u32), StreamProfile)>,
         first_frame: Duration,
     ) -> anyhow::Result<Self> {
         let encoder = Arc::new(VideoEncoder::start(
@@ -76,9 +110,26 @@ impl Running {
                 frames_per_second: settings.frames_per_second,
                 bitrate_bits_per_second: settings.bitrate_bits_per_second,
                 grayscale: settings.grayscale,
+                codec: settings.codec,
+                chroma: settings.chroma,
             },
             Arc::clone(&sink),
         )?);
+        let profile = encoder.profile();
+        if let Some((size, previous)) = announced
+            && (
+                previous.codec,
+                previous.chroma,
+                previous.encoded_size(size.0, size.1),
+            ) != (
+                profile.codec,
+                profile.chroma,
+                profile.encoded_size(size.0, size.1),
+            )
+        {
+            bail!("the encoder no longer produces the stream's format");
+        }
+        let size = announced.map(|(size, _)| size);
         let gate = Arc::new(SizeGate::new(size));
         let frames: capture::FrameSink = {
             let (gate, encoder) = (Arc::clone(&gate), Arc::clone(&encoder));
@@ -88,14 +139,21 @@ impl Running {
                 }
             })
         };
-        let mut stream = backend.start(
-            &output,
-            CaptureSettings {
-                frames_per_second: settings.frames_per_second,
-                capture_cursor: settings.capture_cursor,
-            },
-            frames,
-        )?;
+        let capture = CaptureSettings {
+            frames_per_second: profile.frames_per_second,
+            capture_cursor: settings.capture_cursor,
+        };
+        let mut stream = match virtual_size {
+            Some(size) => backend
+                .start_virtual(size, capture, frames)
+                .with_context(|| {
+                    format!(
+                        "the session has no monitor, and {} could not add a virtual one",
+                        backend.name()
+                    )
+                })?,
+            None => backend.start(&output, capture, frames)?,
+        };
         let size = match size {
             Some(size) => size,
             None => match gate.wait_for_size(first_frame, || stream.poll_ended())? {
@@ -113,8 +171,10 @@ impl Running {
         };
         Ok(Self {
             output,
+            virtual_size,
             settings,
             size,
+            profile,
             gate,
             stream,
             encoder,
@@ -124,7 +184,7 @@ impl Running {
 
     /// The format the stream's frames are encoded in.
     fn format(&self) -> VideoFormat {
-        stream_format(self.size, &self.settings)
+        stream_format(self.size, &self.settings, &self.profile)
     }
 
     /// Why the stream must end, once it must: the capture stopped, the
@@ -143,21 +203,26 @@ impl Running {
         self.stream.poll_ended().or_else(|| {
             self.encoder
                 .failure()
-                .map(|failure| anyhow::anyhow!(failure).context("the H.264 encoder stopped"))
+                .map(|failure| anyhow::anyhow!(failure).context("the video encoder stopped"))
         })
     }
 }
 
 /// The format of a stream whose frames are `size`: their encoded size,
-/// whatever size the display has in the desktop's layout.
-fn stream_format(size: (u32, u32), settings: &StreamSettings) -> VideoFormat {
-    let (width, height) = super::encoder::encoded_size(size.0, size.1);
+/// whatever size the display has in the desktop's layout, in what the
+/// encoder produces.
+fn stream_format(
+    size: (u32, u32),
+    settings: &StreamSettings,
+    profile: &StreamProfile,
+) -> VideoFormat {
+    let (width, height) = profile.encoded_size(size.0, size.1);
     VideoFormat {
         width,
         height,
-        frames_per_second: settings.frames_per_second as u16,
-        codec: Codec::H264,
-        pixel_format: PixelFormat::Nv12,
+        frames_per_second: profile.frames_per_second as u16,
+        codec: profile.codec,
+        pixel_format: profile.pixel_format(),
         bitrate_bits_per_second: settings.bitrate_bits_per_second,
     }
 }
@@ -298,6 +363,18 @@ impl LocalScreen {
             .expect("the backend was just connected"))
     }
 
+    /// The session's displays, without capturing.
+    pub(crate) fn displays(&mut self) -> anyhow::Result<Vec<Display>> {
+        let outputs = match self.backend()?.outputs() {
+            Ok(outputs) => outputs,
+            Err(error) => {
+                self.backend = None;
+                self.backend()?.outputs().context(format!("{error:#}"))?
+            }
+        };
+        Ok(outputs.iter().map(Output::display).collect())
+    }
+
     /// Linux display servers draw nothing the capture could leave out, so
     /// there is no border around the shared display. Viewers don't ask for
     /// one from a Linux device.
@@ -323,6 +400,14 @@ impl LocalScreen {
                 self.backend()?.outputs().context(format!("{error:#}"))?
             }
         };
+        let (outputs, virtual_size) = displays_or_virtual(outputs, settings.headless);
+        if let Some(size) = virtual_size {
+            tracing::info!(
+                width = size.width,
+                height = size.height,
+                "the session has no monitor; adding a virtual one"
+            );
+        }
         let output = super::display::choose(&outputs, display_id)?;
         let displays: Vec<Display> = outputs.iter().map(Output::display).collect();
         let active_display = output.display();
@@ -330,26 +415,37 @@ impl LocalScreen {
             .controller()?
             .set_active_display(active_display.clone(), displays.clone())?;
         // The format is announced once the first frame tells its size.
-        let running = self.capture(output, settings, Arc::new(sink), None)?;
+        let running = self.capture(output, virtual_size, settings, Arc::new(sink), None)?;
         let format = running.format();
         self.running = Some(running);
         Ok(Started {
             displays,
             active_display,
             format,
+            virtual_display: virtual_size.is_some(),
         })
     }
 
-    /// Starts capturing `output`; see [`Running::start`].
+    /// Starts capturing `output`, or a virtual monitor of `virtual_size`;
+    /// see [`Running::start`].
     fn capture(
         &mut self,
         output: Output,
+        virtual_size: Option<HeadlessResolution>,
         settings: StreamSettings,
         sink: FrameSink,
-        size: Option<(u32, u32)>,
+        announced: Option<((u32, u32), StreamProfile)>,
     ) -> anyhow::Result<Running> {
         let backend = self.backend()?.as_mut();
-        let running = Running::start(backend, output, settings, sink, size, FIRST_FRAME_TIMEOUT);
+        let running = Running::start(
+            backend,
+            output,
+            virtual_size,
+            settings,
+            sink,
+            announced,
+            FIRST_FRAME_TIMEOUT,
+        );
         if running.is_err() {
             self.backend = None;
         }
@@ -358,6 +454,13 @@ impl LocalScreen {
 
     pub(crate) fn stop(&mut self) {
         self.running = None;
+    }
+
+    /// Stops capture and disconnects from the display server, which removes
+    /// any virtual monitor the backend added.
+    pub(crate) fn end_session(&mut self) {
+        self.running = None;
+        self.backend = None;
     }
 
     /// Stops capture and the encoder while the viewer shows no video. A
@@ -408,17 +511,19 @@ impl LocalScreen {
         }
         let Some(Running {
             output,
+            virtual_size,
             settings,
             size,
+            profile,
             sink,
             ..
         }) = self.running.take()
         else {
             return;
         };
-        // The restarted capture keeps to the announced size; a frame of
+        // The restarted capture keeps to the announced format; a frame of
         // another size ends the stream.
-        match self.capture(output, settings, sink, Some(size)) {
+        match self.capture(output, virtual_size, settings, sink, Some((size, profile))) {
             Ok(running) => self.running = Some(running),
             Err(error) => {
                 tracing::warn!(error = ?error, "could not restart capture for the pointer")
@@ -449,6 +554,8 @@ pub(crate) struct LocalInput {
     /// descriptors: the channel to the coordinator. Unset in a console Agent,
     /// which injects through its own controller.
     paste_events: Mutex<Option<mpsc::SyncSender<Event>>>,
+    /// The session's keyboard layout, for typed text.
+    keyboard: Mutex<keyboard::SessionKeyboard>,
 }
 
 /// Presses Ctrl+V with the controller, for a console Agent that runs as root
@@ -478,6 +585,25 @@ fn paste_with_controller(
     })
 }
 
+/// Drags files the viewer dropped onto the app at the drop point, on the
+/// display the viewer last saw (`meshrmm_file_transfer::linux::drop_files`).
+fn drop_on_display(
+    controller: &Arc<Mutex<input::InputController>>,
+) -> meshrmm_file_transfer::DropFiles {
+    let controller = Arc::clone(controller);
+    Box::new(move |paths, display_id, x, y| {
+        let display = controller
+            .lock()
+            .map_err(|_| anyhow::anyhow!("input controller lock was poisoned"))?
+            .displays()
+            .iter()
+            .find(|display| display.id == display_id)
+            .cloned()
+            .context("the drop targeted a display the viewer no longer shows")?;
+        meshrmm_file_transfer::linux::drop_files(paths, &display, x, y)
+    })
+}
+
 impl LocalInput {
     pub(crate) fn new() -> anyhow::Result<Self> {
         wallpaper::restore_interrupted();
@@ -498,7 +624,38 @@ impl LocalInput {
             pointer: Mutex::default(),
             annotations_refused: AtomicBool::new(false),
             paste_events: Mutex::default(),
+            keyboard: Mutex::default(),
         })
+    }
+
+    /// Injects the viewer's input through the session's display server
+    /// rather than uinput, for a session whose display server reads no
+    /// uinput device: XTEST on X11, Mutter's remote desktop session on GNOME.
+    pub(crate) fn inject_into_display_server(&self) {
+        let display_server: Box<dyn input::DisplayServerInput> = if capture::x11_session() {
+            Box::new(super::xtest::Xtest::new())
+        } else {
+            Box::new(capture::MutterInput)
+        };
+        *self.controller.lock().unwrap_or_else(|e| e.into_inner()) =
+            input::InputController::through(display_server);
+    }
+
+    /// The keys that type the start of `text` in the session's keyboard
+    /// layout (`keyboard.rs`).
+    pub(crate) fn plan_typing(&self, text: &str) -> KeyPlan {
+        self.keyboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .plan(text)
+    }
+
+    /// Unbinds the spare keys bound for the last plan.
+    pub(crate) fn restore_keyboard(&self) {
+        self.keyboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restore();
     }
 
     /// Routes a file paste's Ctrl+V to the coordinator, which holds the uinput
@@ -535,9 +692,11 @@ impl LocalInput {
                 Err(error) => tracing::warn!(error = ?error, "could not watch the session's input"),
             }
         }
-        *self.files.lock().unwrap_or_else(|e| e.into_inner()) = Some(
-            meshrmm_file_transfer::TransferSession::agent(self.paste_shortcut()),
-        );
+        *self.files.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(meshrmm_file_transfer::TransferSession::agent(
+                self.paste_shortcut(),
+                drop_on_display(&self.controller),
+            ));
         match ui::SessionIndicator::show(
             &session.viewer_name,
             self.chat.clone(),
@@ -599,6 +758,7 @@ impl LocalInput {
     pub(crate) fn end_session(&self) {
         let _ = self.set_agent_input_blocked(false);
         let _ = self.release_all();
+        self.restore_keyboard();
         let _ = self.set_prevent_idle_lock(false);
         let _ = self.set_wallpaper_hidden(false);
         self.stop_chat();
@@ -619,7 +779,15 @@ impl LocalInput {
     }
 }
 
-/// The tray icon opens a chat reply while a session offers chat.
+impl LocalInput {
+    fn refresh_chat(&self) {
+        if let Some(indicator) = &*self.indicator.lock().unwrap_or_else(|e| e.into_inner()) {
+            indicator.refresh_chat();
+        }
+    }
+}
+
+/// The tray icon opens the chat window while a session offers chat.
 impl super::tray::TrayChat for LocalInput {
     fn chat_available(&self) -> bool {
         self.chat.available()
@@ -629,9 +797,9 @@ impl super::tray::TrayChat for LocalInput {
                 .unwrap_or_else(|e| e.into_inner())
                 .is_some()
     }
-    fn ask_for_reply(&self) {
+    fn open_chat(&self) {
         if let Some(indicator) = &*self.indicator.lock().unwrap_or_else(|e| e.into_inner()) {
-            indicator.ask_for_reply();
+            indicator.open_chat();
         }
     }
 }
@@ -690,6 +858,14 @@ impl ScreenInput for LocalInput {
             .map_or_else(Arc::default, |files| files.outgoing_ready())
     }
     fn apply(&self, input: RemoteInput) -> anyhow::Result<()> {
+        if let RemoteInput::TypeText { display_id, text } = &input {
+            return layout::type_text(
+                text,
+                |rest| self.plan_typing(rest),
+                |plan| self.controller()?.type_plan(*display_id, &plan),
+                || self.restore_keyboard(),
+            );
+        }
         self.controller()?.apply(input)
     }
     /// Annotations need a window above everything that capture leaves out,
@@ -739,10 +915,12 @@ impl ScreenInput for LocalInput {
     }
     fn start_chat(&self) -> anyhow::Result<()> {
         self.chat.set_available(true);
+        self.refresh_chat();
         Ok(())
     }
     fn stop_chat(&self) {
         self.chat.set_available(false);
+        self.refresh_chat();
     }
     fn apply_chat(&self, text: String) -> anyhow::Result<()> {
         if self.chat.available() {
@@ -764,15 +942,18 @@ impl ScreenInput for LocalInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::linux::encoder::PixelLayout;
+    use crate::remote::linux::encoder::{EncoderKind, PixelLayout};
+    use meshrmm_protocol::{ChromaMode, Codec, PixelFormat};
 
     fn settings() -> StreamSettings {
         StreamSettings {
             frames_per_second: 30,
             bitrate_bits_per_second: 2_000_000,
             codec: Codec::H264,
+            chroma: ChromaMode::Yuv420,
             capture_cursor: true,
             grayscale: false,
+            headless: HeadlessResolution::HD,
         }
     }
 
@@ -810,6 +991,8 @@ mod tests {
         ended: Option<&'static str>,
         /// The capture's sink, for frames sent later.
         sink: Arc<Mutex<Option<capture::FrameSink>>>,
+        /// The sizes of the virtual monitors it was asked to add.
+        virtual_monitors: Vec<HeadlessResolution>,
     }
 
     impl Backend for Fake {
@@ -832,6 +1015,18 @@ mod tests {
             }
             *self.sink.lock().unwrap() = Some(sink);
             Ok(Box::new(FakeStream { ended: self.ended }))
+        }
+
+        /// A virtual monitor delivers frames of its own size.
+        fn start_virtual(
+            &mut self,
+            size: HeadlessResolution,
+            _settings: CaptureSettings,
+            sink: capture::FrameSink,
+        ) -> anyhow::Result<Box<dyn Stream>> {
+            self.virtual_monitors.push(size);
+            deliver(&sink, (size.width, size.height));
+            Ok(Box::new(FakeStream { ended: None }))
         }
     }
 
@@ -858,15 +1053,56 @@ mod tests {
         Running::start(
             fake,
             display,
+            None,
             settings(),
             Arc::new(|_| {}),
-            size,
+            size.map(|size| (size, StreamProfile::software(30))),
             first_frame,
         )
     }
 
     #[test]
+    fn a_session_without_a_monitor_streams_a_virtual_one() {
+        let size = HeadlessResolution::new(1366, 768);
+        // A session with a monitor shows it.
+        let (outputs, virtual_size) = displays_or_virtual(vec![output(1920, 1080)], size);
+        assert_eq!((outputs, virtual_size), (vec![output(1920, 1080)], None));
+        // One without shows a virtual monitor of the viewer's size.
+        let (outputs, virtual_size) = displays_or_virtual(Vec::new(), size);
+        assert_eq!(virtual_size, Some(size));
+        let display = outputs[0].display();
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(
+            (
+                display.name.as_str(),
+                display.x,
+                display.y,
+                display.width,
+                display.height
+            ),
+            (VIRTUAL_DISPLAY, 0, 0, 1366, 768)
+        );
+        assert!(display.primary);
+        // The capture adds it, and the stream has its size.
+        let mut fake = Fake::default();
+        let running = Running::start(
+            &mut fake,
+            outputs[0].clone(),
+            virtual_size,
+            settings(),
+            Arc::new(|_| {}),
+            None,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(fake.virtual_monitors, [size]);
+        assert_eq!(running.size, (1366, 768));
+        assert_eq!(running.virtual_size, Some(size));
+    }
+
+    #[test]
     fn the_format_is_the_frames_encoded_size_whatever_the_displays_scale() {
+        let software = StreamProfile::software(30);
         // A 3840x2160 panel at 100%, 150% and 200%: its display in the
         // logical layout, and the frames PipeWire delivers.
         for (display, frames) in [
@@ -874,17 +1110,37 @@ mod tests {
             ((2560, 1440), (3840, 2160)),
             ((1920, 1080), (3840, 2160)),
         ] {
-            let format = stream_format(frames, &settings());
+            let format = stream_format(frames, &settings(), &software);
             assert_eq!((format.width, format.height), (3840, 2160), "{display:?}");
         }
         // Odd sizes lose a row and a column, and larger than 4K is scaled
-        // to fit: a 5120x2880 panel at 200% is a 2560x1440 display.
-        let format = stream_format((1365, 767), &settings());
+        // to fit OpenH264: a 5120x2880 panel at 200% is a 2560x1440 display.
+        let format = stream_format((1365, 767), &settings(), &software);
         assert_eq!((format.width, format.height), (1364, 766));
-        let format = stream_format((5120, 2880), &settings());
+        let format = stream_format((5120, 2880), &settings(), &software);
         assert_eq!((format.width, format.height), (3840, 2160));
         assert_eq!(format.frames_per_second, 30);
         assert_eq!(format.bitrate_bits_per_second, 2_000_000);
+        assert_eq!(
+            (format.codec, format.pixel_format),
+            (Codec::H264, PixelFormat::Nv12)
+        );
+        // A hardware encoder keeps what it can take, and announces its own
+        // codec, chroma and rate.
+        let hardware = StreamProfile {
+            kind: EncoderKind::Nvenc,
+            codec: Codec::H265,
+            chroma: ChromaMode::Yuv444,
+            frames_per_second: 60,
+            max_size: (8192, 8192),
+        };
+        let format = stream_format((5120, 2880), &settings(), &hardware);
+        assert_eq!((format.width, format.height), (5120, 2880));
+        assert_eq!(format.frames_per_second, 60);
+        assert_eq!(
+            (format.codec, format.pixel_format),
+            (Codec::H265, PixelFormat::Ayuv)
+        );
     }
 
     #[test]

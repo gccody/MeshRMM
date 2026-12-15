@@ -1,5 +1,6 @@
 //! Installed packages: dpkg's and pacman's databases are read directly; rpm,
 //! Flatpak and snap are asked, since their databases have no stable format.
+//! Users' own Flatpak installations are read by [`super::flatpak`].
 use std::path::Path;
 use std::time::Duration;
 
@@ -52,7 +53,11 @@ pub(super) fn applications(problems: &mut Problems) -> Vec<Application> {
     if let Some(flatpak) = unix::find_tool("flatpak") {
         let listed = unix::run_tool(
             &flatpak,
-            &["list", "--app", "--columns=name,application,version,arch"],
+            &[
+                "list",
+                "--app",
+                "--columns=name,application,version,arch,installation",
+            ],
             TOOL_TIMEOUT,
         )
         .map(|output| parse_flatpak(&output));
@@ -61,6 +66,7 @@ pub(super) fn applications(problems: &mut Problems) -> Vec<Application> {
                 .take("applications (flatpak)", listed)
                 .unwrap_or_default(),
         );
+        applications.extend(super::flatpak::user_applications());
     }
     if let Some(snap) = unix::find_tool("snap") {
         let listed = unix::run_tool(&snap, &["list", "--unicode=never"], TOOL_TIMEOUT)
@@ -113,6 +119,7 @@ fn parse_dpkg(status: &str) -> Vec<Application> {
                 publisher: field("Maintainer").map(|maintainer| without_email(&maintainer)),
                 architecture: field("Architecture"),
                 installed_at_unix_ms: None,
+                user: None,
                 source: ApplicationSource::Dpkg,
             })
         })
@@ -152,6 +159,7 @@ fn parse_pacman(description: &str) -> Option<Application> {
         installed_at_unix_ms: field("INSTALLDATE")
             .and_then(|seconds| seconds.parse::<i64>().ok())
             .map(|seconds| seconds * 1000),
+        user: None,
         source: ApplicationSource::Pacman,
     })
 }
@@ -181,23 +189,26 @@ fn parse_rpm(output: &str) -> Vec<Application> {
                 publisher: known(vendor),
                 architecture: known(architecture),
                 installed_at_unix_ms: installed.parse::<i64>().ok().map(|seconds| seconds * 1000),
+                user: None,
                 source: ApplicationSource::Rpm,
             })
         })
         .collect()
 }
 
-/// `flatpak list --columns=name,application,version,arch`, which prints a
-/// header only to a terminal.
+/// `flatpak list --columns=name,application,version,arch,installation`,
+/// which prints a header only to a terminal. The system-wide installations
+/// are listed; `user`, the installation of root, who runs the Agent, is read
+/// with every other user's by [`super::flatpak`].
 fn parse_flatpak(output: &str) -> Vec<Application> {
     output
         .lines()
         .filter_map(|line| {
             let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
-            let [name, application, version, architecture] = fields[..] else {
+            let [name, application, version, architecture, installation] = fields[..] else {
                 return None;
             };
-            if name == "Name" && application == "Application ID" {
+            if name == "Name" && application == "Application ID" || installation == "user" {
                 return None;
             }
             let name = if name.is_empty() { application } else { name };
@@ -208,6 +219,7 @@ fn parse_flatpak(output: &str) -> Vec<Application> {
                 publisher: None,
                 architecture: known(architecture),
                 installed_at_unix_ms: None,
+                user: None,
                 source: ApplicationSource::Flatpak,
             })
         })
@@ -239,6 +251,7 @@ fn parse_snap(output: &str) -> Vec<Application> {
                     .then(|| publisher.to_owned()),
                 architecture: None,
                 installed_at_unix_ms: None,
+                user: None,
                 source: ApplicationSource::Snap,
             })
         })
@@ -311,9 +324,10 @@ broken line\n";
 
     #[test]
     fn flatpak_lists_applications() {
-        let output = "Name\tApplication ID\tVersion\tArch\n\
-Firefox\torg.mozilla.firefox\t131.0.3\tx86_64\n\
-\tcom.example.NoName\t\tx86_64\n";
+        let output = "Name\tApplication ID\tVersion\tArch\tInstallation\n\
+Firefox\torg.mozilla.firefox\t131.0.3\tx86_64\tsystem\n\
+Moonlight\tcom.moonlight_stream.Moonlight\t6.2.0\tx86_64\tuser\n\
+\tcom.example.NoName\t\tx86_64\tsteam\n";
         let applications = parse_flatpak(output);
         assert_eq!(applications.len(), 2, "{applications:?}");
         assert_eq!(applications[0].name, "Firefox");

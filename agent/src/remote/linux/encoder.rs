@@ -1,15 +1,26 @@
-//! Software H.264 encoding of captured frames with OpenH264, configured like
-//! the other platforms' encoders: real time, screen content, no frame
-//! reordering and keyframes only on request. Frames are converted to 4:2:0
-//! with the BT.709 limited-range matrix the Windows software encoder uses,
-//! and encoded on their own thread, newest first: a frame that arrives while
-//! another is being encoded replaces any that is still waiting. After a
-//! keyframe, a screen that stops changing is encoded again for a while to
-//! sharpen it, as on Windows and macOS (`StaticRefinement`).
+//! Encoding of captured frames: in hardware with NVENC on NVIDIA GPUs
+//! (`nvenc`), H.264 or H.265 in 4:2:0 or 4:4:4 at up to 60 frames a second,
+//! and otherwise in software with OpenH264, H.264 4:2:0 at up to 30. Both
+//! are configured like the other platforms' encoders: real time, screen
+//! content, no frame reordering and keyframes only on request.
+//!
+//! Frames are converted on the CPU to planar YUV with the BT.709
+//! limited-range matrix the Windows software encoder uses, and encoded on
+//! their own thread, newest first: a frame that arrives while another is
+//! being encoded replaces any that is still waiting. After a keyframe, a
+//! screen that stops changing is encoded again for a while to sharpen it, as
+//! on Windows and macOS (`StaticRefinement`).
+//!
+//! A hardware encoder that fails is not used again by this process for that
+//! codec and chroma: H.264 4:2:0 goes on in software, and other profiles end
+//! the stream so the next start offers the viewer another.
+mod nvenc;
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
+use meshrmm_protocol::{ChromaMode, Codec, PixelFormat};
 use openh264::encoder::{
     BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, RateControlMode,
     SpsPpsStrategy, UsageType, VuiConfig,
@@ -20,15 +31,17 @@ use openh264::formats::YUVSlices;
 mod refinement;
 use refinement::StaticRefinement;
 
+/// The most frames a second any encoder here takes: hardware encoders'.
+pub(crate) const MAX_FRAMES_PER_SECOND: u32 = 60;
 /// Software encoding keeps to this rate, as on Windows.
-pub(crate) const MAX_FRAMES_PER_SECOND: u32 = 30;
+const SOFTWARE_FRAMES_PER_SECOND: u32 = 30;
 /// OpenH264's largest picture.
-const MAX_WIDTH: u32 = 3840;
-const MAX_HEIGHT: u32 = 2160;
+const SOFTWARE_MAX_SIZE: (u32, u32) = (3840, 2160);
 
 pub(crate) struct EncodedAccessUnit {
     pub data: Vec<u8>,
-    /// Always `None`: OpenH264 writes the parameter sets into each keyframe.
+    /// Always `None`: both encoders write the parameter sets into each
+    /// keyframe.
     pub codec_config: Option<Vec<u8>>,
     pub keyframe: bool,
     pub capture_timestamp_us: u64,
@@ -90,34 +103,98 @@ pub(crate) struct EncoderSettings {
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
     pub grayscale: bool,
+    pub codec: Codec,
+    pub chroma: ChromaMode,
 }
 
-/// A 4:2:0 picture with even dimensions, ready to encode.
+/// Which encoder a stream uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EncoderKind {
+    Nvenc,
+    OpenH264,
+}
+
+/// What a started encoder produces, which the stream announces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StreamProfile {
+    pub kind: EncoderKind,
+    pub codec: Codec,
+    pub chroma: ChromaMode,
+    pub frames_per_second: u32,
+    /// The largest picture the encoder takes; larger frames are scaled
+    /// down to fit.
+    pub max_size: (u32, u32),
+}
+
+impl StreamProfile {
+    /// OpenH264's: H.264 4:2:0 at up to 30 frames a second and 3840x2160.
+    pub(crate) fn software(frames_per_second: u32) -> Self {
+        Self {
+            kind: EncoderKind::OpenH264,
+            codec: Codec::H264,
+            chroma: ChromaMode::Yuv420,
+            frames_per_second: frames_per_second.clamp(1, SOFTWARE_FRAMES_PER_SECOND),
+            max_size: SOFTWARE_MAX_SIZE,
+        }
+    }
+
+    /// The size a frame of `width` by `height` is encoded at.
+    pub(crate) fn encoded_size(&self, width: u32, height: u32) -> (u32, u32) {
+        encoded_size(width, height, self.max_size)
+    }
+
+    pub(crate) fn pixel_format(&self) -> PixelFormat {
+        match self.chroma {
+            ChromaMode::Yuv420 => PixelFormat::Nv12,
+            ChromaMode::Yuv444 => PixelFormat::Ayuv,
+        }
+    }
+}
+
+/// A planar picture with even dimensions, ready to encode: full-size luma,
+/// and chroma planes of half its width and height in 4:2:0 and of its full
+/// size in 4:4:4.
 #[derive(Default)]
 struct Picture {
     width: usize,
     height: usize,
+    chroma: ChromaMode,
     y: Vec<u8>,
     u: Vec<u8>,
     v: Vec<u8>,
     timestamp_us: u64,
 }
 
+impl Picture {
+    /// The width and height of each chroma plane.
+    fn chroma_size(&self) -> (usize, usize) {
+        chroma_size(self.width, self.height, self.chroma)
+    }
+}
+
+fn chroma_size(width: usize, height: usize, chroma: ChromaMode) -> (usize, usize) {
+    match chroma {
+        ChromaMode::Yuv420 => (width / 2, height / 2),
+        ChromaMode::Yuv444 => (width, height),
+    }
+}
+
 /// The size a display of `width` by `height` is encoded at: cropped by at
 /// most a row and a column to even dimensions, and scaled down to fit
-/// OpenH264's largest picture, keeping its shape.
-pub(crate) fn encoded_size(width: u32, height: u32) -> (u32, u32) {
-    let (width, height) = if width <= MAX_WIDTH && height <= MAX_HEIGHT {
+/// `max`, the encoder's largest picture, keeping its shape.
+fn encoded_size(width: u32, height: u32, (max_width, max_height): (u32, u32)) -> (u32, u32) {
+    let (max_width, max_height) = (max_width.max(2), max_height.max(2));
+    let (width, height) = if width <= max_width && height <= max_height {
         (width, height)
-    } else if u64::from(width) * u64::from(MAX_HEIGHT) >= u64::from(height) * u64::from(MAX_WIDTH) {
+    } else if u64::from(width) * u64::from(max_height) >= u64::from(height) * u64::from(max_width) {
         (
-            MAX_WIDTH,
-            (u64::from(height) * u64::from(MAX_WIDTH) / u64::from(width)) as u32,
+            max_width,
+            (u64::from(height) * u64::from(max_width) / u64::from(width)) as u32,
         )
     } else {
         (
-            (u64::from(width) * u64::from(MAX_HEIGHT) / u64::from(height)) as u32,
-            MAX_HEIGHT,
+            (u64::from(width) * u64::from(max_height) / u64::from(height)) as u32,
+            max_height,
         )
     };
     ((width & !1).max(2), (height & !1).max(2))
@@ -179,28 +256,37 @@ impl Scale {
 }
 
 impl Picture {
-    /// Converts `frame` at its [`encoded_size`], reusing this picture's
-    /// buffers. A larger frame is scaled down bilinearly. Bands of rows are
-    /// converted in parallel on `pool`.
-    fn convert(&mut self, frame: &RawFrame<'_>, grayscale: bool, pool: &BandPool) {
-        let (width, height) = encoded_size(frame.width, frame.height);
+    /// Converts `frame` at its [`encoded_size`] within `max`, reusing this
+    /// picture's buffers. A larger frame is scaled down bilinearly. Bands of
+    /// rows are converted in parallel on `pool`.
+    fn convert(
+        &mut self,
+        frame: &RawFrame<'_>,
+        grayscale: bool,
+        chroma: ChromaMode,
+        max: (u32, u32),
+        pool: &BandPool,
+    ) {
+        let (width, height) = encoded_size(frame.width, frame.height, max);
         let (width, height) = (width as usize, height as usize);
         self.width = width;
         self.height = height;
+        self.chroma = chroma;
         self.timestamp_us = frame.timestamp_us;
+        let (chroma_width, chroma_height) = self.chroma_size();
         self.y.resize(width * height, 0);
-        self.u.resize(width * height / 4, 0);
-        self.v.resize(width * height / 4, 0);
+        self.u.resize(chroma_width * chroma_height, 0);
+        self.v.resize(chroma_width * chroma_height, 0);
         let scale = ((width, height) != (frame.width as usize & !1, frame.height as usize & !1))
             .then(|| Scale::new(frame, width, height));
         // Pairs of rows, as 4:2:0 needs.
         let band = height.div_ceil(2).div_ceil(pool.threads()) * 2;
-        let chroma_width = width / 2;
+        let chroma_band = band * chroma_height / height * chroma_width;
         let bands: Vec<_> = self
             .y
             .chunks_mut(band * width)
-            .zip(self.u.chunks_mut(band / 2 * chroma_width))
-            .zip(self.v.chunks_mut(band / 2 * chroma_width))
+            .zip(self.u.chunks_mut(chroma_band))
+            .zip(self.v.chunks_mut(chroma_band))
             .map(|band| Mutex::new(Some(band)))
             .collect();
         pool.run(bands.len(), |index| {
@@ -214,14 +300,20 @@ impl Picture {
                     scale.as_ref(),
                     width,
                     index * band,
-                    y,
-                    u,
-                    v,
+                    Planes { y, u, v, chroma },
                     grayscale,
                 );
             }
         });
     }
+}
+
+/// A band of a picture's rows, in each plane.
+struct Planes<'a> {
+    y: &'a mut [u8],
+    u: &'a mut [u8],
+    v: &'a mut [u8],
+    chroma: ChromaMode,
 }
 
 /// The most threads a picture is converted on.
@@ -405,21 +497,23 @@ impl Drop for BandPool {
     }
 }
 
-/// Converts picture rows `first_row` onwards into `y`, `u` and `v`, which
-/// hold a band of whole rows.
-#[allow(clippy::too_many_arguments)]
+/// Converts picture rows `first_row` onwards into `planes`, which hold a
+/// band of whole rows.
 fn convert_band(
     frame: &RawFrame<'_>,
     scale: Option<&Scale>,
     width: usize,
     first_row: usize,
-    y: &mut [u8],
-    u: &mut [u8],
-    v: &mut [u8],
+    planes: Planes<'_>,
     grayscale: bool,
 ) {
+    let Planes { y, u, v, chroma } = planes;
     let offsets = frame.layout.offsets();
-    let chroma_width = width / 2;
+    // The chroma of two rows of pixels.
+    let chroma_length = match chroma {
+        ChromaMode::Yuv420 => width / 2,
+        ChromaMode::Yuv444 => 2 * width,
+    };
     // Scaling needs a source row and two picture rows of its own.
     let (mut between, mut lines) = match scale {
         Some(_) => (
@@ -430,8 +524,8 @@ fn convert_band(
     };
     let pairs = y
         .chunks_exact_mut(2 * width)
-        .zip(u.chunks_exact_mut(chroma_width))
-        .zip(v.chunks_exact_mut(chroma_width));
+        .zip(u.chunks_exact_mut(chroma_length))
+        .zip(v.chunks_exact_mut(chroma_length));
     for (pair, ((y, u), v)) in pairs.enumerate() {
         let row = first_row + pair * 2;
         let source = match scale {
@@ -446,7 +540,43 @@ fn convert_band(
                 &frame.data[(row + 1) * frame.stride..],
             ],
         };
-        convert_pair(source, offsets, y, u, v, grayscale);
+        match chroma {
+            ChromaMode::Yuv420 => convert_pair(source, offsets, y, u, v, grayscale),
+            ChromaMode::Yuv444 => convert_pair_444(source, offsets, y, u, v, grayscale),
+        }
+    }
+}
+
+/// Converts two rows of pixels, with red, green and blue at `offsets`, into
+/// two rows each of `y`, `u` and `v`.
+fn convert_pair_444(
+    lines: [&[u8]; 2],
+    (red, green, blue): (usize, usize, usize),
+    y: &mut [u8],
+    u: &mut [u8],
+    v: &mut [u8],
+    grayscale: bool,
+) {
+    let width = y.len() / 2;
+    for (line, source) in lines.into_iter().enumerate() {
+        let start = line * width;
+        let rows = y[start..start + width]
+            .iter_mut()
+            .zip(&mut u[start..start + width])
+            .zip(&mut v[start..start + width]);
+        for (((y, u), v), pixel) in rows.zip(source.chunks_exact(4)) {
+            let r = i32::from(pixel[red]);
+            let g = i32::from(pixel[green]);
+            let b = i32::from(pixel[blue]);
+            *y = ((47 * r + 157 * g + 16 * b + 128) >> 8) as u8 + 16;
+            if grayscale {
+                *u = 128;
+                *v = 128;
+            } else {
+                *u = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128) as u8;
+                *v = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
+            }
+        }
     }
 }
 
@@ -504,26 +634,96 @@ struct Shared {
     wake: Condvar,
 }
 
+/// The codecs and chroma NVENC failed on in this process; they are not
+/// tried with it again.
+static HARDWARE_FAILURES: Mutex<Vec<(Codec, ChromaMode)>> = Mutex::new(Vec::new());
+
+fn hardware_failed(codec: Codec, chroma: ChromaMode) -> bool {
+    HARDWARE_FAILURES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&(codec, chroma))
+}
+
+fn remember_hardware_failure(codec: Codec, chroma: ChromaMode, error: &anyhow::Error) {
+    tracing::warn!(?codec, ?chroma, error = ?error, "NVENC failed; this profile will not use it again");
+    let mut failures = HARDWARE_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    if !failures.contains(&(codec, chroma)) {
+        failures.push((codec, chroma));
+    }
+}
+
+/// The encoder for `settings`: NVENC when the GPU has one for the codec and
+/// chroma, otherwise OpenH264 for H.264 4:2:0. Other profiles fail without
+/// hardware, so the stream starts with the next one the viewer takes.
+fn choose(settings: &EncoderSettings) -> anyhow::Result<(StreamProfile, Option<nvenc::Session>)> {
+    let (codec, chroma) = (settings.codec, settings.chroma);
+    let software = codec == Codec::H264 && chroma == ChromaMode::Yuv420;
+    let hardware = if hardware_failed(codec, chroma) {
+        Err(anyhow::anyhow!("NVENC failed on this profile before"))
+    } else {
+        nvenc::Session::open(codec, chroma)
+    };
+    match hardware {
+        Ok(session) => {
+            let profile = StreamProfile {
+                kind: EncoderKind::Nvenc,
+                codec,
+                chroma,
+                frames_per_second: settings.frames_per_second.clamp(1, MAX_FRAMES_PER_SECOND),
+                max_size: session.limits().max,
+            };
+            Ok((profile, Some(session)))
+        }
+        Err(error) if software => {
+            tracing::info!(error = %format!("{error:#}"), "no hardware encoder; encoding in software");
+            Ok((StreamProfile::software(settings.frames_per_second), None))
+        }
+        Err(error) => Err(error.context(format!(
+            "no hardware encoder for {codec:?} {chroma:?}, which software encoding does not offer"
+        ))),
+    }
+}
+
 /// Encodes what a capture submits until it is dropped.
 pub(crate) struct VideoEncoder {
     shared: Arc<Shared>,
     settings: EncoderSettings,
+    profile: StreamProfile,
     pool: BandPool,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl VideoEncoder {
     pub(crate) fn start(settings: EncoderSettings, sink: FrameSink) -> anyhow::Result<Self> {
+        let (profile, session) = choose(&settings)?;
+        Self::start_profile(settings, profile, session, sink)
+    }
+
+    /// Starts encoding as `profile` says, with `session` when it is NVENC's.
+    fn start_profile(
+        settings: EncoderSettings,
+        profile: StreamProfile,
+        session: Option<nvenc::Session>,
+        sink: FrameSink,
+    ) -> anyhow::Result<Self> {
+        tracing::info!(
+            encoder = ?profile.kind,
+            codec = ?profile.codec,
+            chroma = ?profile.chroma,
+            frames_per_second = profile.frames_per_second,
+            "starting the video encoder"
+        );
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             wake: Condvar::new(),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
-            .name("meshrmm-h264-encoder".into())
+            .name("meshrmm-video-encoder".into())
             .spawn(move || {
-                if let Err(error) = encode_frames(&worker, settings, &sink) {
-                    tracing::warn!(error = ?error, "the H.264 encoder stopped");
+                if let Err(error) = encode_frames(&worker, settings, profile, session, &sink) {
+                    tracing::warn!(error = ?error, "the video encoder stopped");
                     worker
                         .state
                         .lock()
@@ -531,13 +731,19 @@ impl VideoEncoder {
                         .failure = Some(format!("{error:#}"));
                 }
             })
-            .context("could not start the H.264 encoder")?;
+            .context("could not start the video encoder")?;
         Ok(Self {
             shared,
             settings,
+            profile,
             pool: BandPool::for_this_computer(),
             thread: Some(thread),
         })
+    }
+
+    /// What the encoder produces.
+    pub(crate) fn profile(&self) -> StreamProfile {
+        self.profile
     }
 
     /// Converts `frame` and queues it in place of any frame still waiting.
@@ -553,7 +759,13 @@ impl VideoEncoder {
             .spare
             .take()
             .unwrap_or_default();
-        picture.convert(frame, self.settings.grayscale, &self.pool);
+        picture.convert(
+            frame,
+            self.settings.grayscale,
+            self.profile.chroma,
+            self.profile.max_size,
+            &self.pool,
+        );
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.spare = state.pending.replace(picture);
         drop(state);
@@ -605,12 +817,12 @@ impl Drop for VideoEncoder {
     }
 }
 
-fn configuration(settings: EncoderSettings, bits_per_second: u32) -> EncoderConfig {
+fn configuration(frames_per_second: u32, bits_per_second: u32) -> EncoderConfig {
     EncoderConfig::new()
         .usage_type(UsageType::ScreenContentRealTime)
         .rate_control_mode(RateControlMode::Bitrate)
         .bitrate(BitRate::from_bps(bits_per_second))
-        .max_frame_rate(FrameRate::from_hz(settings.frames_per_second as f32))
+        .max_frame_rate(FrameRate::from_hz(frames_per_second as f32))
         // Only the viewer asks for keyframes.
         .intra_frame_period(IntraFramePeriod::from_num_frames(0))
         .sps_pps_strategy(SpsPpsStrategy::ConstantId)
@@ -622,19 +834,165 @@ fn configuration(settings: EncoderSettings, bits_per_second: u32) -> EncoderConf
         .vui(VuiConfig::bt709())
 }
 
+/// An encoder working at one picture size.
+enum Engine {
+    /// Boxed: OpenH264's encoder is large.
+    Software(Box<Encoder>),
+    Nvenc(nvenc::Session),
+}
+
+impl Engine {
+    /// Encodes `picture` into `output`. `Some(keyframe)` when it made a
+    /// picture, `None` when it skipped this one.
+    fn encode(
+        &mut self,
+        picture: &Picture,
+        keyframe: bool,
+        output: &mut Vec<u8>,
+    ) -> anyhow::Result<Option<bool>> {
+        match self {
+            Self::Software(encoder) => {
+                if keyframe {
+                    encoder.force_intra_frame();
+                }
+                let source = YUVSlices::new(
+                    (&picture.y, &picture.u, &picture.v),
+                    (picture.width, picture.height),
+                    (picture.width, picture.width / 2, picture.width / 2),
+                );
+                let bitstream = encoder
+                    .encode(&source)
+                    .context("OpenH264 could not encode a frame")?;
+                let frame_type = bitstream.frame_type();
+                if matches!(frame_type, FrameType::Skip | FrameType::Invalid) {
+                    return Ok(None);
+                }
+                output.clear();
+                bitstream.write_vec(output);
+                Ok((!output.is_empty())
+                    .then_some(matches!(frame_type, FrameType::IDR | FrameType::I)))
+            }
+            Self::Nvenc(session) => {
+                let keyframe = session.encode(picture, keyframe, output)?;
+                Ok((!output.is_empty()).then_some(keyframe))
+            }
+        }
+    }
+
+    /// Changes the target bitrate without starting a new stream.
+    fn set_bitrate(&mut self, frames_per_second: u32, bits_per_second: u32) {
+        match self {
+            Self::Software(encoder) => set_software_bitrate(encoder, bits_per_second),
+            Self::Nvenc(session) => {
+                if let Err(error) = session.set_bitrate(frames_per_second, bits_per_second) {
+                    tracing::warn!(bits_per_second, error = ?error, "NVENC refused a bitrate change");
+                }
+            }
+        }
+    }
+}
+
+/// How the encoder thread makes an [`Engine`] for each picture size.
+struct Engines {
+    codec: Codec,
+    chroma: ChromaMode,
+    hardware: bool,
+    /// The session opened when the encoder started, for the first size.
+    opened: Option<nvenc::Session>,
+}
+
+impl Engines {
+    /// Whether OpenH264 can stand in for the hardware encoder on a picture
+    /// of `size`.
+    fn software_takes(&self, (width, height): (usize, usize)) -> bool {
+        self.codec == Codec::H264
+            && self.chroma == ChromaMode::Yuv420
+            && width as u32 <= SOFTWARE_MAX_SIZE.0
+            && height as u32 <= SOFTWARE_MAX_SIZE.1
+    }
+
+    fn software(frames_per_second: u32, bits_per_second: u32) -> anyhow::Result<Engine> {
+        let encoder = Encoder::with_api_config(
+            openh264::OpenH264API::from_source(),
+            configuration(frames_per_second, bits_per_second),
+        )
+        .context("could not create the OpenH264 encoder")?;
+        Ok(Engine::Software(Box::new(encoder)))
+    }
+
+    /// An engine for pictures of `size`. A hardware encoder that fails is
+    /// remembered, and replaced by OpenH264 where it can.
+    fn create(
+        &mut self,
+        size: (usize, usize),
+        frames_per_second: u32,
+        bits_per_second: u32,
+    ) -> anyhow::Result<Engine> {
+        if !self.hardware {
+            return Self::software(frames_per_second, bits_per_second);
+        }
+        let opened = match self.opened.take() {
+            Some(session) => Ok(session),
+            None => nvenc::Session::open(self.codec, self.chroma),
+        };
+        let initialized = opened.and_then(|mut session| {
+            let limits = session.limits();
+            let (width, height) = (size.0 as u32, size.1 as u32);
+            if width < limits.min.0 || height < limits.min.1 {
+                // Smaller than NVENC encodes: no fault of the GPU's.
+                return Ok(Err(session));
+            }
+            session.initialize(width, height, frames_per_second, bits_per_second)?;
+            Ok(Ok(session))
+        });
+        match initialized {
+            Ok(Ok(session)) => Ok(Engine::Nvenc(session)),
+            Ok(Err(_)) if self.software_takes(size) => {
+                self.hardware = false;
+                Self::software(frames_per_second, bits_per_second)
+            }
+            Ok(Err(session)) => bail!(
+                "the picture is {}x{}, smaller than NVENC encodes ({}x{})",
+                size.0,
+                size.1,
+                session.limits().min.0,
+                session.limits().min.1
+            ),
+            Err(error) => {
+                remember_hardware_failure(self.codec, self.chroma, &error);
+                if !self.software_takes(size) {
+                    return Err(error.context("NVENC could not start"));
+                }
+                self.hardware = false;
+                Self::software(frames_per_second, bits_per_second)
+            }
+        }
+    }
+}
+
 fn encode_frames(
     shared: &Shared,
     settings: EncoderSettings,
+    profile: StreamProfile,
+    session: Option<nvenc::Session>,
     sink: &FrameSink,
 ) -> anyhow::Result<()> {
-    let frames_per_second = settings.frames_per_second.clamp(1, MAX_FRAMES_PER_SECOND);
-    let interval = Duration::from_secs(1) / frames_per_second;
+    let mut frames_per_second = profile.frames_per_second;
+    let mut interval = Duration::from_secs(1) / frames_per_second;
     let mut bits_per_second = settings.bitrate_bits_per_second.max(1);
-    let mut encoder: Option<(Encoder, (usize, usize))> = None;
+    let mut engines = Engines {
+        codec: profile.codec,
+        chroma: profile.chroma,
+        hardware: session.is_some(),
+        opened: session,
+    };
+    let mut engine: Option<(Engine, (usize, usize))> = None;
     let mut refinement = StaticRefinement::new(0, 0, frames_per_second, bits_per_second);
     let mut last = Picture::default();
     let mut next_frame = Instant::now();
     let mut output = Vec::new();
+    // A keyframe the encoder owes the viewer after it changed engine.
+    let mut owed_keyframe = false;
     loop {
         let (picture, keyframe, bitrate) = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -646,7 +1004,8 @@ fn encode_frames(
                 // With no new frame, the last one is encoded again for a
                 // keyframe or to refine it.
                 let ready = state.pending.is_some()
-                    || ((state.keyframe || refinement.pending()) && last.width > 0);
+                    || ((state.keyframe || owed_keyframe || refinement.pending())
+                        && last.width > 0);
                 if ready && now >= next_frame {
                     break;
                 }
@@ -660,7 +1019,8 @@ fn encode_frames(
                     shared.wake.wait(state).unwrap_or_else(|e| e.into_inner())
                 };
             }
-            let keyframe = std::mem::take(&mut state.keyframe);
+            let keyframe =
+                std::mem::take(&mut state.keyframe) || std::mem::take(&mut owed_keyframe);
             let picture = state.pending.take();
             (picture, keyframe, state.bitrate.take())
         };
@@ -672,13 +1032,17 @@ fn encode_frames(
             shared.state.lock().unwrap_or_else(|e| e.into_inner()).spare = Some(previous);
         }
         let size = (last.width, last.height);
-        if encoder.as_ref().is_none_or(|(_, encoded)| *encoded != size) {
-            let created = Encoder::with_api_config(
-                openh264::OpenH264API::from_source(),
-                configuration(settings, bits_per_second),
-            )
-            .context("could not create the OpenH264 encoder")?;
-            encoder = Some((created, size));
+        if engine.as_ref().is_none_or(|(_, encoded)| *encoded != size) {
+            // Close an NVENC session before opening the next.
+            drop(engine.take());
+            let created = engines.create(size, frames_per_second, bits_per_second)?;
+            if matches!(created, Engine::Software(_))
+                && frames_per_second > SOFTWARE_FRAMES_PER_SECOND
+            {
+                frames_per_second = SOFTWARE_FRAMES_PER_SECOND;
+                interval = Duration::from_secs(1) / frames_per_second;
+            }
+            engine = Some((created, size));
             refinement = StaticRefinement::new(
                 size.0 as u32,
                 size.1 as u32,
@@ -686,38 +1050,35 @@ fn encode_frames(
                 bits_per_second,
             );
         }
-        let (encoder, _) = encoder.as_mut().expect("the encoder was just created");
+        let (current, _) = engine.as_mut().expect("the engine was just created");
         if let Some(bitrate) = bitrate
             && bitrate != bits_per_second
         {
             bits_per_second = bitrate;
-            set_bitrate(encoder, bits_per_second);
+            current.set_bitrate(frames_per_second, bits_per_second);
             refinement.set_bitrate(bits_per_second);
         }
         if refining {
             refinement.refined();
         }
-        if keyframe {
-            encoder.force_intra_frame();
-        }
-        let source = YUVSlices::new(
-            (&last.y, &last.u, &last.v),
-            (last.width, last.height),
-            (last.width, last.width / 2, last.width / 2),
-        );
-        let bitstream = encoder
-            .encode(&source)
-            .context("OpenH264 could not encode a frame")?;
-        let frame_type = bitstream.frame_type();
-        if matches!(frame_type, FrameType::Skip | FrameType::Invalid) {
+        let encoded = match current.encode(&last, keyframe, &mut output) {
+            Ok(encoded) => encoded,
+            Err(error) if matches!(current, Engine::Nvenc(_)) => {
+                // Drop the session before anything else uses the GPU.
+                engine = None;
+                remember_hardware_failure(profile.codec, profile.chroma, &error);
+                if !engines.software_takes(size) {
+                    return Err(error.context("NVENC stopped"));
+                }
+                engines.hardware = false;
+                owed_keyframe = true;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(encoded_keyframe) = encoded else {
             continue;
-        }
-        output.clear();
-        bitstream.write_vec(&mut output);
-        if output.is_empty() {
-            continue;
-        }
-        let encoded_keyframe = matches!(frame_type, FrameType::IDR | FrameType::I);
+        };
         refinement.encoded(encoded_keyframe);
         sink(EncodedAccessUnit {
             data: output.clone(),
@@ -729,8 +1090,8 @@ fn encode_frames(
     }
 }
 
-/// Changes the target bitrate without starting a new stream.
-fn set_bitrate(encoder: &mut Encoder, bits_per_second: u32) {
+/// Changes OpenH264's target bitrate without starting a new stream.
+fn set_software_bitrate(encoder: &mut Encoder, bits_per_second: u32) {
     let mut info = openh264_sys2::SBitrateInfo {
         iLayer: openh264_sys2::SPATIAL_LAYER_ALL,
         iBitrate: bits_per_second.min(i32::MAX as u32) as i32,
@@ -765,30 +1126,39 @@ mod tests {
 
     /// The conversion as it was before the pool: on threads started for
     /// each frame.
-    fn convert_on_new_threads(frame: &RawFrame<'_>, grayscale: bool) -> Picture {
+    fn convert_on_new_threads(
+        frame: &RawFrame<'_>,
+        grayscale: bool,
+        chroma: ChromaMode,
+        max: (u32, u32),
+    ) -> Picture {
         let mut picture = Picture::default();
-        let (width, height) = encoded_size(frame.width, frame.height);
+        let (width, height) = encoded_size(frame.width, frame.height, max);
         let (width, height) = (width as usize, height as usize);
         picture.width = width;
         picture.height = height;
+        let (chroma_width, chroma_height) = chroma_size(width, height, chroma);
         picture.y.resize(width * height, 0);
-        picture.u.resize(width * height / 4, 0);
-        picture.v.resize(width * height / 4, 0);
+        picture.u.resize(chroma_width * chroma_height, 0);
+        picture.v.resize(chroma_width * chroma_height, 0);
         let scale = ((width, height) != (frame.width as usize & !1, frame.height as usize & !1))
             .then(|| Scale::new(frame, width, height));
         let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
         let band = height.div_ceil(2).div_ceil(threads.clamp(1, 8)) * 2;
-        let chroma_width = width / 2;
+        let chroma_band = band * chroma_height / height * chroma_width;
         std::thread::scope(|scope| {
             let mut bands = picture
                 .y
                 .chunks_mut(band * width)
-                .zip(picture.u.chunks_mut(band / 2 * chroma_width))
-                .zip(picture.v.chunks_mut(band / 2 * chroma_width))
+                .zip(picture.u.chunks_mut(chroma_band))
+                .zip(picture.v.chunks_mut(chroma_band))
                 .enumerate()
                 .map(|(index, ((y, u), v))| {
                     let scale = scale.as_ref();
-                    move || convert_band(frame, scale, width, index * band, y, u, v, grayscale)
+                    move || {
+                        let planes = Planes { y, u, v, chroma };
+                        convert_band(frame, scale, width, index * band, planes, grayscale)
+                    }
                 });
             let first = bands.next();
             for convert in bands {
@@ -827,10 +1197,33 @@ mod tests {
             (7680, 26, 30720),
         ] {
             let data: Vec<u8> = (0..stride * height).map(|_| random()).collect();
-            for (layout, grayscale) in [
-                (PixelLayout::Bgrx, false),
-                (PixelLayout::Xrgb, false),
-                (PixelLayout::Rgbx, true),
+            for (layout, grayscale, chroma, max) in [
+                (
+                    PixelLayout::Bgrx,
+                    false,
+                    ChromaMode::Yuv420,
+                    SOFTWARE_MAX_SIZE,
+                ),
+                (
+                    PixelLayout::Xrgb,
+                    false,
+                    ChromaMode::Yuv420,
+                    SOFTWARE_MAX_SIZE,
+                ),
+                (
+                    PixelLayout::Rgbx,
+                    true,
+                    ChromaMode::Yuv420,
+                    SOFTWARE_MAX_SIZE,
+                ),
+                (
+                    PixelLayout::Bgrx,
+                    false,
+                    ChromaMode::Yuv444,
+                    SOFTWARE_MAX_SIZE,
+                ),
+                (PixelLayout::Xbgr, true, ChromaMode::Yuv444, (4096, 4096)),
+                (PixelLayout::Rgbx, false, ChromaMode::Yuv420, (8192, 8192)),
             ] {
                 let frame = RawFrame {
                     data: &data,
@@ -840,15 +1233,18 @@ mod tests {
                     layout,
                     timestamp_us: 7,
                 };
-                let expected = convert_on_new_threads(&frame, grayscale);
+                let expected = convert_on_new_threads(&frame, grayscale, chroma, max);
                 for pool in &pools {
                     // Whatever a band leaves out stays wrong.
                     for plane in [&mut picture.y, &mut picture.u, &mut picture.v] {
                         plane.iter_mut().for_each(|byte| *byte = !*byte);
                     }
-                    picture.convert(&frame, grayscale, pool);
+                    picture.convert(&frame, grayscale, chroma, max, pool);
                     let size = (picture.width, picture.height);
-                    let label = format!("{width}x{height} {layout:?} on {}", pool.threads());
+                    let label = format!(
+                        "{width}x{height} {layout:?} {chroma:?} on {}",
+                        pool.threads()
+                    );
                     assert_eq!(size, (expected.width, expected.height), "{label}");
                     assert!(picture.y == expected.y, "{label}: luma differs");
                     assert!(picture.u == expected.u, "{label}: blue differs");
@@ -887,7 +1283,13 @@ mod tests {
         let white = vec![255_u8; 2 * 2 * 4];
         let pool = BandPool::new(4);
         let mut picture = Picture::default();
-        picture.convert(&frame(&white, 2, 2, PixelLayout::Bgrx), false, &pool);
+        picture.convert(
+            &frame(&white, 2, 2, PixelLayout::Bgrx),
+            false,
+            ChromaMode::Yuv420,
+            SOFTWARE_MAX_SIZE,
+            &pool,
+        );
         assert_eq!(picture.y, [235; 4]);
         // The Windows encoder's rounding gives white this blue difference too.
         assert_eq!((picture.u[0], picture.v[0]), (127, 128));
@@ -899,10 +1301,22 @@ mod tests {
             (PixelLayout::Xbgr, [0, 0, 0, 255]),
         ] {
             let red = pixel.repeat(4);
-            picture.convert(&frame(&red, 2, 2, layout), false, &pool);
+            picture.convert(
+                &frame(&red, 2, 2, layout),
+                false,
+                ChromaMode::Yuv420,
+                SOFTWARE_MAX_SIZE,
+                &pool,
+            );
             assert_eq!(picture.y[0], 63, "{layout:?}");
             assert_eq!((picture.u[0], picture.v[0]), (102, 240), "{layout:?}");
-            picture.convert(&frame(&red, 2, 2, layout), true, &pool);
+            picture.convert(
+                &frame(&red, 2, 2, layout),
+                true,
+                ChromaMode::Yuv420,
+                SOFTWARE_MAX_SIZE,
+                &pool,
+            );
             assert_eq!((picture.u[0], picture.v[0]), (128, 128), "{layout:?}");
         }
     }
@@ -912,7 +1326,13 @@ mod tests {
         let data = vec![0_u8; 3 * 3 * 4];
         let pool = BandPool::new(4);
         let mut picture = Picture::default();
-        picture.convert(&frame(&data, 3, 3, PixelLayout::Bgrx), false, &pool);
+        picture.convert(
+            &frame(&data, 3, 3, PixelLayout::Bgrx),
+            false,
+            ChromaMode::Yuv420,
+            SOFTWARE_MAX_SIZE,
+            &pool,
+        );
         assert_eq!((picture.width, picture.height), (2, 2));
         assert!(frame(&data, 3, 3, PixelLayout::Bgrx).valid());
         assert!(!frame(&data[..20], 3, 3, PixelLayout::Bgrx).valid());
@@ -920,15 +1340,15 @@ mod tests {
 
     #[test]
     fn displays_larger_than_4k_are_scaled_to_fit_keeping_their_shape() {
-        assert_eq!(encoded_size(1920, 1080), (1920, 1080));
-        assert_eq!(encoded_size(3840, 2160), (3840, 2160));
-        assert_eq!(encoded_size(5120, 2880), (3840, 2160));
-        assert_eq!(encoded_size(7680, 4320), (3840, 2160));
+        assert_eq!(encoded_size(1920, 1080, SOFTWARE_MAX_SIZE), (1920, 1080));
+        assert_eq!(encoded_size(3840, 2160, SOFTWARE_MAX_SIZE), (3840, 2160));
+        assert_eq!(encoded_size(5120, 2880, SOFTWARE_MAX_SIZE), (3840, 2160));
+        assert_eq!(encoded_size(7680, 4320, SOFTWARE_MAX_SIZE), (3840, 2160));
         // 16:10 is held by its height, an ultrawide by its width.
-        assert_eq!(encoded_size(3840, 2400), (3456, 2160));
-        assert_eq!(encoded_size(5120, 1440), (3840, 1080));
-        assert_eq!(encoded_size(2160, 3840), (1214, 2160));
-        assert_eq!(encoded_size(40_000, 3), (3840, 2));
+        assert_eq!(encoded_size(3840, 2400, SOFTWARE_MAX_SIZE), (3456, 2160));
+        assert_eq!(encoded_size(5120, 1440, SOFTWARE_MAX_SIZE), (3840, 1080));
+        assert_eq!(encoded_size(2160, 3840, SOFTWARE_MAX_SIZE), (1214, 2160));
+        assert_eq!(encoded_size(40_000, 3, SOFTWARE_MAX_SIZE), (3840, 2));
     }
 
     #[test]
@@ -946,6 +1366,8 @@ mod tests {
         picture.convert(
             &frame(&data, width, height, PixelLayout::Bgrx),
             false,
+            ChromaMode::Yuv420,
+            SOFTWARE_MAX_SIZE,
             &pool,
         );
         assert_eq!((picture.width, picture.height), (3840, 4));
@@ -962,6 +1384,8 @@ mod tests {
         picture.convert(
             &frame(&data, width, height, PixelLayout::Bgrx),
             false,
+            ChromaMode::Yuv420,
+            SOFTWARE_MAX_SIZE,
             &pool,
         );
         assert_eq!(picture.y[0], 235);
@@ -971,60 +1395,481 @@ mod tests {
     }
 
     #[test]
-    fn encodes_a_keyframe_then_answers_keyframe_requests() {
+    fn converts_4_4_4_without_subsampling() {
+        // A red pixel beside a blue one, over a white one beside a black one.
+        let pixels = [[0, 0, 255, 0], [255, 0, 0, 0], [255; 4], [0; 4]].concat();
+        let pool = BandPool::new(2);
+        let mut picture = Picture::default();
+        let max = SOFTWARE_MAX_SIZE;
+        let frame = frame(&pixels, 2, 2, PixelLayout::Bgrx);
+        picture.convert(&frame, false, ChromaMode::Yuv444, max, &pool);
+        assert_eq!(picture.chroma_size(), (2, 2));
+        assert_eq!(picture.y, [63, 32, 235, 16]);
+        // White's blue difference rounds as in 4:2:0.
+        assert_eq!(picture.u, [102, 240, 127, 128]);
+        assert_eq!(picture.v, [240, 118, 128, 128]);
+        picture.convert(&frame, true, ChromaMode::Yuv444, max, &pool);
+        assert_eq!(picture.u, [128; 4]);
+        assert_eq!(picture.v, [128; 4]);
+        // 4:2:0 averages the same four pixels into one.
+        picture.convert(&frame, false, ChromaMode::Yuv420, max, &pool);
+        assert_eq!(picture.chroma_size(), (1, 1));
+        assert_eq!(picture.y, [63, 32, 235, 16]);
+        assert_eq!((picture.u.len(), picture.v.len()), (1, 1));
+    }
+
+    #[test]
+    fn hardware_encoders_keep_pictures_larger_than_4k() {
+        // NVENC's usual limits: 4096 for H.264, 8192 for H.265.
+        assert_eq!(encoded_size(5120, 2880, (8192, 8192)), (5120, 2880));
+        assert_eq!(encoded_size(7680, 4320, (8192, 8192)), (7680, 4320));
+        assert_eq!(encoded_size(5120, 2880, (4096, 4096)), (4096, 2304));
+        assert_eq!(encoded_size(2160, 3840, (4096, 4096)), (2160, 3840));
+        assert_eq!(encoded_size(10240, 4320, (8192, 8192)), (8192, 3456));
+        let software = StreamProfile::software(60);
+        assert_eq!(software.frames_per_second, 30);
+        assert_eq!(software.encoded_size(5120, 2880), (3840, 2160));
+        assert_eq!(software.pixel_format(), PixelFormat::Nv12);
+    }
+
+    fn settings(codec: Codec, chroma: ChromaMode, frames_per_second: u32) -> EncoderSettings {
+        EncoderSettings {
+            frames_per_second,
+            bitrate_bits_per_second: 12_000_000,
+            grayscale: false,
+            codec,
+            chroma,
+        }
+    }
+
+    fn collect() -> (FrameSink, std::sync::mpsc::Receiver<EncodedAccessUnit>) {
         let (sender, units) = std::sync::mpsc::channel();
-        let encoder = VideoEncoder::start(
-            EncoderSettings {
-                frames_per_second: 30,
-                bitrate_bits_per_second: 2_000_000,
-                grayscale: false,
-            },
-            Arc::new(move |unit| {
-                let _ = sender.send(unit);
-            }),
-        )
-        .unwrap();
-        let (width, height) = (320, 240);
+        let sink: FrameSink = Arc::new(move |unit| {
+            let _ = sender.send(unit);
+        });
+        (sink, units)
+    }
+
+    /// Something like a desktop: smooth colour with sharp detail, which
+    /// moves with `step`.
+    fn desktop(width: usize, height: usize, step: usize) -> Vec<u8> {
         let mut data = vec![0_u8; width * height * 4];
         for (index, pixel) in data.chunks_exact_mut(4).enumerate() {
-            pixel.copy_from_slice(&[(index % 256) as u8, (index / 7 % 256) as u8, 90, 0]);
+            let (x, y) = (index % width + step * 8, index / width);
+            let text = if (x / 3 + y / 5) % 7 == 0 { 0 } else { 255 };
+            pixel.copy_from_slice(&[
+                (x * 255 / width.max(1)) as u8,
+                (y * 255 / height.max(1)) as u8,
+                if y % 40 < 20 { text } else { 90 },
+                0,
+            ]);
         }
+        data
+    }
+
+    /// Sends a frame, lets it be refined, asks for a keyframe and changes the
+    /// bitrate, as a session does; returns everything encoded, in order.
+    fn exercise(encoder: &VideoEncoder, width: usize, height: usize) -> Vec<EncodedAccessUnit> {
+        let mut units = Vec::new();
+        let data = desktop(width, height, 0);
+        let receive = |timeout| -> Option<EncodedAccessUnit> {
+            RECEIVER.with(|receiver| {
+                receiver
+                    .borrow()
+                    .as_ref()
+                    .and_then(|receiver| receiver.recv_timeout(timeout).ok())
+            })
+        };
         encoder.submit(&frame(
             &data,
             width as u32,
             height as u32,
             PixelLayout::Bgrx,
         ));
-        let first = units.recv_timeout(Duration::from_secs(5)).unwrap();
+        let first = receive(Duration::from_secs(5)).expect("a first frame");
         assert!(first.keyframe);
         assert_eq!(&first.data[..4], &[0, 0, 0, 1]);
         assert_eq!(first.capture_timestamp_us, 7);
-        // The unchanged frame is refined for a bounded time: 250 ms at 30 FPS
-        // here, a frame of which OpenH264 may skip.
-        let refined = std::iter::from_fn(|| units.recv_timeout(Duration::from_millis(500)).ok())
-            .collect::<Vec<_>>();
+        units.push(first);
+        // The unchanged frame is refined for a bounded time: 250 ms to 3 s,
+        // by the picture's size and the bitrate; OpenH264 may skip a frame.
+        let mut refinement = StaticRefinement::new(
+            width as u32,
+            height as u32,
+            encoder.profile().frames_per_second,
+            encoder.settings.bitrate_bits_per_second,
+        );
+        refinement.encoded(true);
+        let expected =
+            std::iter::from_fn(|| refinement.pending().then(|| refinement.refined())).count();
+        let refined =
+            std::iter::from_fn(|| receive(Duration::from_millis(500))).collect::<Vec<_>>();
         assert!(
-            (1..=7).contains(&refined.len()),
-            "{} refined frames",
+            (expected.saturating_sub(1)..=expected).contains(&refined.len()),
+            "{} refined frames, not {expected}",
             refined.len()
         );
         assert!(refined.iter().all(|unit| !unit.keyframe));
+        units.extend(refined);
         encoder.request_keyframe();
-        let again = units.recv_timeout(Duration::from_secs(5)).unwrap();
+        let again = receive(Duration::from_secs(5)).expect("a keyframe");
         assert!(
             again.keyframe,
             "a requested keyframe repeats the last frame"
         );
+        units.push(again);
         encoder.set_bitrate(500_000);
-        data[0] = 255;
+        let moved = desktop(width, height, 1);
         encoder.submit(&frame(
-            &data,
+            &moved,
             width as u32,
             height as u32,
             PixelLayout::Bgrx,
         ));
-        let next = units.recv_timeout(Duration::from_secs(5)).unwrap();
+        let next = receive(Duration::from_secs(5)).expect("a frame after the change");
         assert!(!next.keyframe);
-        assert!(encoder.failure().is_none());
+        units.push(next);
+        // Let refinement after the requested keyframe run out.
+        units.extend(std::iter::from_fn(|| receive(Duration::from_millis(500))));
+        assert!(encoder.failure().is_none(), "{:?}", encoder.failure());
+        units
+    }
+
+    thread_local! {
+        /// Where [`exercise`] reads this test's encoded frames from.
+        static RECEIVER: std::cell::RefCell<Option<std::sync::mpsc::Receiver<EncodedAccessUnit>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn start(
+        settings: EncoderSettings,
+        profile: Option<StreamProfile>,
+    ) -> anyhow::Result<VideoEncoder> {
+        let (sink, units) = collect();
+        RECEIVER.with(|receiver| *receiver.borrow_mut() = Some(units));
+        match profile {
+            Some(profile) => VideoEncoder::start_profile(settings, profile, None, sink),
+            None => VideoEncoder::start(settings, sink),
+        }
+    }
+
+    #[test]
+    fn encodes_a_keyframe_then_answers_keyframe_requests() {
+        let settings = settings(Codec::H264, ChromaMode::Yuv420, 30);
+        let encoder = start(settings, Some(StreamProfile::software(30))).unwrap();
+        assert_eq!(encoder.profile().kind, EncoderKind::OpenH264);
+        exercise(&encoder, 320, 240);
+    }
+
+    /// Decodes an H.264 stream as the Linux viewer does, with OpenH264.
+    /// Returns each picture's size and its luma plane.
+    fn decode_like_the_linux_viewer(units: &[EncodedAccessUnit]) -> Vec<((usize, usize), Vec<u8>)> {
+        use openh264::formats::YUVSource;
+        let mut decoder = openh264::decoder::Decoder::new().unwrap();
+        let mut pictures = Vec::new();
+        for unit in units {
+            if let Some(decoded) = decoder.decode(&unit.data).unwrap() {
+                let (width, height) = decoded.dimensions();
+                let (stride, _, _) = decoded.strides();
+                let luma = decoded
+                    .y()
+                    .chunks(stride)
+                    .take(height)
+                    .flat_map(|row| &row[..width])
+                    .copied()
+                    .collect();
+                pictures.push(((width, height), luma));
+            }
+        }
+        pictures
+    }
+
+    /// The mean difference between two luma planes.
+    fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
+        assert_eq!(a.len(), b.len());
+        let total: u64 = a
+            .iter()
+            .zip(b)
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum();
+        total as f64 / a.len() as f64
+    }
+
+    /// NVENC, when this computer has it; tests that need it pass without.
+    fn nvenc() -> bool {
+        let available = nvenc::available();
+        if !available {
+            eprintln!("skipped: no NVIDIA GPU with NVENC");
+        }
+        available
+    }
+
+    #[test]
+    fn without_hardware_only_h264_4_2_0_starts_in_software() {
+        if nvenc::available() {
+            eprintln!("skipped: this computer has NVENC");
+            return;
+        }
+        let encoder = start(settings(Codec::H264, ChromaMode::Yuv420, 60), None).unwrap();
+        assert_eq!(encoder.profile(), StreamProfile::software(60));
+        for (codec, chroma) in [
+            (Codec::H265, ChromaMode::Yuv420),
+            (Codec::H265, ChromaMode::Yuv444),
+            (Codec::H264, ChromaMode::Yuv444),
+        ] {
+            let started = start(settings(codec, chroma, 60), None);
+            assert!(started.is_err(), "{codec:?} {chroma:?} started");
+        }
+    }
+
+    #[test]
+    fn nvenc_streams_h264_the_linux_viewer_decodes() {
+        if !nvenc() {
+            return;
+        }
+        let encoder = start(settings(Codec::H264, ChromaMode::Yuv420, 60), None).unwrap();
+        let profile = encoder.profile();
+        assert_eq!(profile.kind, EncoderKind::Nvenc);
+        assert_eq!(profile.frames_per_second, 60);
+        let (width, height) = (1920, 1080);
+        let units = exercise(&encoder, width, height);
+        let pictures = decode_like_the_linux_viewer(&units);
+        assert_eq!(pictures.len(), units.len(), "every frame decodes");
+        assert!(pictures.iter().all(|(size, _)| *size == (width, height)));
+        // The keyframe looks like what was captured.
+        let mut expected = Picture::default();
+        let data = desktop(width, height, 0);
+        expected.convert(
+            &frame(&data, width as u32, height as u32, PixelLayout::Bgrx),
+            false,
+            ChromaMode::Yuv420,
+            profile.max_size,
+            &BandPool::new(4),
+        );
+        let difference = mean_difference(&pictures[0].1, &expected.y);
+        assert!(difference < 12.0, "the keyframe differs by {difference}");
+    }
+
+    #[test]
+    fn nvenc_changes_the_bitrate_live() {
+        if !nvenc() {
+            return;
+        }
+        let (width, height) = (640, 360);
+        // Frames that change everywhere, in a range the quantizer can trade
+        // against the bitrate.
+        let frames: Vec<Vec<u8>> = {
+            let mut seed = 0x9e37_79b9_u32;
+            (0..60)
+                .map(|step| {
+                    let mut data = desktop(width, height, step);
+                    for byte in &mut data {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        *byte = byte.wrapping_add((seed % 24) as u8);
+                    }
+                    data
+                })
+                .collect()
+        };
+        // The average size of the P-frames a session encodes `frames` into.
+        let average = |encoder: &VideoEncoder, frames: &[Vec<u8>]| {
+            let mut sizes = Vec::new();
+            for data in frames {
+                encoder.submit(&frame(data, width as u32, height as u32, PixelLayout::Bgrx));
+                let unit = RECEIVER.with(|receiver| {
+                    receiver
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap()
+                });
+                if !unit.keyframe {
+                    sizes.push(unit.data.len());
+                }
+            }
+            sizes.iter().sum::<usize>() / sizes.len().max(1)
+        };
+        let mut high = settings(Codec::H264, ChromaMode::Yuv420, 60);
+        high.bitrate_bits_per_second = 20_000_000;
+        let encoder = start(high, None).unwrap();
+        let before = average(&encoder, &frames[..30]);
+        encoder.set_bitrate(2_000_000);
+        // Rate control needs a few frames to settle at the new rate.
+        average(&encoder, &frames[30..35]);
+        let after = average(&encoder, &frames[35..]);
+        assert!(encoder.failure().is_none(), "{:?}", encoder.failure());
+        drop(encoder);
+        let mut low = high;
+        low.bitrate_bits_per_second = 2_000_000;
+        let encoder = start(low, None).unwrap();
+        average(&encoder, &frames[..35]);
+        let started_low = average(&encoder, &frames[35..]);
+        eprintln!(
+            "{before} bytes a frame at 20 Mbit/s, {after} after the change to 2, {started_low} started at 2"
+        );
+        assert!(
+            after * 3 < before,
+            "{after} bytes a frame after the change, {before} before"
+        );
+        assert!(
+            after < started_low * 3 / 2 && started_low < after * 3 / 2,
+            "{after} bytes a frame after the change, {started_low} started at that rate"
+        );
+    }
+
+    /// What ffmpeg reads from an Annex B stream.
+    struct Read {
+        /// What ffprobe says of the stream.
+        probe: String,
+        /// How many frames decode without an error.
+        frames: usize,
+        /// The first picture's planes, one after the other.
+        first: Vec<u8>,
+    }
+
+    /// What ffmpeg reads from `units`; `None` without ffmpeg.
+    fn ffmpeg_reads(codec: Codec, chroma: ChromaMode, units: &[EncodedAccessUnit]) -> Option<Read> {
+        use std::process::Command;
+        let format = match codec {
+            Codec::H264 => "h264",
+            Codec::H265 => "hevc",
+        };
+        let path =
+            std::env::temp_dir().join(format!("meshrmm-nvenc-{}-{format}.bin", std::process::id()));
+        let stream: Vec<u8> = units.iter().flat_map(|unit| unit.data.clone()).collect();
+        std::fs::write(&path, stream).unwrap();
+        let probe = Command::new("ffprobe")
+            .args(["-v", "error", "-f", format, "-show_entries"])
+            .arg("stream=codec_name,profile,width,height,pix_fmt,color_space,color_range")
+            .args(["-of", "compact=p=0"])
+            .arg(&path)
+            .output()
+            .ok()?;
+        let decode = Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-f", format, "-i"])
+            .arg(&path)
+            .args(["-f", "framemd5", "-"])
+            .output()
+            .ok()?;
+        let first = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", format, "-i"])
+            .arg(&path)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt"])
+            .arg(match chroma {
+                ChromaMode::Yuv420 => "yuv420p",
+                ChromaMode::Yuv444 => "yuv444p",
+            })
+            .arg("-")
+            .output()
+            .ok()?;
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            decode.status.success(),
+            "ffmpeg failed: {}",
+            String::from_utf8_lossy(&decode.stderr)
+        );
+        let frames = String::from_utf8_lossy(&decode.stdout)
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .count();
+        Some(Read {
+            probe: String::from_utf8_lossy(&probe.stdout).trim().to_owned(),
+            frames,
+            first: first.stdout,
+        })
+    }
+
+    #[test]
+    fn nvenc_streams_h265_and_4_4_4_where_the_gpu_can() {
+        if !nvenc() {
+            return;
+        }
+        for (codec, chroma, width, height, expected) in [
+            (
+                Codec::H265,
+                ChromaMode::Yuv420,
+                1920,
+                1080,
+                "codec_name=hevc|profile=Main|width=1920|height=1080|pix_fmt=yuv420p|color_range=tv|color_space=bt709",
+            ),
+            (
+                Codec::H265,
+                ChromaMode::Yuv444,
+                1920,
+                1080,
+                "codec_name=hevc|profile=Rext|width=1920|height=1080|pix_fmt=yuv444p|color_range=tv|color_space=bt709",
+            ),
+            (
+                Codec::H264,
+                ChromaMode::Yuv444,
+                1920,
+                1080,
+                "codec_name=h264|profile=High 4:4:4 Predictive|width=1920|height=1080|pix_fmt=yuv444p|color_range=tv|color_space=bt709",
+            ),
+            // Larger than 4K, which H.265 keeps.
+            (
+                Codec::H265,
+                ChromaMode::Yuv420,
+                5120,
+                2880,
+                "codec_name=hevc|profile=Main|width=5120|height=2880|pix_fmt=yuv420p|color_range=tv|color_space=bt709",
+            ),
+        ] {
+            let label = format!("{codec:?} {chroma:?} {width}x{height}");
+            let encoder = match start(settings(codec, chroma, 60), None) {
+                Ok(encoder) => encoder,
+                Err(error) => {
+                    eprintln!("skipped {label}: {error:#}");
+                    continue;
+                }
+            };
+            let profile = encoder.profile();
+            assert_eq!(
+                (profile.kind, profile.codec, profile.chroma),
+                (EncoderKind::Nvenc, codec, chroma),
+                "{label}"
+            );
+            assert_eq!(
+                profile.encoded_size(width as u32, height as u32),
+                (width as u32, height as u32),
+                "{label}"
+            );
+            let units = exercise(&encoder, width, height);
+            drop(encoder);
+            let Some(read) = ffmpeg_reads(codec, chroma, &units) else {
+                eprintln!("{label}: no ffmpeg to decode with");
+                continue;
+            };
+            assert_eq!(read.probe, expected, "{label}");
+            assert_eq!(read.frames, units.len(), "{label}: every frame decodes");
+            // Each plane of the keyframe looks like what was captured.
+            let mut picture = Picture::default();
+            let data = desktop(width, height, 0);
+            picture.convert(
+                &frame(&data, width as u32, height as u32, PixelLayout::Bgrx),
+                false,
+                chroma,
+                profile.max_size,
+                &BandPool::new(4),
+            );
+            let (y, chroma_planes) = read.first.split_at(picture.y.len());
+            let (u, v) = chroma_planes.split_at(picture.u.len());
+            // A single-frame budget quantizes the keyframe heavily; planes
+            // out of place or swapped differ by over 40.
+            let planes = [
+                ("Y", y, &picture.y),
+                ("U", u, &picture.u),
+                ("V", v, &picture.v),
+            ];
+            for (name, decoded, expected) in planes {
+                let difference = mean_difference(decoded, expected);
+                assert!(difference < 24.0, "{label}: {name} differs by {difference}");
+            }
+            let swapped = mean_difference(u, &picture.v);
+            assert!(swapped > 40.0, "{label}: U is like V ({swapped})");
+        }
     }
 }

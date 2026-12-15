@@ -208,7 +208,7 @@ pub enum SessionMessage {
     },
 }
 
-/// Size of the virtual monitor a Windows Agent adds to a console that has no
+/// Size of the virtual monitor an Agent adds to a console that has no
 /// display attached, so there is a desktop to view. The viewer chooses it;
 /// the Agent ignores it while a real monitor is connected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -322,7 +322,19 @@ impl SessionMessage {
 pub enum DesktopSession {
     Console,
     Background,
-    Rdp { id: u32, user: String },
+    Rdp {
+        id: u32,
+        user: String,
+    },
+    /// A Linux graphical session with a display server of its own that
+    /// draws while it is not on the console, such as an xrdp, VNC or GNOME
+    /// remote login session. `id` is the Agent's name for it, `kind` what
+    /// it is, such as `xrdp :10`.
+    Graphical {
+        id: String,
+        user: String,
+        kind: String,
+    },
 }
 
 impl DesktopSession {
@@ -331,6 +343,7 @@ impl DesktopSession {
             Self::Console => "Console".into(),
             Self::Background => "Background".into(),
             Self::Rdp { id, user } => format!("{user} (RDP {id})"),
+            Self::Graphical { user, kind, .. } => format!("{user} ({kind})"),
         }
     }
 }
@@ -926,6 +939,29 @@ mod desktop_session_tests {
             height: 1080,
             primary: false,
         }
+    }
+
+    #[test]
+    fn linux_graphical_sessions_are_named_by_user_and_kind() {
+        let xrdp = DesktopSession::Graphical {
+            id: "7".into(),
+            user: "alice".into(),
+            kind: "xrdp :10".into(),
+        };
+        assert_eq!(xrdp.label(), "alice (xrdp :10)");
+        let displays = vec![
+            display(1, DesktopSession::Console),
+            display(0x8000_0001, xrdp.clone()),
+        ];
+        assert_eq!(
+            Display::sessions(&displays),
+            vec![DesktopSession::Console, xrdp]
+        );
+        let catalog = SessionMessage::DisplayCatalog { displays };
+        assert_eq!(
+            SessionMessage::decode(&catalog.encode().unwrap()).unwrap(),
+            catalog
+        );
     }
 
     #[test]

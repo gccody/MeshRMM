@@ -241,6 +241,13 @@ pub enum AgentCommand {
     SetLocalAdminPassword {
         request: crate::LocalAdminPasswordRequest,
     },
+    /// The server holds none of these recovery keys the Agent escrowed
+    /// ([`crate::VolumeEncryption::escrowed_key_ids`]), as after the device
+    /// was enrolled again. The Agent can't read an escrowed key back, so it
+    /// replaces each with a new one it escrows, then checks its posture.
+    ReplaceRecoveryKeys {
+        key_ids: Vec<String>,
+    },
 }
 
 /// Agent-to-coordinator lifecycle notifications and reports.

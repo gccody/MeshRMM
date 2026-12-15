@@ -42,6 +42,9 @@ use crate::remote::unsent::{ATTEMPTS, Report, Unsent};
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+// Kept apart from the Mac's tools so its tests run on every platform.
+#[cfg(any(target_os = "macos", test))]
+mod macos_restart;
 #[cfg(unix)]
 mod process;
 mod schedule;

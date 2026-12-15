@@ -1,21 +1,22 @@
 # Credential passthrough
 
-Credential passthrough lets a technician sign in to a Windows computer, or
-answer a User Account Control (UAC) prompt, with a username and password
+Credential passthrough lets a technician sign in to a computer, unlock it,
+or answer a Windows User Account Control (UAC) prompt, a macOS
+authorization dialog or a Linux polkit dialog, with a username and password
 that MeshRMM keeps for the computer or its company, without seeing the
 password. The technician picks the credential from the viewer's key menu
 during a remote session; the server sends it to the Agent, which fills the
-Windows prompt the session shows. The password never reaches the viewer,
+password prompt the session shows. The password never reaches the viewer,
 the website or the technician's computer.
 
 The managed local administrator password of a device a [local
 administrator password](local-admin-passwords.md) policy covers is offered
 the same way, without being stored as a credential: see [filling
-it](local-admin-passwords.md#filling-it-into-a-windows-prompt).
+it](local-admin-passwords.md#filling-it-into-a-prompt).
 
-It complements [credential autofill](credential-autofill.md), where the
-person at the computer types their own Windows credentials into a dialog
-and the Agent keeps them on the computer. Passthrough credentials are the
+On Windows it complements [credential autofill](credential-autofill.md),
+where the person at the computer types their own Windows credentials into
+a dialog and the Agent keeps them on the computer. Passthrough credentials are the
 MSP's: a local administrator account, a domain administrator, a break-glass
 account, kept centrally and offered on every device they apply to.
 
@@ -31,9 +32,10 @@ Three things, all of which must hold when a fill is asked for:
 3. **A credential** for the device: one of its own, or one of its
    company's. A device in no company has only its own.
 
-The device must be a Windows computer, and the session must be on a
-desktop where the Agent can fill prompts: an installed-service session on
-the console or a Remote Desktop session, not the background desktop.
+The session must be one of the installed Agent, on a desktop where it can
+fill prompts: on Windows the console or a Remote Desktop session, not the
+background desktop; on a Mac or Linux computer the console's session,
+including its login screen.
 
 ## Storing credentials
 
@@ -42,9 +44,10 @@ A credential has:
 - a **name**, up to 80 characters, unique (ignoring case) among its
   owner's credentials: "Local admin", "Domain admin";
 - a **username**, as Windows takes it: `.\Administrator` for a local
-  account, `CONTOSO\admin` or `admin@contoso.com` for a domain account. Up
-  to 513 UTF-16 code units, the longest a Windows prompt holds, with no
-  control characters;
+  account, `CONTOSO\admin` or `admin@contoso.com` for a domain account. A
+  Mac or Linux computer gets `.\name` as `name`, so one local account's
+  credential serves every platform. Up to 513 UTF-16 code units, the
+  longest a Windows prompt holds, with no control characters;
 - a **password**, up to 256 UTF-16 code units, not empty, without a NUL.
 
 A company's credentials (on its page, `/company?id=…`, **Credentials**)
@@ -67,16 +70,12 @@ decrypted only to send one to an Agent for a fill.
 
 ## Filling a prompt
 
-In a session with a Windows device, the viewer's key menu lists the
-credentials the technician may fill under **Fill a stored credential**, each
-as its name and username, the device's own first. An entry is enabled while
-a supported sign-in or UAC password prompt shows on the session's desktop,
-the same prompts [credential autofill](credential-autofill.md) accepts:
-the Windows sign-in and lock screen (`LogonUI.exe`) and UAC credential
-prompts (`consent.exe`), with Windows's own password provider, not a PIN,
-smart card or third-party provider. When the session can't use stored
-credentials the menu says why instead (passthrough is off, the technician
-lacks the permission, or the device isn't a Windows computer).
+In a session, the viewer's key menu lists the credentials the technician
+may fill under **Fill a stored credential**, each as its name and username,
+the device's own first. An entry is enabled while a supported password
+prompt shows in the session (see below). When the session can't use stored
+credentials the menu says why instead (passthrough is off, or the
+technician lacks the permission).
 
 Choosing one:
 
@@ -88,25 +87,101 @@ Choosing one:
    It records `credential.fill` in the audit log and sends the username and
    password to the Agent over its control connection (TLS), as a remote tool
    request for that session.
-3. The Agent's service checks that the session is its active one and is not
-   on the background desktop, and that a supported prompt shows. It encrypts
-   the credential with DPAPI for the LocalSystem account at once and hands
-   only that ciphertext to the session's input helper, as autofill does,
-   then wipes its plaintext copy. The helper decrypts it, checks the prompt
-   again and fills its fields through UI Automation, and wipes its copies.
-4. The key icon's tooltip says whether Windows took it. Review the account
-   and select **Sign in** (or **Yes**) yourself: nothing is submitted for
-   you.
+3. The Agent checks that the session is its active one and that a
+   supported prompt shows, and fills it as below. Nothing keeps the
+   credential afterwards, and the copies the Agent made are wiped.
+4. The key icon's tooltip says whether the prompt took it. Review the
+   account and submit the prompt yourself: nothing is submitted for you.
+
+Each fill is one request: nothing is retried. The operating system's own
+sign-in rules still apply: lockout after failed attempts, account
+restrictions, and a reachable domain controller (or cached credentials)
+for a domain account.
+
+The credential only ever goes into the password field of a prompt the
+operating system itself shows, found and checked through its accessibility
+interface and set on that field directly. It is never typed as keystrokes,
+so a chat window or a document that has the focus can't receive it.
+
+### Windows
+
+The Windows sign-in and lock screen (`LogonUI.exe`) and UAC credential
+prompts (`consent.exe`), with Windows's own password provider, not a PIN,
+smart card or third-party provider: the same prompts [credential
+autofill](credential-autofill.md) accepts. The session can't be on the
+background desktop.
+
+The service encrypts the credential with DPAPI for the LocalSystem account
+at once and hands only that ciphertext to the session's input helper, as
+autofill does, then wipes its plaintext copy. The helper decrypts it,
+checks the prompt again and fills its fields through UI Automation.
 
 If the prompt has a username field (**Other user** on the sign-in screen,
 or a UAC prompt for a standard user), both fields are filled. Otherwise
 only the password is, so choose the right account on the sign-in screen
 first, or **Other user** for a domain account.
 
-Each fill is one request: nothing is retried, and the Agent keeps nothing
-afterwards. Windows's own sign-in rules still apply: lockout after failed
-attempts, account restrictions, and a reachable domain controller (or
-cached credentials) for a domain account.
+### macOS
+
+The login window and lock screen (`loginwindow`) and authorization dialogs,
+such as "System Settings wants to make changes" (`SecurityAgent` and
+`authorizationhost`). A prompt is a process with a window on screen whose
+executable is one of those three on the sealed system volume, which nothing
+else can write. Its password field is its one enabled secure text field
+whose value the Accessibility API lets the Agent set; a dialog with several,
+as when changing a password, is refused.
+
+The coordinator hands the credential to the session's helper over their
+socket, which only root and the session's user can reach. The helper
+checks the prompt again, sets the fields' values through the Accessibility
+permission it already has, and wipes its copies. A text field beside the
+password in the same window, as in an authorization dialog or the login
+window's **Other…**, gets the username; otherwise choose the account first.
+
+### Linux
+
+- **Login screens:** GDM's, and SDDM's and LightDM's (`sddm-greeter`,
+  `lightdm-gtk-greeter`, `slick-greeter`).
+- **Lock screens:** GNOME's, and KDE Plasma's (`kscreenlocker_greet`).
+- **polkit dialogs** of an agent in a process of its own: GNOME's
+  (`polkit-gnome-authentication-agent-1`, as Xfce and others use), KDE's
+  and MATE's.
+
+The session's helper finds the prompt on the session's AT-SPI
+accessibility bus, which screen readers use. A prompt is an application
+there that the bus daemon says is a process of the session's own user (the
+greeter's, at the login screen), running one of those programs from a file
+that root owns and nobody else can change, in a folder likewise. Its
+password field is its one object of the password-text role that shows and
+takes text; the helper sets the text through the AT-SPI EditableText
+interface. A text field beside it in the same window gets the username.
+
+GNOME Shell shows polkit's dialog itself, alike the keyring's password
+prompt, which any program in the session may open and which hands what is
+typed back to that program, and the shell's prompts for Wi-Fi passwords and
+encrypted disks. They can't be told apart, so on GNOME only the login and
+lock screens, which are not dialogs, are filled; type a password into
+GNOME's polkit dialog yourself. GDM asks for the name and then the password
+in the same place: type the name, then fill the password.
+
+Qt programs (SDDM, KDE's polkit agent, Plasma's lock screen) join the
+accessibility bus only while the desktop's accessibility support is on,
+for example for a screen reader; otherwise their prompts don't count as
+showing.
+
+**The signed-in user can read what is filled into their own session.**
+Windows prompts run as the system, and macOS protects its prompts and the
+Agent's helper from other programs, so on both the person at the computer
+never gets the password. On Linux, a polkit agent and a lock screen run as
+the signed-in user, and so does the Agent's helper in that session, which
+receives the password in plaintext to fill it. That user, or malware
+running as them, could read a credential filled there, such as a domain
+administrator's password, as they could read what the technician types
+there. A login screen runs as the display manager's own account, not a
+user's, and has no such exposure. Fill a user's lock screen or polkit
+dialog only on a computer whose user you trust with that credential, or
+use a credential meant for that computer alone, such as its [managed
+local administrator password](local-admin-passwords.md).
 
 ## Audit
 
@@ -116,7 +191,7 @@ cached credentials) for a domain account.
   name and username it had before, if they changed. Never the password.
 - `credential.fill`, on the device, with the credential's ID, name,
   username and owner, and the session's ID. It is recorded when the server sends the
-  fill, whether Windows then accepts the credential or not.
+  fill, whether the prompt then accepts the credential or not.
 
 ## API
 
@@ -174,16 +249,26 @@ under `settings.manage`.
   and the checks of usernames and passwords.
   `ToolOperation::FillCredential` and `ToolReply::CredentialFilled` carry
   it over the remote tools' request and answer
-  (`server/src/tools/mod.rs`).
+  (`server/src/tools/mod.rs`). `server/src/local_admin/mod.rs` names the
+  managed account as the device's platform takes it.
 - `server/src/credentials.rs`: the store, sealing passwords and who may
   see and change what; `server/src/api/credentials.rs`: the website's
   routes; `server/src/api/remote.rs`: the session's listing and fill.
   Table `stored_credentials`; setting `settings.credential_passthrough`.
 - `agent/src/remote/mod.rs` takes a fill for the active session and hands
   it to the session's input controller (`ScreenInput::fill_credential`),
-  which `agent/src/remote/capture_helper/input_controller.rs` seals with
-  `agent/src/remote/credentials.rs` and sends to the input helper.
+  through `agent/src/remote/credential_fills.rs`. On Windows
+  `agent/src/remote/capture_helper/input_controller.rs` seals it with
+  `agent/src/remote/credentials.rs` and sends it to the input helper.
   `CredentialState::prompt_ready` tells the viewer a prompt shows.
+- On macOS and Linux the coordinator (`agent/src/remote/helper/coordinator.rs`)
+  sends `Request::FillCredential` to the console's session helper
+  (`helper/host.rs`), which also watches for a prompt each second during a
+  session and reports `Event::CredentialPrompt`.
+  `agent/src/remote/credential_prompts.rs` decides which processes are
+  prompts and which fields take the credential; `macos/prompt.rs` reads and
+  fills them through the Accessibility API, `linux/prompt.rs` through
+  AT-SPI.
 - `remote/src/stored_credentials.rs`: the viewer's listing and fills;
   `remote/src/toolbar/menu.rs` builds the key menu.
 - `dashboard/features/credentials/`: the **Credentials** sections and the
@@ -199,5 +284,15 @@ under `settings.manage`.
   sent to the Agent otherwise.
 - `cargo test -p meshrmm-agent credentials` on Windows: sealing a
   credential into the prompt's layout and refusing ones that don't fit.
+- `cargo test -p meshrmm-agent credential_prompts`, on any platform: which
+  macOS and Linux programs are prompts, that a Linux one must be installed
+  by the system, which fields take the username and the password, and
+  that GNOME Shell's dialogs are refused. `cargo test -p meshrmm-agent
+  stored_credential` on macOS and Linux: a fill goes to the console's
+  helper, and the prompt's state follows the console.
+- On Linux, a nested GNOME Shell (`dbus-run-session -- gnome-shell
+  --headless --virtual-monitor 1024x768 --wayland-display test`) shows the
+  shell's prompts on a bus of its own, away from the desktop: a keyring
+  prompt opened through gcr's `SystemPrompt` must be refused.
 - `cargo test -p meshrmm-remote toolbar`: the key menu.
 - `npm test` in `dashboard`.

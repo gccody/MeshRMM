@@ -26,6 +26,10 @@ pub(super) struct Interface {
     pub(super) loopback: bool,
     pub(super) mac_address: Option<String>,
     pub(super) addresses: Vec<AdapterAddress>,
+    /// The link speed the driver gave the kernel, in bits per second, which
+    /// macOS keeps in 32 bits: a faster link reads as `u32::MAX`.
+    #[cfg(target_os = "macos")]
+    pub(super) baudrate: Option<u64>,
 }
 
 /// Every interface by name, with its addresses and, where the system lists
@@ -95,6 +99,14 @@ pub(super) fn interfaces() -> anyhow::Result<BTreeMap<String, Interface>> {
                         std::slice::from_raw_parts(current.ifa_addr.cast::<u8>().add(start), 6)
                     };
                     interface.mac_address = Some(format_mac(bytes));
+                }
+                if !current.ifa_data.is_null() {
+                    // SAFETY: an AF_LINK entry's data is the interface's
+                    // if_data, which may not be aligned.
+                    let data = unsafe {
+                        std::ptr::read_unaligned(current.ifa_data.cast::<libc::if_data>())
+                    };
+                    interface.baudrate = Some(u64::from(data.ifi_baudrate));
                 }
             }
             #[cfg(target_os = "linux")]

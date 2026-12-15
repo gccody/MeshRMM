@@ -22,9 +22,11 @@ With a graphical session on the computer's screen, remote sessions too:
 - **Video.** The session's display server is captured: X11 directly, GNOME
   on Wayland through Mutter's screencast interface, KDE Plasma on Wayland
   through KWin's, and wlroots compositors such as sway and Hyprland through
-  wlr-screencopy. OpenH264 encodes the frames in software as H.264 4:2:0, at
-  up to 30 frames a second, scaling a display larger than 3840 × 2160 down
-  to fit. GNOME on Wayland refuses screen capture at its
+  wlr-screencopy. With NVIDIA's proprietary driver (520 or later), NVENC
+  encodes the frames as H.264 or H.265, in 4:4:4 where the GPU can, at up to
+  60 frames a second. Elsewhere, including on Intel and AMD GPUs, OpenH264
+  encodes them in software as H.264 4:2:0, at up to 30 frames a second,
+  scaling a display larger than 3840 × 2160 down to fit. GNOME on Wayland refuses screen capture at its
   login screen and while its screen is locked. When the console's session
   is locked, the Agent unlocks it through logind, so the technician sees the
   desktop, and locks it again when the remote session ends; the session
@@ -34,8 +36,12 @@ With a graphical session on the computer's screen, remote sessions too:
 - **Input.** A virtual keyboard and pointer from uinput carry the viewer's
   keys and pointer. The display server reads them like real devices, so
   input reaches the lock and login screens too, and the session's own
-  keyboard layout applies. **Type clipboard** types the characters a US
-  keyboard has. In X11 sessions, the Agent tells the user's own
+  keyboard layout applies. **Type clipboard** presses the keys that type
+  each character in the session's keyboard layout, which the session's
+  helper reads from the X server or the Wayland compositor and maps with
+  libxkbcommon, dead keys included. On X11 a character the layout lacks is
+  bound to a spare keycode while it is typed; on Wayland it is skipped. In
+  X11 sessions, the Agent tells the user's own
   keyboard and mouse from the viewer's, so the viewer shows the user's
   pointer while they use it and marks the monitor it is on.
 - **Audio.** The default output's sound is captured through the PulseAudio
@@ -46,16 +52,21 @@ With a graphical session on the computer's screen, remote sessions too:
   directly, and GNOME through Xwayland. Copied files go on an X11 clipboard
   as both `text/uri-list` and GNOME's `x-special/gnome-copied-files`, the
   only format Thunar, Caja and Nemo paste. **Send files** asks with zenity or
-  kdialog. Files dropped on the remote view go to the transfer folder.
-- **Chat.** The technician's messages show as desktop notifications with a
-  **Reply** button, which asks for the answer in a dialog.
+  kdialog. Files dropped on the remote view are dragged, with XDND, onto
+  the window at the drop point in an X11 session, and go to the transfer
+  folder in a Wayland session or when the window declines them.
+- **Chat.** A chat window shows the conversation, with a box to answer in:
+  Enter sends and Shift+Enter starts a new line. A message from the
+  technician opens it, and the tray icon or the banner's **Chat** button
+  opens it again. The session helper draws it itself on X11 and Wayland,
+  on the CPU, so it needs no GPU and no toolkit installed.
 - **Tray icon.** The Agent's icon stays in the desktop's tray while it
   runs, where the desktop shows StatusNotifierItems, as KDE Plasma and Ubuntu's
   GNOME do. During a session, clicking it, or its
-  menu's **Reply** item, asks for a chat reply.
+  menu's **Chat** item, opens the chat window.
 - **Company policy.** The session banner is a notification that stays until
   the session ends. The connection notification is a notification too, and
-  the approval prompt a zenity or kdialog dialog. logind tells the Agent
+  the approval prompt a window of the helper's own, like the chat window. logind tells the Agent
   whether the session is locked or at the login screen, and an X11 session's
   X server how long it has had no input (otherwise logind's idle hint). A
   console with no session at all, as on a server, counts as locked and idle.
@@ -72,11 +83,18 @@ With a graphical session on the computer's screen, remote sessions too:
   user's session.
 - **Restart.** The viewer offers only **Restart…**; Linux has no Safe Mode
   for the Agent, and no Ctrl+Alt+Del button.
+- **Restarts after updates** show a desktop notification to every signed-in
+  user, again as the restart nears, besides `shutdown`'s terminal warning
+  ([patch management](patch-management.md#installing)).
 - **[Screen thumbnails](screen-thumbnails.md)** of the console's session.
   GNOME and KDE show their screen-sharing indicator for the moment a
   thumbnail is captured.
 
-There is no background mode, credential autofill or virtual monitor on Linux.
+There is no background mode or credential autofill on Linux. A virtual
+monitor for a computer without one comes from GNOME, KDE or sway, not X11
+([video](video.md#computers-without-a-monitor)).
+[Credential passthrough](credential-passthrough.md#linux) fills login
+screens, lock screens and polkit dialogs, not GNOME's polkit dialog.
 
 | Session | Capture | Needs |
 |---|---|---|
@@ -84,6 +102,45 @@ There is no background mode, credential autofill or virtual monitor on Linux.
 | GNOME on Wayland | Mutter's `org.gnome.Mutter.ScreenCast` D-Bus API and PipeWire | `libpipewire-0.3` |
 | KDE Plasma on Wayland | KWin's `zkde_screencast_unstable_v1` and PipeWire | `libpipewire-0.3`, the Agent's desktop file |
 | sway, Hyprland and other wlroots compositors | `zwlr_screencopy_manager_v1` | nothing more |
+
+### Other sessions
+
+Besides the console's, a remote session can show every session whose
+display server draws while it is not on the screen, which the viewer's
+user-session menu lists by user and kind, as it lists a Windows computer's
+Remote Desktop sessions:
+
+| Session | Found as | Named | Input |
+|---|---|---|---|
+| xrdp (xorgxrdp or Xvnc) | a logind X11 session with no seat, or xrdp's Xorg | `xrdp :10` | XTEST |
+| TigerVNC and other VNC servers | a logind X11 session with no seat, or an `Xvnc` process | `VNC :2` | XTEST |
+| A user's own `Xvfb`, `Xephyr` or `Xnest` | its process, serving no logind session | `Xvfb :99` | XTEST |
+| GNOME remote login (GNOME 46 and later) | a logind Wayland session with no seat, marked remote | `GNOME remote login` | Mutter's remote desktop session |
+| GNOME headless (`gnome-shell --headless`) | a logind Wayland session with no seat | `GNOME headless` | Mutter's remote desktop session |
+| Another seat's active session | a logind session on a seat other than `seat0` | the seat, `seat1` | XTEST; GNOME through Mutter |
+
+Choosing one of its displays moves the session there: capture, input,
+clipboard, files and chat use that session's helper, and the console's
+helper is left as when the console changes. The viewer's input goes to the
+session's own display server, which reads none of the coordinator's uinput
+devices: XTEST makes the X server deliver it from its `Virtual core XTEST`
+devices, which the session's helper then counts as the viewer's, and a GNOME
+session's capture runs inside a Mutter remote desktop session that also
+takes the input, as GNOME's own remote desktop server does. The helper runs
+as the session's user, so it reaches no other session. Audio and
+Ctrl+Alt+Del are the console's, Block input blocks the computer's own
+keyboard and pointer, and close actions act on the console's user. When such a session ends, the remote session shows the console again
+and the technician is told. When the console shows no session at all, as on
+a server with only xrdp sessions, a remote session starts on the first
+offered session.
+
+Not offered: the other sessions on `seat0`, such as a user switched away
+from, which wait on their virtual terminals and draw nothing until they are
+switched to; a login screen off `seat0`, such as GNOME's remote login
+greeter; Wayland sessions off `seat0` whose compositor is not GNOME's
+(KDE's KRdp, a headless sway), whose compositors offer the Agent no way to
+inject input; another seat's inactive session; and X servers run as root,
+which serve no user's desktop.
 
 KWin lends its screencast interface only to programs a desktop file names,
 so the installer adds `/usr/share/applications/meshrmm-agent.desktop`. KWin
@@ -132,17 +189,22 @@ reason when enrollment fails.
 
 - systemd runs the **root coordinator**, which keeps the signaling
   connection and the WebRTC session.
-- The coordinator asks logind for the computer's sessions every second, and
-  starts a **session helper** in each X11 or Wayland session, login screens
-  included, as the session's user. A helper gets the session's display
-  variables from the session's own processes (GNOME and KDE keep them in the
-  user's systemd services), one end of a socket pair to talk to the
-  coordinator on, and two `/dev/uinput` descriptors, which only root can
-  open. A helper that stops starts again after five seconds, and every
-  helper ends with the coordinator.
+- The coordinator asks logind for the computer's sessions every second,
+  looks for X servers that serve none (by their processes' command lines),
+  and starts a **session helper** in each X11 or Wayland session, login
+  screens included, and for each such X server, as the session's user. A
+  helper gets the session's display variables from the session's own
+  processes (GNOME and KDE keep them in the user's systemd services; an X11
+  session's must name its display), the X server's `-auth` file when they
+  name none, and one end of a socket pair to talk to the coordinator on. The
+  coordinator keeps the `/dev/uinput` descriptors, which only root can open,
+  and injects the console's input itself. A helper that stops starts again
+  after five seconds, and every helper ends with the coordinator.
 - The console is the active session on `seat0`. Remote sessions and
   thumbnails use its helper, and a session moves to another helper when the
-  console changes.
+  console changes. A session with a display server of its own (see
+  [Other sessions](#other-sessions)) is offered beside it, its displays
+  listed by its helper every five seconds.
 - Blocking the user's input needs root, so the coordinator grabs the
   devices itself.
 
@@ -165,8 +227,8 @@ Package managers the Agent runs for update and application scans, installs
 and uninstalls start in a transient systemd scope of their own (`systemd-run
 --scope`), outside the service's control group, and write to unnamed files
 rather than pipes. So when the Agent stops anyway, by a crash, a
-`systemctl restart` or an update past its 24 hours, an `apt-get` or `dnf`
-transaction runs to its end instead of being killed halfway; its result is
+`systemctl restart` or an update past its 24 hours, an `apt-get`, `dnf` or
+`zypper` transaction runs to its end instead of being killed halfway; its result is
 lost with the Agent. The Agent still stops it at its time limit, and systemd
 a minute after that if the Agent is gone. This needs systemd recent enough to
 stop a scope at a time limit (`RuntimeMaxSec=` on scopes); without it, or

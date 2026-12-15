@@ -1,5 +1,5 @@
 use super::{Action, QUALITY_PRESETS, State, quality_label};
-use meshrmm_protocol::{ChromaMode, QualityPreset, RunAs};
+use meshrmm_protocol::{ChromaMode, DevicePlatform, QualityPreset, RunAs};
 
 /// What a menu item does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +25,7 @@ pub enum Command {
     SendToolboxFile(usize),
     RefreshToolbox,
     /// Fills the stored credential at this place in the offered listing
-    /// into the Windows prompt the session shows.
+    /// into the password prompt the session shows.
     FillStoredCredential(usize),
 }
 
@@ -171,41 +171,32 @@ pub fn menu(action: Action, state: &State) -> Vec<MenuEntry> {
     }
 }
 
-/// The key menu: the endpoint's own saved credentials (autofill), then the
-/// credentials the server keeps for the device (passthrough), each enabled
-/// while a supported Windows prompt shows, and the latest fill's status.
-/// Without a session to ask the server, it has the autofill items only.
+/// The key menu: on Windows the endpoint's own saved credentials
+/// (autofill), then the credentials the server keeps for the device
+/// (passthrough), each enabled while a supported prompt shows, and the
+/// latest fill's status. Without a session to ask the server, it has the
+/// autofill items only.
 pub fn credentials_menu(
     state: &State,
     stored: &crate::stored_credentials::Snapshot,
 ) -> Vec<MenuEntry> {
     let credentials = &state.credentials;
     let allowed = !state.input_blocked;
-    // The autofill's status and errors stay in the key icon's tooltip.
-    let mut entries = vec![
-        entry(
-            "Autofill saved credentials",
-            false,
-            allowed && credentials.can_autofill,
-            Command::AutofillCredentials,
-        ),
-        entry(
-            "Prompt for credentials",
-            false,
-            allowed && credentials.available && !credentials.prompt_active,
-            Command::PromptCredentials,
-        ),
-        entry(
-            "Forget saved credentials",
-            false,
-            allowed && credentials.saved && !credentials.prompt_active,
-            Command::ForgetCredentials,
-        ),
-    ];
+    let mut entries = Vec::new();
+    // Only Windows saves the remote user's own credentials. The autofill's
+    // status and errors stay in the key icon's tooltip.
+    if state.windows_device() {
+        entries.extend(autofill_entries(state));
+    }
     if !stored.available {
+        if entries.is_empty() {
+            entries.push(status("Stored credentials are unavailable in this session"));
+        }
         return entries;
     }
-    entries.push(MenuEntry::Separator);
+    if !entries.is_empty() {
+        entries.push(MenuEntry::Separator);
+    }
     match &stored.listing {
         None if stored.loading || stored.error.is_none() => {
             entries.push(status("Loading stored credentials…"));
@@ -233,9 +224,7 @@ pub fn credentials_menu(
                     },
                 ));
                 if allowed && !credentials.prompt_ready {
-                    entries.push(status(
-                        "Available while a Windows sign-in or UAC prompt shows",
-                    ));
+                    entries.push(status(prompt_hint(state.device)));
                 }
             }
         },
@@ -244,6 +233,47 @@ pub fn credentials_menu(
         entries.push(status(stored.status.clone()));
     }
     entries
+}
+
+/// The autofill items: the endpoint's own saved credentials.
+fn autofill_entries(state: &State) -> [MenuEntry; 3] {
+    let credentials = &state.credentials;
+    let allowed = !state.input_blocked;
+    [
+        entry(
+            "Autofill saved credentials",
+            false,
+            allowed && credentials.can_autofill,
+            Command::AutofillCredentials,
+        ),
+        entry(
+            "Prompt for credentials",
+            false,
+            allowed && credentials.available && !credentials.prompt_active,
+            Command::PromptCredentials,
+        ),
+        entry(
+            "Forget saved credentials",
+            false,
+            allowed && credentials.saved && !credentials.prompt_active,
+            Command::ForgetCredentials,
+        ),
+    ]
+}
+
+/// When stored credentials can be filled on `device`.
+fn prompt_hint(device: Option<DevicePlatform>) -> &'static str {
+    match device {
+        None | Some(DevicePlatform::Windows) => {
+            "Available while a Windows sign-in or UAC prompt shows"
+        }
+        Some(DevicePlatform::Macos) => {
+            "Available while the login window, the lock screen or an authorization dialog asks for a password"
+        }
+        Some(DevicePlatform::Linux) => {
+            "Available while a login screen, a lock screen or a polkit dialog other than GNOME's asks for a password"
+        }
+    }
 }
 
 /// What the viewer asks before restarting the remote computer: the title,

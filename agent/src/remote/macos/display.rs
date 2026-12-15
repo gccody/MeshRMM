@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use meshrmm_protocol::{DesktopSession, Display, DisplayId};
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin,
-    CGDisplayIsMain, CGDisplayMode, CGError, CGGetActiveDisplayList,
+    CGDisplayIsMain, CGDisplayMode, CGError, CGGetActiveDisplayList, CGGetOnlineDisplayList,
 };
 
 const MAX_DISPLAYS: usize = 32;
@@ -16,17 +16,33 @@ pub(crate) const ALL_DISPLAYS: &str = "All monitors";
 /// viewer handles.
 const LARGEST_PICTURE: (f64, f64) = (3840.0, 2160.0);
 
-pub(crate) fn enumerate() -> anyhow::Result<Vec<Display>> {
+/// The IDs of the active displays, those macOS draws on.
+pub(crate) fn active_ids() -> anyhow::Result<Vec<CGDirectDisplayID>> {
+    display_list(CGGetActiveDisplayList, "active")
+}
+
+/// The IDs of the connected displays, asleep or not: none on a Mac without
+/// a monitor.
+pub(crate) fn online_ids() -> anyhow::Result<Vec<CGDirectDisplayID>> {
+    display_list(CGGetOnlineDisplayList, "connected")
+}
+
+type ListDisplays = unsafe extern "C-unwind" fn(u32, *mut CGDirectDisplayID, *mut u32) -> CGError;
+
+fn display_list(list: ListDisplays, kind: &str) -> anyhow::Result<Vec<CGDirectDisplayID>> {
     let mut ids = [0 as CGDirectDisplayID; MAX_DISPLAYS];
     let mut count = 0;
     // SAFETY: the list holds MAX_DISPLAYS entries and `count` is a valid out pointer.
-    let error =
-        unsafe { CGGetActiveDisplayList(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count) };
+    let error = unsafe { list(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count) };
     if error != CGError::Success {
-        bail!("Quartz could not list the active displays ({})", error.0);
+        bail!("Quartz could not list the {kind} displays ({})", error.0);
     }
+    Ok(ids[..count as usize].to_vec())
+}
+
+pub(crate) fn enumerate() -> anyhow::Result<Vec<Display>> {
     let mut external = 0;
-    let mut displays = ids[..count as usize]
+    let mut displays = active_ids()?
         .iter()
         .map(|&id| {
             let bounds = CGDisplayBounds(id);

@@ -1,5 +1,5 @@
 use anyhow::{Context, ensure};
-use meshrmm_protocol::{DisplayId, FileDestination, FileMessage};
+use meshrmm_protocol::{FileDestination, FileMessage};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -9,9 +9,9 @@ use std::{
 };
 
 use crate::{
-    AckWindow, Admission, CACHE_SWEEP_INTERVAL, Command, Incoming, KEPT_CLIPBOARD_BATCHES,
-    OutgoingFiles, PEER_PICK_ID, PasteShortcut, Placement, Refusal, Role, SEND_WINDOW,
-    answers_peer_pick, commit_documents, end_transfer, id, message_id, native,
+    AckWindow, Admission, CACHE_SWEEP_INTERVAL, Command, DropFiles, Incoming,
+    KEPT_CLIPBOARD_BATCHES, OutgoingFiles, PEER_PICK_ID, PasteShortcut, Placement, Refusal, Role,
+    SEND_WINDOW, answers_peer_pick, commit_documents, end_transfer, id, message_id, native,
     pick::{OpenPick, PickFor, Picker},
     receive::{CreateFile, move_to_documents},
     remove_batch, remove_batch_folder,
@@ -23,8 +23,6 @@ use crate::{
 type Closed = mpsc::SendError<FileMessage>;
 /// Local files to send and where the peer puts them.
 type Job = (Vec<PathBuf>, FileDestination);
-/// Hands files to the app under a point of a display; true when it took them.
-pub(super) type DropFiles = Box<dyn Fn(&[PathBuf], DisplayId, u16, u16) -> anyhow::Result<bool>>;
 /// Runs work that would hold up the worker on a thread of its own.
 pub(super) type Spawn = Box<dyn Fn(Box<dyn FnOnce() + Send>)>;
 /// Puts files on this computer's clipboard.
@@ -34,8 +32,8 @@ pub(super) type SetClipboardFiles = Box<dyn Fn(&[PathBuf]) -> anyhow::Result<()>
 pub(super) struct Desktop {
     pub(super) documents: Box<dyn Fn() -> anyhow::Result<PathBuf>>,
     pub(super) cache: Box<dyn Fn() -> anyhow::Result<PathBuf>>,
-    /// `None` where the platform cannot drop files on an app (macOS and
-    /// Linux), which then receives a drop straight into Documents.
+    /// `None` for the viewer, which takes no drops; a drop then goes
+    /// straight into Documents.
     pub(super) drop_files: Option<DropFiles>,
     pub(super) pick: Picker,
     pub(super) spawn: Spawn,
@@ -49,14 +47,11 @@ pub(super) struct Desktop {
     pub(super) interactive: bool,
 }
 impl Desktop {
-    pub(super) fn native() -> Self {
+    pub(super) fn native(drop_files: Option<DropFiles>) -> Self {
         Self {
             documents: Box::new(native::documents),
             cache: Box::new(native::cache),
-            #[cfg(windows)]
-            drop_files: Some(Box::new(native::drop_files)),
-            #[cfg(not(windows))]
-            drop_files: None,
+            drop_files,
             // Each thread sets up native file operations (on Windows, the
             // signed-in user's token and OLE) for itself.
             pick: Arc::new(|cancel: &crate::PickCancel| {
@@ -85,6 +80,7 @@ pub(super) fn run(
     status: Arc<Mutex<String>>,
     clipboard_enabled: fn() -> bool,
     paste: Option<PasteShortcut>,
+    drop_files: Option<DropFiles>,
 ) {
     let _native = match native::initialize() {
         Ok(v) => v,
@@ -101,7 +97,7 @@ pub(super) fn run(
         status,
         clipboard_enabled,
         paste,
-        Desktop::native(),
+        Desktop::native(drop_files),
     );
     serve(commands, worker);
 }

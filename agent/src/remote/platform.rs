@@ -111,13 +111,11 @@ pub trait ScreenInput: Send + Sync {
     fn credential_state(&self) -> Option<meshrmm_protocol::CredentialState> {
         None
     }
-    /// Fills a credential the server keeps into the supported Windows
-    /// prompt the session shows (credential passthrough), without
-    /// submitting it.
+    /// Fills a credential the server keeps into the supported sign-in,
+    /// lock screen, UAC, authorization or polkit prompt the session shows
+    /// (credential passthrough), without submitting it.
     fn fill_credential(&self, _username: &str, _password: &str) -> anyhow::Result<()> {
-        anyhow::bail!(
-            "Stored credentials fill Windows prompts only, in sessions of the installed service"
-        )
+        anyhow::bail!("Stored credentials fill prompts only in sessions of the installed Agent")
     }
 
     /// Session 0 audio capture and service SendSAS target only the console.
@@ -240,9 +238,10 @@ impl PlatformScreenStreamer {
             capture_cursor: true,
             next_frame_id: Arc::new(AtomicU64::new(1)),
             direct_files: (!capture_as_active_user).then(|| {
-                meshrmm_file_transfer::TransferSession::agent(Box::new(
-                    meshrmm_file_transfer::windows::paste_files,
-                ))
+                meshrmm_file_transfer::TransferSession::agent(
+                    Box::new(meshrmm_file_transfer::windows::paste_files),
+                    Box::new(meshrmm_file_transfer::windows::drop_files),
+                )
             }),
             direct_chat: meshrmm_chat::ChatSession::with_peer("Viewer"),
             direct_input: Arc::new(Mutex::new(super::input::WindowsInputController::new())),

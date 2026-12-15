@@ -1,14 +1,18 @@
 //! Credential passthrough on this computer: fills a username and password
-//! the server keeps into the Windows sign-in or UAC prompt the active remote
-//! session shows. See docs/credential-passthrough.md.
+//! the server keeps into the password prompt the active remote session
+//! shows: a Windows sign-in or UAC prompt, the macOS login window, lock
+//! screen or an authorization dialog, or a Linux login screen, lock screen
+//! or polkit dialog. See docs/credential-passthrough.md.
 //!
 //! The server asks over the control connection, as a remote tool request
 //! ([`meshrmm_protocol::ToolOperation::FillCredential`]), and the answer
-//! goes back the same way. The session's input controller encrypts the
-//! credential with DPAPI at once and hands only that to the session's
-//! input helper, which fills the prompt as credential autofill does; this
-//! module only checks that the request is for the session running here and
-//! wipes its own copy of the password.
+//! goes back the same way. On Windows the session's input controller
+//! encrypts the credential with DPAPI at once and hands only that to the
+//! session's input helper, which fills the prompt as credential autofill
+//! does; on macOS and Linux the coordinator hands it to the session's
+//! helper over their socket, which fills it through the accessibility API
+//! (`credential_prompts.rs`). This module only checks that the request is
+//! for the session running here and wipes its own copy of the password.
 use std::sync::{Arc, OnceLock};
 
 use meshrmm_protocol::{CredentialFill, RemoteSessionId, ToolErrorCode, ToolReply};
@@ -97,13 +101,7 @@ impl Fills {
 
 /// A fill the session can't take: the server tells the technician why.
 fn refused(message: impl Into<String>) -> ToolReply {
-    // Only Windows fills prompts; elsewhere the server shouldn't ask.
-    let code = if cfg!(windows) {
-        ToolErrorCode::Invalid
-    } else {
-        ToolErrorCode::Unsupported
-    };
-    ToolReply::failed(code, message)
+    ToolReply::failed(ToolErrorCode::Invalid, message)
 }
 
 #[cfg(test)]

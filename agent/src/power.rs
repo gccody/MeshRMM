@@ -28,6 +28,7 @@ pub use linux_impl::*;
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use std::process::Command;
+    use std::time::Duration;
 
     use anyhow::{Context, bail};
 
@@ -56,8 +57,9 @@ mod linux_impl {
     }
 
     /// Restarts the computer after `delay`, through systemd, which warns
-    /// signed-in users with `message`. A later call replaces it.
-    pub fn schedule_restart(delay: std::time::Duration, message: &str) -> anyhow::Result<()> {
+    /// users at a terminal with `message`; users signed in to a desktop see
+    /// it in a notice from their session helper. A later call replaces it.
+    pub fn schedule_restart(delay: Duration, message: &str) -> anyhow::Result<()> {
         let minutes = delay.as_secs().div_ceil(60).max(1);
         let output = Command::new("shutdown")
             .args(["-r", &format!("+{minutes}"), message])
@@ -70,6 +72,7 @@ mod linux_impl {
             );
         }
         tracing::info!(minutes, "Linux will restart to finish installing updates");
+        crate::remote::restart_notice::announce(Duration::from_secs(minutes * 60), message);
         Ok(())
     }
 }
@@ -77,6 +80,7 @@ mod linux_impl {
 #[cfg(target_os = "macos")]
 mod macos_impl {
     use std::process::Command;
+    use std::time::Duration;
 
     use anyhow::{Context, bail};
 
@@ -126,9 +130,10 @@ mod macos_impl {
     }
 
     /// Restarts the Mac after `delay`, as root, warning users signed in to a
-    /// terminal with `message`. `shutdown` forks a copy that waits until
-    /// then, which keeps any output pipe open, so it gets none.
-    pub fn schedule_restart(delay: std::time::Duration, message: &str) -> anyhow::Result<()> {
+    /// terminal with `message`; users signed in to the desktop see it in a
+    /// notice from their session helper. `shutdown` forks a copy that waits
+    /// until then, which keeps any output pipe open, so it gets none.
+    pub fn schedule_restart(delay: Duration, message: &str) -> anyhow::Result<()> {
         use std::process::Stdio;
 
         let minutes = delay.as_secs().div_ceil(60).max(1);
@@ -143,6 +148,7 @@ mod macos_impl {
             bail!("the restart command failed ({status})");
         }
         tracing::info!(minutes, "macOS will restart to finish installing updates");
+        crate::remote::restart_notice::announce(Duration::from_secs(minutes * 60), message);
         Ok(())
     }
 }

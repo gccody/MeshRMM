@@ -21,6 +21,12 @@ export type VolumeEncryption = {
   system: boolean;
   status: EncryptionStatus;
   method: string | null;
+  // The recovery keys the Agent made and escrowed itself (MeshRMM's LUKS
+  // key), by ID; absent when there are none.
+  escrowed_key_ids?: string[];
+  // Why the volume has no escrowed recovery key, when the Agent couldn't
+  // make or escrow one.
+  escrow_problem?: string | null;
 };
 
 // A recovery key the device reported: never its value, which is revealed
@@ -91,6 +97,18 @@ export const ENCRYPTION_LABELS: Record<EncryptionStatus, string> = {
 // Whether a volume counts as encrypted: encrypting already protects what
 // it has done, and the alert waits for it.
 export const countsAsEncrypted = (status: EncryptionStatus) => status === "encrypted" || status === "encrypting";
+
+// A volume's recovery key in a few words: whether the server holds one in
+// use for it, or else why not; null when there's nothing to say, as for a
+// volume that isn't encrypted.
+export function recoveryKeyState(volume: VolumeEncryption, keys: RecoveryKeyInfo[]): { escrowed: boolean; text: string } | null {
+  const escrowedIds = volume.escrowed_key_ids ?? [];
+  const held = keys.some((key) => key.removed_at === null && (key.volume === volume.volume || escrowedIds.includes(key.key_id)));
+  if (held) return { escrowed: true, text: "Escrowed" };
+  if (volume.escrow_problem) return { escrowed: false, text: volume.escrow_problem };
+  if (escrowedIds.length > 0) return { escrowed: false, text: "Being replaced: the server doesn’t hold this key." };
+  return null;
+}
 
 // Whether a product protects the device: on, and not with real-time
 // protection turned off.

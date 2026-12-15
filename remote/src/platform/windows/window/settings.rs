@@ -162,10 +162,8 @@ impl WindowContext {
                 .iter()
                 .position(|choice| *choice == resolution)
                 .unwrap_or(usize::MAX),
-            // On the display page, and only for a device that may be on
-            // Windows, which alone adds a virtual monitor.
-            headless_shown: self.settings_shown.category.get() == SettingsCategory::Display
-                && control.windows_device(),
+            // On the display page.
+            headless_shown: self.settings_shown.category.get() == SettingsCategory::Display,
             recording: control.recording().active(),
             buttons: [
                 (

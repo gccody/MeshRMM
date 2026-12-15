@@ -24,6 +24,8 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 /// How often input state, files and chat are checked during a session.
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 const CLIPBOARD_INTERVAL: Duration = Duration::from_millis(250);
+/// How often a session looks for a password prompt a credential can fill.
+const PROMPT_INTERVAL: Duration = Duration::from_secs(1);
 /// Frames waiting to be written; more are dropped, and the coordinator asks
 /// for a keyframe.
 const QUEUED_EVENTS: usize = 64;
@@ -60,6 +62,11 @@ pub fn run(socket: &Path) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 pub fn run_started(stream: UnixStream, login_window: bool) -> anyhow::Result<()> {
     let input = Arc::new(LocalInput::new()?);
+    // A session with a display server of its own is driven through that
+    // server; the coordinator's uinput devices reach only seat0's.
+    if super::platform::display::offered_session().is_some() {
+        input.inject_into_display_server();
+    }
     // The login screen has no tray, and nobody to chat with there.
     let _tray = (!login_window)
         .then(|| {
@@ -143,6 +150,15 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
         Arc::clone(&stopped),
         events.clone(),
     )?;
+    let prompts = Arc::new(Mutex::new(super::platform::prompt::Prompts::new(
+        login_window,
+    )));
+    let prompt_watch = spawn_prompt_watch(
+        Arc::clone(&prompts),
+        Arc::clone(&active),
+        Arc::clone(&stopped),
+        events.clone(),
+    )?;
     let sequence = Arc::new(AtomicU64::new(0));
     let mut reader = std::io::BufReader::new(stream);
     let result = loop {
@@ -157,6 +173,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
             audio: Arc::clone(&audio),
             active: Arc::clone(&active),
             approval: Arc::clone(&approval),
+            prompts: Arc::clone(&prompts),
             sequence: Arc::clone(&sequence),
             events: events.clone(),
         };
@@ -194,6 +211,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
         .unwrap_or_else(|e| e.into_inner())
         .store(true, Ordering::SeqCst);
     let _ = pump.join();
+    let _ = prompt_watch.join();
     audio.lock().unwrap_or_else(|e| e.into_inner()).take();
     screen.lock().unwrap_or_else(|e| e.into_inner()).stop();
     drop(events);
@@ -209,6 +227,7 @@ struct Served {
     active: Arc<AtomicBool>,
     /// Set to cancel the approval prompt that is showing.
     approval: Arc<Mutex<Arc<AtomicBool>>>,
+    prompts: Arc<Mutex<super::platform::prompt::Prompts>>,
     sequence: Arc<AtomicU64>,
     events: mpsc::SyncSender<Event>,
 }
@@ -269,6 +288,7 @@ impl Served {
             displays: started.displays,
             active_display: started.active_display,
             format: started.format,
+            virtual_display: started.virtual_display,
         })
     }
 }
@@ -287,9 +307,13 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         Request::BeginSession(session) => {
             active.store(true, Ordering::SeqCst);
             // On Linux the coordinator holds the uinput descriptors, so a file
-            // paste's Ctrl+V is sent to it rather than injected here.
+            // paste's Ctrl+V is sent to it rather than injected here. A
+            // session offered as one of its own has a display server that
+            // reads no uinput device, and its helper injects there itself.
             #[cfg(target_os = "linux")]
-            input.use_coordinator_paste(events.clone());
+            if super::platform::display::offered_session().is_none() {
+                input.use_coordinator_paste(events.clone());
+            }
             input.begin_session(&session);
         }
         Request::SetDisplayBorder(enabled) => screen
@@ -311,6 +335,7 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         Request::LockScreen => super::platform::session_close::lock_here()?,
         Request::LogOut => super::platform::session_close::log_out_here()?,
         Request::ShowTerminalNotice(text) => crate::remote::terminal::show_notice_here(text)?,
+        Request::ShowRestartNotice(notice) => crate::remote::restart_notice::show_here(notice)?,
         Request::Thumbnail(previous) => {
             return Ok(Reply::Thumbnail(super::platform::snapshot::main_display(
                 previous.as_ref(),
@@ -323,7 +348,10 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         Request::EndSession => {
             active.store(false, Ordering::SeqCst);
             audio.lock().unwrap_or_else(|e| e.into_inner()).take();
-            screen.lock().unwrap_or_else(|e| e.into_inner()).stop();
+            screen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .end_session();
             input.end_session();
         }
         Request::Start {
@@ -331,6 +359,15 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
             settings,
         } => return served.start_capture(display_id, settings),
         Request::StopCapture => screen.lock().unwrap_or_else(|e| e.into_inner()).stop(),
+        #[cfg(target_os = "linux")]
+        Request::Displays => {
+            return Ok(Reply::Displays(
+                screen
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .displays()?,
+            ));
+        }
         Request::PauseCapture => screen.lock().unwrap_or_else(|e| e.into_inner()).pause(),
         Request::Keyframe => screen
             .lock()
@@ -345,6 +382,10 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
             .unwrap_or_else(|e| e.into_inner())
             .set_cursor_capture(enabled),
         Request::Input(remote) => input.apply(remote)?,
+        #[cfg(target_os = "linux")]
+        Request::PlanTyping(text) => return Ok(Reply::Typing(input.plan_typing(&text))),
+        #[cfg(target_os = "linux")]
+        Request::RestoreKeyboard => input.restore_keyboard(),
         Request::ReleaseInput => input.release_all()?,
         Request::Annotate(annotation) => input.annotate(annotation)?,
         Request::SetWallpaperHidden(hidden) => input.set_wallpaper_hidden(hidden)?,
@@ -366,6 +407,20 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         }
         Request::StopAudio => {
             audio.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+        Request::FillCredential(credential) => {
+            anyhow::ensure!(
+                active.load(Ordering::SeqCst),
+                "The remote session isn't using this session"
+            );
+            served
+                .prompts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fill(
+                    crate::remote::credential_prompts::local_username(&credential.username),
+                    &credential.password,
+                )?;
         }
     }
     Ok(Reply::Done)
@@ -423,6 +478,41 @@ fn spawn_pump(
                 drop(capturing);
                 for event in outgoing {
                     if events.send(event).is_err() {
+                        return;
+                    }
+                }
+            }
+        })?)
+}
+
+/// Tells the coordinator, during a session, whether a password prompt a
+/// credential can fill shows, each time that changes.
+fn spawn_prompt_watch(
+    prompts: Arc<Mutex<super::platform::prompt::Prompts>>,
+    active: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+    events: mpsc::SyncSender<Event>,
+) -> anyhow::Result<std::thread::JoinHandle<()>> {
+    Ok(std::thread::Builder::new()
+        .name("meshrmm-prompt-watch".into())
+        .spawn(move || {
+            let mut showing = None;
+            let mut checked: Option<Instant> = None;
+            while !stopped.load(Ordering::SeqCst) {
+                std::thread::sleep(PUMP_INTERVAL);
+                if !active.load(Ordering::SeqCst) {
+                    showing = None;
+                    checked = None;
+                    continue;
+                }
+                if checked.is_some_and(|checked| checked.elapsed() < PROMPT_INTERVAL) {
+                    continue;
+                }
+                checked = Some(Instant::now());
+                let now = prompts.lock().unwrap_or_else(|e| e.into_inner()).showing();
+                if showing != Some(now) {
+                    showing = Some(now);
+                    if events.send(Event::CredentialPrompt(now)).is_err() {
                         return;
                     }
                 }

@@ -11,9 +11,11 @@ mod input;
 mod keep_awake;
 mod keymap;
 pub(crate) mod local;
+pub(crate) mod prompt;
 pub(crate) mod session_close;
 pub(crate) mod snapshot;
 pub(crate) mod ui;
+mod virtual_display;
 mod wallpaper;
 
 use std::sync::Arc;
@@ -64,6 +66,7 @@ pub struct PlatformScreenStreamer {
     bitrate: crate::remote::bitrate::StartBitrate,
     codec: Codec,
     capture_cursor: bool,
+    headless: crate::remote::helper::VirtualDisplaySize,
     next_frame_id: Arc<AtomicU64>,
     backend: Backend,
 }
@@ -101,6 +104,7 @@ impl PlatformScreenStreamer {
             bitrate: crate::remote::bitrate::StartBitrate::new(bitrate_bits_per_second),
             codec: Codec::H264,
             capture_cursor: true,
+            headless: Default::default(),
             next_frame_id: Arc::new(AtomicU64::new(1)),
             backend,
         })
@@ -111,8 +115,11 @@ impl PlatformScreenStreamer {
             frames_per_second: self.quality.frames_per_second(self.frames_per_second),
             bitrate_bits_per_second: self.bitrate.bits_per_second(),
             codec: self.codec,
+            // VideoToolbox has no 4:4:4 hardware encoder.
+            chroma: ChromaMode::Yuv420,
             capture_cursor: self.capture_cursor,
             grayscale: self.quality.grayscale(),
+            headless: self.headless.resolution,
         }
     }
 }
@@ -155,6 +162,7 @@ impl ScreenStreamer for PlatformScreenStreamer {
                 );
             })?,
         };
+        self.headless.shown = started.virtual_display;
         Ok(StartedScreen {
             displays: started.displays,
             active_display: started.active_display,
@@ -246,8 +254,8 @@ impl ScreenStreamer for PlatformScreenStreamer {
         }
     }
 
-    fn set_headless_resolution(&mut self, _resolution: HeadlessResolution) -> bool {
-        false
+    fn set_headless_resolution(&mut self, resolution: HeadlessResolution) -> bool {
+        self.headless.set(resolution)
     }
 
     fn input_controller(&self) -> Arc<dyn ScreenInput> {

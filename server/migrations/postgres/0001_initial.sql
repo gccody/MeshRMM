@@ -559,7 +559,8 @@ CREATE INDEX idx_device_security_encryption ON device_security (encryption);
 -- backup of the volume may still need it.
 CREATE TABLE device_recovery_keys (
   device_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
-  -- The key's own ID, such as its BitLocker protector GUID.
+  -- The key's own ID, such as its BitLocker protector GUID, or that of the
+  -- LUKS recovery key the Agent made and escrowed.
   key_id TEXT NOT NULL,
   volume TEXT NOT NULL,
   -- AES-256-GCM with the instance key, bound to the device and the key's ID
@@ -765,7 +766,10 @@ CREATE TABLE device_applications (
   publisher TEXT,
   architecture TEXT,
   installed_at BIGINT,
-  source TEXT NOT NULL CHECK (source IN ('windows', 'windows_user', 'macos_app', 'dpkg', 'rpm', 'pacman', 'flatpak', 'snap'))
+  -- The account a per-user source installed it for, such as a Flatpak in a
+  -- home folder.
+  user_name TEXT,
+  source TEXT NOT NULL CHECK (source IN ('windows', 'windows_user', 'windows_store', 'macos_app', 'dpkg', 'rpm', 'pacman', 'flatpak', 'flatpak_user', 'snap'))
 );
 
 CREATE INDEX idx_device_applications_device ON device_applications (device_id);

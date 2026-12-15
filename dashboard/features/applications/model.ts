@@ -201,8 +201,9 @@ export const OUTDATED_PAGE_SIZE = 100;
 // The longest search the server takes.
 export const MAX_OUTDATED_QUERY_LENGTH = 200;
 
-// A Windows program from the device's inventory, to uninstall.
-export type InventoryProgram = { name: string; version?: string };
+// A program from the device's software inventory, to uninstall, as the
+// inventory lists it: the source says how the device removes it.
+export type InventoryProgram = { name: string; source: string; version?: string; architecture?: string; user?: string };
 
 // POST /v1/agents/{id}/application-runs, and a job's `applications`.
 export type RunRequest = {
@@ -403,10 +404,30 @@ export function outdatedSummary(matching: number, searching: boolean) {
 export const chosenUpdates = (packages: readonly Pick<OutdatedPackage, "devices">[]) =>
   packages.reduce((sum, pkg) => sum + pkg.devices, 0);
 
-// Windows programs from the inventory that MeshRMM can uninstall: machine
-// wide ones (per-user programs need their user signed in).
+// Programs from the inventory that MeshRMM can uninstall: all but Windows
+// programs installed for one user, which need their user signed in.
 export const uninstallableInventory = <T extends { source: string }>(programs: readonly T[]) =>
-  programs.filter((program) => program.source === "windows");
+  programs.filter((program) => program.source !== "windows_user");
+
+// An inventory entry as a run asks to uninstall it, with the account a
+// per-user Flatpak is installed for.
+export const inventoryProgram = (program: { name: string; source: string; version: string | null; architecture: string | null; user?: string | null }): InventoryProgram => ({
+  name: program.name,
+  source: program.source,
+  ...(program.version && { version: program.version }),
+  ...(program.architecture && { architecture: program.architecture }),
+  ...(program.user && { user: program.user }),
+});
+
+export const sameProgram = (left: InventoryProgram, right: InventoryProgram) =>
+  left.name === right.name && left.source === right.source && (left.version ?? null) === (right.version ?? null) && (left.architecture ?? null) === (right.architecture ?? null) && (left.user ?? null) === (right.user ?? null);
+
+// What uninstalling a program from the software list does on each platform.
+export const INVENTORY_UNINSTALL_HELP: Record<DevicePlatform, string> = {
+  windows: "Programs installed for every user, and Microsoft Store apps, as Windows lists them. The device runs each program’s quiet uninstaller, or removes it with Windows Installer; a program with neither can’t be uninstalled this way, so use a script, or add it to the library with an uninstall command. A Store app is removed for every user who has it and no longer installed for new users; apps Windows marks as part of itself, and App Installer, are refused.",
+  macos: "Applications in the Applications folders. The device uninstalls each with Homebrew if a cask installed it, removes it with its installer package’s files if a package did, and otherwise removes the application. Apple’s applications and MeshRMM’s Agent are refused.",
+  linux: "Packages, Flatpaks and snaps, as the device lists them. The device removes each with the package manager that installed it; a Flatpak in a user’s own installation is removed as that user, keeping their data. What the system needs is refused: essential and protected packages, the running kernel, MeshRMM’s Agent, and packages whose removal would take others with them.",
+};
 
 // ---- The library editor ----
 

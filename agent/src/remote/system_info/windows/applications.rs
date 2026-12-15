@@ -1,6 +1,7 @@
-//! Installed programs, as Programs and Features lists them: the Uninstall
-//! keys of both registry views, and of each signed-in user's hive. Microsoft
-//! Store apps register elsewhere and are not listed.
+//! Installed programs, as Settings' installed apps lists them: the Uninstall
+//! keys of both registry views and of each signed-in user's hive, which
+//! Programs and Features lists too, and the Microsoft Store apps, which
+//! register with the package manager instead (`store_apps`).
 use meshrmm_protocol::{Application, ApplicationSource};
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_SAM_FLAGS,
@@ -8,6 +9,7 @@ use windows::Win32::System::Registry::{
 
 use super::super::Problems;
 use super::registry::Key;
+use super::store_apps;
 
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 /// Entries of these release types are updates to another program.
@@ -51,6 +53,9 @@ pub(super) fn list(problems: &mut Problems, architecture: &str) -> Vec<Applicati
             }
         }
     }
+    if let Some(store) = problems.take("Microsoft Store apps", store_apps::list()) {
+        applications.extend(store);
+    }
     applications
 }
 
@@ -89,6 +94,7 @@ fn read(
                 .string("InstallDate")
                 .as_deref()
                 .and_then(install_date),
+            user: None,
             source,
         });
     }

@@ -10,16 +10,28 @@
 //! connection and then only of changes; a check the server asked for is
 //! reported whatever it found. A part that cannot be read is left out and
 //! named in the posture's problems; the rest is still reported.
+//!
+//! On Linux the root service also gives each LUKS2 container a recovery key
+//! of MeshRMM's and escrows it ([`luks`]), during the check.
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use meshrmm_protocol::{SECURITY_INTERVAL_SECONDS, SecurityPosture};
+use meshrmm_protocol::{RecoveryKeyEscrow, SECURITY_INTERVAL_SECONDS, SecurityPosture};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod luks;
 #[cfg(target_os = "macos")]
 mod macos;
+// Reads what the Mac's tools say the same everywhere, so its tests run on
+// every platform.
+#[cfg(any(target_os = "macos", test))]
+mod macos_parse;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -49,12 +61,69 @@ const FIRST_SPREAD: Duration = Duration::from_secs(120);
 /// system service doesn't stop every later one.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
+/// Escrows a recovery key the Agent made: `Ok` once the server has it.
+// Only Linux makes recovery keys.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub trait Escrow: Send + Sync {
+    fn escrow(&self, key: &RecoveryKeyEscrow) -> Result<(), String>;
+}
+
+impl<T: super::outbox::Deliver + Send + Sync> Escrow for T {
+    fn escrow(&self, key: &RecoveryKeyEscrow) -> Result<(), String> {
+        use super::outbox::Sent;
+        let body = zeroize::Zeroizing::new(
+            serde_json::to_vec(key).map_err(|error| format!("could not encode it: {error}"))?,
+        );
+        match self.post(&["recovery-keys"], &body) {
+            Sent::Status(200..=299) => Ok(()),
+            Sent::Status(status) => Err(format!("the server answered {status}")),
+            Sent::Unreachable(error) => Err(format!("the server couldn't be reached: {error}")),
+        }
+    }
+}
+
+/// What a check needs besides the computer.
+// Only Linux makes recovery keys.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Default)]
+pub struct Context {
+    /// Where the recovery keys the Agent makes are escrowed, and the folder
+    /// a key waits in until the server has it; `None` where the Agent makes
+    /// none (anything but the Linux root service).
+    pub escrow: Option<(Arc<dyn Escrow>, PathBuf)>,
+    /// Escrowed keys the server asked to replace.
+    pub replace: BTreeSet<String>,
+}
+
+/// How the Agent escrows the recovery keys it makes: only the Linux root
+/// service makes any.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub fn escrow(
+    mode: super::config::ExecutionMode,
+    config: &super::config::Config,
+    credential: &Arc<std::sync::Mutex<String>>,
+) -> Option<(Arc<dyn Escrow>, PathBuf)> {
+    #[cfg(target_os = "linux")]
+    if mode == super::config::ExecutionMode::Service {
+        match crate::installer::config_directory() {
+            Ok(directory) => {
+                let https = super::outbox::Https::sharing(config, Arc::clone(credential));
+                return Some((Arc::new(https), directory.join("recovery-keys")));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "no folder to keep recovery keys in until they're escrowed")
+            }
+        }
+    }
+    None
+}
+
 /// Checks the posture. Blocks while the operating system answers, so run
 /// it off the async runtime.
-pub fn check() -> SecurityPosture {
+pub fn check(context: &Context) -> SecurityPosture {
     let started = std::time::Instant::now();
     let mut problems = Problems::default();
-    let mut posture = platform::check(&mut problems);
+    let mut posture = platform::check(&mut problems, context);
     posture.collected_at_unix_ms = unix_ms(SystemTime::now()).unwrap_or_default();
     posture.problems.append(&mut problems.into_vec());
     let posture = posture.sanitized();
@@ -97,12 +166,15 @@ pub struct Checker {
     sent: Option<SecurityPosture>,
     /// The latest posture is owed to this connection's server.
     owed: bool,
+    escrow: Option<(Arc<dyn Escrow>, PathBuf)>,
+    /// Escrowed keys the server asked to replace, for the next check.
+    replace: BTreeSet<String>,
 }
 
 impl Checker {
     /// Created once per Agent process, so a reconnect sends what was
     /// checked rather than checking again.
-    pub fn new() -> Self {
+    pub fn new(escrow: Option<(Arc<dyn Escrow>, PathBuf)>) -> Self {
         Self {
             due: Instant::now() + next_check(true, random_fraction()),
             task: None,
@@ -110,7 +182,16 @@ impl Checker {
             latest: None,
             sent: None,
             owed: false,
+            escrow,
+            replace: BTreeSet::new(),
         }
+    }
+
+    /// The server holds none of these escrowed keys: the next check, which
+    /// starts now, replaces them.
+    pub fn replace(&mut self, key_ids: Vec<String>) {
+        self.replace.extend(key_ids);
+        self.request();
     }
 
     /// A connection started: its server hears the latest posture first.
@@ -177,8 +258,12 @@ impl Checker {
             }
             let now = Instant::now();
             self.due = now + next_check(false, random_fraction());
+            let context = Context {
+                escrow: self.escrow.clone(),
+                replace: std::mem::take(&mut self.replace),
+            };
             self.task = Some((
-                tokio::task::spawn_blocking(check),
+                tokio::task::spawn_blocking(move || check(&context)),
                 now + CHECK_TIMEOUT,
                 asked,
             ));
@@ -217,7 +302,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_connection_hears_the_latest_first_then_only_changes() {
-        let mut checker = Checker::new();
+        let mut checker = Checker::new(None);
         checker.latest = Some(posture(1, true));
         checker.connected();
         assert_eq!(checker.next().await, posture(1, true));

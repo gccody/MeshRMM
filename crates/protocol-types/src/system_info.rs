@@ -266,6 +266,11 @@ pub struct Application {
     pub architecture: Option<String>,
     #[serde(default)]
     pub installed_at_unix_ms: Option<i64>,
+    /// The account whose own installation holds it, for a source that
+    /// installs for one user: a Flatpak in a home folder. `None` for the
+    /// others, which install for every user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub source: ApplicationSource,
 }
 
@@ -278,12 +283,17 @@ pub enum ApplicationSource {
     Windows,
     /// A Windows program installed for one user.
     WindowsUser,
+    /// A Microsoft Store (MSIX or AppX) app, installed for one or more users.
+    WindowsStore,
     /// A macOS application bundle.
     MacosApp,
     Dpkg,
     Rpm,
     Pacman,
+    /// A Flatpak application in a system-wide installation.
     Flatpak,
+    /// A Flatpak application in one user's own installation.
+    FlatpakUser,
     Snap,
 }
 
@@ -292,11 +302,13 @@ impl ApplicationSource {
         match self {
             Self::Windows => "windows",
             Self::WindowsUser => "windows_user",
+            Self::WindowsStore => "windows_store",
             Self::MacosApp => "macos_app",
             Self::Dpkg => "dpkg",
             Self::Rpm => "rpm",
             Self::Pacman => "pacman",
             Self::Flatpak => "flatpak",
+            Self::FlatpakUser => "flatpak_user",
             Self::Snap => "snap",
         }
     }
@@ -305,14 +317,45 @@ impl ApplicationSource {
         Some(match value {
             "windows" => Self::Windows,
             "windows_user" => Self::WindowsUser,
+            "windows_store" => Self::WindowsStore,
             "macos_app" => Self::MacosApp,
             "dpkg" => Self::Dpkg,
             "rpm" => Self::Rpm,
             "pacman" => Self::Pacman,
             "flatpak" => Self::Flatpak,
+            "flatpak_user" => Self::FlatpakUser,
             "snap" => Self::Snap,
             _ => return None,
         })
+    }
+
+    /// The platform whose inventory lists it.
+    pub fn platform(self) -> crate::DevicePlatform {
+        match self {
+            Self::Windows | Self::WindowsUser | Self::WindowsStore => {
+                crate::DevicePlatform::Windows
+            }
+            Self::MacosApp => crate::DevicePlatform::Macos,
+            Self::Dpkg
+            | Self::Rpm
+            | Self::Pacman
+            | Self::Flatpak
+            | Self::FlatpakUser
+            | Self::Snap => crate::DevicePlatform::Linux,
+        }
+    }
+
+    /// Whether MeshRMM can uninstall what the inventory lists from it: every
+    /// source but Windows' per-user programs, which live in their user's
+    /// registry hive and often need that user signed in.
+    pub fn uninstallable(self) -> bool {
+        self != Self::WindowsUser
+    }
+
+    /// Whether what it lists is installed for one account, which the
+    /// inventory names: a Flatpak in a user's own installation.
+    pub fn per_user(self) -> bool {
+        self == Self::FlatpakUser
     }
 }
 
@@ -352,6 +395,7 @@ pub fn applications_hash(applications: &[Application]) -> String {
             }
             None => hasher.update([0]),
         }
+        optional(&mut hasher, application.user.as_deref());
         text(&mut hasher, application.source.as_str());
     }
     hasher
@@ -511,6 +555,7 @@ impl SystemInfo {
             clean_option(&mut application.version);
             clean_option(&mut application.publisher);
             clean_option(&mut application.architecture);
+            clean_option(&mut application.user);
         }
         self.applications
             .retain(|application| !application.name.is_empty());
@@ -647,6 +692,7 @@ mod tests {
                 publisher: Some("Ubuntu Developers".into()),
                 architecture: Some("amd64".into()),
                 installed_at_unix_ms: None,
+                user: None,
                 source: ApplicationSource::Dpkg,
             }],
             problems: vec![],
@@ -701,6 +747,7 @@ mod tests {
                 publisher: None,
                 architecture: None,
                 installed_at_unix_ms: None,
+                user: None,
                 source: ApplicationSource::Rpm,
             })
             .chain([Application {
@@ -709,6 +756,7 @@ mod tests {
                 publisher: None,
                 architecture: None,
                 installed_at_unix_ms: None,
+                user: None,
                 source: ApplicationSource::Rpm,
             }])
             .collect();
@@ -761,6 +809,9 @@ mod tests {
         let mut dated = listed;
         dated[0].installed_at_unix_ms = Some(0);
         assert_ne!(applications_hash(&dated), hash);
+        let mut owned = sample().applications;
+        owned[0].user = Some("alice".into());
+        assert_ne!(applications_hash(&owned), hash);
     }
 
     #[test]
@@ -782,11 +833,13 @@ mod tests {
         for source in [
             ApplicationSource::Windows,
             ApplicationSource::WindowsUser,
+            ApplicationSource::WindowsStore,
             ApplicationSource::MacosApp,
             ApplicationSource::Dpkg,
             ApplicationSource::Rpm,
             ApplicationSource::Pacman,
             ApplicationSource::Flatpak,
+            ApplicationSource::FlatpakUser,
             ApplicationSource::Snap,
         ] {
             assert_eq!(ApplicationSource::parse(source.as_str()), Some(source));

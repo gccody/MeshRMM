@@ -673,6 +673,32 @@ pub fn set_clipboard_files(paths: &[PathBuf]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Drags files onto the app under a point of `display`, given as a fraction
+/// of it (0 to `u16::MAX` each way); true when the app took them. X11
+/// sessions drag with XDND (`xdnd.rs`). A Wayland compositor starts a drag
+/// only for a client's own surface, from the serial of a button press that
+/// surface received; the Agent has no surface under the user's pointer, so a
+/// drop in a Wayland session is not dragged, and its files are saved to the
+/// transfer folder. That includes X11 apps under Xwayland, whose windows the
+/// X server places without knowing which Wayland windows cover them.
+pub fn drop_files(
+    paths: &[PathBuf],
+    display: &meshrmm_protocol::Display,
+    x: u16,
+    y: u16,
+) -> anyhow::Result<bool> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var("XDG_SESSION_TYPE").unwrap_or_default() != "x11";
+    if wayland || std::env::var_os("DISPLAY").is_none() {
+        tracing::info!("drops in a Wayland session are saved to the transfer folder");
+        return Ok(false);
+    }
+    let (x, y) = crate::display_point(display, x, y);
+    xdnd::drop_files(paths, x.round() as i32, y.round() as i32)
+}
+
+mod xdnd;
+
 fn c_path(path: &Path) -> std::io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
     Ok(std::ffi::CString::new(path.as_os_str().as_bytes())?)

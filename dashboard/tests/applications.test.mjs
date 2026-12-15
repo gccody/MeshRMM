@@ -23,6 +23,9 @@ import {
   runTone,
   sourceDraft,
   uninstallableInventory,
+  inventoryProgram,
+  sameProgram,
+  INVENTORY_UNINSTALL_HELP,
   validPackageId,
   validVersion,
   versionChange,
@@ -212,7 +215,20 @@ test("device packages filter", () => {
   assert.deepEqual(filterPackages(packages, "", true).map((pkg) => pkg.name), ["Git"]);
   assert.deepEqual(filterPackages(packages, "archiver", false).map((pkg) => pkg.name), ["7-Zip"]);
   assert.deepEqual(filterPackages(packages, "GIT.git", false).map((pkg) => pkg.name), ["Git"]);
-  assert.deepEqual(uninstallableInventory([{ name: "a", source: "windows" }, { name: "b", source: "windows_user" }, { name: "c", source: "dpkg" }]).map((program) => program.name), ["a"]);
+  assert.deepEqual(uninstallableInventory([{ name: "a", source: "windows" }, { name: "b", source: "windows_user" }, { name: "c", source: "dpkg" }, { name: "d", source: "macos_app" }, { name: "e", source: "windows_store" }, { name: "f", source: "flatpak_user" }]).map((program) => program.name), ["a", "c", "d", "e", "f"]);
+});
+
+test("inventory programs are sent as the software list names them", () => {
+  const libc = inventoryProgram({ name: "libc6", source: "dpkg", version: "2.39", architecture: "i386", publisher: null });
+  assert.deepEqual(libc, { name: "libc6", source: "dpkg", version: "2.39", architecture: "i386" });
+  assert.deepEqual(inventoryProgram({ name: "Zoom", source: "macos_app", version: null, architecture: null }), { name: "Zoom", source: "macos_app" });
+  assert.ok(sameProgram(libc, { ...libc }));
+  assert.ok(!sameProgram(libc, { ...libc, architecture: "amd64" }));
+  assert.ok(!sameProgram(libc, { ...libc, source: "rpm" }));
+  const maps = inventoryProgram({ name: "Maps", source: "flatpak_user", version: "47.1", architecture: "x86_64", user: "alice" });
+  assert.deepEqual(maps, { name: "Maps", source: "flatpak_user", version: "47.1", architecture: "x86_64", user: "alice" });
+  assert.ok(!sameProgram(maps, { ...maps, user: "bob" }));
+  assert.deepEqual(Object.keys(INVENTORY_UNINSTALL_HELP).sort(), ["linux", "macos", "windows"]);
 });
 
 test("application policies check their applications and become the server's input", () => {

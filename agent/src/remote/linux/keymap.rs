@@ -68,13 +68,15 @@ pub(super) fn key_code(scan_code: u16, extended: bool) -> Option<u16> {
     })
 }
 
-/// The evdev codes of the keys that type `character` on a US keyboard, with
-/// Shift first when it is needed. Used for typed text the display server
-/// cannot take directly; other layouts get their own keys' characters.
+/// Left Shift's evdev code.
+pub(super) const KEY_LEFTSHIFT: u16 = 42;
+
+/// The evdev code of the key that types `character` on a US keyboard, and
+/// whether Shift is needed. Typed text uses these keys only where the
+/// session's own layout cannot be read (`layout.rs`).
 pub(super) fn us_keys(character: char) -> Option<(bool, u16)> {
-    const SHIFT: bool = true;
     let plain = |code| Some((false, code));
-    let shifted = |code| Some((SHIFT, code));
+    let shifted = |code| Some((true, code));
     match character {
         'a'..='z' => plain(LETTERS[character as usize - 'a' as usize]),
         'A'..='Z' => shifted(LETTERS[character as usize - 'A' as usize]),

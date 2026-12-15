@@ -171,7 +171,8 @@ async fn agents_send_system_information_the_website_shows_and_searches() {
             vec![
                 application("7-Zip", Some("23.01")),
                 application("Firefox", Some("130.0")),
-                application("Notepad++", None),
+                // An application a per-user source installed names its user.
+                json!({ "name": "Notepad++", "source": "windows", "user": "ada" }),
             ],
         );
         let first_hash = hash_of(&first);
@@ -212,6 +213,8 @@ async fn agents_send_system_information_the_website_shows_and_searches() {
             .map(|application| application["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["7-Zip", "Firefox", "Notepad++"]);
+        assert_eq!(listed.body["applications"][0]["user"], Value::Null);
+        assert_eq!(listed.body["applications"][2]["user"], "ada");
 
         // A refresh reaches the Agent, and its new list is compared with the
         // last one.
@@ -1383,7 +1386,7 @@ async fn each_device_keeps_its_application_count_with_its_list() {
         let mut admin = set_up(&app).await;
         let desk = app.enroll(&mut admin, "Desk").await;
         let id = desk.device_id.as_str();
-        // A first list, with one application from two sources.
+        // A first list, with applications from two sources each.
         let first = snapshot(
             "SER-1",
             "10.1.2.3",
@@ -1391,12 +1394,14 @@ async fn each_device_keeps_its_application_count_with_its_list() {
                 application("7-Zip", Some("23.01")),
                 published("Runtime", Some("1"), None, "windows"),
                 published("Runtime", Some("1"), None, "windows_user"),
+                published("Firefox", Some("131.0"), None, "flatpak"),
+                published("Firefox", Some("131.0"), None, "flatpak_user"),
             ],
         );
         store(&app, id, &first).await;
         assert_eq!(
             application_counts(&app, &mut admin, id).await,
-            [3; 3],
+            [5; 3],
             "{name}"
         );
         let second = snapshot(

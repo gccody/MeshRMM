@@ -15,7 +15,9 @@ most of what the Windows Agent does, and this page says where it differs.
   on macOS 12 sessions have no audio.
 - **Clipboard, file transfer and chat.** The Agent keeps a menu bar item
   while a user is signed in. During a session it opens the chat, which also
-  opens by itself for the technician's messages.
+  opens by itself for the technician's messages. Files dropped on the remote
+  view are dragged onto the app at the drop point; see
+  [Files](remote-sessions.md#files).
 - **Company policy.** The session banner, the connection notification and the
   connection approval prompt work as on Windows. The viewed-display border is
   left out of the capture, and the technician's annotations are drawn over
@@ -30,12 +32,19 @@ most of what the Windows Agent does, and this page says where it differs.
 - **Restart.** The viewer offers only **Restart…**: Apple silicon Macs enter
   Safe Mode only from the power button at startup. Macs have no Ctrl+Alt+Del,
   so the viewer leaves that button out.
+- **Restarts after updates** show a notice on every signed-in user's desktop,
+  again as the restart nears, besides `shutdown`'s terminal warning
+  ([patch management](patch-management.md#installing)).
 - **[Screen thumbnails](screen-thumbnails.md)** and
   **[resource monitoring](devices.md#resource-monitoring)**.
 - **[Toolbox](toolbox.md).** Shell (zsh) scripts run as the console user or
   as root, and files go to the user's Documents transfer folder.
 
-There is no background mode, credential autofill or virtual monitor on a Mac.
+There is no background mode or credential autofill on a Mac. A Mac without
+a display gets a virtual one for the session
+([video](video.md#computers-without-a-monitor)).
+[Credential passthrough](credential-passthrough.md#macos) fills the login
+window, the lock screen and authorization dialogs.
 
 ## Install
 

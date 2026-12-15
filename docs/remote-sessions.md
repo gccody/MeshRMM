@@ -89,6 +89,12 @@ The toolbar has a user-session menu (person icon) and a display menu
 - **Console** lists the monitors of the computer's own desktop.
 - Each active **Remote Desktop** session lists its own monitors as Display 1,
   2, 3 and so on.
+- On Linux, each session with a display server of its own, such as an xrdp
+  or VNC session, a user's own `Xvfb`, a GNOME remote login session or
+  another seat's, is listed by its user and kind, `alice (xrdp :10)`, with
+  its own monitors (see
+  [the Linux Agent](linux-agent.md#other-sessions)). A Mac offers only the
+  console.
 - **Background** is the [background desktop](background-mode.md), with one
   display.
 
@@ -96,20 +102,29 @@ The toolbar has a user-session menu (person icon) and a display menu
 keeping their positions, with black between them. A Windows Agent captures
 it with GDI instead of the GPU path, so its frame rate can be lower, and the
 combined size must be one the encoder and decoder support. A Mac Agent
-captures each monitor in its own stream and draws them into one picture, and
-a Linux Agent offers it in X11 sessions; both scale a view larger than
-3840 × 2160 down to fit.
+captures each monitor in its own stream and draws them into one picture,
+scaling a view larger than 3840 × 2160 down to fit, and a Linux Agent offers
+it in X11 sessions, scaling it down to fit its encoder: 3840 × 2160 in
+software, larger with NVENC.
 
 Choosing a session selects its primary monitor. The service looks for
-arriving and departing sessions every five seconds. When the session
+arriving and departing sessions every five seconds; a Linux Agent lists the
+other sessions' monitors as often. When the session
 changes, the capture, input, clipboard, file transfer and chat helpers move
 together, and a switch that fails goes back to the previous session. Console
 audio and Ctrl+Alt+Del are unavailable while viewing a Remote Desktop
-session or the background desktop.
+session, a Linux session other than the console's, or the background
+desktop.
 
 The viewer title shows the active display. While the computer's own user has
 control of the mouse, the display menu marks the monitor their pointer is on
 with `➤`.
+
+A computer with no monitor connected gets a virtual one for the session, at
+the size chosen under **Display** in the Windows viewer's settings or
+**Remote computer** in the macOS and Linux viewers' session menus
+(**Size without a monitor**). Windows, macOS, and GNOME, KDE and sway on
+Linux add one; [video](video.md#computers-without-a-monitor) says how.
 
 ## Minimised viewer
 
@@ -188,7 +203,11 @@ It is saved per viewer user and is on by default. Turning it back on sends
 only later copies.
 
 **Type clipboard** (clipboard icon) types the viewer's clipboard text as
-keystrokes, for places a paste can't reach.
+keystrokes, for places a paste can't reach. Windows and macOS devices take
+any character. A Linux device presses the keys of its session's keyboard
+layout, AltGr and dead keys included; in an X11 session it binds a spare key
+to any character the layout lacks while typing it, and in a Wayland session
+it skips such characters (see [Platform parity](platform-parity.md#input)).
 
 ## Files
 
@@ -198,11 +217,11 @@ Linux the picker first asks whether to send files or a folder.
 Other ways to move files:
 
 - Drag files from Finder or Explorer onto the remote view. On a Windows
-  device they arrive as a native drop at that position: in Explorer, on the
-  desktop, or on a browser's drop target. A target that declines them, and
-  every Mac or Linux device, leaves them in the transfer folder. The Linux
-  viewer takes drops on X11 desktops only and always sends them to the
-  transfer folder.
+  device, a Mac or an X11 Linux desktop they arrive as a native drop at
+  that position: in a file manager, on the desktop, or on a browser's drop
+  target. A target that declines them, and a Linux device in a Wayland
+  session, leaves them in the transfer folder. The Linux viewer takes drops
+  on X11 desktops only and always sends them to the transfer folder.
 - Copy files on one computer and paste on the other, while **Sync
   clipboard** is on. The viewer's paste shortcut sends the copied files
   first, and the device presses paste (Ctrl+V, or Command+V on a Mac) once
@@ -234,12 +253,37 @@ owns a message queue, supplies the drop position through a thread message
 hook, and pumps drag-over events before releasing, so browser targets can
 negotiate.
 
+On a Mac the Agent's process for the signed-in user starts a real AppKit
+drag (`crates/file-transfer/src/macos/dragging.rs`). AppKit drags only from
+a press one of the app's own windows received, so a small, nearly
+transparent panel that never activates the Agent goes over the drop point,
+and the Agent presses the left button there as the viewer's input. The
+press starts a drag of the files' URLs; the panel moves off the screen, and
+the pointer moves around the point for half a second, so browsers can
+decide, before the button is released over the target. When another window
+is above the panel, nothing is pressed and the files go to the transfer
+folder.
+
+On an X11 Linux desktop the session helper is an XDND drag source
+(`crates/file-transfer/src/linux/xdnd.rs`): it offers the files as
+`text/uri-list`, finds the XDND-aware window at the drop point and sends it
+the drag's messages there, asking again for up to a second while the target
+refuses, as browsers do at first. The target reads the files when they are
+dropped and says whether it took them; one that has read them but never
+answers keeps them. A Wayland compositor starts a drag only from a press on
+the dragging client's own surface, which the helper does not have under the
+user's pointer, so drops in a Wayland session go to the transfer folder.
+That includes X11 apps under Xwayland: the X server does not know which
+Wayland windows cover them.
+
 ## Chat
 
 The chat bubble in the viewer's toolbar opens a chat with the person at the
 computer. On the device, the MeshRMM Agent icon in the notification area
-opens it, and a message from the technician opens it by itself. A message
-from the device shows an unread mark on the viewer's chat icon instead.
+opens it, and a message from the technician opens it by itself. On a Mac it
+is the menu bar item, and on Linux the tray icon or the session banner's
+**Chat** button. A message from the device shows an unread mark on the
+viewer's chat icon instead.
 
 Messages go over their own peer-to-peer channel, never through the server.
 Each is limited to 4 KiB of UTF-8, the latest 200 are kept in memory, and
@@ -296,8 +340,10 @@ erases them. There are no annotations on the background desktop.
 - The key icon prompts for, fills and forgets saved Windows credentials. See
   [credential autofill](credential-autofill.md). Its menu also lists the
   credentials MeshRMM keeps for the device and its company, under **Fill a
-  stored credential**, to fill into a sign-in or UAC prompt without seeing
-  the password. See [credential passthrough](credential-passthrough.md).
+  stored credential**, to fill into a sign-in, lock screen, UAC, macOS
+  authorization or Linux polkit prompt without seeing the password; on a
+  Mac or Linux computer, that is all it lists. See [credential
+  passthrough](credential-passthrough.md).
 - The power button restarts the device, into Safe Mode with Networking if
   wanted. See
   [restart and Safe Mode](maintenance-controls.md#restart-and-safe-mode).

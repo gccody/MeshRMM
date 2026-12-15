@@ -29,7 +29,8 @@ MeshRMM is in heavy development and not production ready.
 - System audio, local session recording to MKV, and on-screen annotations.
 - Sessions reconnect by themselves, survive a restart of the remote computer,
   and can restart it into Safe Mode with Networking and back.
-- A virtual monitor for Windows computers that have none connected.
+- A virtual monitor for computers that have none connected: Windows, macOS,
+  and GNOME, KDE and sway on Linux.
 
 **Unattended and background work**
 
@@ -65,7 +66,7 @@ MeshRMM is in heavy development and not production ready.
   zone, once, or on each newly enrolled device, and notify when their jobs
   fail.
 - Patch management: Agents scan for pending Windows Update, macOS Software
-  Update, APT, DNF and pacman updates, with their category, severity and
+  Update, APT, DNF, pacman and zypper updates, with their category, severity and
   whether they need a restart; install chosen updates, categories such as
   security only, or everything, on one device or many, and restart never,
   if required or always after a warning; per-update results and a history,
@@ -82,8 +83,9 @@ MeshRMM is in heavy development and not production ready.
 - Saved Windows credentials, encrypted on the device, that fill sign-in and
   UAC prompts with one click.
 - [Credential passthrough](docs/credential-passthrough.md): credentials kept
-  for companies and devices that technicians fill into Windows sign-in and
-  UAC prompts without seeing the passwords.
+  for companies and devices that technicians fill into sign-in, lock screen,
+  UAC, macOS authorization and Linux polkit prompts without seeing the
+  passwords.
 - [Local administrator passwords](docs/local-admin-passwords.md), as Windows
   LAPS manages them: a random password per device for the built-in
   Administrator or a named account on Windows, macOS and Linux, created if

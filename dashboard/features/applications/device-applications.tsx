@@ -5,6 +5,7 @@ import { AuthenticationRequired, asSentence, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useResource } from "../../lib/use-resource";
 import { type Agent, PLATFORM_LABELS } from "../agents/types";
+import { listedIn } from "../system-info/model";
 import { fetchApplications as fetchInventory } from "../system-info/system-info-api";
 import { formatAge } from "../updates/model";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -13,13 +14,16 @@ import {
   type ApplicationRun,
   type DevicePackage,
   type DevicePackages,
+  INVENTORY_UNINSTALL_HELP,
   type InventoryProgram,
   MAX_RUN_ITEMS,
   type RunRequest,
   SOURCE_LABELS,
   applicationsFor,
   filterPackages,
+  inventoryProgram,
   packageKey,
+  sameProgram,
   uninstallableInventory,
   versionChange,
 } from "./model";
@@ -146,7 +150,7 @@ function PackagesBody({ agent, data, canDeploy, onStarted }: {
       {canDeploy && (
         <div className="selection-actions application-actions">
           <button type="button" className="secondary-button" disabled={blocked !== null || starting} title={blocked ?? undefined} onClick={(event) => open("install", event.currentTarget)} aria-haspopup="dialog"><PackagePlus size={15} /> Install from the library…</button>
-          {agent.platform === "windows" && <button type="button" className="secondary-button" disabled={blocked !== null || starting} title={blocked ?? undefined} onClick={(event) => open("inventory", event.currentTarget)} aria-haspopup="dialog"><Trash2 size={15} /> Uninstall a program…</button>}
+          <button type="button" className="secondary-button" disabled={blocked !== null || starting} title={blocked ?? undefined} onClick={(event) => open("inventory", event.currentTarget)} aria-haspopup="dialog"><Trash2 size={15} /> Uninstall a program…</button>
         </div>
       )}
 
@@ -363,8 +367,8 @@ function LibraryInstallDialog({ agent, returnFocus, onClose, onStarted }: {
   );
 }
 
-// Uninstalls programs from the device's Windows software list, whatever
-// installed them.
+// Uninstalls programs from the device's software list, whatever installed
+// them.
 function InventoryUninstallDialog({ agent, returnFocus, onClose, onStarted }: {
   agent: Agent;
   returnFocus: RefObject<HTMLElement | null>;
@@ -382,7 +386,7 @@ function InventoryUninstallDialog({ agent, returnFocus, onClose, onStarted }: {
   const [error, setError] = useState<string | null>(null);
   const needle = query.trim().toLocaleLowerCase();
   const shown = programs.filter((program) => !needle || program.name.toLocaleLowerCase().includes(needle) || (program.publisher ?? "").toLocaleLowerCase().includes(needle));
-  const isChosen = (program: { name: string; version: string | null }) => chosen.some((candidate) => candidate.name === program.name && (candidate.version ?? null) === program.version);
+  const isChosen = (program: InventoryProgram) => chosen.some((candidate) => sameProgram(candidate, program));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -402,21 +406,24 @@ function InventoryUninstallDialog({ agent, returnFocus, onClose, onStarted }: {
     <ModalDialog className="settings-modal toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>Uninstall programs from {agent.name}</h2>
-      <p>Programs installed for every user, as Windows lists them. The device runs each program&apos;s quiet uninstaller, or removes it with Windows Installer. A program with neither can&apos;t be uninstalled this way; use a script, or add it to the library with an uninstall command.</p>
+      <p>{INVENTORY_UNINSTALL_HELP[agent.platform]}</p>
       <form onSubmit={(event) => void submit(event)}>
         <label className="search-field"><Search size={16} aria-hidden="true" /><input type="search" aria-label="Search programs" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search programs" /></label>
         <fieldset className="choice-list picker-list" disabled={busy}>
           <legend className="sr-only">Programs</legend>
           {!data && !loadError && <p className="field-help"><LoaderCircle size={14} className="spin" aria-hidden="true" /> Loading the software list…</p>}
           {data && !shown.length && <p className="field-help">{programs.length ? "No programs match." : "The device hasn’t listed its software yet."}</p>}
-          {shown.map((program) => (
-            <label key={`${program.name}\u0000${program.version ?? ""}`}>
-              <input type="checkbox" checked={isChosen(program)} onChange={(event) => setChosen((current) => event.target.checked
-                ? [...current, { name: program.name, ...(program.version && { version: program.version }) }]
-                : current.filter((candidate) => !(candidate.name === program.name && (candidate.version ?? null) === program.version)))} />
-              <span><strong>{program.name}</strong>{[program.version, program.publisher].filter(Boolean).join(" · ")}</span>
-            </label>
-          ))}
+          {shown.map((program) => {
+            const entry = inventoryProgram(program);
+            return (
+              <label key={[program.source, program.name, program.version ?? "", program.architecture ?? "", program.user ?? ""].join("\u0000")}>
+                <input type="checkbox" checked={isChosen(entry)} onChange={(event) => setChosen((current) => event.target.checked
+                  ? [...current, entry]
+                  : current.filter((candidate) => !sameProgram(candidate, entry)))} />
+                <span><strong>{program.name}</strong>{[program.version, program.architecture, program.publisher, agent.platform === "linux" || program.source === "windows_store" ? listedIn(program) : null].filter(Boolean).join(" · ")}</span>
+              </label>
+            );
+          })}
         </fieldset>
         {(error || loadError || chosen.length > MAX_RUN_ITEMS) && <p role="alert" className="installer-error">{error ?? loadError ?? `Choose at most ${MAX_RUN_ITEMS} programs.`}</p>}
         <div className="connection-reason-actions">

@@ -45,9 +45,17 @@ zip = { version = "9.5.0", default-features = false, features = ["deflate-flate2
 [target."cfg(windows)".dependencies]
 meshrmm-remote-screen = { version = "0.2.0", path = "windows/remote-screen" }
 windows-service = "0.8.1"
+# For Microsoft Store apps' manifests (`system_info/windows/store_apps.rs`).
+quick-xml = "0.41.0"
 # For `#[implement]`, which Windows Update's callbacks need.
 windows-core = "0.62.2"
+# For waiting on the package manager's operations (`applications/windows/store.rs`).
+windows-future = "0.3.2"
 windows = { version = "0.62.2", features = [
+    # For Microsoft Store apps (`system_info/windows/store_apps.rs`).
+    "ApplicationModel",
+    "Management_Deployment",
+    "System",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Foundation",
@@ -125,6 +133,14 @@ postcard = { version = "1.1.3", features = ["use-std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard.workspace = true
+# The session helper's own windows: chat and the connection approval prompt.
+# egui draws them on the CPU into softbuffer's buffer, so they need no GPU,
+# and winit and softbuffer load the X11 and Wayland libraries at run time.
+# Emoji are common in chat, so their monochrome font comes too.
+egui = { version = "0.37.0", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui-winit = { version = "0.37.0", default-features = false, features = ["arboard", "bytemuck", "wayland", "x11"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
 jpeg-encoder = "0.7.1"
 libc = "0.2.189"
 libloading = "0.8"
@@ -132,11 +148,12 @@ libloading = "0.8"
 openh264 = "0.9.9"
 openh264-sys2 = "0.9.9"
 postcard = { version = "1.1.3", features = ["use-std"] }
+quick-xml = "0.41"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"] }
 wayland-protocols-plasma = { version = "0.3.12", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
-x11rb = { version = "0.13.2", features = ["damage", "randr", "screensaver", "shm", "xfixes", "xinput", "xtest"] }
+x11rb = { version = "0.13.2", features = ["damage", "randr", "screensaver", "shm", "xfixes", "xinput", "xkb", "xtest"] }
 zbus = "5"
 
 [dev-dependencies]

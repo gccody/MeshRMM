@@ -4,15 +4,16 @@ use std::io::{Read, Write};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{
-    Annotation, ClipboardContent, Codec, CursorShape, Display, DisplayId, FileMessage, RemoteInput,
-    VideoFormat,
+    Annotation, ChromaMode, ClipboardContent, Codec, CursorShape, Display, DisplayId, FileMessage,
+    HeadlessResolution, RemoteInput, VideoFormat,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::remote::restart_notice::RestartNotice;
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// Bumped whenever a message changes; the coordinator refuses other helpers.
-pub(crate) const VERSION: u32 = 9;
+pub(crate) const VERSION: u32 = 11;
 /// A 2560x1600 keyframe is well under this.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -30,8 +31,12 @@ pub(crate) struct StreamSettings {
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
     pub codec: Codec,
+    pub chroma: ChromaMode,
     pub capture_cursor: bool,
     pub grayscale: bool,
+    /// The size of the virtual display the helper adds when the session has
+    /// no monitor.
+    pub headless: HeadlessResolution,
 }
 
 /// What the session shows the Mac's user.
@@ -57,6 +62,10 @@ pub(crate) enum Request {
         settings: StreamSettings,
     },
     StopCapture,
+    /// The session's displays, without capturing: what the coordinator
+    /// offers the viewer of a session that is not the one it shows.
+    #[cfg(target_os = "linux")]
+    Displays,
     /// Stops capture and the encoder until the next `Start`, keeping what
     /// the session shows, such as the display border.
     PauseCapture,
@@ -64,6 +73,14 @@ pub(crate) enum Request {
     SetBitrate(u32),
     SetCursorCapture(bool),
     Input(RemoteInput),
+    /// The keys that type the start of this text in the session's keyboard
+    /// layout, for the coordinator to press. On X11 the helper may bind spare
+    /// keys for the plan, which it keeps until `RestoreKeyboard`.
+    #[cfg(target_os = "linux")]
+    PlanTyping(String),
+    /// Unbinds the spare keys bound for the last `PlanTyping`.
+    #[cfg(target_os = "linux")]
+    RestoreKeyboard,
     ReleaseInput,
     Annotate(Annotation),
     SetWallpaperHidden(bool),
@@ -96,6 +113,37 @@ pub(crate) enum Request {
     /// Tells the user a terminal opened on their computer, with the
     /// company's connection notification.
     ShowTerminalNotice(String),
+    /// Tells the user the computer will restart, and again as it nears,
+    /// replacing any restart notice already counting down.
+    ShowRestartNotice(RestartNotice),
+    /// Fills a credential the server keeps into the password prompt the
+    /// session shows (credential passthrough), without submitting it.
+    FillCredential(Credential),
+}
+
+/// A username and password for a prompt. Its `Debug` leaves the password
+/// out, and both are wiped when it is dropped.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Credential {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Credential")
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for Credential {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.username.zeroize();
+        self.password.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,8 +159,14 @@ pub(crate) enum Reply {
         displays: Vec<Display>,
         active_display: Display,
         format: VideoFormat,
+        /// Whether the helper added a virtual display for this stream.
+        virtual_display: bool,
     },
     Thumbnail(Capture),
+    #[cfg(target_os = "linux")]
+    Displays(Vec<Display>),
+    #[cfg(target_os = "linux")]
+    Typing(crate::remote::linux::layout::KeyPlan),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,10 +225,16 @@ pub(crate) enum Event {
     /// The coordinator honours it only for the helper on the console with a
     /// running session; a helper never injects input itself.
     RequestPaste(DisplayId),
+    /// Whether a password prompt a credential can fill shows, when it
+    /// changes during a session.
+    CredentialPrompt(bool),
 }
 
 pub(crate) fn write<T: Serialize>(writer: &mut impl Write, message: &T) -> anyhow::Result<()> {
-    let bytes = postcard::to_stdvec(message).context("could not encode a helper message")?;
+    // Wiped afterwards: a message may carry a credential.
+    let bytes = zeroize::Zeroizing::new(
+        postcard::to_stdvec(message).context("could not encode a helper message")?,
+    );
     anyhow::ensure!(
         bytes.len() <= MAX_MESSAGE_BYTES,
         "helper message is too large"
@@ -199,7 +259,7 @@ pub(crate) fn read<T: for<'de> Deserialize<'de>>(
     if length > MAX_MESSAGE_BYTES {
         bail!("helper message of {length} bytes is too large");
     }
-    let mut bytes = vec![0; length];
+    let mut bytes = zeroize::Zeroizing::new(vec![0; length]);
     reader.read_exact(&mut bytes)?;
     Ok(Some(
         postcard::from_bytes(&bytes).context("could not decode a helper message")?,

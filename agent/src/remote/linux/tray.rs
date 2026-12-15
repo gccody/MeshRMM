@@ -2,8 +2,8 @@
 //! the Windows Agent keeps one in the notification area. It is a
 //! StatusNotifierItem, which KDE Plasma, Ubuntu's GNOME (through its
 //! AppIndicator extension) and other StatusNotifierItem trays show.
-//! During a remote session, clicking it, or its menu's Reply item, asks the
-//! user for a chat reply. The menu is a `com.canonical.dbusmenu`, which GNOME
+//! During a remote session, clicking it, or its menu's Chat item, opens the
+//! chat window. The menu is a `com.canonical.dbusmenu`, which GNOME
 //! opens on a click.
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,12 +14,12 @@ use anyhow::Context;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Type, Value};
 
-const ICON: &[u8] = include_bytes!("../../../assets/tray.ico");
+pub(super) const ICON: &[u8] = include_bytes!("../../../assets/tray.ico");
 const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
-/// The menu's items: what it is, and the chat reply.
+/// The menu's items: what it is, and the chat.
 const RUNNING_ITEM: i32 = 1;
-const REPLY_ITEM: i32 = 2;
+const CHAT_ITEM: i32 = 2;
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 /// How often chat availability is checked for the tooltip.
@@ -28,7 +28,7 @@ const CHAT_CHECK: Duration = Duration::from_secs(1);
 /// What a click on the icon does, and whether it can do it now.
 pub(crate) trait TrayChat: Send + Sync + 'static {
     fn chat_available(&self) -> bool;
-    fn ask_for_reply(&self);
+    fn open_chat(&self);
 }
 
 /// An ARGB32 image as the item's properties carry it: width, height and the
@@ -117,7 +117,7 @@ impl Item {
 
     fn activate(&self, _x: i32, _y: i32) {
         if self.chat.chat_available() {
-            self.chat.ask_for_reply();
+            self.chat.open_chat();
         }
     }
 
@@ -151,17 +151,15 @@ fn item_properties(label: &str, enabled: bool) -> HashMap<String, OwnedValue> {
     ])
 }
 
-/// Each item's properties: the reply is enabled only while chat is.
+/// Each item's properties: the chat is enabled only while the session
+/// offers it.
 fn items(chat_available: bool) -> [(i32, HashMap<String, OwnedValue>); 2] {
     [
         (
             RUNNING_ITEM,
             item_properties("MeshRMM Agent is running", false),
         ),
-        (
-            REPLY_ITEM,
-            item_properties("Reply to the technician…", chat_available),
-        ),
+        (CHAT_ITEM, item_properties("Chat…", chat_available)),
     ]
 }
 
@@ -236,8 +234,8 @@ impl Menu {
     }
 
     fn event(&self, id: i32, event_id: &str, _data: OwnedValue, _timestamp: u32) {
-        if id == REPLY_ITEM && event_id == "clicked" && self.chat.chat_available() {
-            self.chat.ask_for_reply();
+        if id == CHAT_ITEM && event_id == "clicked" && self.chat.chat_available() {
+            self.chat.open_chat();
         }
     }
 
@@ -383,7 +381,7 @@ fn icon_pixmaps() -> Vec<Pixmap> {
     pixmap_from_ico(ICON).into_iter().collect()
 }
 
-fn pixmap_from_ico(ico: &[u8]) -> Option<Pixmap> {
+pub(super) fn pixmap_from_ico(ico: &[u8]) -> Option<Pixmap> {
     let word = |offset: usize| -> Option<u32> {
         Some(u32::from_le_bytes(
             ico.get(offset..offset + 4)?.try_into().ok()?,
@@ -445,15 +443,15 @@ mod tests {
         assert_eq!(Layout::SIGNATURE.to_string(), "(ia{sv}av)");
         let menu = layout(false);
         assert_eq!((menu.id, menu.children.len()), (0, 2));
-        let reply = |available| {
+        let chat = |available| {
             items(available)
                 .into_iter()
-                .find(|(id, _)| *id == REPLY_ITEM)
+                .find(|(id, _)| *id == CHAT_ITEM)
                 .and_then(|(_, properties)| properties.get("enabled").cloned())
                 .and_then(|enabled| bool::try_from(enabled).ok())
         };
-        assert_eq!(reply(false), Some(false));
-        assert_eq!(reply(true), Some(true));
+        assert_eq!(chat(false), Some(false));
+        assert_eq!(chat(true), Some(true));
     }
 
     #[test]

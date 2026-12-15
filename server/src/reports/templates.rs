@@ -183,6 +183,7 @@ fn manager_label(manager: &str) -> &str {
         "dnf" => "DNF",
         "yum" => "YUM",
         "pacman" => "pacman",
+        "zypper" => "zypper",
         other => other,
     }
 }

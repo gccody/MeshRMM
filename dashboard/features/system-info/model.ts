@@ -79,16 +79,18 @@ export type Snapshot = {
   problems: string[];
 };
 
-export type ApplicationSource = "windows" | "windows_user" | "macos_app" | "dpkg" | "rpm" | "pacman" | "flatpak" | "snap";
+export type ApplicationSource = "windows" | "windows_user" | "windows_store" | "macos_app" | "dpkg" | "rpm" | "pacman" | "flatpak" | "flatpak_user" | "snap";
 
 export const SOURCE_LABELS: Record<ApplicationSource, string> = {
   windows: "Windows",
   windows_user: "Windows (user)",
+  windows_store: "Microsoft Store",
   macos_app: "Application",
   dpkg: "dpkg",
   rpm: "RPM",
   pacman: "pacman",
   flatpak: "Flatpak",
+  flatpak_user: "Flatpak (user)",
   snap: "Snap",
 };
 
@@ -100,8 +102,16 @@ export type Application = {
   publisher: string | null;
   architecture: string | null;
   installed_at: number | null;
+  // The account a per-user source installed it for, such as a Flatpak in a
+  // home folder.
+  user: string | null;
   source: string;
 };
+
+// Where the device lists an application: its source, and for a per-user
+// source the account it's installed for.
+export const listedIn = (application: Pick<Application, "source" | "user">) =>
+  application.user ? `${sourceLabel(application.source)}, ${application.user}` : sourceLabel(application.source);
 
 export type ApplicationChange = {
   observed_at: number;

@@ -16,6 +16,8 @@ pub(super) use super::unix::local_ipv4_addresses;
 
 mod applications;
 mod disks;
+
+pub(crate) use applications::{InstalledBundle, installed_bundles};
 mod network;
 mod registry;
 
@@ -106,6 +108,24 @@ fn architecture() -> String {
     } else {
         "x86_64".into()
     }
+}
+
+/// Whether the Mac has Apple silicon, whichever build of the Agent runs.
+pub(crate) fn apple_silicon() -> bool {
+    sysctl_int("hw.optional.arm64").unwrap_or(0) == 1
+}
+
+/// The kernel's ID for this boot (`kern.bootsessionuuid`), new at every
+/// start.
+pub(crate) fn boot_session() -> anyhow::Result<String> {
+    let session = sysctl_string("kern.bootsessionuuid")?;
+    ensure!(!session.is_empty(), "kern.bootsessionuuid is empty");
+    Ok(session)
+}
+
+/// An NVRAM variable's value; `None` when it isn't set.
+pub(crate) fn nvram_variable(name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    registry::nvram_variable(name)
 }
 
 fn boot_time() -> anyhow::Result<i64> {

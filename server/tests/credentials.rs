@@ -796,8 +796,7 @@ async fn sessions_fill_the_credentials_their_device_is_offered() {
         .await;
         assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
 
-        // Without the permission in the device's company, or on a device
-        // that isn't a Windows computer.
+        // Without the permission in the device's company.
         let listing = lab_session.credentials(&app).await;
         assert_eq!(
             listing.body["unavailable"],
@@ -807,14 +806,6 @@ async fn sessions_fill_the_credentials_their_device_is_offered() {
         let refused = lab_session.fill(&app, &id(&labs_own)).await.unwrap();
         assert_eq!(refused.status, StatusCode::FORBIDDEN);
         assert_eq!(refused.code(), "permission_denied");
-        let listing = penguin_session.credentials(&app).await;
-        assert_eq!(
-            listing.body["unavailable"],
-            "Stored credentials fill Windows sign-in and UAC prompts only."
-        );
-        let refused = penguin_session.fill(&app, &id(&domain)).await.unwrap();
-        assert_eq!(refused.status, StatusCode::CONFLICT);
-        assert_eq!(refused.code(), "prompt_unavailable");
 
         // Only what the device is offered.
         for other in [
@@ -886,6 +877,38 @@ async fn sessions_fill_the_credentials_their_device_is_offered() {
         let refused = call.await.unwrap();
         assert_eq!(refused.status, StatusCode::FORBIDDEN);
         assert_eq!(refused.code(), "access_denied");
+
+        // A Linux computer is offered its company's credentials too, and
+        // its Agent fills them into the session's prompt.
+        let listing = penguin_session.credentials(&app).await;
+        assert_eq!(
+            listing.body,
+            json!({ "credentials": [
+                { "id": id(&domain), "name": "Domain admin", "username": "ACME\\admin", "owner": "company" },
+            ] }),
+            "{name}"
+        );
+        let call = penguin_session.fill(&app, &id(&domain));
+        let request = answer(
+            &mut penguin_control,
+            json!({ "reply": "credential_filled" }),
+        )
+        .await;
+        assert_eq!(request["operation"]["fill"]["password"], "domain-secret");
+        let filled = call.await.unwrap();
+        assert_eq!(
+            filled.status,
+            StatusCode::NO_CONTENT,
+            "{name}: {:?}",
+            filled.body
+        );
+        let audited = audit_events(&app, "credential.fill").await;
+        assert_eq!(audited.len(), 4);
+        assert!(
+            audited
+                .iter()
+                .any(|event| event.target_id == penguin.device_id)
+        );
 
         // Taking the permission away stops fills at once.
         set_passthrough(&mut admin, false).await;

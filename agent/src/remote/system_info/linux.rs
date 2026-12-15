@@ -1,5 +1,7 @@
 //! System information from `/etc/os-release`, `/sys`, `/proc`, logind and
 //! the package databases.
+mod domain;
+pub(crate) mod flatpak;
 mod packages;
 
 use std::collections::{BTreeSet, HashMap};
@@ -129,7 +131,7 @@ fn operating_system(problems: &mut Problems) -> OperatingSystem {
 }
 
 /// The variables of an os-release file, unquoted.
-fn parse_os_release(text: &str) -> HashMap<String, String> {
+pub(crate) fn parse_os_release(text: &str) -> HashMap<String, String> {
     text.lines()
         .filter_map(|line| {
             let line = line.trim();
@@ -486,11 +488,12 @@ fn network(problems: &mut Problems) -> Network {
             adapter.name.clone(),
         )
     });
+    let (domain, workgroup) = domain::collect();
     Network {
         fqdn: hostname.contains('.').then(|| hostname.clone()),
         hostname,
-        domain: None,
-        workgroup: None,
+        domain,
+        workgroup,
         adapters,
         dns_servers: problems
             .take("DNS servers", dns_servers())

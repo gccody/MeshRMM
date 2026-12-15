@@ -15,7 +15,7 @@ manager. A scan reports every pending update with:
 
 | Field | Meaning |
 |---|---|
-| ID | What an install names it by: Windows Update's update ID, a macOS label, a package name (`name.arch` for DNF). |
+| ID | What an install names it by: Windows Update's update ID, a macOS label, a package name (`name.arch` for DNF and zypper), or `patch:` and a SUSE patch's name. |
 | Title, KB | The update's title; a Windows update's Knowledge Base article. |
 | Version, current version | The version it installs and the one installed now, for packages and macOS updates. |
 | Category | Security, Critical, Definition, Driver, Feature pack, Service pack, Update rollup, Upgrade, Tool or Other ([below](#categories)). |
@@ -68,31 +68,53 @@ failed scan first.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| Service | Windows Update Agent (`IUpdateSearcher`, `IsInstalled=0 and IsHidden=0`) | `softwareupdate --list` | APT, DNF (4 and 5), YUM, pacman |
-| Categories | Windows Update's classification | By title ([below](#categories)) | Security from the security pocket or advisory, else Other; Other on Arch |
-| Severity | MSRC severity | No | DNF/YUM advisories |
-| Size | No | Yes | APT |
-| Release date | Yes | No | DNF 5 advisories |
-| May need a restart | Each update's install behavior | `Action: restart` | Kernels, firmware, microcode, glibc, systemd and D-Bus |
-| Restart pending | Windows Update's flag, `RebootRequired` and `RebootPending` | No | `/run/reboot-required` (APT); `needs-restarting -r`, else the newest kernel against the running one (DNF/YUM); the running kernel's modules removed (pacman) |
+| Service | Windows Update Agent (`IUpdateSearcher`, `IsInstalled=0 and IsHidden=0`) | `softwareupdate --list` | APT, DNF (4 and 5), YUM, pacman, zypper |
+| Categories | Windows Update's classification | By title ([below](#categories)) | Security from the security pocket, advisory or patch, else Other; Other on Arch |
+| Severity | MSRC severity | No | DNF/YUM advisories, zypper patches |
+| Size | No | Yes | APT, DNF, pacman |
+| Release date | Yes | No | DNF 5 advisories, zypper patches |
+| May need a restart | Each update's install behavior | `Action: restart` | The patch's restart flag (zypper); kernels, firmware, microcode, glibc, systemd and D-Bus |
+| Restart pending | Windows Update's flag, `RebootRequired` and `RebootPending` | Updates the Agent installed that need a restart, until the Mac starts again | `/run/reboot-required` (APT); `needs-restarting -r`, else the newest kernel against the running one (DNF/YUM); the running kernel's modules removed (pacman); `/run/reboot-needed`, as `zypper needs-rebooting` checks (zypper) |
 
 - **Windows** reports no size: `MaxDownloadSize` is the largest of every
   package variant (tens of gigabytes for a cumulative update), not what the
   computer downloads.
-- **macOS** has no reliable "restart pending" flag, so it is never set; each
-  update's own restart flag still shows. `softwareupdate` can take a minute
-  or more and needs Apple's servers.
+- **macOS** has no "restart pending" flag a program can read: an update
+  `softwareupdate` has prepared waits on the Update volume, and Apple
+  reports that state only to an MDM server
+  (`softwareupdate.install-state`). So the Agent keeps its own record. When
+  an update it installed needs a restart (`Action: restart`, or
+  `softwareupdate` saying "Please restart immediately"), it writes the
+  kernel's ID for the running boot (`kern.bootsessionuuid`) to
+  `restart-pending` in its folder, and scans say a restart is pending until
+  the Mac starts again, when the record is removed. An update a person
+  installed in System Settings or with `softwareupdate`, and hasn't
+  restarted for, isn't seen. `softwareupdate` can take a minute or more and
+  needs Apple's servers.
 - **APT** refreshes its lists (`apt-get update`) and simulates
   `dist-upgrade`, so it lists upgrades only (new dependencies install with
   them), and leaves out phased Ubuntu updates as `apt` does.
 - **DNF/YUM** runs `check-update --refresh` and reads advisories from
-  `updateinfo` (DNF 4) or `advisory list` (DNF 5).
-- **pacman** uses `checkupdates` when installed, else syncs into a temporary
-  database, never the real one: a sync without an upgrade would leave Arch
-  partly upgraded.
-- **zypper** (openSUSE, SLES) is not implemented. Such devices, and any
-  other without a supported manager, show "no supported update manager"; jobs
-  skip them.
+  `updateinfo` (DNF 4) or `advisory list` (DNF 5). DNF's `repoquery
+  --upgrades` gives the download sizes; YUM (yum-utils' `repoquery`) has no
+  such query, so YUM updates have none.
+- **pacman** syncs copies of the databases into a temporary folder, never
+  the real ones (a sync without an upgrade would leave Arch partly
+  upgraded), through `checkupdates` when installed. Sizes come from
+  `pacman -Sup --print-format` against those copies; a package already in
+  the cache downloads nothing and shows no size.
+- **zypper** (openSUSE Leap and Tumbleweed, SUSE Linux Enterprise) refreshes
+  the repositories and reads `list-patches` and `list-updates` in zypper's
+  XML output. Each needed patch is an update of its own (`patch:` and its
+  name, such as `patch:openSUSE-SLE-15.6-2025-1092`, titled with its summary
+  such as "Security update for openssh"), with SUSE's category, severity,
+  restart flag and release date. A package a needed patch upgrades to the
+  same version (from the patch's conflicts in `zypper info -t patch`) is
+  left out, as installing the patch installs it; other package updates,
+  such as Packman's, are listed by `name.arch`. zypper reports only a whole
+  transaction's download size, not each package's, so zypper updates have
+  none. Devices without a supported manager show "no supported update
+  manager"; jobs skip them.
 
 ### Categories
 
@@ -100,8 +122,9 @@ Windows Update classifies every update. Linux and macOS updates are put in
 the categories that matter for choosing what to install:
 
 - **Linux:** an update from a security pocket (`*-security`,
-  `Debian-Security`) or with a security advisory is Security; every other is
-  Other. Arch Linux publishes no advisories, so all its updates are Other.
+  `Debian-Security`), with a security advisory, or a SUSE patch of the
+  `security` category is Security; every other is Other. Arch Linux
+  publishes no advisories, so all its updates are Other.
 - **macOS:** a newer major macOS is Upgrade; other macOS updates, Background
   Security Improvements and Rapid Security Responses are Security; XProtect,
   MRT, Gatekeeper and configuration data are Definition; everything else
@@ -137,11 +160,11 @@ install_running`).
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| How | Download in one batch, then install each update on its own (`IUpdateInstaller`, quiet) | `softwareupdate --install <label>` per update, `--all` for everything | APT: `apt-get install --only-upgrade`, `dist-upgrade` for everything; DNF/YUM: `upgrade <name.arch>`; pacman: `pacman -Syu` |
+| How | Download in one batch, then install each update on its own (`IUpdateInstaller`, quiet) | `softwareupdate --install <label>` per update, `--all` for everything | APT: `apt-get install --only-upgrade`, `dist-upgrade` for everything; DNF/YUM: `upgrade <name.arch>`; pacman: `pacman -Syu`; zypper: `install -t patch` and `update <name.arch>`, `patch` then `update` for everything (`dist-upgrade` on Tumbleweed and Slowroll) |
 | Chosen updates | Yes | Yes | Yes; pacman only everything |
-| Per-update outcome | The installer's result for each | Whether its label is still pending | Whether the new version is installed |
+| Per-update outcome | The installer's result for each | Whether its label is still pending | Whether the new version is installed; for a patch, whether it is still needed |
 | Progress | Per update | Per update | Per install |
-| Restart notice | Windows' countdown notification with the message | `shutdown` warns users at a terminal | `shutdown` warns users at a terminal (`wall`) |
+| Restart notice | Windows' countdown notification with the message | A panel on the desktop, shown again as the restart nears; `shutdown` warns users at a terminal | A desktop notification, shown again as the restart nears; `shutdown` warns users at a terminal (`wall`) |
 
 - **Windows:** once an update says the computer must restart before it can
   install more, the remaining ones fail with that reason. Licence terms are
@@ -153,7 +176,16 @@ install_running`).
   Line Tools) install.
 - **Linux:** APT runs non-interactively, keeps changed configuration files,
   waits up to 10 minutes for the dpkg lock, and suspends `needrestart` so it
-  can't restart the Agent mid-install. Package managers run in a systemd
+  can't restart the Agent mid-install. zypper runs non-interactively,
+  accepts licences, includes patches that ask for a restart or show a
+  message, waits up to 10 minutes for another program's lock
+  (`ZYPP_LOCK_TIMEOUT`), and runs again, up to twice, when it first updated
+  itself (exit code 103). openSUSE supports only `dist-upgrade` for
+  Tumbleweed and Slowroll, so **Install all** runs that there; chosen
+  updates still install one by one. Transactional systems (MicroOS, SLE
+  Micro) keep the root file system read-only and update through
+  `transactional-update`, which the Agent doesn't run: installs there fail
+  with zypper's error. Package managers run in a systemd
   scope of their own, so an Agent that stops anyway doesn't cut a
   transaction off ([Linux Agent](linux-agent.md#updates)). Arch Linux
   supports only upgrading everything at once, so pacman devices offer
@@ -161,11 +193,27 @@ install_running`).
 - **Restarts** use the platform's scheduled shutdown (`InitiateShutdownW`
   with a grace period on Windows, `shutdown -r +N` on macOS and Linux), so
   the countdown survives the Agent restarting. The message tells the user
-  their IT administrator installed updates and to save their work. Desktop
-  users on macOS and Linux see no window; that would need a notice in the
-  session helpers, which isn't implemented. After the restart the Agent
-  reconnects and scans within a few minutes, and the website shows the
-  restart done.
+  their IT administrator installed updates and to save their work. On macOS
+  and Linux the coordinator also asks the session helper of every user
+  signed in to a desktop (not the login screen's) to show it, with the time
+  left and the time of the restart ("Restart in 5 minutes … It restarts at
+  14:35."), and tells the helper of anybody who signs in before the
+  restart. Each helper shows it again 60, 30, 15, 10, 5, 2 and 1 minutes
+  before the restart, replacing the last one
+  (`agent/src/remote/restart_notice.rs`):
+
+  - **Linux:** a desktop notification through the session's notification
+    service; from 15 minutes before, it stays until the user closes it. A
+    desktop without the service shows nothing, and the coordinator logs
+    that.
+  - **macOS:** a panel in the main display's corner for 15 seconds, like the
+    connection notification; the last one stays until the restart.
+
+  The coordinator keeps the restart in memory only: if the Agent restarts
+  during the countdown, Linux helpers (which stop with it) show no more
+  reminders, and nobody who signs in after that is told. After the restart
+  the Agent reconnects and scans within a few minutes, and the website shows
+  the restart done.
 
 ### Time limits
 
@@ -307,10 +355,14 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
 - Agent: `agent/src/remote/updates.rs` (one operation at a time, choosing
   what to install, the restart), `schedule.rs` (when to scan) with
   `windows.rs` (WUA COM), `macos.rs`,
-  `linux.rs` and `linux/` (`apt.rs`, `rpm.rs`, `pacman.rs`, `reboot.rs`),
+  `linux.rs` and `linux/` (`apt.rs`, `rpm.rs`, `pacman.rs`, `zypper.rs`,
+  `reboot.rs`),
   and `process.rs` (tools with time limits, through
   `agent/src/remote/process.rs`, which application runs use too). Restarts
-  are `power::schedule_restart`.
+  are `power::schedule_restart`, which on macOS and Linux passes the restart
+  to `agent/src/remote/restart_notice.rs`: the coordinator's registry
+  (`helper/coordinator.rs`) remembers it and sends each user's helper
+  `ShowRestartNotice`, and the helper counts down.
 - Server: `server/src/updates/` (`store.rs` for status and pending lists,
   `runs.rs` for runs and their items, `mod.rs` for the engine, reports and
   events) and `server/src/api/updates.rs`. Jobs and policies gained update
@@ -351,4 +403,9 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
   they run on (as root or SYSTEM); `real_scan_stops_at_its_deadline` checks
   Windows Update stops a search that runs out of time; `real_install_installs_the_chosen_updates`
   installs on a Linux test machine (`MESHRMM_TEST_INSTALL=ids|all`).
+- `cargo test -p meshrmm-agent restart` (macOS and Linux) checks the restart
+  notice: when it shows again, the time left and the restart's time and
+  day it says, when it grows urgent, and that the coordinator tells every
+  signed-in user's helper and one that connects before the restart, but
+  not the login screen's or one that connects after it.
 - `npm test` in `dashboard` covers the updates model.

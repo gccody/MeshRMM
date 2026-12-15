@@ -15,9 +15,16 @@
 //! reveal it to someone with `recovery_keys.reveal`. A key the device stops
 //! reporting stays, marked with when it stopped: a backup of the volume may
 //! still need it.
+//!
+//! Most keys arrive in the posture, read back from the volume each time
+//! (BitLocker's recovery passwords). A key the Agent made itself and can't
+//! read back (MeshRMM's LUKS recovery key) is escrowed apart, before the
+//! Agent commits it ([`escrow`]); after that its posture lists only the
+//! key's ID. When it lists the ID of a key the server doesn't hold, the
+//! Agent is asked to replace it ([`AgentCommand::ReplaceRecoveryKeys`]).
 use std::collections::HashMap;
 
-use meshrmm_protocol_types::{AntivirusProduct, SecurityPosture};
+use meshrmm_protocol_types::{AgentCommand, AntivirusProduct, RecoveryKeyEscrow, SecurityPosture};
 use sea_query::{Alias, Expr, ExprTrait, Func, LockType, OnConflict, Order, Query};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -130,10 +137,12 @@ pub async fn store(
         return Ok(Stored::Unchanged);
     }
     let mut reported = Vec::new();
+    let mut escrowed = Vec::new();
     for volume in posture.encryption.iter_mut().flatten() {
         for recovery in std::mem::take(&mut volume.recovery_keys) {
             reported.push((volume.volume.clone(), recovery));
         }
+        escrowed.extend(volume.escrowed_key_ids.iter().cloned());
     }
     let state = |known: Option<bool>, yes: &'static str, no: &'static str| {
         known.map(|known| if known { yes } else { no })
@@ -237,10 +246,32 @@ pub async fn store(
                 .await?;
         }
     }
+    // An escrowed key listed again is in use again. One the server doesn't
+    // hold can't be stored, as the posture carries only its ID; see
+    // [`unknown_escrowed`].
+    let back_in_use = escrowed
+        .iter()
+        .filter(|id| matches!(known.get(*id), Some(Some(_))))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !back_in_use.is_empty() {
+        transaction
+            .execute(
+                &Query::update()
+                    .table(DeviceRecoveryKeys::Table)
+                    .value(DeviceRecoveryKeys::RemovedAt, Option::<i64>::None)
+                    .and_where(Expr::col(DeviceRecoveryKeys::DeviceId).eq(device_id))
+                    .and_where(Expr::col(DeviceRecoveryKeys::KeyId).is_in(back_in_use))
+                    .to_owned(),
+            )
+            .await?;
+    }
     let gone = known
         .iter()
         .filter(|(id, removed_at)| {
-            removed_at.is_none() && !reported.iter().any(|(_, key)| &key.id == *id)
+            removed_at.is_none()
+                && !reported.iter().any(|(_, key)| &key.id == *id)
+                && !escrowed.contains(id)
         })
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
@@ -261,19 +292,149 @@ pub async fn store(
     Ok(Stored::Changed)
 }
 
+/// The escrowed key IDs `posture` lists that the server holds no key for,
+/// as after the device was deleted and enrolled again: the Agent kept no
+/// copy, so it must make new ones.
+pub async fn unknown_escrowed(
+    database: &Database,
+    device_id: &str,
+    posture: &SecurityPosture,
+) -> db::Result<Vec<String>> {
+    let mut listed = posture
+        .encryption
+        .iter()
+        .flatten()
+        .flat_map(|volume| volume.escrowed_key_ids.iter().cloned())
+        .collect::<Vec<_>>();
+    listed.sort();
+    listed.dedup();
+    if listed.is_empty() {
+        return Ok(listed);
+    }
+    let held: Vec<(String,)> = database
+        .fetch_all(
+            &Query::select()
+                .column(DeviceRecoveryKeys::KeyId)
+                .from(DeviceRecoveryKeys::Table)
+                .and_where(Expr::col(DeviceRecoveryKeys::DeviceId).eq(device_id))
+                .and_where(Expr::col(DeviceRecoveryKeys::KeyId).is_in(listed.clone()))
+                .to_owned(),
+        )
+        .await?;
+    listed.retain(|id| !held.iter().any(|(held,)| held == id));
+    Ok(listed)
+}
+
+/// What became of an escrowed key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escrowed {
+    /// It is stored, sealed; or it was already.
+    Stored,
+    /// The device is no longer enrolled.
+    Gone,
+}
+
+/// Stores a recovery key `device_id`'s Agent made and escrows before it
+/// commits it, sealed with `key`. Sending the same key again changes
+/// nothing, and a key stored earlier and since removed is in use again.
+pub async fn escrow(
+    database: &Database,
+    key: &InstanceKey,
+    device_id: &str,
+    escrowed: &RecoveryKeyEscrow,
+) -> db::Result<Escrowed> {
+    let now = now_ms();
+    let sealed = key.encrypt(
+        &key_context(device_id, &escrowed.key_id),
+        escrowed.key.as_bytes(),
+    );
+    let volume = storable(escrowed.volume.trim());
+    let mut transaction = database.begin().await?;
+    if !agents::is_active(&mut transaction, device_id).await? {
+        return Ok(Escrowed::Gone);
+    }
+    transaction
+        .execute(
+            &Query::insert()
+                .into_table(DeviceRecoveryKeys::Table)
+                .columns([
+                    DeviceRecoveryKeys::DeviceId,
+                    DeviceRecoveryKeys::KeyId,
+                    DeviceRecoveryKeys::Volume,
+                    DeviceRecoveryKeys::KeyEncrypted,
+                    DeviceRecoveryKeys::FirstReportedAt,
+                ])
+                .values_panic([
+                    device_id.into(),
+                    storable(&escrowed.key_id).into(),
+                    volume.into(),
+                    sealed.into(),
+                    now.into(),
+                ])
+                .on_conflict(
+                    OnConflict::columns([DeviceRecoveryKeys::DeviceId, DeviceRecoveryKeys::KeyId])
+                        .update_columns([
+                            DeviceRecoveryKeys::Volume,
+                            DeviceRecoveryKeys::KeyEncrypted,
+                        ])
+                        .value(DeviceRecoveryKeys::RemovedAt, Option::<i64>::None)
+                        .to_owned(),
+                )
+                .to_owned(),
+        )
+        .await?;
+    transaction.commit().await?;
+    Ok(Escrowed::Stored)
+}
+
 /// Takes in the posture `device_id`'s Agent reported: stores it, and when it
 /// changed has the alert engine judge it soon.
 pub async fn reported(state: &AppState, device_id: &str, posture: SecurityPosture) {
-    match store(&state.database, &state.instance_key, device_id, posture).await {
+    let posture = posture.sanitized();
+    let stored = store(
+        &state.database,
+        &state.instance_key,
+        device_id,
+        posture.clone(),
+    )
+    .await;
+    match stored {
         Ok(Stored::Changed) => {
             tracing::info!(device_id, "the device's security posture changed");
             state.alerts.device_reported(device_id);
         }
         Ok(Stored::Unchanged | Stored::Gone) => {}
+        Err(error) => {
+            tracing::warn!(
+                device_id,
+                error = format!("{error:#}"),
+                "could not store the device's security posture"
+            );
+            return;
+        }
+    }
+    // Checked on every report, changed or not, so an Agent that restarted
+    // before it replaced a key is asked again on its next connection.
+    if matches!(stored, Ok(Stored::Gone)) {
+        return;
+    }
+    match unknown_escrowed(&state.database, device_id, &posture).await {
+        Ok(unknown) if !unknown.is_empty() => {
+            tracing::warn!(
+                device_id,
+                keys = unknown.len(),
+                "the device reports escrowed recovery keys the server doesn't hold; asking it to replace them"
+            );
+            let _ = state.agents.send(
+                device_id,
+                AgentCommand::ReplaceRecoveryKeys { key_ids: unknown },
+            );
+        }
+        Ok(_) => {}
         Err(error) => tracing::warn!(
             device_id,
             error = format!("{error:#}"),
-            "could not store the device's security posture"
+            "could not look for escrowed recovery keys the server doesn't hold"
         ),
     }
 }
@@ -821,6 +982,7 @@ mod tests {
                     id: "{1}".into(),
                     key: "111".into(),
                 }],
+                ..Default::default()
             }]),
             ..Default::default()
         };

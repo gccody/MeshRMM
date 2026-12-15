@@ -24,6 +24,8 @@ mod connection_approval;
 mod connection_notification;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod credential_fills;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(crate) mod credential_prompts;
 #[cfg(windows)]
 mod credentials;
 #[cfg(windows)]
@@ -60,6 +62,8 @@ mod outbox;
 mod platform;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod process;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod restart_notice;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod secure_attention;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -426,7 +430,7 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
             metrics: metrics::Reports::new(),
             system_info: system_info::Collector::new(),
             // Likewise, so a reconnect sends the posture already checked.
-            security: security::Checker::new(),
+            security: security::Checker::new(security::escrow(mode, &config, &results_credential)),
             snapshots,
             receipts,
             // Likewise, so a scan that finishes while offline is sent on
@@ -785,6 +789,14 @@ impl Coordinator {
                 AgentCommand::CheckSecurity => {
                     tracing::info!("the server asked for the security posture");
                     self.security.request();
+                    return Ok(ControlFlow::Continue(()));
+                }
+                AgentCommand::ReplaceRecoveryKeys { key_ids } => {
+                    tracing::info!(
+                        keys = key_ids.len(),
+                        "the server asked to replace escrowed recovery keys it doesn't hold"
+                    );
+                    self.security.replace(key_ids);
                     return Ok(ControlFlow::Continue(()));
                 }
                 AgentCommand::StoredApplications { applications_hash } => {

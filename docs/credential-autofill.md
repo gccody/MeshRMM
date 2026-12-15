@@ -1,8 +1,12 @@
 # Windows credential autofill
 
 The macOS and Windows viewers expose **Prompt for credentials** in the toolbar's
-credentials (key icon) menu in an installed-service session. The key is there
-only for Windows devices, and until the Agent reports its operating system.
+credentials (key icon) menu in an installed-service session. The autofill
+items are there only for Windows devices, and until the Agent reports its
+operating system: a Mac or Linux computer's key menu offers the credentials
+MeshRMM keeps ([credential passthrough](credential-passthrough.md)), which
+fill its login, lock screen, authorization and polkit prompts, but nobody at
+the computer can save their own there.
 The prompt opens a native Windows dialog on the viewed endpoint. The remote user enters `DOMAIN\user`, `user@domain`, or `.\localuser`
 and their Windows password (not a Hello PIN). The dialog explains how the
 credentials will be used. Cancel leaves any previous saved credentials intact.

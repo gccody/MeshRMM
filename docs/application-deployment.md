@@ -11,7 +11,9 @@ applications installed and up to date, and [alert rules](alerts.md) watch
 for failed installs and updates left pending.
 
 Operating system updates are [patch management](patch-management.md)'s, so
-APT, DNF and pacman packages aren't listed here.
+APT, DNF and pacman packages aren't listed here; they can still be
+uninstalled from the device's software list
+([below](#uninstalling-from-the-software-list)).
 
 ## Package managers
 
@@ -135,6 +137,20 @@ name.
     - a **detection rule** (below).
 - an optional **pinned version**:
   - winget and Chocolatey install exactly that version;
+  - Snap installs it from the most stable channel (`stable`, then
+    `candidate`, `beta`, `edge`) that offers exactly that version now, as
+    `snap info` lists them, then holds the snap from snapd's automatic
+    refreshes (`snap refresh --hold`). snapd can't install an older
+    revision without the publisher's access to the store, so a version no
+    channel offers fails, listing the versions they do. The hold stays until
+    `snap refresh --unhold`;
+  - Flatpak installs commits, not versions: a pinned version of 64
+    hexadecimal digits is a commit, which the install moves the
+    application to with `flatpak update --commit`. A version number
+    installs the current commit;
+  - Homebrew installs a formula's or cask's current version only. A
+    versioned formula such as `node@20` is a package of its own, to add to
+    the library by that name;
   - updates leave the application alone everywhere: it shows as **Pinned**,
     isn't chosen by **Update all**, and doesn't count toward
     [Application updates pending](#alerts) or the **Outdated** tab's
@@ -194,8 +210,8 @@ doesn't find the application fails.
 
 The uninstall command runs in `cmd.exe` on Windows and `/bin/sh` elsewhere.
 An uninstall that the rule still finds afterwards fails. Without an uninstall
-command, the library can't uninstall that way of installing. On Windows, the
-program can still be uninstalled from the device's software list (below).
+command, the library can't uninstall that way of installing. The program can
+still be uninstalled from the device's software list (below).
 
 Adding a custom installer to the library, or changing one (its file,
 platform, arguments, uninstall command or detection rule), needs
@@ -228,13 +244,9 @@ On a device's **Applications** tab:
   **Update** on a package, or **Update N selected**, updates only those.
 - **Uninstall** on a package, or **Uninstall N selected**, uninstalls with
   the package's manager.
-- **Uninstall a program…** (Windows) chooses programs from the device's
-  software list that are installed for every user. The Agent runs the
-  program's quiet uninstaller, or `msiexec /x {product code} /qn /norestart`
-  for a Windows Installer package. It waits up to two minutes for the
-  program to leave the list, since some uninstallers hand the work to a copy
-  of themselves and exit at once. A program with neither fails, and
-  per-user programs aren't offered.
+- **Uninstall a program…** chooses programs from the device's
+  [software list](hardware-and-software.md), whatever installed them
+  ([below](#uninstalling-from-the-software-list)).
 
 On the **Applications** page, **Install on devices** (a library application)
 starts a job on chosen devices, companies, tags or every device, which waits
@@ -253,6 +265,137 @@ devices where a chosen package, or for **Update all…** any package that
 isn't pinned, is outdated as the job starts, so a device updated since the
 page loaded isn't part of it and the browser sends no device list. The
 dialog also offers chosen devices, companies, tags or every device instead.
+
+### Uninstalling from the software list
+
+The request names each program as the software list does: its name, the
+source that found it (`windows`, `windows_store`, `macos_app`, `dpkg`,
+`rpm`, `pacman`, `flatpak`, `flatpak_user` or `snap`), its version, where
+the source records one its architecture, and for `flatpak_user` the user
+the list names (`400 invalid_application_run` without one; other sources'
+programs are sent without it). Each program goes to devices on its source's
+platform.
+Everything that would break the system is refused before anything is
+removed, and the item fails with the reason.
+
+**Windows** programs installed for every user: the Agent runs the
+program's quiet uninstaller, or `msiexec /x {product code} /qn /norestart`
+for a Windows Installer package. It waits up to two minutes for the program
+to leave the list, since some uninstallers hand the work to a copy of
+themselves and exit at once. A program with neither fails. Programs
+installed for one user (`windows_user`) are refused (`400
+invalid_application_run`): they live in their user's registry hive and
+often need that user signed in.
+
+**Microsoft Store** apps (`windows_store`), with Windows' package manager
+(`Windows.Management.Deployment.PackageManager`), as SYSTEM:
+
+1. The packages are found as the software list finds them, by name, version
+   and architecture. Packages of several families under one name fail,
+   naming the families; none is removed.
+2. Refused: what `Get-AppxPackage` reports as `NonRemovable`, decided the
+   way it decides it: a package signed as part of Windows
+   (`SignatureKind` `System`), or a family on Windows' uninstall blocklist,
+   as `IsPackageFamilyInUninstallBlocklist` in `appxalluserstore.dll`
+   answers (Windows Security and App Installer are on it). That export isn't
+   documented; where it is missing, Windows' own refusal decides. App
+   Installer (`Microsoft.DesktopAppInstaller_8wekyb3d8bbwe`) is refused in
+   any case: MeshRMM's winget comes with it.
+3. A family Windows provisions (`FindProvisionedPackages`), installing it
+   for each new user, is deprovisioned first
+   (`DeprovisionPackageForAllUsersAsync`), so a user signing in meanwhile
+   doesn't get it again.
+4. Each package is removed for every user who has it
+   (`RemovePackageAsync` with `RemovalOptions.RemoveForAllUsers`). Nothing
+   asks Windows to delete users' data: a user's folder in
+   `%LOCALAPPDATA%\Packages` stayed when this was tried with a user not
+   signed in at the console.
+5. A failure gives Windows' own text and its error code ("Deployment
+   DeStage operation … failed with error 0x80070032. See
+   http://go.microsoft.com/fwlink/?LinkId=235160 … (0x80070032)"). An
+   operation still running at the item's time limit is cancelled. A package
+   still installed for any user afterwards fails the item.
+
+**Linux**, as root, without asking anything:
+
+| Source | Found by | Dry run | Removed with |
+|---|---|---|---|
+| dpkg | Name and architecture in `/var/lib/dpkg/status` | `apt-get -s remove name:arch` must remove nothing else | `apt-get remove -y -q -o DPkg::Lock::Timeout=300 name:arch`, or `dpkg --remove` without APT |
+| rpm | `rpm -q name-version-release.arch`, so one of several kernels can be chosen | `rpm -e --test` must find no package that needs it | `dnf remove -y`, else `yum remove -y`, else `rpm -e` |
+| pacman | `pacman -Q name` | `pacman -Rsp` must find no package that needs it | `pacman -Rs --noconfirm` |
+| Flatpak | Name or ID, and version, in `flatpak list --system --app` | | `flatpak uninstall --system --noninteractive -y` |
+| Flatpak, a user's own (`flatpak_user`) | Name or ID, version and architecture, among the applications deployed in the user's `~/.local/share/flatpak`, read as the [software list](hardware-and-software.md) reads them | | `flatpak uninstall --user --noninteractive -y app/<id>/<arch>/<branch>`, as the user (below) |
+| Snap | `snap list name` | | `snap remove` |
+
+- Refused: dpkg's `Essential: yes`, `Protected: yes` and `Priority:
+  required` packages; the packages in DNF's `/etc/dnf/protected.d` (and
+  YUM's); pacman.conf's `HoldPkg`; the packages that own the running
+  kernel's image, its modules' folder or their index (`/boot/vmlinuz-…` and
+  `/lib/modules/…`, from `/proc/sys/kernel/osrelease`); the package, if
+  any, that owns the Agent's program; and snaps that aren't applications
+  (bases, the core, snapd, kernels, gadgets and content snaps, as for
+  [scans](#package-managers)).
+- A removal that would take other packages with it is refused. APT's names
+  the first of them ("Removing it would also remove ubuntu-desktop-minimal,
+  ubuntu-session and xdg-desktop-portal-gnome, which depend on it"), rpm's
+  and pacman's give the manager's complaint. Remove them together with a
+  script if that is meant.
+- DNF and pacman (`-Rs`) also remove the dependencies nothing else needs
+  and that weren't installed by name. APT leaves them for `apt-get
+  autoremove`, which would remove every package nothing needs, not only
+  these. Configuration files stay (no purge).
+- Names, versions and architectures are limited to the characters the
+  managers use, starting with a letter or digit, so none reads as an
+  option. Only the system's own `/usr/bin`, `/usr/sbin`, `/bin` and
+  `/sbin` are searched for the managers.
+- A package still installed afterwards fails the item. Several Flatpaks with
+  the name fail, naming their IDs: uninstall the one meant from the
+  device's packages.
+- A Flatpak in a user's own installation is removed by Flatpak running as
+  that user: the account the list names, looked up by name (or by ID, when
+  the list names it by ID) in the user database, with its groups, its home
+  folders' installations (homes it owns, from `/etc/passwd` and `/home`),
+  and an environment of its own (`HOME`, `USER`, `LOGNAME`, `PATH`, the
+  locale, `FLATPAK_USER_DIR` set to the installation the list read, and its
+  `XDG_RUNTIME_DIR` and session bus where `/run/user/<uid>` is the
+  account's). An account the user database doesn't know fails. It runs
+  outside a systemd scope, so it stops with the Agent's service. The ref
+  is built from where the app's `current` link points, and only from an
+  architecture and branch of letters, digits, `.`, `_` and `-` not starting
+  with `-` or `.`. The user's data in `~/.var/app/<id>` stays
+  (no `--delete-data`), as for the system installation and APT.
+
+**macOS**, as root, for the bundles the software list has under the name
+(and version), in `/Applications` and users' `~/Applications`, looking at
+every copy before removing any:
+
+1. Refused: bundles whose real path (symbolic links resolved) is under
+   `/System`, that System Integrity Protection guards (`restricted`), that
+   are on a read-only volume such as the system volume, that Apple signed
+   as part of macOS (`Software Signing`, which includes Xcode), or that a
+   `com.apple.` package installed; and MeshRMM's Agent (bundle identifier
+   `com.meshrmm.agent`, or the bundle the Agent runs from).
+2. A bundle a Homebrew cask installed (an `app` or `suite` artifact in
+   `brew info --json=v2 --installed --cask`, in an Applications folder) is
+   uninstalled with `brew uninstall --cask`, as the installation's owner
+   (see [Homebrew](#package-managers)).
+3. A bundle with installer package receipts (`pkgutil --file-info`) is
+   removed with each package's files outside it, from `pkgutil --files`
+   under the receipt's volume and location: files and symbolic links only,
+   never one another receipt lists, nor anything under `/System`, `/usr`
+   (outside `/usr/local`), `/bin`, `/sbin`, `/Library/Apple` or
+   `/var/db`. Launch daemons among them are stopped first (`launchctl
+   bootout system`). The package's folders that are a vendor's own are
+   removed when empty: three levels deep or more, such as
+   `/Library/Application Support/Vendor`, four under `/usr/local`, or a
+   folder in `/Applications`. Then `pkgutil --forget`. A package
+   that also installed other applications keeps its files and receipt:
+   only the chosen bundle goes, and the item says so.
+4. Any other bundle is removed, without following links inside it, since
+   macOS records nothing else it installed.
+
+A bundle the list found through a symbolic link is removed where it is, and
+the link with it. An item whose bundle is still listed afterwards fails.
 
 ### How a run works
 
@@ -397,7 +540,7 @@ log records:
 | `DELETE /v1/applications/{id}` | `409 application_in_use` while a policy names it. |
 | `GET /v1/agents/{id}/packages` | `{device_id, status: {managers, scanned_at, received_at}, scanning, running, packages}`: each package's `source`, `package_id`, `name`, `version`, `available_version`, `outdated_since`, `application_id`, `application_name` and `held`. |
 | `POST /v1/agents/{id}/packages/scan` | Asks the online device to scan; returns the scan's run, or the scan already asked for. |
-| `POST /v1/agents/{id}/application-runs` | `{action: "install", application_ids}`, `{action: "update", mode: "all"}` or `{action: "update", mode: "only" or "except", application_ids, packages}`, or `{action: "uninstall", application_ids, packages, inventory: [{name, version}]}`, with packages as `source:id`. Returns the run. `409 device_offline`, `409 application_run_running`, `409 application_pinned` when everything an update names is pinned, `400 not_applicable` when nothing is for the device. |
+| `POST /v1/agents/{id}/application-runs` | `{action: "install", application_ids}`, `{action: "update", mode: "all"}` or `{action: "update", mode: "only" or "except", application_ids, packages}`, or `{action: "uninstall", application_ids, packages, inventory: [{name, source, version, architecture, user}]}`, with packages as `source:id` and inventory programs as the [software list](hardware-and-software.md) gives them (`source` other than `windows_user`; `user` for `flatpak_user` only). Returns the run. `409 device_offline`, `409 application_run_running`, `409 application_pinned` when everything an update names is pinned, `400 not_applicable` when nothing is for the device. |
 | `GET /v1/application-runs?device_id=&action=&limit=` | Runs, newest first (50 by default, at most 200). |
 | `GET /v1/application-runs/{id}` | A run with each application's `outcome`, `version`, `exit_code`, `error` and `output`. |
 | `GET /v1/packages/outdated?query=&limit=&offset=` | A page of the fleet's outdated packages, on the most devices first, then by name: `{packages, matching, totals}`. Each package has `source`, `package_id`, `name`, `application_id`, `application_name`, `held` (pinned), `available_version` (the newest a scan offered) and `devices` (how many have it outdated). `query` matches part of the name, the ID or the library application's name, in any case; `matching` is how many packages it matches. `totals` is `{packages, updates}` of the packages that aren't held, whatever the search: how many, and how many devices have each outdated, added up. `limit` is 100 by default and at most 200; 0 returns only the counts. |
@@ -435,9 +578,18 @@ application history. A deleted device's packages go with it; its runs stay.
 - Per-user programs on Windows (installed for one user only) aren't offered
   for uninstalling; neither are programs with no quiet uninstaller that
   aren't Windows Installer packages.
-- A pinned version installs with winget and Chocolatey only. Homebrew,
-  Flatpak and Snap install their current version, though pinned applications
-  are still held back from updates everywhere.
+- A pinned version installs with winget, Chocolatey and Snap (a version a
+  channel offers now), and with Flatpak when it is a commit. Homebrew
+  installs its current version, as does Flatpak for a version number;
+  pinned applications are held back from updates everywhere.
+- macOS uninstalls haven't been run on a Mac: removing another developer's
+  application may need the Agent to have the App Management or Full Disk
+  Access permission (granted by an MDM profile), and otherwise fails with
+  "Operation not permitted". A cask whose uninstaller asks for a password
+  fails, as installs do.
+- A Linux package that another installed package needs isn't uninstalled
+  from the software list, even when that one is a meta package such as
+  `ubuntu-desktop`.
 - An existing device first lists its applications at its next update scan,
   or on **Scan now**. With the update scan interval at 0, devices list
   applications only when asked, around a run, or in the scan after a restart
@@ -453,6 +605,10 @@ application history. A deleted device's packages go with it; its runs stay.
   at a time, and the results queue that outlives reconnects. The files in
   `agent/src/remote/applications/` are:
   - `windows.rs`, `macos.rs` and `linux.rs`: the managers and installers;
+  - `linux/inventory.rs`, `macos/inventory.rs` and `windows/store.rs`:
+    uninstalling from the software list;
+  - `removal.rs`: what those read and refuse, and the command lines they
+    and pinned installs run, tested on every platform;
   - `parse.rs`: the managers' output, tested on captured output in
     `fixtures/`;
   - `download.rs`: installer downloads.
@@ -479,8 +635,10 @@ application history. A deleted device's packages go with it; its runs stay.
 ## Tests
 
 - `cargo test -p meshrmm-agent applications` parses winget, Chocolatey,
-  Homebrew, Flatpak and Snap output. `-- --ignored` scans the computer it
-  runs on, read-only.
+  Homebrew, Flatpak and Snap output, and for uninstalls from the software
+  list dpkg's status, APT's dry run, `snap info`'s channels, Homebrew's
+  casks and `pkgutil`'s receipts, the refusals and the command lines. `--
+  --ignored` scans the computer it runs on, read-only.
 - `cargo test -p meshrmm-protocol-types` covers package ID and version
   rules, version comparison and name matching.
 - `cargo test -p meshrmm-server --test applications`, on SQLite and
@@ -489,7 +647,8 @@ application history. A deleted device's packages go with it; its runs stay.
     custom installers;
   - package IDs that differ in case;
   - two requests at once, and runs a restarted Agent no longer has;
-  - scans, installs, updates and uninstalls on a device;
+  - scans, installs, updates and uninstalls on a device, including software
+    list programs sent to their own platform;
   - jobs and policies, including enrollment;
   - alerts and lost runs;
   - API tokens.

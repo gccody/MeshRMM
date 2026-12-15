@@ -31,6 +31,46 @@ unsafe extern "C" {
 }
 
 pub(super) fn collect(problems: &mut Problems) -> Vec<Application> {
+    bundle_paths(problems)
+        .iter()
+        .filter_map(|bundle| application(bundle))
+        .collect()
+}
+
+/// An application bundle as the inventory lists it, with what an uninstall
+/// needs to know of it.
+pub(crate) struct InstalledBundle {
+    pub(crate) path: PathBuf,
+    pub(crate) application: Application,
+    pub(crate) identifier: Option<String>,
+    /// Signed by Apple as part of macOS (`Software Signing`), as the apps
+    /// that come with it are.
+    pub(crate) apple_signed: bool,
+}
+
+/// The bundles the inventory lists.
+pub(crate) fn installed_bundles() -> Vec<InstalledBundle> {
+    let mut problems = Problems::default();
+    bundle_paths(&mut problems)
+        .into_iter()
+        .filter_map(|path| {
+            let application = application(&path)?;
+            let identifier = read_plist(&path.join("Contents/Info.plist"))
+                .ok()
+                .and_then(|info| plist_string(&info, "CFBundleIdentifier"));
+            let apple_signed = signer(&path).as_deref().is_some_and(apple_platform);
+            Some(InstalledBundle {
+                path,
+                application,
+                identifier,
+                apple_signed,
+            })
+        })
+        .collect()
+}
+
+/// The bundles in `/Applications` and each user's `~/Applications`.
+fn bundle_paths(problems: &mut Problems) -> Vec<PathBuf> {
     let mut bundles = Vec::new();
     if let Err(error) = find_bundles(Path::new("/Applications"), 0, &mut bundles) {
         problems.note("applications (/Applications)", &error);
@@ -43,9 +83,12 @@ pub(super) fn collect(problems: &mut Problems) -> Vec<Application> {
         }
     }
     bundles
-        .iter()
-        .filter_map(|bundle| application(bundle))
-        .collect()
+}
+
+/// Whether a signing certificate's common name is Apple's for macOS itself.
+fn apple_platform(common_name: &str) -> bool {
+    matches!(common_name, "Software Signing" | "macOS Software Signing")
+        || common_name.starts_with("Apple Code Signing")
 }
 
 /// The `.app` bundles in `folder` and the plain folders under it.
@@ -88,6 +131,7 @@ fn application(bundle: &Path) -> Option<Application> {
         publisher: signer(bundle).as_deref().and_then(publisher),
         architecture: None,
         installed_at_unix_ms: created_ms(bundle),
+        user: None,
         source: ApplicationSource::MacosApp,
     })
 }
@@ -133,9 +177,7 @@ fn signer(bundle: &Path) -> Option<String> {
 /// its own apps as `Software Signing`; the Mac App Store re-signs every app
 /// with one certificate that names no developer.
 fn publisher(common_name: &str) -> Option<String> {
-    if matches!(common_name, "Software Signing" | "macOS Software Signing")
-        || common_name.starts_with("Apple Code Signing")
-    {
+    if apple_platform(common_name) {
         return Some("Apple Inc.".into());
     }
     if common_name.starts_with("Apple Mac OS Application Signing")

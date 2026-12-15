@@ -103,77 +103,119 @@ yet.
 |---|---|---|---|
 | [Operating system, hardware, disks, adapters](hardware-and-software.md) | Yes | Yes | Yes |
 | Serial number | Yes, unless the firmware has only a placeholder | Yes | Yes |
-| Domain or workgroup | Yes | No | No |
+| Domain or workgroup | Yes | Active Directory domain, or the SMB workgroup | Active Directory or FreeIPA domain through SSSD or winbind, or Samba's workgroup |
 | DNS servers | Per adapter | System-wide | System-wide |
-| Adapter link speed | Yes | No | Yes |
+| Adapter link speed | Yes | Yes | Yes, except most Wi-Fi |
 | Time zone | Windows' own name | IANA name | IANA name |
 | Signed-in users | Console and Remote Desktop sessions | Console and terminal logins | logind sessions |
-| Applications | Uninstall keys, machine-wide and per signed-in user | `.app` bundles | dpkg, rpm, pacman, Flatpak (system-wide), Snap |
+| Applications | Uninstall keys, machine-wide and per signed-in user; Microsoft Store apps for every user | `.app` bundles | dpkg, rpm, pacman, Flatpak (system-wide and per user), Snap |
 | Application publisher | Yes | From the code signature; none for Mac App Store apps | Package maintainer or vendor |
-| Application install date | Yes | The bundle's creation date | dpkg and pacman yes; rpm yes; Flatpak and Snap no |
+| Application install date | Yes; for Store apps, their folder's creation date | The bundle's creation date | dpkg and pacman yes; rpm yes; Flatpak and Snap no |
 
-- **Windows** lists the programs in the registry's Uninstall keys, which is
-  what Settings' installed apps shows except Microsoft Store (MSIX) apps; those
-  are not implemented. Per-user programs show only for users whose registry
-  hive is loaded, usually those signed in.
-- **macOS** has no Active Directory binding check (not implemented) and
-  reports no link speed (not implemented). Mac App Store certificates don't
-  name the developer, so those apps have no publisher. An install date is
-  when the bundle was created on this Mac, which an archive can set earlier.
-- **Linux** has no Windows-style domain or workgroup. The install date is
-  the root file system's creation, which for a cloud image is when the image
-  was built. Flatpak apps installed per user aren't listed. Virtual disks
-  report themselves as rotational, so Hyper-V's show as hard disks.
+- **Windows** lists what Settings' installed apps shows: the programs in the
+  registry's Uninstall keys and the Microsoft Store (MSIX) apps installed for
+  any user. Per-user programs in the Uninstall keys show only for users whose
+  registry hive is loaded, usually those signed in; Store apps show for every
+  user, signed in or not. A Store app's install date is when that version
+  first arrived on the computer, which for apps that came with Windows can be
+  when the Windows image was built.
+- **Windows** reports a domain by its short (NetBIOS) name, as
+  `NetGetJoinInformation` gives it; macOS and Linux report the DNS name.
+- **macOS** reports the Active Directory domain the Mac is bound to, from
+  opendirectoryd's state or the binding's configuration; binding to another
+  directory, such as Open Directory or LDAP, is not a domain. An unbound
+  Mac reports the NetBIOS workgroup its SMB settings name. A link speed is
+  the controller's in IOKit; where an interface has no such controller, as
+  Wi-Fi on Apple silicon may not, it is the rate the driver gave the
+  kernel, which macOS keeps in 32 bits, so a faster one is left out. Mac
+  App Store certificates don't name the developer, so those apps have no
+  publisher. An install date is when the bundle was created on this Mac,
+  which an archive can set earlier.
+- **Linux** reports the Active Directory or FreeIPA domain SSSD serves
+  (which `realm join` and `ipa-client-install` set up), or the domain of a
+  Samba winbind member (`security = ads` or `domain`); a computer that
+  joined neither reports the workgroup Samba's configuration names, if any.
+  Most Wi-Fi drivers report no link speed to sysfs. Flatpak apps installed
+  per user are read from each home in `/etc/passwd` and `/home`; homes
+  elsewhere, such as `/home/DOMAIN/user`, aren't searched. The install date
+  is the root file system's creation, which for a cloud image is when the
+  image was built. Virtual disks report themselves as rotational, so
+  Hyper-V's show as hard disks.
 
 ## Security posture
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| [Antivirus](security-posture.md) | Windows Security Center, with Defender's definitions | XProtect, and known endpoint products by process | ClamAV, and known endpoint products by process |
-| Real-time protection | Defender; others no | No | ClamAV (`clamonacc`) |
+| [Antivirus](security-posture.md) | Windows Security Center, with Defender's definitions | XProtect and XProtect Remediator, and known endpoint products by process | ClamAV, and known endpoint products by process |
+| Real-time protection | Defender; others no | XProtect (always on); Microsoft Defender for Endpoint; others no | ClamAV (`clamonacc`) |
 | Firewall | Windows Firewall's three profiles, or another firewall Security Center lists | Application Firewall | firewalld, ufw, nftables or iptables |
 | Disk encryption | BitLocker, each fixed drive | FileVault, the startup volume | dm-crypt (LUKS), each mounted local device |
-| Recovery key escrow | BitLocker recovery passwords | No | No |
+| Recovery key escrow | BitLocker recovery passwords | No | A recovery key MeshRMM adds to each LUKS2 container, when the volume key or a TPM2 can authorize it |
 | Local administrators | Administrators group | `admin` group | root, `sudo`, `wheel`, `admin` |
-| Secure Boot | Yes | No | Yes, on UEFI |
+| Secure Boot | Yes | Yes: Apple silicon and T2 startup security; off on an Intel Mac without a T2 | Yes, on UEFI |
 
-- **macOS** can't read back a FileVault personal recovery key once made,
-  so none is escrowed (not implemented: generating a new one to escrow).
-  Secure Boot's policy needs tools that ask for a password (not
-  implemented).
-- **Linux** LUKS keys aren't escrowed (not implemented: adding a key slot
-  to escrow). Directory accounts with administrator rights through sudoers
-  rules aren't listed.
+- **macOS** escrows no FileVault recovery key, and can't: a personal
+  recovery key can't be read back once made, and making a new personal or
+  institutional one needs a FileVault user's password or the current
+  recovery key, which root doesn't have (see
+  [Security posture](security-posture.md#macos)). The website says so on
+  the volume. Secure Boot is the startup security policy: Full, Medium
+  (T2) and Reduced (Apple silicon) count as on, as each boots only macOS
+  Apple signed; Permissive and No Security count as off. Real-time
+  protection is known for XProtect, which checks every app as it opens and
+  can't be turned off, and for Microsoft Defender, whose tool (`mdatp`)
+  says. The Agent doesn't ask other endpoint products' tools, which differ
+  by product and some of which need a passphrase of their own, so theirs
+  is unknown.
+- **Linux** can't read a LUKS passphrase either, so the Agent adds a key
+  slot of its own. Adding one without a passphrase takes the volume key
+  (readable when the container was opened without the kernel keyring, as
+  cryptsetup before 2.0 did) or a TPM2 key slot without a PIN and
+  systemd 256. A LUKS2 container opened by a current cryptsetup or systemd
+  with neither gets no key, and the website says why. LUKS1 gets none, as
+  it has no tokens to mark MeshRMM's slot with. Directory accounts with
+  administrator rights through sudoers rules aren't listed.
 
 ## Patch management
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| [Scan for pending updates](patch-management.md#scanning) | Yes (Windows Update Agent) | Yes (`softwareupdate`) | APT, DNF, YUM, pacman; no zypper |
+| [Scan for pending updates](patch-management.md#scanning) | Yes (Windows Update Agent) | Yes (`softwareupdate`) | APT, DNF, YUM, pacman, zypper |
 | Category | Windows Update's classification | Partly: by title | Partly: security or other; Arch: other only |
-| Severity | Yes (MSRC) | No | DNF/YUM advisories only |
-| Download size | No | Yes | APT only |
-| Restart pending | Yes | No | Yes |
+| Severity | Yes (MSRC) | No | Partly: DNF/YUM advisories and zypper patches |
+| Download size | No | Yes | Partly: APT, DNF and pacman; not YUM or zypper |
+| Restart pending | Yes | Partly: after updates the Agent installed | Yes |
 | Install chosen updates | Yes | Partly: not macOS itself on Apple silicon | Yes; pacman installs everything only |
 | Progress per update | Yes | Yes | Per install |
-| Restart after installing, with a delay | Yes, with Windows' countdown notification | Partly: terminal warning only | Partly: terminal warning only |
+| Restart after installing, with a delay | Yes, with Windows' countdown notification | Yes, with a notice on the desktop as it nears | Yes, with a desktop notification as it nears |
 
 - **Windows** reports no download size: Windows Update's `MaxDownloadSize`
   is the largest of every package variant, tens of gigabytes for a
   cumulative update, so it would mislead.
-- **macOS** has no reliable flag for a pending restart (not implemented
-  beyond each update's own restart flag). Apple silicon Macs install macOS
-  itself through `softwareupdate` only with a volume owner's password, which
-  a root Agent doesn't have; other updates install. Categories come from
-  update titles, since Apple doesn't classify updates.
-- **Linux:** zypper (openSUSE, SLES) is not implemented. Distributions say
-  only whether a package update fixes security issues; Arch Linux publishes no
-  advisories at all, and supports only upgrading everything at once. Only DNF
-  and YUM advisories rate severity. The package managers install in one
-  transaction, so progress is per install, not per package.
-- **macOS and Linux** warn signed-in users of the restart through
-  `shutdown`, which reaches terminals (`wall`) but shows nothing on the
-  desktop; a desktop notice would need the session helpers (not implemented).
+- **macOS** has no flag a program can read for a pending restart: Apple
+  reports a prepared update only to an MDM server. The Agent records the
+  updates it installed that need one, until the Mac starts again; one a
+  person installed in System Settings and hasn't restarted for isn't seen
+  (see [Patch management](patch-management.md#per-platform)). Apple silicon
+  Macs install macOS itself through `softwareupdate` only with a volume
+  owner's password, which a root Agent doesn't have; other updates install.
+  Categories come from update titles, since Apple doesn't classify updates.
+- **Linux:** distributions say only whether a package update fixes
+  security issues; Arch Linux publishes no advisories at all, and supports
+  only upgrading everything at once. Only Red Hat's family's advisories and
+  SUSE's patches rate severity; Debian, Ubuntu and Arch publish no rating
+  with their packages. zypper reports only a whole transaction's download
+  size, not each package's, and YUM's `repoquery` (yum-utils) has no query
+  for the upgrades' sizes, so their updates show none. The package managers
+  install in one transaction, so progress is per install, not per
+  package.
+- **macOS and Linux** have no countdown of their own: `shutdown` warns
+  terminals (`wall`), and each signed-in user's session helper shows a
+  notice when the restart is set (or when they sign in before it) and again
+  as it nears, rather than one that counts down live. Linux needs the
+  desktop's notification service for it. If the Agent itself restarts during
+  the countdown, Linux desktops get no more reminders, and on either platform
+  people who sign in after that see none.
 
 ## Application deployment
 
@@ -182,26 +224,51 @@ yet.
 | [Package managers](application-deployment.md#package-managers) | winget, Chocolatey | Homebrew formulae and casks | Flatpak (system installation), Snap |
 | Runs as | SYSTEM | The Homebrew installation's owner | root |
 | List installed and outdated | Yes | Yes | Yes; Flatpak updates without a version show as "a newer build" |
-| Install a pinned version | Yes | No | No |
+| Install a pinned version | Yes | No: holds it back from updates | Snap: the version a channel offers now; Flatpak: a commit. Otherwise holds it back from updates |
 | Custom installers | `.msi`, `.exe`, `.ps1`, `.cmd`, `.bat` | `.pkg`, `.sh` | `.deb`, `.rpm`, `.sh`, `.run`, `.bin` |
 | Detection rules | Application, file, registry | Application, file | Application, file |
-| Uninstall any listed program | Yes, installed for every user, with a quiet uninstaller or as a Windows Installer package | No | No |
+| Uninstall any listed program | Yes: programs installed for every user, with a quiet uninstaller or as a Windows Installer package; Microsoft Store apps for every user who has them, never what Windows marks as non-removable; not programs installed for one user | Yes: with Homebrew for a cask's app, with its installer package's files for a package's, else the bundle alone; never Apple's | Yes, with APT (or dpkg), DNF (or YUM, or rpm), pacman, Flatpak (system-wide, or as the user for their own) or snapd; never what the system needs |
 
 - **Windows:** winget is registered for signed-in users only, so the SYSTEM
   service runs the App Installer package's `winget.exe` directly. Per-user
   programs can't be uninstalled, since they live in a user's registry hive
-  and often need that user signed in.
+  and often need that user signed in. A Microsoft Store app is removed for
+  every user and deprovisioned; users' data folders may stay, as a Flatpak
+  user's do. What `Get-AppxPackage` reports as `NonRemovable` (signed as
+  part of Windows, or on Windows' uninstall blocklist) and App Installer are
+  refused.
 - **macOS:** Homebrew refuses to run as root, so the Agent runs it as the
   owner of its installation with `sudo -n`; a Homebrew owned by root is
   refused, and a cask whose installer asks for a password fails. Homebrew
   installs only its current version, so a pinned version holds the
-  application back from updates but can't be installed.
-- **Linux:** distribution packages are
-  [patch management](patch-management.md)'s. Flatpak and Snap install their
-  current version only. Snap is used only where `snapd` runs.
-- Uninstalling a program that no package manager knows needs the Windows
-  registry's uninstall entries; macOS and Linux have no equivalent, so a
-  custom installer's uninstall command does it there.
+  application back from updates but can't be installed. Versioned formulae
+  (`node@20`) are packages of their own: the library names them as such,
+  since `node` pinned to `20.11.1` doesn't name one.
+- **macOS uninstalls** cover the bundles the software list has, in
+  `/Applications` and users' `~/Applications`. Applications under `/System`,
+  protected by System Integrity Protection, on the read-only system volume,
+  signed by Apple as part of macOS, or installed by Apple's packages are
+  refused, and so is MeshRMM's Agent. A bundle with no cask and no receipt
+  is removed alone: macOS records nothing else it installed. Not run on a
+  Mac yet: removing another developer's application may need the Agent to
+  have the App Management or Full Disk Access permission.
+- **Linux:** Flatpak and Snap install their current version, unless the
+  library pins one they can install: snapd installs what a channel offers
+  (an older revision needs the publisher's access to the store), so a snap
+  is installed from the most stable channel that offers the pinned version
+  and held from snapd's automatic refreshes, and Flatpak installs commits,
+  not versions, so only a pinned commit (64 hexadecimal digits) is
+  installed. Snap is used only where `snapd` runs.
+- **Linux uninstalls** cover the inventory's dpkg, rpm and pacman packages,
+  the system installation's Flatpaks and application snaps. Refused: dpkg's
+  essential, protected and required-priority packages, DNF's protected
+  packages, pacman's `HoldPkg`, the running kernel's packages, a package
+  that owns MeshRMM's Agent, snaps that aren't applications, and any
+  package another installed package needs (APT's dry run would remove
+  something else, or rpm's or pacman's fails). A Flatpak in a user's own
+  installation is uninstalled as that user, outside the systemd scope root's
+  package work runs in, so it stops with the Agent's service; the user's
+  data in `~/.var/app` stays, as for the system installation's.
 
 ## Toolbox
 
@@ -321,34 +388,54 @@ yet.
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | Capture | DXGI Desktop Duplication; GDI for rotated monitors and All displays | ScreenCaptureKit | X11 MIT-SHM; Mutter or KWin screencast over PipeWire; wlr-screencopy |
-| Hardware encoding | Yes (Media Foundation) | Yes (VideoToolbox, software where the Mac has none) | No |
-| H.265 | Yes | Yes | No |
-| 4:4:4 chroma | Yes, where the GPU can | No | No |
-| Software fallback | H.264 4:2:0, 30 FPS | VideoToolbox's own | Always: OpenH264 H.264 4:2:0 |
-| Frame rate | 60 FPS | 60 FPS | 30 FPS |
-| Largest picture | What the encoder accepts | What the encoder accepts | 3840 × 2160; larger displays are scaled down |
-| Live bitrate changes | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder | Live (H.264 only) |
+| Hardware encoding | Yes (Media Foundation) | Yes (VideoToolbox, software where the Mac has none) | Partly: NVIDIA GPUs only (NVENC) |
+| H.265 | Yes | Yes | Partly: with NVENC |
+| 4:4:4 chroma | Yes, where the GPU can | No | Partly: with NVENC, where the GPU can |
+| Software fallback | H.264 4:2:0, 30 FPS | VideoToolbox's own | OpenH264 H.264 4:2:0, 30 FPS |
+| Frame rate | 60 FPS | 60 FPS | Partly: 60 FPS with NVENC, 30 FPS in software |
+| Largest picture | What the encoder accepts | What the encoder accepts | What NVENC accepts; 3840 × 2160 in software, larger displays scaled down |
+| Live bitrate changes | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder |
 | Static screen sharpened after a keyframe | Yes | Yes | Yes |
 | Quality presets, grayscale Ultra data saver | Yes | Yes | Yes |
 | Choose a monitor | Yes | Yes | Yes |
 | All displays in one view | Yes | Yes | X11 only |
-| Sessions offered | Console, each active Remote Desktop session, Background | Console | Console |
+| Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, another seat's |
 | Follows the user to sign-in, lock and UAC screens | Yes | Login window yes; lock screen not verified | X11 yes; GNOME Wayland by unlocking; KDE and wlroots greeters not handled |
 | Follows a switch of user at the console | Yes | Yes | Yes |
-| Virtual monitor when none is connected | Yes (SudoVDA), x64 only | No | No |
+| Virtual monitor when none is connected | Yes (SudoVDA), x64 only | Yes (`CGVirtualDisplay`), not run on a Mac | Partly: GNOME, KDE and sway; not X11 |
 | Cursor shape shown in the viewer | Yes | Partly: standard AppKit cursors | Partly: theme cursors; none on wlroots |
 | User's own pointer drawn into the video while they move it | Yes | Yes | X11 only |
 | Display menu marks the monitor with the user's pointer (`➤`) | Yes | Yes | X11 only |
 
-- **Linux encodes in software.** The Agent bundles OpenH264, which encodes
-  H.264 4:2:0 only, so H.265 and 4:4:4 are unavailable and
-  `set_codec`/`set_chroma` do nothing (`agent/src/remote/linux/mod.rs`).
-  Software encoding is held to 30 FPS, as the Windows software fallback is
-  (`agent/src/remote/linux/encoder.rs`). A hardware path through VA-API or
-  NVENC is not implemented.
-- **Linux scales displays larger than 3840 × 2160** down to OpenH264's
-  largest picture, keeping their shape, so a 5K or 8K display streams at
-  3840 × 2160 (`agent/src/remote/linux/encoder.rs`).
+- **Linux encodes in hardware on NVIDIA GPUs only.** The Agent loads NVENC
+  from NVIDIA's proprietary driver, version 520 or later, when a stream
+  starts (`libnvidia-encode.so.1` and `libcuda.so.1`; nothing is linked at
+  build time), and encodes H.264 or H.265, in 4:4:4 where the GPU can, at up
+  to 60 FPS (`agent/src/remote/linux/encoder/nvenc.rs`). Without it, and for
+  any profile NVENC once failed on in that session, the Agent encodes H.264
+  4:2:0 with the bundled OpenH264 at up to 30 FPS, as the Windows software
+  fallback does; a start that asks for H.265 or 4:4:4 then fails, and the
+  session moves on to H.264 4:2:0 (`agent/src/remote/linux/encoder.rs`).
+  The Linux viewer decodes H.264 4:2:0 only, so H.265 and 4:4:4 from a Linux
+  Agent reach the Windows and macOS viewers.
+- **Intel and AMD GPUs on Linux encode in software.** Their encoders are
+  reached through VA-API, which is not implemented. VA-API's sequence
+  parameters have no field for the colour description, so the stream would
+  not say it is BT.709, which the Agent converts with and the viewers
+  assume; the Agent would have to write the H.264 and H.265 headers itself.
+  With no VA-API encoder to test on, an untested encoder that the viewer
+  misreads would leave the session with no picture to fall back to.
+- **Frames reach NVENC through the CPU.** Every Linux capture delivers
+  frames in shared memory (MIT-SHM, PipeWire shared-memory buffers,
+  wlr-screencopy), so the Agent converts them to YUV on the CPU and copies
+  the picture into the input buffer NVENC allocates, which the driver
+  uploads. Windows keeps frames on the GPU from capture to encoder; Linux
+  would need PipeWire's DMA-BUF buffers imported into CUDA to do the same.
+- **Linux scales displays larger than the encoder's largest picture** down
+  to fit, keeping their shape. NVENC reports its own limit, 4096 × 4096 for
+  H.264 and 8192 × 8192 for H.265 on current GPUs, so a 5K display streams
+  at full size in H.265 and at 4096 × 2304 in H.264. In software a 5K or 8K
+  display streams at 3840 × 2160 (`agent/src/remote/linux/encoder.rs`).
 - **4:4:4 on macOS.** VideoToolbox has no 4:4:4 hardware encoder, so Mac
   Agents encode 4:2:0 only.
 - **H.265 bitrate on macOS** restarts the encoder at every step, because the
@@ -357,26 +444,55 @@ yet.
   (`agent/src/remote/bitrate.rs`). VideoToolbox may not need it.
 - **All displays** is built on Windows' GDI capture of the whole virtual
   desktop, and on X11 capture of the root window's area around every
-  monitor (`agent/src/remote/linux/display.rs`), scaled down to fit
-  3840 × 2160 when larger. A Mac captures each display in its own
+  monitor (`agent/src/remote/linux/display.rs`), scaled down to fit the
+  encoder's largest picture when larger (3840 × 2160 in software). A Mac captures each display in its own
   ScreenCaptureKit stream, scaled to its place in one picture that fits
   3840 × 2160, and draws them together (`agent/src/remote/macos/capture.rs`).
   Wayland compositors capture one output at a time.
-- **Sessions.** Remote Desktop sessions and the background desktop are
-  Windows concepts. A Mac or Linux Agent starts helpers in every graphical
-  session but offers only the console's (on Linux, logind's active session
-  on `seat0`). Other users' sessions, such as fast-user-switched Macs or a
-  second X server, are not offered.
+- **Sessions.** The background desktop is a Windows concept. A Linux
+  Agent offers, beside the console (logind's active session on `seat0`),
+  every session whose display server draws while it is not on the console,
+  as Windows offers Remote Desktop sessions, named by user and kind, such
+  as `alice (xrdp :10)`: xrdp and VNC sessions, an X server a user runs
+  outside logind (`Xvfb`, a `vncserver` started from a shell), GNOME remote
+  login and headless sessions (Wayland with no seat), and the active
+  session of another seat. Their helpers capture them as any session, and
+  inject the viewer's input into their display server, which reads no
+  uinput device: XTEST on X11, Mutter's remote desktop session on GNOME
+  (`agent/src/remote/linux/sessions.rs`, `agent/src/remote/linux/xtest.rs`).
+  Not offered: the other sessions on `seat0`, which wait on their virtual
+  terminals and draw nothing until switched to; a login screen off
+  `seat0`; Wayland sessions off `seat0` whose compositor is not GNOME's,
+  which have no way in for input; and X servers run as root. As for Remote
+  Desktop sessions, audio and Ctrl+Alt+Del are the console's, and close
+  actions act on the console's user.
+  A Mac offers only the console. WindowServer composites only the session
+  on the console: a fast-user-switched session's helper gets no frames
+  from ScreenCaptureKit, which captures displays that exist and creates
+  none, and events it posts go nowhere. macOS 14's High Performance Screen
+  Sharing builds its virtual displays with private CoreGraphics interfaces
+  only Apple's Screen Sharing uses; Apple documents no API or entitlement
+  that creates a display or a login session for another app. Neither is
+  reachable without private interfaces, so no other Mac session is
+  offered.
 - **GNOME on Wayland** refuses capture while locked and at its login screen.
   A locked session is unlocked through logind for the session and locked
   again when it ends, and the banner tells the user. The login screen has no
   session to unlock and can't be viewed. Other Wayland compositors without
   Mutter's, KWin's or wlroots' interfaces can't be captured at all without
   asking the user each time.
-- **Virtual monitor** relies on SudoVDA, a Windows Indirect Display Driver.
-  macOS and Linux have no equivalent bundled, so a headless Mac or a Linux
-  computer without a graphical session can't be viewed. The viewers offer
-  the size setting only for Windows devices.
+- **Virtual monitor.** Windows adds one through SudoVDA, an Indirect
+  Display Driver the Agent bundles. A Mac's session helper adds one with
+  CoreGraphics' private `CGVirtualDisplay` classes, which need nothing
+  installed; that code is built and linted but has not run on a Mac. On
+  Linux the compositor adds it: Mutter's `RecordVirtual` on GNOME, KWin's
+  `stream_virtual_output` on KDE, and sway's `create_output`, all at the
+  viewer's size. Mutter and KWin remove theirs whenever the stream stops,
+  so a paused or restarted stream adds it again. Other wlroots compositors
+  have no way to add an output that the Agent uses, X11 can't make a monitor
+  at all, and a computer with no graphical session has nothing to add one
+  to: the Agent does not start a session. The viewers offer the size setting
+  for every device ([video](video.md#computers-without-a-monitor)).
 - **Cursors on Linux.** X11 (through XFixes) names the current cursor.
   Mutter and KWin send only its image, beside the frames while the viewer
   draws its own pointer, and the Agent names it by matching the image's
@@ -401,13 +517,27 @@ yet.
 | Keyboard, mouse and wheel | Yes (`SendInput`) | Yes (Quartz events) | Yes (uinput virtual devices) |
 | Input at the sign-in and lock screens | Yes | Yes | Yes |
 | Windows key | Windows | Command | Super |
-| Type clipboard | Yes, any character | Yes, any character | Partly: US keyboard characters only |
+| Type clipboard | Yes, any character | Yes, any character | X11: Yes, any character. Wayland: Partly, the characters of the session's layout |
 | Send Ctrl+Alt+Del | Yes | No | No |
 
-- **Type clipboard on Linux** presses the keys of a US layout through
-  uinput, which has no way to send an arbitrary character; anything else is
-  skipped and logged (`agent/src/remote/linux/input.rs`). Windows and macOS
-  send Unicode characters directly.
+- **Type clipboard on Linux** presses keys through uinput, which sends key
+  codes, not characters; the display server turns them into characters with
+  the session's keyboard layout. The session's helper reads that layout (X11:
+  the X server's keymap through `xkbcomp`, and the active layout from the XKB
+  extension; Wayland: the keymap the compositor sends its clients) and works
+  out each character's keys with libxkbcommon: Shift, AltGr and Level 5
+  included, and dead-key sequences from the locale's compose table, such as
+  ´ then e for é (`agent/src/remote/linux/layout.rs`,
+  `agent/src/remote/linux/keyboard.rs`). On X11 a character the layout lacks
+  is bound to a spare keycode while it is typed, as `xdotool` does. A Wayland
+  compositor offers its clients no way to change the keymap, so there such
+  characters are skipped and logged. A Wayland compositor also tells only
+  the focused client which layout is active: the Agent asks KDE Plasma over
+  D-Bus and works it out from GNOME's input source settings (not for IBus
+  sources); with several layouts on other compositors it types with the
+  first. Without libxkbcommon, or where the layout can't be read, it presses
+  a US keyboard's keys, as before. Windows and macOS send Unicode characters
+  directly.
 - **Ctrl+Alt+Del** is Windows' secure attention sequence. macOS's login
   window needs none, and on Linux the keys would only open a desktop's log
   out dialog, so the viewer leaves the button out for both
@@ -421,19 +551,26 @@ yet.
 | Clipboard: text, HTML, images | Yes | Yes | Yes |
 | Clipboard: copied files | Yes | Yes | Yes |
 | Device-side picker for **Receive files** | Files and folders | Files and folders | Files or folders, with zenity or kdialog |
-| Dropped files land at the drop position | Yes (OLE drag and drop) | No: transfer folder | No: transfer folder |
+| Dropped files land at the drop position | Yes (OLE drag and drop) | Yes (AppKit drag) | Partly: X11 (XDND); Wayland uses the transfer folder |
 | Progress window on the device | Yes | Yes | Yes, with zenity or kdialog |
 | Received files marked as downloaded | Mark of the Web | Quarantine attribute | No |
-| Chat on the device | Notification-area icon and chat window | Menu bar item and popover | Notifications with **Reply**, and the tray icon |
+| Chat on the device | Notification-area icon and chat window | Menu bar item and popover | Tray icon and chat window |
 
 - **macOS audio** uses a ScreenCaptureKit option added in macOS 13; see
   [Platforms and installation](#platforms-and-installation).
 - **Linux audio** needs `libpulse-simple` and a sound server; without them
   sessions have no audio.
-- **Drops** on Windows are a real OLE drag at the pointer's position
-  (`crates/file-transfer/src/windows.rs`). The macOS and Linux
-  `drop_files` return `false`, so dropped files are saved to the transfer
-  folder. Not implemented.
+- **Drops** are a real drag at the drop position on each platform, and a
+  target that declines the files leaves them in the transfer folder: an OLE
+  drag on Windows (`crates/file-transfer/src/windows.rs`), an AppKit drag
+  that the Agent starts with a press, as the viewer's input, on a small
+  panel of its own at the point on macOS (`macos/dragging.rs`), and an XDND
+  drag on X11 (`linux/xdnd.rs`). A Wayland compositor starts a drag only
+  from a press on the dragging client's own surface; the session helper has
+  none under the user's pointer, and the protocol that could put one there
+  (`wlr-layer-shell`) is missing from GNOME, so drops in a Wayland session
+  go to the transfer folder. A Mac drop also goes there when another
+  window that takes presses is above the Agent's panel.
 - **The Linux picker** uses zenity or kdialog, neither of which picks files
   and folders in one dialog, so it first asks which to send. kdialog picks
   one folder at a time.
@@ -442,9 +579,17 @@ yet.
   shows the transfer's progress.
 - **No Linux download marking.** Linux has no quarantine mechanism for
   downloads that file managers or the shell honour.
-- **Chat on Linux** has no window of its own: messages are desktop
-  notifications, and **Reply** asks for the answer in a zenity or kdialog
-  dialog. Clicking the tray icon asks for a reply too. Without a notification daemon the user sees no messages.
+- **Chat on Linux** is a window the session helper draws itself, on X11
+  and Wayland alike: egui lays it out and draws it on the CPU into
+  softbuffer's shared memory, so it needs no GPU
+  (`agent/src/remote/linux/window.rs`, `chat_window.rs`). The tray icon and
+  the banner's **Chat** button open it, and a message from the technician
+  opens it without taking the keyboard focus. Wayland lets no program raise
+  its own window, so there a message only asks the desktop for attention
+  when the window is already open behind others. The window draws with
+  egui's built-in fonts, which lack most emoji and non-Latin scripts; those
+  show as boxes. When the window can't be shown, a message is a
+  notification with no way to answer.
 
 ## Company policy and maintenance controls
 
@@ -452,7 +597,7 @@ yet.
 |---|---|---|---|
 | Session banner | Yes | Yes | Partly: a persistent notification |
 | Connection notification | Yes | Yes | Yes, as a notification |
-| Connection approval | Yes | Yes | Partly: needs zenity or kdialog |
+| Connection approval | Yes | Yes | Yes |
 | Approval accepts at once when locked and idle | Yes, the login screen counts as locked | Yes | Yes, the login screen and an empty console count as locked |
 | Border on the viewed monitor | Yes | Yes | No |
 | Annotations | Yes | Yes | No |
@@ -472,8 +617,14 @@ yet.
   **Highlight viewed monitor** unchecked and disabled for Linux devices.
 - **Blackout on Windows** needs `WDA_EXCLUDEFROMCAPTURE`, added in Windows
   10 2004 (`agent/src/remote/blackout.rs`).
-- **Linux approval** with no zenity or kdialog, or no helper on the console,
-  can't show the prompt, so it waits out the timeout and then accepts. A
+- **The Linux session banner** is a notification that stays until the
+  session ends, with a **Chat** button. A banner window at the top of the
+  screen needs a place and a layer above other windows that only X11 and
+  wlroots' layer-shell offer; GNOME's Wayland session has neither.
+- **Linux approval** is a window of the session helper's own, like its chat
+  window, kept above other windows on X11; Wayland lets no program do that.
+  With no helper on the console, or no X11 or Wayland display to show it
+  on, nothing asks, so it waits out the timeout and then accepts. A
   login screen counts as locked, and seat0 with no session at all counts as
   locked and idle. Greeters report no idle time to logind, so X11 sessions
   use the X server's; a Wayland greeter that sets no idle hint keeps asking
@@ -498,7 +649,7 @@ yet.
 | Create the account if missing | Yes | Yes | Yes |
 | Enable a disabled account | Yes | Yes | Yes |
 | Accounts refused | All, on a domain controller | Accounts with a SecureToken | `root`; accounts not in `/etc/passwd` |
-| Fill the managed password into a prompt | Yes | No | No |
+| Fill the managed password into a prompt | Yes | Yes | Partly: not GNOME's polkit dialog |
 
 - **Domain controllers** have no local accounts: the NetUser API would
   change domain accounts, and RID 500 is the domain's Administrator, so the
@@ -511,7 +662,7 @@ yet.
 - **Linux** manages local accounts only; LDAP and SSSD accounts belong to
   the directory.
 - **Filling** the password into a prompt is [credential
-  passthrough](credential-passthrough.md), which fills Windows prompts only.
+  passthrough](credential-passthrough.md); see the next table.
 
 ## Restart and Windows-only features
 
@@ -522,6 +673,7 @@ yet.
 | Session survives the restart | Yes | Yes | Yes |
 | Approval answer kept across the restart | Yes | Yes | Yes |
 | [Background mode](background-mode.md) | Yes | No | No |
+| [Credential passthrough](credential-passthrough.md) | Sign-in, lock screen and UAC prompts | Login window, lock screen and authorization dialogs | Partly: login and lock screens, and polkit dialogs other than GNOME's |
 | [Credential autofill](credential-autofill.md) | Yes | No | No |
 | Tray icon while the Agent runs | Yes | Yes, in the menu bar | Yes, where the desktop shows StatusNotifierItems |
 
@@ -534,16 +686,30 @@ yet.
   seeing it, so the Agent refuses a background session
   (`agent/src/remote/session.rs`), the server refuses to start one, and the
   website offers **Connect** > **Background** only on Windows devices.
-- **Credential autofill** fills Windows sign-in and UAC prompts through UI
-  Automation and keeps the credential with DPAPI. The macOS login window and
-  `sudo` or authorization prompts would each need their own mechanism. Not
-  implemented, so the viewers show the key button only for Windows devices.
+- **Credential passthrough** sets the credential on the prompt's password
+  field through each platform's accessibility interface: UI Automation, the
+  macOS Accessibility API, and AT-SPI. GNOME Shell shows polkit's dialog
+  alike the keyring's password prompt, which any program in the session may
+  open and which hands what is typed back to it, so the Linux Agent fills
+  only GNOME's login and lock screens and refuses its dialogs. Qt prompts
+  (SDDM, KDE's polkit agent, Plasma's lock screen) are on the accessibility
+  bus only while the desktop's accessibility support is on. Linux lock
+  screens and polkit agents run as the signed-in user, as does the helper
+  that fills them, so that user could read a credential filled there; on
+  Windows and macOS they can't. See [credential
+  passthrough](credential-passthrough.md#linux).
+- **Credential autofill** keeps a credential the person at the computer
+  typed, which needs a dialog of the Agent's own, a check of the password,
+  and storage only the system reads. On macOS and Linux that would be a
+  dialog in the user's session and a PAM or Open Directory check as root.
+  Not implemented, so the viewers' key menu offers only stored credentials
+  on a Mac or Linux computer.
 - **Tray icon.** The Windows Agent runs a notification-area icon for each
   signed-in user. Each Linux session helper shows a StatusNotifierItem
   (`agent/src/remote/linux/tray.rs`), which KDE Plasma, Ubuntu's GNOME
   (through its AppIndicator extension) and other StatusNotifierItem trays
   show; GNOME without the extension shows none. A click, or its menu's
-  **Reply** item, asks for a chat reply during a session. Each Mac user's
+  **Chat** item, opens the chat window during a session. Each Mac user's
   helper keeps a menu bar item, which opens the chat during a session
   (`agent/src/remote/macos/ui.rs`); the login window shows none.
 

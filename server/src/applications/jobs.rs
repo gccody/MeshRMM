@@ -2,15 +2,15 @@
 //! many, and what each device's Agent is sent.
 //!
 //! A request names library applications, packages (`winget:Mozilla.Firefox`)
-//! and, for uninstalls on Windows, inventory programs. It becomes a
+//! and, for uninstalls, programs from devices' software inventories. It becomes a
 //! [`Spec`], which takes a snapshot of the library applications it names:
 //! a job keeps its spec, so every device gets the same even if the library
 //! changes while the job waits for offline devices. Each device's
 //! [`ApplicationOperation`] is made from the spec for its platform, and for
 //! uninstalls from what its last scan found installed.
 use meshrmm_protocol_types::{
-    ApplicationOperation, DevicePlatform, Held, MAX_RUN_ITEMS, PackageKey, PackageSource,
-    UninstallItem, UpdateChoice, UpdateMode,
+    ApplicationOperation, ApplicationSource, DevicePlatform, Held, MAX_RUN_ITEMS, PackageKey,
+    PackageSource, UninstallItem, UpdateChoice, UpdateMode,
 };
 use sea_query::{Expr, ExprTrait, Query};
 use serde::{Deserialize, Serialize};
@@ -49,13 +49,21 @@ impl RunAction {
     }
 }
 
-/// A Windows program from a device's inventory, to uninstall.
+/// A program from a device's software inventory, to uninstall: its name,
+/// version and architecture as the inventory lists them, the source that
+/// found it, which says how the Agent removes it and on which platform,
+/// and for a per-user source the account it is installed for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InventoryProgram {
     pub name: String,
+    pub source: ApplicationSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// An install, update or uninstall, as the website asks for it.
@@ -73,7 +81,7 @@ pub struct Request {
     /// chosen ones, or all `except` them.
     #[serde(default)]
     pub mode: UpdateMode,
-    /// Windows programs from the device's inventory, to uninstall.
+    /// Programs from the device's software inventory, to uninstall.
     #[serde(default)]
     pub inventory: Vec<InventoryProgram>,
 }
@@ -145,11 +153,32 @@ pub async fn build(executor: &mut impl Executor, request: Request) -> Result<Spe
         if name.is_empty() || name.chars().count() > 300 || name.chars().any(char::is_control) {
             return Err(invalid("an inventory program needs its name"));
         }
-        let version = program
-            .version
-            .map(|version| version.trim().to_owned())
-            .filter(|version| !version.is_empty() && version.chars().count() <= 100);
-        inventory.push(InventoryProgram { name, version });
+        if !program.source.uninstallable() {
+            return Err(invalid(format!(
+                "{name} is installed for one Windows user, and programs installed per user can't be uninstalled"
+            )));
+        }
+        let text = |value: Option<String>, longest: usize| {
+            value.map(|value| value.trim().to_owned()).filter(|value| {
+                !value.is_empty()
+                    && value.chars().count() <= longest
+                    && !value.chars().any(char::is_control)
+            })
+        };
+        // Only a per-user source's programs belong to an account.
+        let user = text(program.user, 256).filter(|_| program.source.per_user());
+        if program.source.per_user() && user.is_none() {
+            return Err(invalid(format!(
+                "{name} is installed for one user; name the user it is installed for"
+            )));
+        }
+        inventory.push(InventoryProgram {
+            name,
+            source: program.source,
+            version: text(program.version, 100),
+            architecture: text(program.architecture, 32),
+            user,
+        });
     }
     if ids.len() + packages.len() + inventory.len() > MAX_RUN_ITEMS {
         return Err(invalid(format!(
@@ -256,7 +285,10 @@ impl Spec {
                     .iter()
                     .any(|application| application.runs_on(platform))
                     || self.packages.iter().any(fits)
-                    || (platform == DevicePlatform::Windows && !self.inventory.is_empty())
+                    || self
+                        .inventory
+                        .iter()
+                        .any(|program| program.source.platform() == platform)
             }
         };
         (!usable).then(|| format!("None of the applications is for {}", platform.label()))
@@ -420,16 +452,18 @@ impl Spec {
                         });
                     }
                 }
-                if platform == DevicePlatform::Windows {
-                    items.extend(
-                        self.inventory
-                            .iter()
-                            .map(|program| UninstallItem::Inventory {
-                                name: program.name.clone(),
-                                version: program.version.clone(),
-                            }),
-                    );
-                }
+                items.extend(
+                    self.inventory
+                        .iter()
+                        .filter(|program| program.source.platform() == platform)
+                        .map(|program| UninstallItem::Inventory {
+                            name: program.name.clone(),
+                            source: program.source,
+                            version: program.version.clone(),
+                            architecture: program.architecture.clone(),
+                            user: program.user.clone(),
+                        }),
+                );
                 if items.is_empty() {
                     return Err(format!(
                         "The applications have no way to uninstall on {}",
@@ -624,21 +658,73 @@ mod tests {
             UninstallItem::Package { package, .. } if package.source == PackageSource::Chocolatey
         ));
         assert!(matches!(item(&[]), UninstallItem::Command { .. }));
-        let mut with_inventory = spec(RunAction::Uninstall, Vec::new());
-        with_inventory.inventory = vec![InventoryProgram {
-            name: "Old App".into(),
-            version: None,
-        }];
-        assert!(
-            with_inventory
-                .operation(DevicePlatform::Linux, &[])
-                .is_err()
+    }
+
+    #[test]
+    fn inventory_programs_go_to_their_sources_platform() {
+        let program = |name: &str, source| InventoryProgram {
+            name: name.into(),
+            source,
+            version: Some("1.0".into()),
+            architecture: None,
+            user: None,
+        };
+        let mut uninstall = spec(RunAction::Uninstall, Vec::new());
+        uninstall.inventory = vec![
+            program("Old App", ApplicationSource::Windows),
+            program("htop", ApplicationSource::Dpkg),
+            program("Zoom", ApplicationSource::MacosApp),
+            program("Weather", ApplicationSource::WindowsStore),
+            InventoryProgram {
+                user: Some("alice".into()),
+                ..program("Maps", ApplicationSource::FlatpakUser)
+            },
+        ];
+        let names = |platform| match uninstall.operation(platform, &[]).unwrap() {
+            ApplicationOperation::Uninstall { items } => items
+                .iter()
+                .map(|item| match item {
+                    UninstallItem::Inventory { name, source, .. } => (name.clone(), *source),
+                    other => panic!("an inventory program, not {other:?}"),
+                })
+                .collect::<Vec<_>>(),
+            _ => panic!("an uninstall"),
+        };
+        assert_eq!(
+            names(DevicePlatform::Windows),
+            [
+                ("Old App".to_owned(), ApplicationSource::Windows),
+                ("Weather".to_owned(), ApplicationSource::WindowsStore),
+            ]
         );
-        assert!(
-            with_inventory
-                .operation(DevicePlatform::Windows, &[])
-                .is_ok()
+        assert_eq!(
+            names(DevicePlatform::Linux),
+            [
+                ("htop".to_owned(), ApplicationSource::Dpkg),
+                ("Maps".to_owned(), ApplicationSource::FlatpakUser),
+            ]
         );
+        // The account a per-user program is installed for goes with it.
+        let Ok(ApplicationOperation::Uninstall { items }) =
+            uninstall.operation(DevicePlatform::Linux, &[])
+        else {
+            panic!("an uninstall");
+        };
+        assert!(matches!(
+            &items[1],
+            UninstallItem::Inventory { user: Some(user), .. } if user == "alice"
+        ));
+        assert_eq!(
+            names(DevicePlatform::Macos),
+            [("Zoom".to_owned(), ApplicationSource::MacosApp)]
+        );
+        uninstall.inventory.truncate(1);
+        assert!(
+            uninstall
+                .unsupported_on(Some(DevicePlatform::Linux))
+                .is_some()
+        );
+        assert!(uninstall.operation(DevicePlatform::Macos, &[]).is_err());
     }
 
     #[test]

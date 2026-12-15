@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::Context;
 use meshrmm_protocol::{
-    ClipboardContent, CursorShape, Display, DisplayId, PixelFormat, RemoteInput, VideoFormat,
+    ClipboardContent, CursorShape, Display, DisplayId, HeadlessResolution, PixelFormat,
+    RemoteInput, VideoFormat,
 };
 
 use super::capture::{Capture, CaptureConfig};
 use super::encoder::EncodedAccessUnit;
 use super::platform::ScreenInput;
+use super::virtual_display::VirtualDisplay;
 use super::{display, input, keep_awake, ui, wallpaper};
 use crate::remote::helper::protocol::{InputState, SessionUi, StreamSettings};
 
@@ -20,7 +22,12 @@ pub(crate) struct Started {
     pub displays: Vec<Display>,
     pub active_display: Display,
     pub format: VideoFormat,
+    /// Whether the displays are a virtual display added for the stream.
+    pub virtual_display: bool,
 }
+
+/// The name viewers show for the virtual display.
+const VIRTUAL_DISPLAY: &str = "Virtual display";
 
 /// Windows the capture leaves out: the display border and the blackout,
 /// which only the Mac's user sees.
@@ -72,6 +79,9 @@ pub(crate) struct LocalScreen {
     borders: Vec<ui::DisplayBorder>,
     /// The displays the capture shows: one, or each of All displays.
     members: Vec<meshrmm_protocol::Display>,
+    /// Added when a stream found no display, and kept until the remote
+    /// session ends.
+    virtual_display: Option<VirtualDisplay>,
 }
 
 impl LocalScreen {
@@ -82,7 +92,41 @@ impl LocalScreen {
             border_enabled: false,
             borders: Vec::new(),
             members: Vec::new(),
+            virtual_display: None,
         }
+    }
+
+    /// The active displays. A Mac without one gets a virtual display of
+    /// `headless`, which a later stream resizes to its own size.
+    fn displays(&mut self, headless: HeadlessResolution) -> anyhow::Result<Vec<Display>> {
+        match &mut self.virtual_display {
+            Some(virtual_display) => virtual_display
+                .resize(headless)
+                .context("could not resize the virtual display")?,
+            None if display::online_ids()?.is_empty() => {
+                tracing::info!(
+                    width = headless.width,
+                    height = headless.height,
+                    "the Mac has no display; adding a virtual display"
+                );
+                self.virtual_display =
+                    Some(VirtualDisplay::add(headless).context(
+                        "the Mac has no display, and a virtual display could not be added",
+                    )?);
+            }
+            None => {}
+        }
+        let mut displays = display::enumerate()?;
+        if let Some(virtual_display) = &self.virtual_display {
+            name_virtual_display(&mut displays, virtual_display.id());
+        }
+        Ok(displays)
+    }
+
+    /// Removes the virtual display, once the remote session no longer needs it.
+    pub(crate) fn end_session(&mut self) {
+        self.stop();
+        self.virtual_display = None;
     }
 
     /// Shows or hides the outline around each shared display.
@@ -116,7 +160,7 @@ impl LocalScreen {
     ) -> anyhow::Result<Started> {
         self.capture = None;
         self.borders.clear();
-        let displays = display::enumerate()?;
+        let displays = self.displays(settings.headless)?;
         let active_display = display::choose(&displays, display_id)?;
         self.input
             .controller()?
@@ -152,6 +196,7 @@ impl LocalScreen {
                 pixel_format: PixelFormat::Nv12,
                 bitrate_bits_per_second: format.bitrate_bits_per_second,
             },
+            virtual_display: self.virtual_display.is_some(),
         })
     }
 
@@ -195,6 +240,13 @@ impl LocalScreen {
     }
 }
 
+/// Names the virtual display `id` as viewers show it.
+fn name_virtual_display(displays: &mut [Display], id: u32) {
+    if let Some(display) = displays.iter_mut().find(|display| display.id.0 == id) {
+        display.name = VIRTUAL_DISPLAY.to_owned();
+    }
+}
+
 /// Keyboard, pointer, clipboard, files, chat and the maintenance controls of
 /// this session.
 pub(crate) struct LocalInput {
@@ -212,7 +264,7 @@ pub(crate) struct LocalInput {
     blackout_message: Mutex<String>,
     /// Whether the technician blocked local input, apart from the blackout.
     manually_blocked: AtomicBool,
-    notification: Mutex<Option<ui::ConnectionNotification>>,
+    notification: Mutex<Option<ui::Notice>>,
     annotations: Mutex<Option<(meshrmm_protocol::DisplayId, ui::AnnotationOverlay)>>,
 }
 
@@ -240,6 +292,29 @@ fn paste_shortcut(
             })?;
         }
         Ok(())
+    })
+}
+
+/// Drags files the viewer dropped onto the app at the drop point, pressing,
+/// moving and releasing the pointer as the viewer's input
+/// (`meshrmm_file_transfer::macos::drop_files`).
+fn drop_on_display(
+    controller: &Arc<Mutex<input::InputController>>,
+) -> meshrmm_file_transfer::DropFiles {
+    let controller = Arc::clone(controller);
+    Box::new(move |paths, display_id, x, y| {
+        let lock = || {
+            controller
+                .lock()
+                .map_err(|_| anyhow::anyhow!("input controller lock was poisoned"))
+        };
+        let display = lock()?
+            .active_display()
+            .filter(|display| display.id == display_id)
+            .context("the drop targeted a display the viewer no longer shows")?;
+        meshrmm_file_transfer::macos::drop_files(paths, &display, x, y, &|input| {
+            lock()?.apply(input)
+        })
     })
 }
 
@@ -271,9 +346,11 @@ impl LocalInput {
     /// chat, the banner when company policy shows it, and the connection
     /// notification once.
     pub(crate) fn begin_session(&self, session: &SessionUi) {
-        *self.files.lock().unwrap_or_else(|e| e.into_inner()) = Some(
-            meshrmm_file_transfer::TransferSession::agent(paste_shortcut(&self.controller)),
-        );
+        *self.files.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(meshrmm_file_transfer::TransferSession::agent(
+                paste_shortcut(&self.controller),
+                drop_on_display(&self.controller),
+            ));
         *self
             .blackout_message
             .lock()
@@ -289,7 +366,7 @@ impl LocalInput {
             Err(error) => tracing::warn!(error = ?error, "could not show the session indicator"),
         }
         if let Some(text) = &session.notification {
-            match ui::ConnectionNotification::show(text) {
+            match ui::connection_notification(text) {
                 Ok(notification) => {
                     *self.notification.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(notification)

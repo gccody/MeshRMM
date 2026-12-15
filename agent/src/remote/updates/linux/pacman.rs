@@ -1,10 +1,11 @@
 //! pacman, on Arch Linux. Arch supports only upgrading everything at once,
 //! so a scan never syncs the real package databases: an `-Sy` without the
 //! upgrade would leave the next package installed against newer libraries
-//! than the system has. It uses `checkupdates` where pacman-contrib provides
-//! it, and otherwise does what that script does: syncs copies of the
-//! databases in a temporary folder that shares the local database, and asks
-//! what is out of date against those. Arch publishes no security
+//! than the system has. It syncs copies of the databases in a temporary
+//! folder that shares the local database, through `checkupdates` where
+//! pacman-contrib provides it and otherwise as that script does, and asks
+//! what is out of date against those, and what a system upgrade would
+//! download (`-Sup --print-format`). Arch publishes no security
 //! classification, so every update is an ordinary one.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,10 +30,20 @@ fn pacman() -> anyhow::Result<PathBuf> {
 }
 
 pub(super) fn scan() -> anyhow::Result<Vec<PendingUpdate>> {
+    let copy = TemporaryDatabase::new()?;
+    let path = copy.0.to_string_lossy().into_owned();
+    let pacman = pacman()?;
+    let mut checked = None;
     if let Some(checkupdates) = find(&["checkupdates"]) {
-        let output = run(&checkupdates, &[], &[], SYNC_TIMEOUT)?;
+        // checkupdates syncs into the folder it is given.
+        let output = run(
+            &checkupdates,
+            &[],
+            &[("CHECKUPDATES_DB", &path)],
+            SYNC_TIMEOUT,
+        )?;
         match output.code {
-            Some(0) => return Ok(parse_updates(&output.stdout)),
+            Some(0) => checked = Some(parse_updates(&output.stdout)),
             Some(NO_UPDATES) => return Ok(Vec::new()),
             _ => tracing::warn!(
                 error = output.complaint(),
@@ -40,27 +51,79 @@ pub(super) fn scan() -> anyhow::Result<Vec<PendingUpdate>> {
             ),
         }
     }
-    let copy = TemporaryDatabase::new()?;
-    let path = copy.0.to_string_lossy().into_owned();
-    let pacman = pacman()?;
-    let sync = run(
-        &pacman,
-        &["-Sy", "--dbpath", &path, "--logfile", "/dev/null"],
-        &[],
-        SYNC_TIMEOUT,
-    )?;
-    if !sync.success() {
-        bail!("Could not sync the package databases: {}", sync.complaint());
+    let mut updates = match checked {
+        Some(updates) => updates,
+        None => {
+            let sync = run(
+                &pacman,
+                &["-Sy", "--dbpath", &path, "--logfile", "/dev/null"],
+                &[],
+                SYNC_TIMEOUT,
+            )?;
+            if !sync.success() {
+                bail!("Could not sync the package databases: {}", sync.complaint());
+            }
+            let outdated = run(&pacman, &["-Qu", "--dbpath", &path], &[], QUERY_TIMEOUT)?;
+            // pacman exits with 1 when nothing is out of date.
+            if !outdated.success()
+                && !(outdated.code == Some(1) && outdated.stdout.trim().is_empty())
+            {
+                bail!(
+                    "Could not list the out of date packages: {}",
+                    outdated.complaint()
+                );
+            }
+            parse_updates(&outdated.stdout)
+        }
+    };
+    // Download sizes are a nicety: an upgrade still works without them.
+    // `--print` takes no lock and downloads nothing; a package already in
+    // the cache downloads nothing and says 0.
+    if !updates.is_empty() {
+        match run(
+            &pacman,
+            &[
+                "-Sup",
+                "--dbpath",
+                &path,
+                "--logfile",
+                "/dev/null",
+                "--print-format",
+                "%n %s",
+            ],
+            &[],
+            QUERY_TIMEOUT,
+        ) {
+            Ok(output) if output.success() => {
+                let sizes = parse_sizes(&output.stdout);
+                for update in &mut updates {
+                    update.size_bytes = sizes.get(&update.id).copied();
+                }
+            }
+            Ok(output) => tracing::warn!(
+                error = output.complaint(),
+                "could not read the updates' download sizes"
+            ),
+            Err(error) => {
+                tracing::warn!(error = ?error, "could not read the updates' download sizes")
+            }
+        }
     }
-    let outdated = run(&pacman, &["-Qu", "--dbpath", &path], &[], QUERY_TIMEOUT)?;
-    // pacman exits with 1 when nothing is out of date.
-    if !outdated.success() && !(outdated.code == Some(1) && outdated.stdout.trim().is_empty()) {
-        bail!(
-            "Could not list the out of date packages: {}",
-            outdated.complaint()
-        );
-    }
-    Ok(parse_updates(&outdated.stdout))
+    Ok(updates)
+}
+
+/// Download sizes in bytes by package name, from `pacman -Sup
+/// --print-format '%n %s'` lines such as `linux 145104283`.
+fn parse_sizes(text: &str) -> HashMap<String, u64> {
+    text.lines()
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            let [name, size] = fields.as_slice() else {
+                return None;
+            };
+            Some(((*name).to_owned(), size.parse().ok()?))
+        })
+        .collect()
 }
 
 pub(super) fn install(
@@ -179,5 +242,21 @@ mod tests {
         assert_eq!(updates[1].version.as_deref(), Some("2:2.63.3-1"));
         assert!(!updates[2].reboot_required);
         assert_eq!(updates[2].category, UpdateCategory::Other);
+    }
+
+    #[test]
+    fn download_sizes_are_read_by_package() {
+        // A cached package downloads nothing; new dependencies are listed
+        // too, and warnings aren't sizes.
+        let sizes = parse_sizes(
+            "warning: systemd-libs: local (262-1) is newer than core (261.1-1)\n\
+             linux 145104283\n\
+             librsvg 2711539\n\
+             systemd-libs 0\n\
+             libnew-dependency 30211\n",
+        );
+        assert_eq!(sizes.get("linux"), Some(&145_104_283));
+        assert_eq!(sizes.get("systemd-libs"), Some(&0));
+        assert_eq!(sizes.len(), 4);
     }
 }

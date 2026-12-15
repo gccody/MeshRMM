@@ -959,23 +959,20 @@ impl View {
         if chosen(ui, "Hide wallpaper", control.wallpaper_hidden(), true) {
             control.toggle_wallpaper();
         }
-        // Only a Windows Agent adds a virtual monitor.
-        if control.windows_device() {
-            let headless = crate::preferences::headless_resolution();
-            menu::submenu(
-                ui,
-                &format!("Size without a monitor: {}", headless.label()),
-                true,
-                true,
-                |ui| {
-                    for choice in HeadlessResolution::PRESETS {
-                        if chosen(ui, &choice.label(), choice == headless, true) {
-                            control.set_headless_resolution(choice);
-                        }
+        let headless = crate::preferences::headless_resolution();
+        menu::submenu(
+            ui,
+            &format!("Size without a monitor: {}", headless.label()),
+            true,
+            true,
+            |ui| {
+                for choice in HeadlessResolution::PRESETS {
+                    if chosen(ui, &choice.label(), choice == headless, true) {
+                        control.set_headless_resolution(choice);
                     }
-                },
-            );
-        }
+                }
+            },
+        );
 
         ui.separator();
         menu::header(ui, "This viewer");

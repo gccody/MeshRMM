@@ -54,7 +54,7 @@ fn show_now(_mode: ExecutionMode, text: String) -> anyhow::Result<()> {
 #[cfg(unix)]
 pub(crate) fn show_here(text: String) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
-    let notice = crate::remote::macos::ui::ConnectionNotification::show(&text)?;
+    let notice = crate::remote::macos::ui::connection_notification(&text)?;
     #[cfg(target_os = "linux")]
     let notice = crate::remote::linux::ui::connection_notification(&text)?;
     std::thread::Builder::new()

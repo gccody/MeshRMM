@@ -874,6 +874,7 @@ pub(super) fn run_file_child(
     meshrmm_file_transfer::windows::set_displays(enumerate_displays()?);
     meshrmm_file_transfer::TransferSession::run_on_current_thread(
         Box::new(meshrmm_file_transfer::windows::paste_files),
+        Box::new(meshrmm_file_transfer::windows::drop_files),
         move |files| {
             let output = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
             emit_child_event(&output, ChildEvent::InputStarted)?;

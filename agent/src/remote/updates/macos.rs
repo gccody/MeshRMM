@@ -15,8 +15,10 @@
 //! - everything else, such as Safari or the Command Line Tools, is
 //!   [`UpdateCategory::Other`].
 //!
-//! macOS has no flag that says a restart is pending, so `reboot_pending` is
-//! always `false`; an update that needs one says so with `Action: restart`.
+//! An update that needs a restart says so with `Action: restart`. macOS has
+//! no flag that says a restart is pending, so `reboot_pending` is the
+//! Agent's own record of an update it installed that needs one
+//! ([`macos_restart`](super::macos_restart)).
 //!
 //! Installs run `softwareupdate --install` with each label (or `--all`),
 //! never `--restart`: the shared code restarts as asked. On Apple silicon,
@@ -31,6 +33,7 @@ use meshrmm_protocol::{
 };
 
 use super::Progress;
+use super::macos_restart::{self, says_restart};
 use super::process::{Output, run};
 
 const SOFTWAREUPDATE: &str = "/usr/sbin/softwareupdate";
@@ -42,6 +45,7 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 pub(super) fn scan() -> UpdateScan {
     let mut scan = UpdateScan {
         manager: Some(UpdateManager::Softwareupdate),
+        reboot_pending: restart_pending(),
         ..Default::default()
     };
     match list() {
@@ -49,6 +53,45 @@ pub(super) fn scan() -> UpdateScan {
         Err(error) => scan.error = Some(format!("{error:#}")),
     }
     scan
+}
+
+/// Whether an update the Agent installed needs the Mac to restart.
+fn restart_pending() -> bool {
+    match crate::installer::config_directory() {
+        Ok(directory) => macos_restart::pending(&directory, boot_session().as_deref()),
+        Err(error) => {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "could not find the Agent's folder"
+            );
+            false
+        }
+    }
+}
+
+/// Records that the Mac must restart to finish installing updates.
+fn record_restart() {
+    let recorded = boot_session()
+        .ok_or_else(|| anyhow::anyhow!("the boot's ID is unknown"))
+        .and_then(|boot| {
+            let directory = crate::installer::config_directory()?;
+            macos_restart::record(&directory, &boot)?;
+            Ok(())
+        });
+    if let Err(error) = recorded {
+        tracing::warn!(
+            error = format!("{error:#}"),
+            "could not record that the Mac must restart"
+        );
+    }
+}
+
+fn boot_session() -> Option<String> {
+    crate::remote::system_info::macos::boot_session()
+        .inspect_err(|error| {
+            tracing::warn!(error = format!("{error:#}"), "could not read the boot's ID")
+        })
+        .ok()
 }
 
 /// The pending updates, classified against the running macOS version.
@@ -277,6 +320,19 @@ fn size(text: &str) -> Option<u64> {
 }
 
 pub(super) fn install(
+    manager: UpdateManager,
+    chosen: &[&PendingUpdate],
+    everything: bool,
+    progress: &Progress,
+) -> anyhow::Result<Vec<UpdateInstallItem>> {
+    let items = install_chosen(manager, chosen, everything, progress)?;
+    if items.iter().any(|item| item.reboot_required) {
+        record_restart();
+    }
+    Ok(items)
+}
+
+fn install_chosen(
     _manager: UpdateManager,
     chosen: &[&PendingUpdate],
     everything: bool,
@@ -375,7 +431,7 @@ fn finish(
                     UpdateItemOutcome::Failed
                 },
                 error,
-                reboot_required: installed && update.reboot_required,
+                reboot_required: installed && (update.reboot_required || says_restart(text)),
             }
         })
         .collect())

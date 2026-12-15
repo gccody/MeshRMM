@@ -1,9 +1,11 @@
 //! Network adapters from the interface list and SystemConfiguration: the
 //! Mac's hardware ports with their display names, plus any other interface
-//! with a routable address, such as a VPN tunnel, and each one's routers and
-//! the system's resolvers.
+//! with a routable address, such as a VPN tunnel, and each one's routers,
+//! link speed and the system's resolvers; and the Active Directory domain
+//! the Mac is bound to, or its SMB workgroup.
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
+use std::path::Path;
 use std::ptr::NonNull;
 
 use anyhow::Context;
@@ -11,7 +13,8 @@ use meshrmm_protocol::{AdapterAddress, AdapterKind, Network, NetworkAdapter};
 use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType};
 
 use super::super::{Problems, unix};
-use super::{array, dictionary, lookup, text};
+use super::registry::Entry;
+use super::{array, dictionary, lookup, number, plist_string, read_plist, text};
 
 #[link(name = "SystemConfiguration", kind = "framework")]
 unsafe extern "C" {
@@ -44,6 +47,21 @@ struct Port {
 /// the address.
 const HIDDEN_MAC: &str = "02:00:00:00:00:00";
 
+/// Where opendirectoryd publishes the Active Directory domain the Mac is
+/// bound to, as `dsconfigad -show` reports it.
+const AD_STATE: &str = "com.apple.opendirectoryd.ActiveDirectory";
+/// The binding's own configuration, one property list for each domain,
+/// which `dsconfigad` writes.
+const AD_CONFIGURATIONS: &str =
+    "/Library/Preferences/OpenDirectory/Configurations/Active Directory";
+/// The SMB server's settings, with the NetBIOS workgroup the Mac shows in
+/// the network neighborhood.
+const SMB_SERVER: &str = "/Library/Preferences/SystemConfiguration/com.apple.smb.server.plist";
+
+/// `kIOLinkStatus` bits: the status is known, and the link is up.
+const LINK_STATUS_VALID: i64 = 0x1;
+const LINK_STATUS_ACTIVE: i64 = 0x2;
+
 pub(super) fn collect(problems: &mut Problems) -> Network {
     let hostname = problems
         .take("host name", unix::hostname())
@@ -61,14 +79,112 @@ pub(super) fn collect(problems: &mut Problems) -> Network {
     let interfaces = problems
         .take("network adapters", unix::interfaces())
         .unwrap_or_default();
+    let speeds = controller_speeds();
+    let bound = store
+        .as_ref()
+        .and_then(|store| value(store, AD_STATE))
+        .and_then(dictionary)
+        .and_then(|state| plist_string(&state, "DomainNameDns"))
+        .or_else(configured_ad_domain);
+    let workgroup = read_plist(Path::new(SMB_SERVER))
+        .ok()
+        .and_then(|smb| plist_string(&smb, "Workgroup"));
+    let (domain, workgroup) = join(bound, workgroup);
     Network {
         hostname,
         fqdn,
-        domain: None,
-        workgroup: None,
-        adapters: adapters(interfaces, &ports, &routers),
+        domain,
+        workgroup,
+        adapters: adapters(interfaces, &ports, &routers, &speeds),
         dns_servers,
     }
+}
+
+/// The domain the Mac is bound to, or its workgroup when it is bound to
+/// none, as Windows reports either.
+fn join(bound: Option<String>, workgroup: Option<String>) -> (Option<String>, Option<String>) {
+    match bound {
+        Some(domain) => (Some(domain), None),
+        None => (None, workgroup),
+    }
+}
+
+/// The Active Directory domain in the binding's configuration, for when
+/// opendirectoryd hasn't published its state: the `domain` in the plug-in's
+/// options, or the file's name, which is the domain's short name.
+fn configured_ad_domain() -> Option<String> {
+    let mut files: Vec<_> = std::fs::read_dir(AD_CONFIGURATIONS)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "plist")
+        })
+        .collect();
+    files.sort();
+    files.iter().find_map(|path| {
+        let configuration = read_plist(path).ok()?;
+        lookup(&configuration, "module options")
+            .and_then(dictionary)
+            .and_then(|options| lookup(&options, "ActiveDirectory"))
+            .and_then(dictionary)
+            .and_then(|options| plist_string(&options, "domain"))
+            .or_else(|| Some(path.file_stem()?.to_str()?.trim().to_owned()))
+            .filter(|domain| !domain.is_empty())
+    })
+}
+
+/// The link speed of each network interface whose controller in IOKit
+/// reports one, by BSD name: IOKit keeps it in 64 bits. `None` is a link
+/// the controller says is down.
+fn controller_speeds() -> HashMap<String, Option<u64>> {
+    let mut speeds = HashMap::new();
+    for interface in Entry::services("IONetworkInterface").unwrap_or_default() {
+        let Some(name) = interface
+            .property("BSD Name")
+            .and_then(|value| text(&value))
+        else {
+            continue;
+        };
+        let Some(controller) = interface.parent() else {
+            continue;
+        };
+        let status = controller
+            .property("IOLinkStatus")
+            .and_then(|value| number(&value));
+        let speed = controller
+            .property("IOLinkSpeed")
+            .and_then(|value| number(&value));
+        if let Some(speed) = controller_speed(status, speed) {
+            speeds.insert(name, speed);
+        }
+    }
+    speeds
+}
+
+/// What a controller says of its link: `Some(None)` when it is down, its
+/// speed when it is up, and `None` when it doesn't say.
+fn controller_speed(status: Option<i64>, speed: Option<i64>) -> Option<Option<u64>> {
+    let status = status?;
+    if status & LINK_STATUS_VALID == 0 {
+        return None;
+    }
+    if status & LINK_STATUS_ACTIVE == 0 {
+        return Some(None);
+    }
+    let speed = u64::try_from(speed?).ok().filter(|speed| *speed > 0)?;
+    Some(Some(speed))
+}
+
+/// An adapter's link speed: its controller's, or without one, such as for
+/// Wi-Fi on Apple silicon, the rate its driver gave the kernel, unless that
+/// is capped at 32 bits.
+fn link_speed(up: bool, controller: Option<u64>, baudrate: Option<u64>) -> Option<u64> {
+    if !up {
+        return None;
+    }
+    controller.or_else(|| baudrate.filter(|rate| *rate > 0 && *rate < u64::from(u32::MAX)))
 }
 
 /// The host name without the `.local` Bonjour suffix macOS adds, and the
@@ -87,6 +203,7 @@ fn adapters(
     interfaces: BTreeMap<String, unix::Interface>,
     ports: &HashMap<String, Port>,
     routers: &HashMap<String, Vec<String>>,
+    speeds: &HashMap<String, Option<u64>>,
 ) -> Vec<NetworkAdapter> {
     let mut adapters: Vec<NetworkAdapter> = interfaces
         .into_iter()
@@ -98,7 +215,11 @@ fn adapters(
                 kind: kind(&name, port),
                 mac_address: mac_address(interface.mac_address, port),
                 up: interface.up,
-                speed_bits_per_second: None,
+                speed_bits_per_second: match speeds.get(&name) {
+                    // A controller whose link is down has no speed.
+                    Some(controller) => link_speed(interface.up, *controller, None),
+                    None => link_speed(interface.up, None, interface.baudrate),
+                },
                 gateways: routers.get(&name).cloned().unwrap_or_default(),
                 dns_servers: Vec::new(),
                 addresses: interface.addresses,
@@ -276,6 +397,7 @@ mod tests {
             up: true,
             loopback,
             mac_address: None,
+            baudrate: None,
             addresses: addresses
                 .iter()
                 .map(|address| AdapterAddress {
@@ -335,6 +457,42 @@ mod tests {
         assert_eq!(kind("utun3", None), AdapterKind::Virtual);
         assert_eq!(kind("en5", None), AdapterKind::Ethernet);
         assert_eq!(kind("xyz0", None), AdapterKind::Other);
+    }
+
+    #[test]
+    fn link_speeds_prefer_the_controller() {
+        assert_eq!(
+            controller_speed(Some(3), Some(10_000_000_000)),
+            Some(Some(10_000_000_000))
+        );
+        assert_eq!(controller_speed(Some(1), Some(1_000_000_000)), Some(None));
+        assert_eq!(controller_speed(None, Some(1_000_000_000)), None);
+        assert_eq!(controller_speed(Some(3), Some(0)), None);
+        assert_eq!(controller_speed(Some(3), None), None);
+        assert_eq!(
+            link_speed(true, Some(10_000_000_000), Some(u64::from(u32::MAX))),
+            Some(10_000_000_000)
+        );
+        assert_eq!(link_speed(true, None, Some(866_000_000)), Some(866_000_000));
+        assert_eq!(link_speed(true, None, Some(u64::from(u32::MAX))), None);
+        assert_eq!(link_speed(true, None, Some(0)), None);
+        assert_eq!(
+            link_speed(false, Some(1_000_000_000), Some(1_000_000_000)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_bound_mac_has_a_domain_and_no_workgroup() {
+        assert_eq!(
+            join(Some("corp.example.com".into()), Some("CORP".into())),
+            (Some("corp.example.com".into()), None)
+        );
+        assert_eq!(
+            join(None, Some("WORKGROUP".into())),
+            (None, Some("WORKGROUP".into()))
+        );
+        assert_eq!(join(None, None), (None, None));
     }
 
     #[test]

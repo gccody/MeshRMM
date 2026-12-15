@@ -143,11 +143,12 @@ rotation history (when, why, who asked, the outcome and how many attempts).
   (`409 rotation_in_progress`); while one is unconfirmed, the pending
   password is sent again instead of starting another.
 
-### Filling it into a Windows prompt
+### Filling it into a prompt
 
 With [credential passthrough](credential-passthrough.md) on, the viewer's
-key menu offers **Managed local administrator** (`.\Administrator`, or the
-account's name) on a Windows device that has a managed password, and
+key menu offers **Managed local administrator** on a device that has a
+managed password, as `.\Administrator` or `.\` and the account's name on
+Windows and as the account's name on a Mac or Linux computer, and
 **Managed local administrator (unconfirmed new password)** while one is
 pending. Filling works as for stored credentials and needs the same:
 the setting and `credentials.use` for the device's company, not the

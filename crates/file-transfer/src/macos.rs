@@ -312,3 +312,6 @@ impl Drop for Progress {
         });
     }
 }
+
+mod dragging;
+pub use dragging::{InjectInput, drop_files};

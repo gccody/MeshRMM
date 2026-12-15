@@ -381,7 +381,7 @@ fn power_waits_for_the_agent_and_offers_both_restarts() {
 }
 
 #[test]
-fn only_windows_has_ctrl_alt_del_safe_mode_and_credentials() {
+fn only_windows_has_ctrl_alt_del_and_safe_mode() {
     let both_restarts = [
         Some(Command::Restart { safe_mode: false }),
         Some(Command::Restart { safe_mode: true }),
@@ -419,7 +419,8 @@ fn only_windows_has_ctrl_alt_del_safe_mode_and_credentials() {
             find(&items, Action::SecureAttention).is_none(),
             "{device:?}"
         );
-        assert!(find(&items, Action::Credentials).is_none(), "{device:?}");
+        // Stored credentials fill prompts on every platform.
+        assert!(find(&items, Action::Credentials).is_some(), "{device:?}");
         assert_eq!(find(&items, Action::Power).unwrap().tooltip, tooltip);
         assert_eq!(
             commands(&menu(Action::Power, &state)),
@@ -741,8 +742,7 @@ fn the_key_menu_offers_stored_credentials_while_a_prompt_shows() {
         ("Local admin", r".\Administrator"),
         ("Domain admin", r"CONTOSO\admin"),
     ]);
-    offered.status =
-        "Sent “Local admin” to the Windows prompt. Review the account and sign in.".into();
+    offered.status = "Sent “Local admin” to the prompt. Review the account and sign in.".into();
     let entries = credentials_menu(&prompt_ready(), &offered);
     assert_eq!(
         enabled_outline(&entries),
@@ -755,8 +755,7 @@ fn the_key_menu_offers_stored_credentials_while_a_prompt_shows() {
             (r"Local admin (.\Administrator)".into(), true),
             (r"Domain admin (CONTOSO\admin)".into(), true),
             (
-                "Sent “Local admin” to the Windows prompt. Review the account and sign in. (status)"
-                    .into(),
+                "Sent “Local admin” to the prompt. Review the account and sign in. (status)".into(),
                 false
             ),
         ]
@@ -816,6 +815,52 @@ fn the_key_menu_offers_stored_credentials_while_a_prompt_shows() {
         ..offered.clone()
     };
     assert_eq!(fill_enabled(&prompt_ready(), &busy), [false]);
+}
+
+#[test]
+fn macs_and_linux_computers_fill_stored_credentials_only() {
+    let offered = stored(&[("Local admin", "admin")]);
+    for (device, hint) in [
+        (
+            DevicePlatform::Macos,
+            "Available while the login window, the lock screen or an authorization dialog asks for a password (status)",
+        ),
+        (
+            DevicePlatform::Linux,
+            "Available while a login screen, a lock screen or a polkit dialog other than GNOME's asks for a password (status)",
+        ),
+    ] {
+        let mut state = prompt_ready();
+        state.device = Some(device);
+        // Nobody saves their own credentials there: no autofill items.
+        assert_eq!(
+            enabled_outline(&credentials_menu(&state, &offered)),
+            [
+                ("Fill a stored credential (status)".into(), false),
+                ("Local admin (admin)".into(), true),
+            ],
+            "{device:?}"
+        );
+        state.credentials.prompt_ready = false;
+        assert_eq!(
+            enabled_outline(&credentials_menu(&state, &offered)),
+            [
+                ("Fill a stored credential (status)".into(), false),
+                ("Local admin (admin)".into(), false),
+                (hint.into(), false),
+            ],
+            "{device:?}"
+        );
+        // Without a session to ask the server there is nothing to fill.
+        assert_eq!(
+            enabled_outline(&credentials_menu(&state, &Default::default())),
+            [(
+                "Stored credentials are unavailable in this session (status)".into(),
+                false
+            )],
+            "{device:?}"
+        );
+    }
 }
 
 #[test]

@@ -264,6 +264,7 @@ pub async fn store(
                 publisher: storable_option(&application.publisher),
                 architecture: storable_option(&application.architecture),
                 installed_at: application.installed_at_unix_ms,
+                user: storable_option(&application.user),
                 source: application.source.as_str().to_owned(),
             })
             .collect();
@@ -346,6 +347,7 @@ async fn stored_applications(
                     DeviceApplications::Publisher,
                     DeviceApplications::Architecture,
                     DeviceApplications::InstalledAt,
+                    DeviceApplications::UserName,
                     DeviceApplications::Source,
                 ])
                 .from(DeviceApplications::Table)
@@ -383,6 +385,7 @@ async fn replace_applications(
             DeviceApplications::Publisher,
             DeviceApplications::Architecture,
             DeviceApplications::InstalledAt,
+            DeviceApplications::UserName,
             DeviceApplications::Source,
         ]);
         for application in chunk {
@@ -393,6 +396,7 @@ async fn replace_applications(
                 application.publisher.clone().into(),
                 application.architecture.clone().into(),
                 application.installed_at.into(),
+                application.user.clone().into(),
                 application.source.as_str().into(),
             ]);
         }

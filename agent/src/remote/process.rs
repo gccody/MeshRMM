@@ -287,6 +287,40 @@ fn text(bytes: Vec<u8>) -> String {
 /// Any exit code is returned; only a program that couldn't start or ran
 /// too long is an error.
 pub(crate) fn run(command: Command, timeout: Duration) -> anyhow::Result<Ran> {
+    launch(command, timeout, true)
+}
+
+/// [`run`], as `account`, with its groups: for work on what is the
+/// account's own, such as its own Flatpak installation. It runs outside a
+/// systemd scope, which systemd would start as root, so it stops with the
+/// Agent's service.
+#[cfg(target_os = "linux")]
+pub(crate) fn run_as(
+    mut command: Command,
+    timeout: Duration,
+    account: &crate::remote::user_database::UserEntry,
+) -> anyhow::Result<Ran> {
+    use std::os::unix::process::CommandExt;
+    let (uid, gid, groups) = (account.uid, account.gid, account.groups());
+    // SAFETY: the closure neither allocates nor takes locks; it makes only
+    // async-signal-safe system calls.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setgroups(groups.len(), groups.as_ptr()) != 0
+                || libc::setgid(gid) != 0
+                || libc::setuid(uid) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    launch(command, timeout, false)
+}
+
+/// Runs `command`, on Linux in a systemd scope of its own if `scoped`.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn launch(command: Command, timeout: Duration, scoped: bool) -> anyhow::Result<Ran> {
     let program = command.get_program().to_string_lossy().into_owned();
     let deadline = DEADLINE.get();
     let limit = deadline.map_or(timeout, |deadline| {
@@ -296,7 +330,11 @@ pub(crate) fn run(command: Command, timeout: Duration) -> anyhow::Result<Ran> {
         bail!("there was no time left to run {program}");
     }
     #[cfg(target_os = "linux")]
-    let mut command = scope::wrap(command, limit);
+    let mut command = if scoped {
+        scope::wrap(command, limit)
+    } else {
+        command
+    };
     #[cfg(not(target_os = "linux"))]
     let mut command = command;
     command.stdin(Stdio::null());

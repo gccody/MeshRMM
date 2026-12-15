@@ -1,6 +1,7 @@
 //! Credential passthrough in a remote session: the usernames and passwords
 //! the server keeps for the device and its company, which the technician
-//! fills into a Windows sign-in or UAC prompt from the key menu. See
+//! fills into a sign-in, lock screen or system password prompt from the
+//! key menu. See
 //! docs/credential-passthrough.md.
 //!
 //! The viewer only lists the credentials (names and usernames) and asks the
@@ -174,7 +175,7 @@ impl StoredCredentials {
     }
 
     /// Asks the server to fill the offered credential at `index` into the
-    /// Windows prompt the session shows. Only ever on the technician's click.
+    /// password prompt the session shows. Only ever on the technician's click.
     pub fn fill(&self, index: usize) {
         let (client, credential) = {
             let mut state = self.state();
@@ -237,7 +238,7 @@ fn offered(snapshot: &Snapshot) -> Vec<SessionCredential> {
 }
 
 fn fill_sent(name: &str) -> String {
-    format!("Sent “{name}” to the Windows prompt. Review the account and sign in.")
+    format!("Sent “{name}” to the prompt. Review the account and sign in.")
 }
 
 fn fill_failed(name: &str, message: &str) -> String {
@@ -366,7 +367,7 @@ mod tests {
     fn statuses_name_the_credential_and_show_the_server_message() {
         assert_eq!(
             fill_sent("Local admin"),
-            "Sent “Local admin” to the Windows prompt. Review the account and sign in."
+            "Sent “Local admin” to the prompt. Review the account and sign in."
         );
         let error = anyhow::Error::from(crate::errors::ApiError {
             status: 409,

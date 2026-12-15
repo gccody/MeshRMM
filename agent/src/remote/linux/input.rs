@@ -16,10 +16,11 @@ use std::io::Write;
 use std::os::fd::AsRawFd;
 
 use anyhow::{Context, bail};
-use meshrmm_protocol::{Display, PointerButton, RemoteInput};
+use meshrmm_protocol::{Display, DisplayId, PointerButton, RemoteInput};
 
 use super::display;
 use super::keymap;
+use super::layout::{KeyPlan, Stroke};
 
 /// The pointer's axes run from zero to this across the whole desktop.
 const AXIS_MAX: i32 = 65_535;
@@ -44,7 +45,6 @@ const BTN_RIGHT: u16 = 0x111;
 const BTN_MIDDLE: u16 = 0x112;
 const BTN_SIDE: u16 = 0x113;
 const BTN_EXTRA: u16 = 0x114;
-const KEY_LEFTSHIFT: u16 = 42;
 const BUS_VIRTUAL: u16 = 0x06;
 
 /// `_IO('U', n)` and `_IOW('U', n, int)` from linux/uinput.h.
@@ -228,11 +228,31 @@ impl Devices {
     }
 }
 
+/// A display server's own way to take input, for a session whose display
+/// server reads no uinput device: an xrdp, VNC or headless session, or
+/// another seat's. Keys and buttons are evdev codes.
+pub(crate) trait DisplayServerInput: Send {
+    fn key(&mut self, code: u16, pressed: bool) -> anyhow::Result<()>;
+    fn button(&mut self, code: u16, pressed: bool) -> anyhow::Result<()>;
+    /// Moves the pointer to a point of the desktop's logical layout on
+    /// `display`, the display the viewer sees.
+    fn move_to(&mut self, x: i32, y: i32, display: &Display) -> anyhow::Result<()>;
+    /// Turns the wheel by whole notches: up and right are positive.
+    fn wheel(&mut self, horizontal: i32, vertical: i32) -> anyhow::Result<()>;
+}
+
+/// Where the controller sends input.
+enum Sink {
+    /// uinput devices, created the first time input is injected.
+    Uinput(Option<Devices>),
+    DisplayServer(Box<dyn DisplayServerInput>),
+}
+
 /// The session's input, and the display the viewer sees. The uinput devices
 /// are opened the first time input is injected, so a controller that only
 /// tracks the displays never touches `/dev/uinput`.
 pub(crate) struct InputController {
-    devices: Option<Devices>,
+    sink: Sink,
     active_display: Option<Display>,
     displays: Vec<Display>,
     pressed_keys: BTreeSet<u16>,
@@ -244,8 +264,18 @@ pub(crate) struct InputController {
 
 impl InputController {
     pub(crate) fn new() -> Self {
+        Self::with_sink(Sink::Uinput(None))
+    }
+
+    /// A controller that injects through the display server's own
+    /// interface rather than uinput.
+    pub(crate) fn through(display_server: Box<dyn DisplayServerInput>) -> Self {
+        Self::with_sink(Sink::DisplayServer(display_server))
+    }
+
+    fn with_sink(sink: Sink) -> Self {
         Self {
-            devices: None,
+            sink,
             active_display: None,
             displays: Vec::new(),
             pressed_keys: BTreeSet::new(),
@@ -277,59 +307,72 @@ impl InputController {
         &self.displays
     }
 
-    fn devices(&mut self) -> anyhow::Result<&Devices> {
-        if self.devices.is_none() {
+    fn devices(devices: &mut Option<Devices>) -> anyhow::Result<&Devices> {
+        if devices.is_none() {
             let files = UinputFiles::open()
                 .context("remote input is unavailable: the Agent could not open /dev/uinput")?;
-            self.devices = Some(Devices::create(files)?);
+            *devices = Some(Devices::create(files)?);
         }
-        Ok(self
-            .devices
-            .as_ref()
-            .expect("the devices were just created"))
+        Ok(devices.as_ref().expect("the devices were just created"))
     }
 
-    /// The pointer's axis values for a point on the active display.
+    /// The point of the desktop's logical layout for a point on the active
+    /// display.
     ///
     /// The viewer sends the point as a fraction of the picture, 0 to
     /// `u16::MAX` each way, and the picture shows the whole display, so the
     /// fraction is the same of the display in the desktop's logical layout,
     /// whatever the stream's pixel size: at 200%, the stream's pixel
     /// (1920, 1080) of 3840x2160 is the point (960, 540) of a 1920x1080
-    /// display. The point is then placed in the bounding box of every
-    /// display, offsets included, which the absolute axes span; the display
-    /// server maps them onto that same logical layout.
-    fn position(&self, x: u16, y: u16) -> anyhow::Result<(i32, i32)> {
+    /// display.
+    fn point(&self, x: u16, y: u16) -> anyhow::Result<(f64, f64)> {
         let display = self
             .active_display
             .as_ref()
             .context("remote input arrived before a display was selected")?;
-        let (left, top, width, height) =
-            display::bounds(&self.displays).context("the desktop has no displays")?;
-        let scale = |offset: i32, size: u32, value: u16, origin: i32, extent: u32| {
-            let point = f64::from(offset - origin)
-                + f64::from(value) / f64::from(u16::MAX) * f64::from(size.saturating_sub(1));
-            ((point + 0.5) * f64::from(AXIS_MAX + 1) / f64::from(extent))
-                .clamp(0.0, f64::from(AXIS_MAX)) as i32
+        let along = |offset: i32, size: u32, value: u16| {
+            f64::from(offset)
+                + f64::from(value) / f64::from(u16::MAX) * f64::from(size.saturating_sub(1))
         };
         Ok((
-            scale(display.x, display.width, x, left, width),
-            scale(display.y, display.height, y, top, height),
+            along(display.x, display.width, x),
+            along(display.y, display.height, y),
         ))
     }
 
-    pub(crate) fn apply(&mut self, input: RemoteInput) -> anyhow::Result<()> {
+    /// The pointer's axis values for a point on the active display: the
+    /// point placed in the bounding box of every display, offsets included,
+    /// which the absolute axes span; the display server maps them onto that
+    /// same logical layout.
+    fn position(&self, x: u16, y: u16) -> anyhow::Result<(i32, i32)> {
+        let (x, y) = self.point(x, y)?;
+        let (left, top, width, height) =
+            display::bounds(&self.displays).context("the desktop has no displays")?;
+        let scale = |point: f64, origin: i32, extent: u32| {
+            ((point - f64::from(origin) + 0.5) * f64::from(AXIS_MAX + 1) / f64::from(extent))
+                .clamp(0.0, f64::from(AXIS_MAX)) as i32
+        };
+        Ok((scale(x, left, width), scale(y, top, height)))
+    }
+
+    /// Fails for input meant for a display other than the active one.
+    fn check_display(&self, display_id: DisplayId) -> anyhow::Result<()> {
         let display = self
             .active_display
             .as_ref()
             .context("remote input arrived before a display was selected")?;
-        if input.display_id() != display.id {
+        if display_id != display.id {
             bail!(
                 "input targeted stale display {} while display {} is active",
-                input.display_id().0,
+                display_id.0,
                 display.id.0
             );
         }
+        Ok(())
+    }
+
+    pub(crate) fn apply(&mut self, input: RemoteInput) -> anyhow::Result<()> {
+        self.check_display(input.display_id())?;
         match input {
             RemoteInput::PointerMove { x, y, .. } => self.move_pointer(x, y),
             RemoteInput::PointerButton {
@@ -342,14 +385,19 @@ impl InputController {
                 pressed,
                 ..
             } => {
-                let (x, y) = self.position(x, y)?;
                 let code = button_code(button);
-                self.track_button(code, pressed);
-                self.devices()?.pointer.send(&[
-                    (EV_ABS, ABS_X, x),
-                    (EV_ABS, ABS_Y, y),
-                    (EV_KEY, code, pressed.into()),
-                ])
+                if matches!(self.sink, Sink::Uinput(_)) {
+                    // One report, so local movement cannot split the click.
+                    let (x, y) = self.position(x, y)?;
+                    self.track_button(code, pressed);
+                    return self.pointer_events(&[
+                        (EV_ABS, ABS_X, x),
+                        (EV_ABS, ABS_Y, y),
+                        (EV_KEY, code, pressed.into()),
+                    ]);
+                }
+                self.move_pointer(x, y)?;
+                self.button(code, pressed)
             }
             RemoteInput::Wheel {
                 horizontal,
@@ -378,15 +426,33 @@ impl InputController {
                 };
                 self.key(code, pressed)
             }
-            RemoteInput::TypeText { text, .. } => self.type_text(&text),
+            // Text typed without the session's layout: see `type_plan`.
+            RemoteInput::TypeText { text, .. } => self.press_plan(&KeyPlan::us(&text)),
         }
     }
 
     fn move_pointer(&mut self, x: u16, y: u16) -> anyhow::Result<()> {
+        if matches!(self.sink, Sink::DisplayServer(_)) {
+            let (x, y) = self.point(x, y)?;
+            let display = self
+                .active_display
+                .clone()
+                .context("remote input arrived before a display was selected")?;
+            let Sink::DisplayServer(display_server) = &mut self.sink else {
+                unreachable!("the sink is the display server");
+            };
+            return display_server.move_to(x.round() as i32, y.round() as i32, &display);
+        }
         let (x, y) = self.position(x, y)?;
-        self.devices()?
-            .pointer
-            .send(&[(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)])
+        self.pointer_events(&[(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)])
+    }
+
+    /// Sends uinput pointer events; only the uinput sink takes them.
+    fn pointer_events(&mut self, events: &[(u16, u16, i32)]) -> anyhow::Result<()> {
+        match &mut self.sink {
+            Sink::Uinput(devices) => Self::devices(devices)?.pointer.send(events),
+            Sink::DisplayServer(_) => bail!("the display server takes no uinput events"),
+        }
     }
 
     fn track_button(&mut self, code: u16, pressed: bool) {
@@ -399,13 +465,18 @@ impl InputController {
 
     fn button(&mut self, code: u16, pressed: bool) -> anyhow::Result<()> {
         self.track_button(code, pressed);
-        self.devices()?
-            .pointer
-            .send(&[(EV_KEY, code, pressed.into())])
+        match &mut self.sink {
+            Sink::Uinput(devices) => {
+                Self::devices(devices)?
+                    .pointer
+                    .send(&[(EV_KEY, code, pressed.into())])
+            }
+            Sink::DisplayServer(display_server) => display_server.button(code, pressed),
+        }
     }
 
     /// Sends the wheel in hi-res units, and whole notches for programs that
-    /// read only those.
+    /// read only those; a display server's own interface takes the notches.
     fn wheel(&mut self, horizontal: i16, vertical: i16) -> anyhow::Result<()> {
         let (horizontal, vertical) = (i32::from(horizontal), i32::from(vertical));
         self.wheel.0 += horizontal;
@@ -413,6 +484,12 @@ impl InputController {
         let notches = (self.wheel.0 / WHEEL_NOTCH, self.wheel.1 / WHEEL_NOTCH);
         self.wheel.0 -= notches.0 * WHEEL_NOTCH;
         self.wheel.1 -= notches.1 * WHEEL_NOTCH;
+        if let Sink::DisplayServer(display_server) = &mut self.sink {
+            if notches == (0, 0) {
+                return Ok(());
+            }
+            return display_server.wheel(notches.0, notches.1);
+        }
         let mut events = Vec::with_capacity(4);
         if vertical != 0 {
             events.push((EV_REL, REL_WHEEL_HI_RES, vertical));
@@ -429,7 +506,7 @@ impl InputController {
         if events.is_empty() {
             return Ok(());
         }
-        self.devices()?.pointer.send(&events)
+        self.pointer_events(&events)
     }
 
     fn key(&mut self, code: u16, pressed: bool) -> anyhow::Result<()> {
@@ -438,31 +515,52 @@ impl InputController {
         } else {
             self.pressed_keys.remove(&code);
         }
-        self.devices()?
-            .keyboard
-            .send(&[(EV_KEY, code, pressed.into())])
+        self.send_key(code, pressed.into())
     }
 
-    /// Types `text`, a piece of the viewer's text, with the keys of a US
-    /// keyboard. Keys go out a few milliseconds apart: the display server
-    /// reads the device's queue in batches, and a queue that overflows drops
-    /// keys, which can leave Shift taps that turn on Sticky Keys.
-    fn type_text(&mut self, text: &str) -> anyhow::Result<()> {
+    /// Sends a key event without tracking it.
+    fn send_key(&mut self, code: u16, value: i32) -> anyhow::Result<()> {
+        match &mut self.sink {
+            Sink::Uinput(devices) => Self::devices(devices)?
+                .keyboard
+                .send(&[(EV_KEY, code, value)]),
+            Sink::DisplayServer(display_server) => display_server.key(code, value != 0),
+        }
+    }
+
+    /// Types a piece of the viewer's text with the keys the session planned
+    /// for it in its keyboard layout (`layout.rs`).
+    pub(crate) fn type_plan(
+        &mut self,
+        display_id: DisplayId,
+        plan: &KeyPlan,
+    ) -> anyhow::Result<()> {
+        self.check_display(display_id)?;
+        self.press_plan(plan)
+    }
+
+    /// Presses a plan's keys. Keys go out a few milliseconds apart: the
+    /// display server reads the device's queue in batches, and a queue that
+    /// overflows drops keys, which can leave Shift taps that turn on Sticky
+    /// Keys.
+    fn press_plan(&mut self, plan: &KeyPlan) -> anyhow::Result<()> {
         self.release_all()?;
-        let keyboard = &self.devices()?.keyboard;
-        let skipped = type_keys(
-            text,
-            |code, value| keyboard.send(&[(EV_KEY, code, value)]),
+        type_keys(
+            &plan.strokes,
+            |code, value| self.send_key(code, value),
             || std::thread::sleep(TYPING_INTERVAL),
         )?;
-        if skipped > 0 {
-            tracing::info!(skipped, "typed text had characters without a US key");
+        if plan.skipped > 0 {
+            tracing::info!(
+                skipped = plan.skipped,
+                "typed text had characters the session's keyboard layout cannot type"
+            );
         }
         Ok(())
     }
 
     pub(crate) fn release_all(&mut self) -> anyhow::Result<()> {
-        if self.devices.is_none() {
+        if matches!(self.sink, Sink::Uinput(None)) {
             return Ok(());
         }
         let mut failure = None;
@@ -498,42 +596,49 @@ impl InputController {
     }
 }
 
-/// Types `text` with the keys of a US keyboard, sending each key event with
-/// `send` and pausing with `pace` after all but a final Shift release.
-/// Characters without a key are skipped and counted. Shift stays down across
-/// a run of shifted characters and is up again at the end, so no key is left
-/// down: at most three paced events a character.
+/// Presses `strokes`, sending each key event with `send` and pausing with
+/// `pace` after all but the final modifier releases. A stroke's modifiers
+/// stay down across a run of strokes that hold the same ones and are up again
+/// at the end, so no key is left down: a character on a US keyboard takes at
+/// most three paced events.
 fn type_keys(
-    text: &str,
+    strokes: &[Stroke],
     mut send: impl FnMut(u16, i32) -> anyhow::Result<()>,
     mut pace: impl FnMut(),
-) -> anyhow::Result<usize> {
-    let mut skipped = 0;
-    let mut shifted = false;
+) -> anyhow::Result<()> {
+    let mut held: Vec<u16> = Vec::new();
     let mut typed = || -> anyhow::Result<()> {
-        for character in text.chars() {
-            let character = if character == '\r' { '\n' } else { character };
-            let Some((shift, code)) = keymap::us_keys(character) else {
-                skipped += 1;
-                continue;
-            };
-            if shift != shifted {
-                send(KEY_LEFTSHIFT, shift.into())?;
-                shifted = shift;
-                pace();
+        for stroke in strokes {
+            if held != stroke.modifiers {
+                while let Some(&modifier) = held.last() {
+                    if stroke.modifiers.starts_with(&held) {
+                        break;
+                    }
+                    send(modifier, 0)?;
+                    held.pop();
+                    pace();
+                }
+                for &modifier in &stroke.modifiers[held.len()..] {
+                    send(modifier, 1)?;
+                    held.push(modifier);
+                    pace();
+                }
             }
-            send(code, 1)?;
+            send(stroke.key, 1)?;
             pace();
-            send(code, 0)?;
+            send(stroke.key, 0)?;
             pace();
         }
         Ok(())
     };
     let typed = typed();
-    if shifted {
-        send(KEY_LEFTSHIFT, 0)?;
+    let mut released = Ok(());
+    while let Some(modifier) = held.pop() {
+        if let Err(error) = send(modifier, 0) {
+            released = Err(error);
+        }
     }
-    typed.map(|()| skipped)
+    typed.and(released)
 }
 
 fn button_code(button: PointerButton) -> u16 {
@@ -549,6 +654,7 @@ fn button_code(button: PointerButton) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::linux::keymap::KEY_LEFTSHIFT;
     use meshrmm_protocol::{DesktopSession, DisplayId};
 
     fn display(id: u32, x: i32, y: i32, width: u32, height: u32) -> Display {
@@ -565,15 +671,7 @@ mod tests {
     }
 
     fn controller(active: Display, displays: Vec<Display>) -> InputController {
-        let mut controller = InputController {
-            devices: None,
-            active_display: None,
-            displays: Vec::new(),
-            pressed_keys: BTreeSet::new(),
-            pressed_buttons: BTreeSet::new(),
-            wheel: (0, 0),
-            blocked: false,
-        };
+        let mut controller = InputController::new();
         controller.set_active_display(active, displays).unwrap();
         controller
     }
@@ -605,12 +703,13 @@ mod tests {
         assert_eq!(std::mem::size_of::<Event>(), 24);
     }
 
-    /// The keys `text` is typed with, and how many pauses it takes.
-    fn typed_keys(text: &str) -> (Vec<(u16, i32)>, u32, usize) {
+    /// The key events `strokes` are typed with, and how many pauses they
+    /// take.
+    fn typed_keys(strokes: &[Stroke]) -> (Vec<(u16, i32)>, u32) {
         let mut events = Vec::new();
         let mut paces = 0;
-        let skipped = type_keys(
-            text,
+        type_keys(
+            strokes,
             |code, value| {
                 events.push((code, value));
                 Ok(())
@@ -618,34 +717,80 @@ mod tests {
             || paces += 1,
         )
         .unwrap();
-        (events, paces, skipped)
+        (events, paces)
+    }
+
+    fn left_down(events: &[(u16, i32)]) -> BTreeSet<u16> {
+        let mut down = BTreeSet::new();
+        for &(code, value) in events {
+            if value == 1 {
+                down.insert(code);
+            } else {
+                down.remove(&code);
+            }
+        }
+        down
     }
 
     #[test]
-    fn a_piece_of_typed_text_leaves_no_key_down_and_types_in_well_under_a_second() {
+    fn a_piece_of_us_text_leaves_no_key_down_and_types_in_well_under_a_second() {
         let alternating: String = "aB"
             .chars()
             .cycle()
             .take(crate::remote::transport::typing::TYPING_PIECE_CHARS)
             .collect();
         for text in ["Hello, World!", "ABc", alternating.as_str(), "ç"] {
-            let (events, paces, _) = typed_keys(text);
-            let mut down = BTreeSet::new();
-            for (code, value) in events {
-                if value == 1 {
-                    down.insert(code);
-                } else {
-                    down.remove(&code);
-                }
-            }
+            let (events, paces) = typed_keys(&KeyPlan::us(text).strokes);
+            let down = left_down(&events);
             assert!(down.is_empty(), "{text:?} left {down:?} down");
             assert!(paces <= 3 * text.chars().count() as u32);
         }
-        let (events, paces, _) = typed_keys(&alternating);
+        let (events, paces) = typed_keys(&KeyPlan::us(&alternating).strokes);
         assert_eq!(events.last(), Some(&(KEY_LEFTSHIFT, 0)));
-        // A piece takes at most 0.77 s, a twentieth of a helper's call timeout.
         assert!(paces * TYPING_INTERVAL < std::time::Duration::from_millis(800));
-        assert_eq!(typed_keys("ç").2, 1);
+        assert_eq!(KeyPlan::us("ç").skipped, 1);
+    }
+
+    #[test]
+    fn modifiers_change_between_strokes_and_none_is_left_down() {
+        const ALT_GR: u16 = 100;
+        let stroke = |modifiers: &[u16], key| Stroke {
+            modifiers: modifiers.to_vec(),
+            key,
+        };
+        // German: { is AltGr+7, } AltGr+0, É the dead ´ then Shift+E.
+        let strokes = [
+            stroke(&[ALT_GR], 8),
+            stroke(&[ALT_GR], 11),
+            stroke(&[KEY_LEFTSHIFT, ALT_GR], 30),
+            stroke(&[], 13),
+            stroke(&[KEY_LEFTSHIFT], 18),
+        ];
+        let (events, _) = typed_keys(&strokes);
+        assert_eq!(
+            events,
+            [
+                (ALT_GR, 1),
+                (8, 1),
+                (8, 0),
+                (11, 1),
+                (11, 0),
+                (ALT_GR, 0),
+                (KEY_LEFTSHIFT, 1),
+                (ALT_GR, 1),
+                (30, 1),
+                (30, 0),
+                (ALT_GR, 0),
+                (KEY_LEFTSHIFT, 0),
+                (13, 1),
+                (13, 0),
+                (KEY_LEFTSHIFT, 1),
+                (18, 1),
+                (18, 0),
+                (KEY_LEFTSHIFT, 0),
+            ]
+        );
+        assert!(left_down(&events).is_empty());
     }
 
     /// Needs root, or write access to /dev/uinput.
