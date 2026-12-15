@@ -77,35 +77,35 @@ fn push_view_items(items: &mut Vec<Item>, state: &State) {
 
 /// Credentials, Ctrl+Alt+Del, restart and typing the clipboard.
 fn push_remote_control_items(items: &mut Vec<Item>, state: &State) {
+    // Credential passthrough fills sign-in, lock screen and system password
+    // prompts on every platform; autofill is Windows's alone (see the menu).
+    let credentials = &state.credentials;
+    let message = [
+        credentials.message.as_str(),
+        state.stored_credentials_status.as_str(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let mut key = Item::new(
+        Action::Credentials,
+        Icon::Key,
+        if message.is_empty() {
+            "Credentials".to_owned()
+        } else {
+            format!("Credentials: {message}")
+        },
+        2,
+    )
+    .with_menu();
+    key.enabled = !state.input_blocked;
+    key.active = credentials.prompt_active;
+    let fillable =
+        credentials.can_autofill || (credentials.prompt_ready && state.stored_credentials_offered);
+    key.badge = fillable.then_some(Badge::Attention);
+    items.push(key);
     if state.windows_device() {
-        // Credential autofill and passthrough fill Windows sign-in and UAC
-        // prompts only.
-        let credentials = &state.credentials;
-        let message = [
-            credentials.message.as_str(),
-            state.stored_credentials_status.as_str(),
-        ]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let mut key = Item::new(
-            Action::Credentials,
-            Icon::Key,
-            if message.is_empty() {
-                "Credentials".to_owned()
-            } else {
-                format!("Credentials: {message}")
-            },
-            2,
-        )
-        .with_menu();
-        key.enabled = !state.input_blocked;
-        key.active = credentials.prompt_active;
-        let fillable = credentials.can_autofill
-            || (credentials.prompt_ready && state.stored_credentials_offered);
-        key.badge = fillable.then_some(Badge::Attention);
-        items.push(key);
         let mut secure_attention = Item::new(
             Action::SecureAttention,
             Icon::Keyboard,

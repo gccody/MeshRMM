@@ -82,8 +82,9 @@ MeshRMM is in heavy development and not production ready.
 - Saved Windows credentials, encrypted on the device, that fill sign-in and
   UAC prompts with one click.
 - [Credential passthrough](docs/credential-passthrough.md): credentials kept
-  for companies and devices that technicians fill into Windows sign-in and
-  UAC prompts without seeing the passwords.
+  for companies and devices that technicians fill into sign-in, lock screen,
+  UAC, macOS authorization and Linux polkit prompts without seeing the
+  passwords.
 - [Local administrator passwords](docs/local-admin-passwords.md), as Windows
   LAPS manages them: a random password per device for the built-in
   Administrator or a named account on Windows, macOS and Linux, created if

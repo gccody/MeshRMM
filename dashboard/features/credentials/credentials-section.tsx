@@ -86,7 +86,7 @@ function CredentialDialog({ owner, credential, existing, returnFocus, onClose, o
         <label>Name<input required value={draft.name} disabled={busy} onChange={(event) => update({ name: event.target.value })} placeholder="Local admin" autoComplete="off" /></label>
         <label>Username
           <input required maxLength={MAX_USERNAME_UNITS} value={draft.username} disabled={busy} onChange={(event) => update({ username: event.target.value })} placeholder=".\Administrator" autoComplete="off" spellCheck={false} autoCapitalize="off" />
-          <small className="field-help">As Windows takes it: <code>.\Administrator</code> for a local account, <code>CONTOSO\admin</code> or <code>admin@contoso.com</code> for a domain account.</small>
+          <small className="field-help">As Windows takes it: <code>.\Administrator</code> for a local account, <code>CONTOSO\admin</code> or <code>admin@contoso.com</code> for a domain account. A Mac or Linux computer takes <code>.\name</code> as the account <code>name</code>.</small>
         </label>
         <label>{editing ? "Change password" : "Password"}
           <input
@@ -124,7 +124,7 @@ type Listing = StoredCredential[] | "unreachable";
 const skip = () => new Promise<Listing>(() => {});
 
 // The "Credentials" section of a device's or company's page: what
-// technicians can fill into Windows prompts there. A device lists its own,
+// technicians can fill into password prompts there. A device lists its own,
 // then its company's, which only the company's page changes.
 export function CredentialsSection({ owner, companyName }: {
   owner: CredentialOwner;
@@ -188,7 +188,7 @@ export function CredentialsSection({ owner, companyName }: {
         )}
       </div>
       <p className="field-help">
-        Filled into Windows sign-in and UAC prompts from the viewer’s key menu during a remote session. Nobody sees a password once it’s saved.
+        Filled into sign-in, lock screen, UAC, macOS authorization and polkit password prompts from the viewer’s key menu during a remote session. Nobody sees a password once it’s saved.
       </p>
       {actionError && <p role="alert" className="installer-error">{actionError}</p>}
       {!data ? (

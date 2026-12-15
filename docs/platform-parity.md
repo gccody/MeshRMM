@@ -583,7 +583,7 @@ yet.
 | Create the account if missing | Yes | Yes | Yes |
 | Enable a disabled account | Yes | Yes | Yes |
 | Accounts refused | All, on a domain controller | Accounts with a SecureToken | `root`; accounts not in `/etc/passwd` |
-| Fill the managed password into a prompt | Yes | No | No |
+| Fill the managed password into a prompt | Yes | Yes | Partly: not GNOME's polkit dialog |
 
 - **Domain controllers** have no local accounts: the NetUser API would
   change domain accounts, and RID 500 is the domain's Administrator, so the
@@ -596,7 +596,7 @@ yet.
 - **Linux** manages local accounts only; LDAP and SSSD accounts belong to
   the directory.
 - **Filling** the password into a prompt is [credential
-  passthrough](credential-passthrough.md), which fills Windows prompts only.
+  passthrough](credential-passthrough.md); see the next table.
 
 ## Restart and Windows-only features
 
@@ -607,6 +607,7 @@ yet.
 | Session survives the restart | Yes | Yes | Yes |
 | Approval answer kept across the restart | Yes | Yes | Yes |
 | [Background mode](background-mode.md) | Yes | No | No |
+| [Credential passthrough](credential-passthrough.md) | Sign-in, lock screen and UAC prompts | Login window, lock screen and authorization dialogs | Partly: login and lock screens, and polkit dialogs other than GNOME's |
 | [Credential autofill](credential-autofill.md) | Yes | No | No |
 | Tray icon while the Agent runs | Yes | Yes, in the menu bar | Yes, where the desktop shows StatusNotifierItems |
 
@@ -619,10 +620,20 @@ yet.
   seeing it, so the Agent refuses a background session
   (`agent/src/remote/session.rs`), the server refuses to start one, and the
   website offers **Connect** > **Background** only on Windows devices.
-- **Credential autofill** fills Windows sign-in and UAC prompts through UI
-  Automation and keeps the credential with DPAPI. The macOS login window and
-  `sudo` or authorization prompts would each need their own mechanism. Not
-  implemented, so the viewers show the key button only for Windows devices.
+- **Credential passthrough** sets the credential on the prompt's password
+  field through each platform's accessibility interface: UI Automation, the
+  macOS Accessibility API, and AT-SPI. GNOME Shell shows polkit's dialog
+  alike the keyring's password prompt, which any program in the session may
+  open and which hands what is typed back to it, so the Linux Agent fills
+  only GNOME's login and lock screens and refuses its dialogs. Qt prompts
+  (SDDM, KDE's polkit agent, Plasma's lock screen) are on the accessibility
+  bus only while the desktop's accessibility support is on.
+- **Credential autofill** keeps a credential the person at the computer
+  typed, which needs a dialog of the Agent's own, a check of the password,
+  and storage only the system reads. On macOS and Linux that would be a
+  dialog in the user's session and a PAM or Open Directory check as root.
+  Not implemented, so the viewers' key menu offers only stored credentials
+  on a Mac or Linux computer.
 - **Tray icon.** The Windows Agent runs a notification-area icon for each
   signed-in user. Each Linux session helper shows a StatusNotifierItem
   (`agent/src/remote/linux/tray.rs`), which KDE Plasma, Ubuntu's GNOME

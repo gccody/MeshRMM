@@ -39,6 +39,8 @@ most of what the Windows Agent does, and this page says where it differs.
   as root, and files go to the user's Documents transfer folder.
 
 There is no background mode, credential autofill or virtual monitor on a Mac.
+[Credential passthrough](credential-passthrough.md#macos) fills the login
+window, the lock screen and authorization dialogs.
 
 ## Install
 

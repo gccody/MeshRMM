@@ -86,6 +86,8 @@ With a graphical session on the computer's screen, remote sessions too:
   thumbnail is captured.
 
 There is no background mode, credential autofill or virtual monitor on Linux.
+[Credential passthrough](credential-passthrough.md#linux) fills login
+screens, lock screens and polkit dialogs, not GNOME's polkit dialog.
 
 | Session | Capture | Needs |
 |---|---|---|

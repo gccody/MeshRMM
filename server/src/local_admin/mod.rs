@@ -1262,17 +1262,35 @@ pub async fn status(executor: &mut impl Executor, device_id: &str) -> db::Result
 /// lists it: the current one, and the pending one while it may be in force.
 pub struct Fillable {
     pub rotation_id: String,
-    /// `.\name`, as a Windows prompt takes a local account.
+    /// The account as the device's prompts take it: `.\name` on Windows,
+    /// for a local account, and the name elsewhere.
     pub username: String,
     pub pending: bool,
 }
 
-/// The device's managed passwords a session may fill.
-pub async fn fillable(executor: &mut impl Executor, device_id: &str) -> db::Result<Vec<Fillable>> {
+/// The managed account `name` as a device's prompts take it: `.\name` on
+/// Windows, where `None` is the built-in Administrator, and the name
+/// elsewhere.
+fn fill_username(name: Option<&str>, windows: bool) -> String {
+    let name = name.unwrap_or("Administrator");
+    if windows {
+        format!(".\\{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The device's managed passwords a session may fill, with their accounts
+/// named for a Windows device when `windows`.
+pub async fn fillable(
+    executor: &mut impl Executor,
+    device_id: &str,
+    windows: bool,
+) -> db::Result<Vec<Fillable>> {
     let Some(row) = state_of(executor, device_id).await? else {
         return Ok(Vec::new());
     };
-    let username = |name: Option<&str>| format!(".\\{}", name.unwrap_or("Administrator"));
+    let username = |name: Option<&str>| fill_username(name, windows);
     let mut fillable = Vec::new();
     if let Some(rotation_id) = &row.password_rotation_id {
         fillable.push(Fillable {
@@ -1301,19 +1319,21 @@ pub struct Opened {
 /// The rotation `rotation_id`'s password of `device_id`, opened to fill it,
 /// with its username; `None` unless it is the device's current or pending
 /// one. Records the fill as a reveal does: with `after_hours`, the password
-/// is rotated that long after.
+/// is rotated that long after. The username is named for a Windows device
+/// when `windows`.
 pub async fn open_for_fill(
     executor: &mut impl Executor,
     key: &InstanceKey,
     device_id: &str,
     rotation_id: &str,
+    windows: bool,
     after_hours: Option<i64>,
     now: i64,
 ) -> Result<Option<Opened>, ApiError> {
     let Some(row) = state_of(executor, device_id).await? else {
         return Ok(None);
     };
-    let username = |name: Option<&str>| format!(".\\{}", name.unwrap_or("Administrator"));
+    let username = |name: Option<&str>| fill_username(name, windows);
     let opened = if row.password_rotation_id.as_deref() == Some(rotation_id)
         && let Some(sealed) = &row.password_encrypted
     {
@@ -1376,6 +1396,13 @@ mod tests {
             policy_revision: Some(2),
             ..StateRow::default()
         }
+    }
+
+    #[test]
+    fn filled_accounts_are_named_as_the_device_takes_them() {
+        assert_eq!(fill_username(None, true), ".\\Administrator");
+        assert_eq!(fill_username(Some("helpdesk"), true), ".\\helpdesk");
+        assert_eq!(fill_username(Some("helpdesk"), false), "helpdesk");
     }
 
     #[test]

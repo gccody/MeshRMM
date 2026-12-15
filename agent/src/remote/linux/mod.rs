@@ -23,6 +23,7 @@ mod keymap;
 pub(crate) mod layout;
 pub(crate) mod local;
 mod pointer;
+pub(crate) mod prompt;
 pub(crate) mod session_close;
 pub(crate) mod sessions;
 pub(crate) mod snapshot;
