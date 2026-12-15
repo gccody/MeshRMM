@@ -321,13 +321,13 @@ yet.
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | Capture | DXGI Desktop Duplication; GDI for rotated monitors and All displays | ScreenCaptureKit | X11 MIT-SHM; Mutter or KWin screencast over PipeWire; wlr-screencopy |
-| Hardware encoding | Yes (Media Foundation) | Yes (VideoToolbox, software where the Mac has none) | No |
-| H.265 | Yes | Yes | No |
-| 4:4:4 chroma | Yes, where the GPU can | No | No |
-| Software fallback | H.264 4:2:0, 30 FPS | VideoToolbox's own | Always: OpenH264 H.264 4:2:0 |
-| Frame rate | 60 FPS | 60 FPS | 30 FPS |
-| Largest picture | What the encoder accepts | What the encoder accepts | 3840 × 2160; larger displays are scaled down |
-| Live bitrate changes | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder | Live (H.264 only) |
+| Hardware encoding | Yes (Media Foundation) | Yes (VideoToolbox, software where the Mac has none) | Partly: NVIDIA GPUs only (NVENC) |
+| H.265 | Yes | Yes | Partly: with NVENC |
+| 4:4:4 chroma | Yes, where the GPU can | No | Partly: with NVENC, where the GPU can |
+| Software fallback | H.264 4:2:0, 30 FPS | VideoToolbox's own | OpenH264 H.264 4:2:0, 30 FPS |
+| Frame rate | 60 FPS | 60 FPS | Partly: 60 FPS with NVENC, 30 FPS in software |
+| Largest picture | What the encoder accepts | What the encoder accepts | What NVENC accepts; 3840 × 2160 in software, larger displays scaled down |
+| Live bitrate changes | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder |
 | Static screen sharpened after a keyframe | Yes | Yes | Yes |
 | Quality presets, grayscale Ultra data saver | Yes | Yes | Yes |
 | Choose a monitor | Yes | Yes | Yes |
@@ -340,15 +340,35 @@ yet.
 | User's own pointer drawn into the video while they move it | Yes | Yes | X11 only |
 | Display menu marks the monitor with the user's pointer (`➤`) | Yes | Yes | X11 only |
 
-- **Linux encodes in software.** The Agent bundles OpenH264, which encodes
-  H.264 4:2:0 only, so H.265 and 4:4:4 are unavailable and
-  `set_codec`/`set_chroma` do nothing (`agent/src/remote/linux/mod.rs`).
-  Software encoding is held to 30 FPS, as the Windows software fallback is
-  (`agent/src/remote/linux/encoder.rs`). A hardware path through VA-API or
-  NVENC is not implemented.
-- **Linux scales displays larger than 3840 × 2160** down to OpenH264's
-  largest picture, keeping their shape, so a 5K or 8K display streams at
-  3840 × 2160 (`agent/src/remote/linux/encoder.rs`).
+- **Linux encodes in hardware on NVIDIA GPUs only.** The Agent loads NVENC
+  from NVIDIA's proprietary driver, version 520 or later, when a stream
+  starts (`libnvidia-encode.so.1` and `libcuda.so.1`; nothing is linked at
+  build time), and encodes H.264 or H.265, in 4:4:4 where the GPU can, at up
+  to 60 FPS (`agent/src/remote/linux/encoder/nvenc.rs`). Without it, and for
+  any profile NVENC once failed on in that session, the Agent encodes H.264
+  4:2:0 with the bundled OpenH264 at up to 30 FPS, as the Windows software
+  fallback does; a start that asks for H.265 or 4:4:4 then fails, and the
+  session moves on to H.264 4:2:0 (`agent/src/remote/linux/encoder.rs`).
+  The Linux viewer decodes H.264 4:2:0 only, so H.265 and 4:4:4 from a Linux
+  Agent reach the Windows and macOS viewers.
+- **Intel and AMD GPUs on Linux encode in software.** Their encoders are
+  reached through VA-API, which is not implemented. VA-API's sequence
+  parameters have no field for the colour description, so the stream would
+  not say it is BT.709, which the Agent converts with and the viewers
+  assume; the Agent would have to write the H.264 and H.265 headers itself.
+  With no VA-API encoder to test on, an untested encoder that the viewer
+  misreads would leave the session with no picture to fall back to.
+- **Frames reach NVENC through the CPU.** Every Linux capture delivers
+  frames in shared memory (MIT-SHM, PipeWire shared-memory buffers,
+  wlr-screencopy), so the Agent converts them to YUV on the CPU and copies
+  the picture into the input buffer NVENC allocates, which the driver
+  uploads. Windows keeps frames on the GPU from capture to encoder; Linux
+  would need PipeWire's DMA-BUF buffers imported into CUDA to do the same.
+- **Linux scales displays larger than the encoder's largest picture** down
+  to fit, keeping their shape. NVENC reports its own limit, 4096 × 4096 for
+  H.264 and 8192 × 8192 for H.265 on current GPUs, so a 5K display streams
+  at full size in H.265 and at 4096 × 2304 in H.264. In software a 5K or 8K
+  display streams at 3840 × 2160 (`agent/src/remote/linux/encoder.rs`).
 - **4:4:4 on macOS.** VideoToolbox has no 4:4:4 hardware encoder, so Mac
   Agents encode 4:2:0 only.
 - **H.265 bitrate on macOS** restarts the encoder at every step, because the
@@ -357,8 +377,8 @@ yet.
   (`agent/src/remote/bitrate.rs`). VideoToolbox may not need it.
 - **All displays** is built on Windows' GDI capture of the whole virtual
   desktop, and on X11 capture of the root window's area around every
-  monitor (`agent/src/remote/linux/display.rs`), scaled down to fit
-  3840 × 2160 when larger. A Mac captures each display in its own
+  monitor (`agent/src/remote/linux/display.rs`), scaled down to fit the
+  encoder's largest picture when larger (3840 × 2160 in software). A Mac captures each display in its own
   ScreenCaptureKit stream, scaled to its place in one picture that fits
   3840 × 2160, and draws them together (`agent/src/remote/macos/capture.rs`).
   Wayland compositors capture one output at a time.

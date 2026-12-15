@@ -31,8 +31,11 @@ samples to `AVSampleBufferDisplayLayer` without making a CPU image.
 
 A Mac Agent captures with ScreenCaptureKit and encodes with VideoToolbox; see
 [macOS Agent](macos-agent.md). A Linux Agent captures through the session's
-display server and encodes H.264 4:2:0 in software with OpenH264, at up to 30
-frames a second; see [Linux Agent](linux-agent.md).
+display server into shared memory, converts frames to YUV on the CPU, and
+encodes them with NVENC on an NVIDIA GPU, H.265 or H.264 in 4:2:0 or 4:4:4 at
+up to 60 frames a second, or otherwise H.264 4:2:0 in software with
+OpenH264, at up to 30; see [Linux Agent](linux-agent.md) and
+[platform parity](platform-parity.md#remote-session-video).
 
 ## Capture on Windows
 
@@ -67,8 +70,9 @@ Three things that compilation does not catch, found on real hardware:
   command. Set the value directly, as a `VT_UI4`.
 
 The Agent streams the display's real resolution, cropped by at most one row
-or column for NV12, at 60 FPS by default. A Linux Agent scales a display larger
-than 3840 × 2160 down to fit OpenH264, its software encoder.
+or column for NV12, at 60 FPS by default. A Linux Agent scales a display down
+to fit its encoder's largest picture: what NVENC reports, or 3840 × 2160 for
+OpenH264.
 
 ## Codecs and negotiation
 
@@ -82,7 +86,8 @@ start. H.264 4:2:0 comes last.
 - **4:4:4** keeps text crisp. It needs a GPU driver with an AYUV and
   High 4:4:4 or RExt hardware path at both ends; the viewer disables the
   choice otherwise. The macOS viewer advertises 4:2:0 only, and Mac Agents
-  encode 4:2:0 only. The Linux viewer advertises H.264 4:2:0 only.
+  encode 4:2:0 only. Linux Agents encode 4:4:4 only with NVENC, on GPUs that
+  have it. The Linux viewer advertises H.264 4:2:0 only.
 
 The hardware encoders run a streaming configuration: CBR, real-time and
 low-latency modes, no B-frames or reordering, a short recovery GOP, a buffer
@@ -180,6 +185,9 @@ Software H.264 4:2:0 is the last resort at both ends.
   Media Foundation there, so the Agent creates the transform directly through
   COM. See
   [restart and Safe Mode](maintenance-controls.md#restart-and-safe-mode).
+  A Linux Agent without NVENC, or whose NVENC failed on the profile,
+  encodes with the bundled OpenH264 at up to 30 FPS
+  (`agent/src/remote/linux/encoder.rs`).
 - **Windows viewer.** Without an H.264 hardware decoder transform it uses
   Microsoft's H.264 decoder, which decodes with DXVA when the GPU can and in
   software otherwise. NVIDIA drivers register no hardware decoder transform,

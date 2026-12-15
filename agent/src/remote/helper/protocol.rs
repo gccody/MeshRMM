@@ -4,15 +4,15 @@ use std::io::{Read, Write};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{
-    Annotation, ClipboardContent, Codec, CursorShape, Display, DisplayId, FileMessage, RemoteInput,
-    VideoFormat,
+    Annotation, ChromaMode, ClipboardContent, Codec, CursorShape, Display, DisplayId, FileMessage,
+    RemoteInput, VideoFormat,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// Bumped whenever a message changes; the coordinator refuses other helpers.
-pub(crate) const VERSION: u32 = 9;
+pub(crate) const VERSION: u32 = 10;
 /// A 2560x1600 keyframe is well under this.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -30,6 +30,7 @@ pub(crate) struct StreamSettings {
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
     pub codec: Codec,
+    pub chroma: ChromaMode,
     pub capture_cursor: bool,
     pub grayscale: bool,
 }

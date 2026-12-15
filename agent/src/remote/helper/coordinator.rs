@@ -1914,6 +1914,7 @@ mod tests {
             frames_per_second: 30,
             bitrate_bits_per_second: 4_000_000,
             codec: meshrmm_protocol::Codec::H264,
+            chroma: meshrmm_protocol::ChromaMode::Yuv420,
             capture_cursor: true,
             grayscale: false,
         }
@@ -2347,6 +2348,7 @@ mod tests {
                     frames_per_second: 30,
                     bitrate_bits_per_second: 4_000_000,
                     codec: meshrmm_protocol::Codec::H264,
+                    chroma: meshrmm_protocol::ChromaMode::Yuv420,
                     capture_cursor: true,
                     grayscale: false,
                 },
