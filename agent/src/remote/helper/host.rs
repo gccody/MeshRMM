@@ -24,6 +24,8 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 /// How often input state, files and chat are checked during a session.
 const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 const CLIPBOARD_INTERVAL: Duration = Duration::from_millis(250);
+/// How often a session looks for a password prompt a credential can fill.
+const PROMPT_INTERVAL: Duration = Duration::from_secs(1);
 /// Frames waiting to be written; more are dropped, and the coordinator asks
 /// for a keyframe.
 const QUEUED_EVENTS: usize = 64;
@@ -148,6 +150,15 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
         Arc::clone(&stopped),
         events.clone(),
     )?;
+    let prompts = Arc::new(Mutex::new(super::platform::prompt::Prompts::new(
+        login_window,
+    )));
+    let prompt_watch = spawn_prompt_watch(
+        Arc::clone(&prompts),
+        Arc::clone(&active),
+        Arc::clone(&stopped),
+        events.clone(),
+    )?;
     let sequence = Arc::new(AtomicU64::new(0));
     let mut reader = std::io::BufReader::new(stream);
     let result = loop {
@@ -162,6 +173,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
             audio: Arc::clone(&audio),
             active: Arc::clone(&active),
             approval: Arc::clone(&approval),
+            prompts: Arc::clone(&prompts),
             sequence: Arc::clone(&sequence),
             events: events.clone(),
         };
@@ -199,6 +211,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
         .unwrap_or_else(|e| e.into_inner())
         .store(true, Ordering::SeqCst);
     let _ = pump.join();
+    let _ = prompt_watch.join();
     audio.lock().unwrap_or_else(|e| e.into_inner()).take();
     screen.lock().unwrap_or_else(|e| e.into_inner()).stop();
     drop(events);
@@ -214,6 +227,7 @@ struct Served {
     active: Arc<AtomicBool>,
     /// Set to cancel the approval prompt that is showing.
     approval: Arc<Mutex<Arc<AtomicBool>>>,
+    prompts: Arc<Mutex<super::platform::prompt::Prompts>>,
     sequence: Arc<AtomicU64>,
     events: mpsc::SyncSender<Event>,
 }
@@ -394,6 +408,20 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         Request::StopAudio => {
             audio.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
+        Request::FillCredential(credential) => {
+            anyhow::ensure!(
+                active.load(Ordering::SeqCst),
+                "The remote session isn't using this session"
+            );
+            served
+                .prompts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fill(
+                    crate::remote::credential_prompts::local_username(&credential.username),
+                    &credential.password,
+                )?;
+        }
     }
     Ok(Reply::Done)
 }
@@ -450,6 +478,41 @@ fn spawn_pump(
                 drop(capturing);
                 for event in outgoing {
                     if events.send(event).is_err() {
+                        return;
+                    }
+                }
+            }
+        })?)
+}
+
+/// Tells the coordinator, during a session, whether a password prompt a
+/// credential can fill shows, each time that changes.
+fn spawn_prompt_watch(
+    prompts: Arc<Mutex<super::platform::prompt::Prompts>>,
+    active: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
+    events: mpsc::SyncSender<Event>,
+) -> anyhow::Result<std::thread::JoinHandle<()>> {
+    Ok(std::thread::Builder::new()
+        .name("meshrmm-prompt-watch".into())
+        .spawn(move || {
+            let mut showing = None;
+            let mut checked: Option<Instant> = None;
+            while !stopped.load(Ordering::SeqCst) {
+                std::thread::sleep(PUMP_INTERVAL);
+                if !active.load(Ordering::SeqCst) {
+                    showing = None;
+                    checked = None;
+                    continue;
+                }
+                if checked.is_some_and(|checked| checked.elapsed() < PROMPT_INTERVAL) {
+                    continue;
+                }
+                checked = Some(Instant::now());
+                let now = prompts.lock().unwrap_or_else(|e| e.into_inner()).showing();
+                if showing != Some(now) {
+                    showing = Some(now);
+                    if events.send(Event::CredentialPrompt(now)).is_err() {
                         return;
                     }
                 }

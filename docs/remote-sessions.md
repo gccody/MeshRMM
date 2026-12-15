@@ -315,8 +315,10 @@ erases them. There are no annotations on the background desktop.
 - The key icon prompts for, fills and forgets saved Windows credentials. See
   [credential autofill](credential-autofill.md). Its menu also lists the
   credentials MeshRMM keeps for the device and its company, under **Fill a
-  stored credential**, to fill into a sign-in or UAC prompt without seeing
-  the password. See [credential passthrough](credential-passthrough.md).
+  stored credential**, to fill into a sign-in, lock screen, UAC, macOS
+  authorization or Linux polkit prompt without seeing the password; on a
+  Mac or Linux computer, that is all it lists. See [credential
+  passthrough](credential-passthrough.md).
 - The power button restarts the device, into Safe Mode with Networking if
   wanted. See
   [restart and Safe Mode](maintenance-controls.md#restart-and-safe-mode).

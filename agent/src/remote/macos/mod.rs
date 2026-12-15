@@ -11,6 +11,7 @@ mod input;
 mod keep_awake;
 mod keymap;
 pub(crate) mod local;
+pub(crate) mod prompt;
 pub(crate) mod session_close;
 pub(crate) mod snapshot;
 pub(crate) mod ui;

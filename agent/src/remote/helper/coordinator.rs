@@ -789,6 +789,8 @@ struct SessionEvents {
     chat_ready: Arc<Notify>,
     audio: Mutex<Option<crate::remote::platform::AudioSink>>,
     audio_ended: AtomicBool,
+    /// A password prompt a credential can fill shows.
+    credential_prompt: AtomicBool,
 }
 
 /// Publishes a capture's frames, resynchronizing on a keyframe when the
@@ -888,6 +890,9 @@ impl SessionEvents {
                 }
             }
             Event::AudioEnded => self.audio_ended.store(true, Ordering::SeqCst),
+            Event::CredentialPrompt(showing) => {
+                self.credential_prompt.store(showing, Ordering::SeqCst);
+            }
             // Handled on the reader thread, never reaching the session.
             Event::Reply { .. } | Event::ApprovalDecision(_) | Event::RequestPaste(_) => {}
         }
@@ -1183,6 +1188,7 @@ impl Remote {
             .input_state
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = InputState::default();
+        self.events.credential_prompt.store(false, Ordering::SeqCst);
         if !left_for_another {
             return;
         }
@@ -1844,6 +1850,23 @@ impl ScreenInput for HelperInput {
         self.0.shows_console()
     }
 
+    fn credential_state(&self) -> Option<meshrmm_protocol::CredentialState> {
+        // Only stored credentials fill prompts here; the person at the
+        // computer can't save their own (credential autofill).
+        Some(meshrmm_protocol::CredentialState {
+            prompt_ready: self.0.events.credential_prompt.load(Ordering::SeqCst),
+            ..Default::default()
+        })
+    }
+    fn fill_credential(&self, username: &str, password: &str) -> anyhow::Result<()> {
+        // The helper of the session the viewer shows.
+        self.0
+            .follow_target()?
+            .run(Request::FillCredential(protocol::Credential {
+                username: username.to_owned(),
+                password: password.to_owned(),
+            }))
+    }
     fn start_audio(
         &self,
         send: crate::remote::platform::AudioSink,
@@ -2311,8 +2334,8 @@ mod tests {
     struct FakeHelper {
         connection: Arc<Connection>,
         requests: mpsc::Receiver<Request>,
-        /// A clone of the helper's socket, to close the connection in a test.
-        #[allow(dead_code, reason = "used only in the Linux disconnect test")]
+        /// A clone of the helper's socket, to send events or close the
+        /// connection in a test.
         socket: UnixStream,
     }
 
@@ -2500,6 +2523,48 @@ mod tests {
             message,
             Some(meshrmm_protocol::SessionMessage::MaintenanceError { .. })
         )
+    }
+
+    #[test]
+    fn a_stored_credential_fills_the_console_helpers_prompt_and_its_state_follows_the_console() {
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, _injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let b = FakeHelper::connect(&registry, B);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let input = HelperInput(Arc::clone(&remote));
+        start(&remote, None).unwrap();
+        a.received();
+        let prompt_ready = || input.credential_state().unwrap().prompt_ready;
+        assert!(!prompt_ready());
+        // Nobody may save their own credential here.
+        assert!(!input.credential_state().unwrap().available);
+
+        send(&a.socket, &Event::CredentialPrompt(true));
+        let deadline = Instant::now() + PROMPTLY;
+        while !prompt_ready() {
+            assert!(Instant::now() < deadline, "the prompt never showed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        input.fill_credential(r".\admin", "secret").unwrap();
+        let requests = a.received();
+        let [Request::FillCredential(credential)] = &requests[..] else {
+            panic!("expected one fill, got {}", names(&requests).join(", "));
+        };
+        assert_eq!(credential.username, r".\admin");
+        assert_eq!(credential.password, "secret");
+        assert!(!format!("{credential:?}").contains("secret"));
+
+        // The console moves: the prompt that showed is A's, and the fill goes
+        // to B, whose session the viewer now shows.
+        *console.lock().unwrap() = B.console();
+        input.fill_credential("admin", "secret").unwrap();
+        assert!(!prompt_ready());
+        assert_eq!(names(&a.received()), ["EndSession"]);
+        assert_eq!(names(&b.received()), ["BeginSession", "FillCredential"]);
     }
 
     #[test]

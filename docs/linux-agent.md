@@ -88,6 +88,8 @@ With a graphical session on the computer's screen, remote sessions too:
 There is no background mode or credential autofill on Linux. A virtual
 monitor for a computer without one comes from GNOME, KDE or sway, not X11
 ([video](video.md#computers-without-a-monitor)).
+[Credential passthrough](credential-passthrough.md#linux) fills login
+screens, lock screens and polkit dialogs, not GNOME's polkit dialog.
 
 | Session | Capture | Needs |
 |---|---|---|

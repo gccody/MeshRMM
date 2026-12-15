@@ -24,6 +24,8 @@ mod connection_approval;
 mod connection_notification;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod credential_fills;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(crate) mod credential_prompts;
 #[cfg(windows)]
 mod credentials;
 #[cfg(windows)]

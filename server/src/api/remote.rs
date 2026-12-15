@@ -444,13 +444,12 @@ pub async fn session_file_delivery(
 }
 
 /// Why the session's technician can't fill stored credentials on its
-/// device, if they can't: passthrough is off, they lack `credentials.use`
-/// for the device's company, or the device isn't a Windows computer.
+/// device, if they can't: passthrough is off, or they lack
+/// `credentials.use` for the device's company.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unavailable {
     Disabled,
     NoPermission,
-    NotWindows,
 }
 
 impl Unavailable {
@@ -460,7 +459,6 @@ impl Unavailable {
             Self::NoPermission => {
                 "You don't have permission to use stored credentials on this device."
             }
-            Self::NotWindows => "Stored credentials fill Windows sign-in and UAC prompts only.",
         }
     }
 
@@ -471,10 +469,6 @@ impl Unavailable {
             Self::NoPermission => {
                 ApiError::forbidden("you don't have the credentials.use permission for this device")
                     .with_code("permission_denied")
-            }
-            Self::NotWindows => {
-                ApiError::conflict("stored credentials fill Windows sign-in and UAC prompts only")
-                    .with_code(PROMPT_UNAVAILABLE)
             }
         }
     }
@@ -505,10 +499,6 @@ async fn passthrough(
         .covers(Permission::CredentialsUse, company_id.as_deref())
     {
         Some(Unavailable::NoPermission)
-    } else if agents::active_platform(&mut database, device_id).await?
-        != Some(DevicePlatform::Windows)
-    {
-        Some(Unavailable::NotWindows)
     } else {
         None
     };
@@ -540,7 +530,11 @@ pub async fn session_credentials(
         .collect::<Vec<_>>();
     // The managed local administrator's, the pending one too while it may
     // be the one in force; see docs/local-admin-passwords.md.
-    for fillable in local_admin::fillable(&mut database, &device_id).await? {
+    let windows = !matches!(
+        agents::active_platform(&mut database, &device_id).await?,
+        Some(DevicePlatform::Macos | DevicePlatform::Linux)
+    );
+    for fillable in local_admin::fillable(&mut database, &device_id, windows).await? {
         credentials.push(SessionCredential {
             id: fillable.rotation_id,
             name: if fillable.pending {
@@ -560,7 +554,7 @@ pub async fn session_credentials(
 
 /// `POST /v1/remote/sessions/{id}/credentials/{credential_id}/fill`: sends
 /// one of the credentials the session's device is offered to its Agent, to
-/// fill into the Windows prompt the session shows. Recorded in the audit
+/// fill into the password prompt the session shows. Recorded in the audit
 /// log as it is sent; the password never leaves the server otherwise.
 pub async fn session_fill_credential(
     State(state): State<AppState>,
@@ -576,6 +570,10 @@ pub async fn session_fill_credential(
         return Err(unavailable.error());
     }
     let mut database = &state.database;
+    let windows = !matches!(
+        agents::active_platform(&mut database, &device_id).await?,
+        Some(DevicePlatform::Macos | DevicePlatform::Linux)
+    );
     let credential = credentials::get(&mut database, &credential_id)
         .await?
         .filter(|credential| match credentials::owner_of(credential) {
@@ -588,7 +586,7 @@ pub async fn session_fill_credential(
     if !state.agents.is_connected(&device_id) {
         // Known or not: nothing is opened for a device that can't fill it.
         if credential.is_none()
-            && local_admin::fillable(&mut database, &device_id)
+            && local_admin::fillable(&mut database, &device_id, windows)
                 .await?
                 .iter()
                 .all(|fillable| fillable.rotation_id != credential_id)
@@ -625,6 +623,7 @@ pub async fn session_fill_credential(
                 &state.instance_key,
                 &device_id,
                 &credential_id,
+                windows,
                 after_hours,
                 now_ms(),
             )

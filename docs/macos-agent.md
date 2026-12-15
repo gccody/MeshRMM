@@ -41,6 +41,8 @@ most of what the Windows Agent does, and this page says where it differs.
 There is no background mode or credential autofill on a Mac. A Mac without
 a display gets a virtual one for the session
 ([video](video.md#computers-without-a-monitor)).
+[Credential passthrough](credential-passthrough.md#macos) fills the login
+window, the lock screen and authorization dialogs.
 
 ## Install
 

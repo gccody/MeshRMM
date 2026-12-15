@@ -116,6 +116,34 @@ pub(crate) enum Request {
     /// Tells the user the computer will restart, and again as it nears,
     /// replacing any restart notice already counting down.
     ShowRestartNotice(RestartNotice),
+    /// Fills a credential the server keeps into the password prompt the
+    /// session shows (credential passthrough), without submitting it.
+    FillCredential(Credential),
+}
+
+/// A username and password for a prompt. Its `Debug` leaves the password
+/// out, and both are wiped when it is dropped.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Credential {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Credential")
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for Credential {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.username.zeroize();
+        self.password.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,10 +225,16 @@ pub(crate) enum Event {
     /// The coordinator honours it only for the helper on the console with a
     /// running session; a helper never injects input itself.
     RequestPaste(DisplayId),
+    /// Whether a password prompt a credential can fill shows, when it
+    /// changes during a session.
+    CredentialPrompt(bool),
 }
 
 pub(crate) fn write<T: Serialize>(writer: &mut impl Write, message: &T) -> anyhow::Result<()> {
-    let bytes = postcard::to_stdvec(message).context("could not encode a helper message")?;
+    // Wiped afterwards: a message may carry a credential.
+    let bytes = zeroize::Zeroizing::new(
+        postcard::to_stdvec(message).context("could not encode a helper message")?,
+    );
     anyhow::ensure!(
         bytes.len() <= MAX_MESSAGE_BYTES,
         "helper message is too large"
@@ -225,7 +259,7 @@ pub(crate) fn read<T: for<'de> Deserialize<'de>>(
     if length > MAX_MESSAGE_BYTES {
         bail!("helper message of {length} bytes is too large");
     }
-    let mut bytes = vec![0; length];
+    let mut bytes = zeroize::Zeroizing::new(vec![0; length]);
     reader.read_exact(&mut bytes)?;
     Ok(Some(
         postcard::from_bytes(&bytes).context("could not decode a helper message")?,
