@@ -96,9 +96,10 @@ The toolbar has a user-session menu (person icon) and a display menu
 keeping their positions, with black between them. A Windows Agent captures
 it with GDI instead of the GPU path, so its frame rate can be lower, and the
 combined size must be one the encoder and decoder support. A Mac Agent
-captures each monitor in its own stream and draws them into one picture, and
-a Linux Agent offers it in X11 sessions; both scale a view larger than
-3840 × 2160 down to fit.
+captures each monitor in its own stream and draws them into one picture,
+scaling a view larger than 3840 × 2160 down to fit, and a Linux Agent offers
+it in X11 sessions, scaling it down to fit its encoder: 3840 × 2160 in
+software, larger with NVENC.
 
 Choosing a session selects its primary monitor. The service looks for
 arriving and departing sessions every five seconds. When the session

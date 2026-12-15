@@ -111,6 +111,8 @@ impl PlatformScreenStreamer {
             frames_per_second: self.quality.frames_per_second(self.frames_per_second),
             bitrate_bits_per_second: self.bitrate.bits_per_second(),
             codec: self.codec,
+            // VideoToolbox has no 4:4:4 hardware encoder.
+            chroma: ChromaMode::Yuv420,
             capture_cursor: self.capture_cursor,
             grayscale: self.quality.grayscale(),
         }

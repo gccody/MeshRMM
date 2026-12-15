@@ -7,9 +7,9 @@
 //! directly, GNOME's Mutter through its remote desktop D-Bus API and
 //! PipeWire, KDE's KWin through its screencast protocol and PipeWire, and
 //! wlroots compositors such as sway through their screencopy protocol. It
-//! encodes with OpenH264, and injects input through a uinput device the
-//! coordinator opens for it, which every display server reads like a real
-//! keyboard and mouse.
+//! encodes with NVENC on NVIDIA GPUs and with OpenH264 elsewhere, and
+//! injects input through a uinput device the coordinator opens for it,
+//! which every display server reads like a real keyboard and mouse.
 pub(crate) mod approval;
 mod capture;
 mod cursor;
@@ -68,6 +68,8 @@ pub struct PlatformScreenStreamer {
     frames_per_second: u32,
     quality: QualityPreset,
     bitrate: crate::remote::bitrate::StartBitrate,
+    codec: Codec,
+    chroma: ChromaMode,
     capture_cursor: bool,
     next_frame_id: Arc<AtomicU64>,
     backend: Backend,
@@ -104,12 +106,16 @@ impl PlatformScreenStreamer {
             frames_per_second,
             quality: QualityPreset::BestQuality,
             bitrate: crate::remote::bitrate::StartBitrate::new(bitrate_bits_per_second),
+            codec: Codec::H264,
+            chroma: ChromaMode::Yuv420,
             capture_cursor: true,
             next_frame_id: Arc::new(AtomicU64::new(1)),
             backend,
         })
     }
 
+    /// What the next stream asks of the encoder, which may give less: the
+    /// software encoder takes H.264 4:2:0 at 30 frames a second only.
     fn settings(&self) -> StreamSettings {
         StreamSettings {
             frames_per_second: self
@@ -117,8 +123,8 @@ impl PlatformScreenStreamer {
                 .frames_per_second(self.frames_per_second)
                 .min(encoder::MAX_FRAMES_PER_SECOND),
             bitrate_bits_per_second: self.bitrate.bits_per_second(),
-            // OpenH264 encodes H.264 only.
-            codec: Codec::H264,
+            codec: self.codec,
+            chroma: self.chroma,
             capture_cursor: self.capture_cursor,
             grayscale: self.quality.grayscale(),
         }
@@ -231,11 +237,16 @@ impl ScreenStreamer for PlatformScreenStreamer {
         }
     }
 
-    /// OpenH264 encodes H.264 only, which every viewer decodes.
-    fn set_codec(&mut self, _codec: Codec) {}
+    /// The next start fails for a codec no encoder here offers, and the
+    /// session moves on to the next profile the viewer takes.
+    fn set_codec(&mut self, codec: Codec) {
+        self.codec = codec;
+    }
 
-    /// OpenH264 encodes 4:2:0 only.
-    fn set_chroma(&mut self, _chroma: ChromaMode) {}
+    /// As [`Self::set_codec`], for 4:4:4.
+    fn set_chroma(&mut self, chroma: ChromaMode) {
+        self.chroma = chroma;
+    }
 
     fn set_cursor_capture(&mut self, enabled: bool) -> anyhow::Result<bool> {
         self.capture_cursor = enabled;

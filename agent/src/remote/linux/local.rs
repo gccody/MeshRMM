@@ -7,12 +7,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{
-    ClipboardContent, Codec, CursorShape, Display, DisplayId, PixelFormat, RemoteInput, VideoFormat,
+    ClipboardContent, CursorShape, Display, DisplayId, RemoteInput, VideoFormat,
 };
 
 use super::capture::{self, Backend, CaptureSettings, Stream};
 use super::display::Output;
-use super::encoder::{EncodedAccessUnit, EncoderSettings, FrameSink, RawFrame, VideoEncoder};
+use super::encoder::{
+    EncodedAccessUnit, EncoderSettings, FrameSink, RawFrame, StreamProfile, VideoEncoder,
+};
 use super::{input, keep_awake, pointer, ui, wallpaper};
 use crate::remote::helper::protocol::{Event, InputState, SessionUi, StreamSettings};
 use crate::remote::platform::ScreenInput;
@@ -34,7 +36,7 @@ const FIRST_FRAME_POLL: Duration = Duration::from_millis(50);
 
 /// A started stream. The displays are in the desktop's logical layout (see
 /// [`super::display`]), which the viewer's normalized pointer positions are
-/// mapped onto; the format is the size of the H.264 pictures, from the
+/// mapped onto; the format is the size of the encoded pictures, from the
 /// frames the capture delivers. With display scaling on Wayland the two
 /// differ: a 3840x2160 panel at 200% is a 1920x1080 display streamed at
 /// 3840x2160.
@@ -52,6 +54,8 @@ struct Running {
     /// The size of the frames the capture delivers, whose encoded size the
     /// stream announced.
     size: (u32, u32),
+    /// What the encoder produces.
+    profile: StreamProfile,
     gate: Arc<SizeGate>,
     stream: Box<dyn Stream>,
     encoder: Arc<VideoEncoder>,
@@ -62,13 +66,14 @@ impl Running {
     /// Starts capturing `output` into a new encoder. Without `size`, waits up
     /// to `first_frame` for the first frame, whose size the stream then
     /// keeps; with it, the capture must keep that size, as when a capture
-    /// starts again under a format already announced.
+    /// starts again under a format already announced, and the encoder must
+    /// produce what that format says.
     fn start(
         backend: &mut dyn Backend,
         output: Output,
         settings: StreamSettings,
         sink: FrameSink,
-        size: Option<(u32, u32)>,
+        announced: Option<((u32, u32), StreamProfile)>,
         first_frame: Duration,
     ) -> anyhow::Result<Self> {
         let encoder = Arc::new(VideoEncoder::start(
@@ -76,9 +81,26 @@ impl Running {
                 frames_per_second: settings.frames_per_second,
                 bitrate_bits_per_second: settings.bitrate_bits_per_second,
                 grayscale: settings.grayscale,
+                codec: settings.codec,
+                chroma: settings.chroma,
             },
             Arc::clone(&sink),
         )?);
+        let profile = encoder.profile();
+        if let Some((size, previous)) = announced
+            && (
+                previous.codec,
+                previous.chroma,
+                previous.encoded_size(size.0, size.1),
+            ) != (
+                profile.codec,
+                profile.chroma,
+                profile.encoded_size(size.0, size.1),
+            )
+        {
+            bail!("the encoder no longer produces the stream's format");
+        }
+        let size = announced.map(|(size, _)| size);
         let gate = Arc::new(SizeGate::new(size));
         let frames: capture::FrameSink = {
             let (gate, encoder) = (Arc::clone(&gate), Arc::clone(&encoder));
@@ -91,7 +113,7 @@ impl Running {
         let mut stream = backend.start(
             &output,
             CaptureSettings {
-                frames_per_second: settings.frames_per_second,
+                frames_per_second: profile.frames_per_second,
                 capture_cursor: settings.capture_cursor,
             },
             frames,
@@ -115,6 +137,7 @@ impl Running {
             output,
             settings,
             size,
+            profile,
             gate,
             stream,
             encoder,
@@ -124,7 +147,7 @@ impl Running {
 
     /// The format the stream's frames are encoded in.
     fn format(&self) -> VideoFormat {
-        stream_format(self.size, &self.settings)
+        stream_format(self.size, &self.settings, &self.profile)
     }
 
     /// Why the stream must end, once it must: the capture stopped, the
@@ -143,21 +166,26 @@ impl Running {
         self.stream.poll_ended().or_else(|| {
             self.encoder
                 .failure()
-                .map(|failure| anyhow::anyhow!(failure).context("the H.264 encoder stopped"))
+                .map(|failure| anyhow::anyhow!(failure).context("the video encoder stopped"))
         })
     }
 }
 
 /// The format of a stream whose frames are `size`: their encoded size,
-/// whatever size the display has in the desktop's layout.
-fn stream_format(size: (u32, u32), settings: &StreamSettings) -> VideoFormat {
-    let (width, height) = super::encoder::encoded_size(size.0, size.1);
+/// whatever size the display has in the desktop's layout, in what the
+/// encoder produces.
+fn stream_format(
+    size: (u32, u32),
+    settings: &StreamSettings,
+    profile: &StreamProfile,
+) -> VideoFormat {
+    let (width, height) = profile.encoded_size(size.0, size.1);
     VideoFormat {
         width,
         height,
-        frames_per_second: settings.frames_per_second as u16,
-        codec: Codec::H264,
-        pixel_format: PixelFormat::Nv12,
+        frames_per_second: profile.frames_per_second as u16,
+        codec: profile.codec,
+        pixel_format: profile.pixel_format(),
         bitrate_bits_per_second: settings.bitrate_bits_per_second,
     }
 }
@@ -346,10 +374,17 @@ impl LocalScreen {
         output: Output,
         settings: StreamSettings,
         sink: FrameSink,
-        size: Option<(u32, u32)>,
+        announced: Option<((u32, u32), StreamProfile)>,
     ) -> anyhow::Result<Running> {
         let backend = self.backend()?.as_mut();
-        let running = Running::start(backend, output, settings, sink, size, FIRST_FRAME_TIMEOUT);
+        let running = Running::start(
+            backend,
+            output,
+            settings,
+            sink,
+            announced,
+            FIRST_FRAME_TIMEOUT,
+        );
         if running.is_err() {
             self.backend = None;
         }
@@ -410,15 +445,16 @@ impl LocalScreen {
             output,
             settings,
             size,
+            profile,
             sink,
             ..
         }) = self.running.take()
         else {
             return;
         };
-        // The restarted capture keeps to the announced size; a frame of
+        // The restarted capture keeps to the announced format; a frame of
         // another size ends the stream.
-        match self.capture(output, settings, sink, Some(size)) {
+        match self.capture(output, settings, sink, Some((size, profile))) {
             Ok(running) => self.running = Some(running),
             Err(error) => {
                 tracing::warn!(error = ?error, "could not restart capture for the pointer")
@@ -764,13 +800,15 @@ impl ScreenInput for LocalInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::linux::encoder::PixelLayout;
+    use crate::remote::linux::encoder::{EncoderKind, PixelLayout};
+    use meshrmm_protocol::{ChromaMode, Codec, PixelFormat};
 
     fn settings() -> StreamSettings {
         StreamSettings {
             frames_per_second: 30,
             bitrate_bits_per_second: 2_000_000,
             codec: Codec::H264,
+            chroma: ChromaMode::Yuv420,
             capture_cursor: true,
             grayscale: false,
         }
@@ -860,13 +898,14 @@ mod tests {
             display,
             settings(),
             Arc::new(|_| {}),
-            size,
+            size.map(|size| (size, StreamProfile::software(30))),
             first_frame,
         )
     }
 
     #[test]
     fn the_format_is_the_frames_encoded_size_whatever_the_displays_scale() {
+        let software = StreamProfile::software(30);
         // A 3840x2160 panel at 100%, 150% and 200%: its display in the
         // logical layout, and the frames PipeWire delivers.
         for (display, frames) in [
@@ -874,17 +913,37 @@ mod tests {
             ((2560, 1440), (3840, 2160)),
             ((1920, 1080), (3840, 2160)),
         ] {
-            let format = stream_format(frames, &settings());
+            let format = stream_format(frames, &settings(), &software);
             assert_eq!((format.width, format.height), (3840, 2160), "{display:?}");
         }
         // Odd sizes lose a row and a column, and larger than 4K is scaled
-        // to fit: a 5120x2880 panel at 200% is a 2560x1440 display.
-        let format = stream_format((1365, 767), &settings());
+        // to fit OpenH264: a 5120x2880 panel at 200% is a 2560x1440 display.
+        let format = stream_format((1365, 767), &settings(), &software);
         assert_eq!((format.width, format.height), (1364, 766));
-        let format = stream_format((5120, 2880), &settings());
+        let format = stream_format((5120, 2880), &settings(), &software);
         assert_eq!((format.width, format.height), (3840, 2160));
         assert_eq!(format.frames_per_second, 30);
         assert_eq!(format.bitrate_bits_per_second, 2_000_000);
+        assert_eq!(
+            (format.codec, format.pixel_format),
+            (Codec::H264, PixelFormat::Nv12)
+        );
+        // A hardware encoder keeps what it can take, and announces its own
+        // codec, chroma and rate.
+        let hardware = StreamProfile {
+            kind: EncoderKind::Nvenc,
+            codec: Codec::H265,
+            chroma: ChromaMode::Yuv444,
+            frames_per_second: 60,
+            max_size: (8192, 8192),
+        };
+        let format = stream_format((5120, 2880), &settings(), &hardware);
+        assert_eq!((format.width, format.height), (5120, 2880));
+        assert_eq!(format.frames_per_second, 60);
+        assert_eq!(
+            (format.codec, format.pixel_format),
+            (Codec::H265, PixelFormat::Ayuv)
+        );
     }
 
     #[test]

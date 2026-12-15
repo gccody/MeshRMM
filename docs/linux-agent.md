@@ -22,9 +22,11 @@ With a graphical session on the computer's screen, remote sessions too:
 - **Video.** The session's display server is captured: X11 directly, GNOME
   on Wayland through Mutter's screencast interface, KDE Plasma on Wayland
   through KWin's, and wlroots compositors such as sway and Hyprland through
-  wlr-screencopy. OpenH264 encodes the frames in software as H.264 4:2:0, at
-  up to 30 frames a second, scaling a display larger than 3840 × 2160 down
-  to fit. GNOME on Wayland refuses screen capture at its
+  wlr-screencopy. With NVIDIA's proprietary driver (520 or later), NVENC
+  encodes the frames as H.264 or H.265, in 4:4:4 where the GPU can, at up to
+  60 frames a second. Elsewhere, including on Intel and AMD GPUs, OpenH264
+  encodes them in software as H.264 4:2:0, at up to 30 frames a second,
+  scaling a display larger than 3840 × 2160 down to fit. GNOME on Wayland refuses screen capture at its
   login screen and while its screen is locked. When the console's session
   is locked, the Agent unlocks it through logind, so the technician sees the
   desktop, and locks it again when the remote session ends; the session

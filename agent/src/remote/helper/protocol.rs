@@ -4,8 +4,8 @@ use std::io::{Read, Write};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{
-    Annotation, ClipboardContent, Codec, CursorShape, Display, DisplayId, FileMessage, RemoteInput,
-    VideoFormat,
+    Annotation, ChromaMode, ClipboardContent, Codec, CursorShape, Display, DisplayId, FileMessage,
+    RemoteInput, VideoFormat,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,7 @@ pub(crate) struct StreamSettings {
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
     pub codec: Codec,
+    pub chroma: ChromaMode,
     pub capture_cursor: bool,
     pub grayscale: bool,
 }
