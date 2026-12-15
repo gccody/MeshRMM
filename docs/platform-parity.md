@@ -108,14 +108,17 @@ yet.
 | Adapter link speed | Yes | No | Yes |
 | Time zone | Windows' own name | IANA name | IANA name |
 | Signed-in users | Console and Remote Desktop sessions | Console and terminal logins | logind sessions |
-| Applications | Uninstall keys, machine-wide and per signed-in user | `.app` bundles | dpkg, rpm, pacman, Flatpak (system-wide), Snap |
+| Applications | Uninstall keys, machine-wide and per signed-in user; Microsoft Store apps for every user | `.app` bundles | dpkg, rpm, pacman, Flatpak (system-wide), Snap |
 | Application publisher | Yes | From the code signature; none for Mac App Store apps | Package maintainer or vendor |
-| Application install date | Yes | The bundle's creation date | dpkg and pacman yes; rpm yes; Flatpak and Snap no |
+| Application install date | Yes; for Store apps, their folder's creation date | The bundle's creation date | dpkg and pacman yes; rpm yes; Flatpak and Snap no |
 
-- **Windows** lists the programs in the registry's Uninstall keys, which is
-  what Settings' installed apps shows except Microsoft Store (MSIX) apps; those
-  are not implemented. Per-user programs show only for users whose registry
-  hive is loaded, usually those signed in.
+- **Windows** lists what Settings' installed apps shows: the programs in the
+  registry's Uninstall keys and the Microsoft Store (MSIX) apps installed for
+  any user. Per-user programs in the Uninstall keys show only for users whose
+  registry hive is loaded, usually those signed in; Store apps show for every
+  user, signed in or not. A Store app's install date is when that version
+  first arrived on the computer, which for apps that came with Windows can be
+  when the Windows image was built.
 - **macOS** has no Active Directory binding check (not implemented) and
   reports no link speed (not implemented). Mac App Store certificates don't
   name the developer, so those apps have no publisher. An install date is
