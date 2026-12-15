@@ -188,7 +188,11 @@ It is saved per viewer user and is on by default. Turning it back on sends
 only later copies.
 
 **Type clipboard** (clipboard icon) types the viewer's clipboard text as
-keystrokes, for places a paste can't reach.
+keystrokes, for places a paste can't reach. Windows and macOS devices take
+any character. A Linux device presses the keys of its session's keyboard
+layout, AltGr and dead keys included; in an X11 session it binds a spare key
+to any character the layout lacks while typing it, and in a Wayland session
+it skips such characters (see [Platform parity](platform-parity.md#input)).
 
 ## Files
 

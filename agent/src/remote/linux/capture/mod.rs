@@ -57,7 +57,7 @@ pub(crate) trait Backend: Send {
 
 /// Whether this process's session runs on Wayland, where `DISPLAY` may
 /// still name Xwayland.
-fn wayland_session() -> bool {
+pub(crate) fn wayland_session() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
         && std::env::var("XDG_SESSION_TYPE").unwrap_or_default() != "x11"
 }

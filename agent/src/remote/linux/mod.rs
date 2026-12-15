@@ -18,7 +18,9 @@ mod encoder;
 pub(crate) mod input;
 pub(crate) mod input_block;
 mod keep_awake;
+mod keyboard;
 mod keymap;
+pub(crate) mod layout;
 pub(crate) mod local;
 mod pointer;
 pub(crate) mod session_close;
@@ -27,6 +29,7 @@ pub(crate) mod snapshot;
 pub(crate) mod tray;
 pub(crate) mod ui;
 mod wallpaper;
+mod xkb;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

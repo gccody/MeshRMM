@@ -77,6 +77,9 @@ pub(crate) enum Injection {
     ActiveDisplay(meshrmm_protocol::Display, Vec<meshrmm_protocol::Display>),
     /// A key, pointer move, button or wheel the viewer sent.
     Input(RemoteInput),
+    /// Keys that type a piece of the viewer's text on a display, as the
+    /// session's helper planned them in the session's keyboard layout.
+    Type(DisplayId, super::platform::layout::KeyPlan),
     /// Ctrl+V, after the session pasted files onto this display.
     Paste(DisplayId),
     /// Release every key and button the coordinator is holding for a helper.
@@ -98,6 +101,7 @@ fn uinput_injector() -> Injector {
                 controller.set_active_display(active, displays)
             }
             Injection::Input(input) => controller.apply(input),
+            Injection::Type(display_id, plan) => controller.type_plan(display_id, &plan),
             Injection::Paste(display_id) => press_paste(&mut controller, display_id),
             Injection::Release => controller.release_all(),
         }
@@ -1221,10 +1225,45 @@ impl Remote {
         let console = (self.registry.console)();
         match current {
             Some(helper) if !helper.closed.load(Ordering::SeqCst) && console.served_by(&helper) => {
-                (self.registry.inject)(Injection::Input(input))
+                match input {
+                    RemoteInput::TypeText { display_id, text } => {
+                        self.type_text(&helper, display_id, &text)
+                    }
+                    input => (self.registry.inject)(Injection::Input(input)),
+                }
             }
             _ => Ok(()),
         }
+    }
+
+    /// Types `text` with the keys the helper plans for it in its session's
+    /// keyboard layout, one plan at a time: on X11 a plan may bind spare keys
+    /// to characters the layout lacks, which the helper unbinds once they
+    /// are typed. A helper that cannot plan leaves the keys of a US keyboard.
+    fn type_text(
+        &self,
+        helper: &Connection,
+        display_id: DisplayId,
+        text: &str,
+    ) -> anyhow::Result<()> {
+        use super::platform::layout::{self, KeyPlan};
+
+        layout::type_text(
+            text,
+            |rest| match helper.call(Request::PlanTyping(rest.to_owned())) {
+                Ok(Reply::Typing(plan)) => plan,
+                result => {
+                    tracing::warn!(?result, "the session helper planned no keys for typed text");
+                    KeyPlan::us(rest)
+                }
+            },
+            |plan| (self.registry.inject)(Injection::Type(display_id, plan)),
+            || {
+                if let Err(error) = helper.call(Request::RestoreKeyboard) {
+                    tracing::warn!(error = ?error, "could not unbind the keys bound for typed text");
+                }
+            },
+        )
     }
 
     /// Releases every key and button the coordinator holds for the session.

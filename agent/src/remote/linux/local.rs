@@ -13,7 +13,8 @@ use meshrmm_protocol::{
 use super::capture::{self, Backend, CaptureSettings, Stream};
 use super::display::Output;
 use super::encoder::{EncodedAccessUnit, EncoderSettings, FrameSink, RawFrame, VideoEncoder};
-use super::{input, keep_awake, pointer, ui, wallpaper};
+use super::layout::{self, KeyPlan};
+use super::{input, keep_awake, keyboard, pointer, ui, wallpaper};
 use crate::remote::helper::protocol::{Event, InputState, SessionUi, StreamSettings};
 use crate::remote::platform::ScreenInput;
 
@@ -449,6 +450,8 @@ pub(crate) struct LocalInput {
     /// descriptors: the channel to the coordinator. Unset in a console Agent,
     /// which injects through its own controller.
     paste_events: Mutex<Option<mpsc::SyncSender<Event>>>,
+    /// The session's keyboard layout, for typed text.
+    keyboard: Mutex<keyboard::SessionKeyboard>,
 }
 
 /// Presses Ctrl+V with the controller, for a console Agent that runs as root
@@ -498,7 +501,25 @@ impl LocalInput {
             pointer: Mutex::default(),
             annotations_refused: AtomicBool::new(false),
             paste_events: Mutex::default(),
+            keyboard: Mutex::default(),
         })
+    }
+
+    /// The keys that type the start of `text` in the session's keyboard
+    /// layout (`keyboard.rs`).
+    pub(crate) fn plan_typing(&self, text: &str) -> KeyPlan {
+        self.keyboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .plan(text)
+    }
+
+    /// Unbinds the spare keys bound for the last plan.
+    pub(crate) fn restore_keyboard(&self) {
+        self.keyboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restore();
     }
 
     /// Routes a file paste's Ctrl+V to the coordinator, which holds the uinput
@@ -599,6 +620,7 @@ impl LocalInput {
     pub(crate) fn end_session(&self) {
         let _ = self.set_agent_input_blocked(false);
         let _ = self.release_all();
+        self.restore_keyboard();
         let _ = self.set_prevent_idle_lock(false);
         let _ = self.set_wallpaper_hidden(false);
         self.stop_chat();
@@ -690,6 +712,14 @@ impl ScreenInput for LocalInput {
             .map_or_else(Arc::default, |files| files.outgoing_ready())
     }
     fn apply(&self, input: RemoteInput) -> anyhow::Result<()> {
+        if let RemoteInput::TypeText { display_id, text } = &input {
+            return layout::type_text(
+                text,
+                |rest| self.plan_typing(rest),
+                |plan| self.controller()?.type_plan(*display_id, &plan),
+                || self.restore_keyboard(),
+            );
+        }
         self.controller()?.apply(input)
     }
     /// Annotations need a window above everything that capture leaves out,

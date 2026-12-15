@@ -3,7 +3,7 @@
 //!
 //! A piece is one call to the platform's input, so no call comes near a
 //! session helper's timeout, and the worker takes the viewer's other input
-//! and its stop between pieces. Each piece is typed whole, Shift released at
+//! and its stop between pieces. Each piece is typed whole, its modifiers released at
 //! its end, so stopping between pieces leaves no key down.
 //!
 //! While text is being typed, pointer input carries on between pieces. A key
@@ -18,9 +18,10 @@ use tokio::sync::mpsc;
 use super::ControlCommand;
 use crate::remote::platform::ScreenInput;
 
-/// The most characters in a piece. Linux types a character in at most three
-/// key events 4 ms apart, so a piece takes at most 0.77 s; Windows and macOS
-/// do not pace their keys.
+/// The most characters in a piece. Linux types a US keyboard's character in
+/// at most three key events 4 ms apart, so such a piece takes at most 0.77 s;
+/// AltGr and dead keys take a few more. Windows and macOS do not pace their
+/// keys.
 pub(crate) const TYPING_PIECE_CHARS: usize = 64;
 
 /// What the control channel hands the input worker, in order.

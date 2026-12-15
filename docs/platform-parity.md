@@ -401,13 +401,27 @@ yet.
 | Keyboard, mouse and wheel | Yes (`SendInput`) | Yes (Quartz events) | Yes (uinput virtual devices) |
 | Input at the sign-in and lock screens | Yes | Yes | Yes |
 | Windows key | Windows | Command | Super |
-| Type clipboard | Yes, any character | Yes, any character | Partly: US keyboard characters only |
+| Type clipboard | Yes, any character | Yes, any character | X11: Yes, any character. Wayland: Partly, the characters of the session's layout |
 | Send Ctrl+Alt+Del | Yes | No | No |
 
-- **Type clipboard on Linux** presses the keys of a US layout through
-  uinput, which has no way to send an arbitrary character; anything else is
-  skipped and logged (`agent/src/remote/linux/input.rs`). Windows and macOS
-  send Unicode characters directly.
+- **Type clipboard on Linux** presses keys through uinput, which sends key
+  codes, not characters; the display server turns them into characters with
+  the session's keyboard layout. The session's helper reads that layout (X11:
+  the X server's keymap through `xkbcomp`, and the active layout from the XKB
+  extension; Wayland: the keymap the compositor sends its clients) and works
+  out each character's keys with libxkbcommon: Shift, AltGr and Level 5
+  included, and dead-key sequences from the locale's compose table, such as
+  ´ then e for é (`agent/src/remote/linux/layout.rs`,
+  `agent/src/remote/linux/keyboard.rs`). On X11 a character the layout lacks
+  is bound to a spare keycode while it is typed, as `xdotool` does. A Wayland
+  compositor offers its clients no way to change the keymap, so there such
+  characters are skipped and logged. A Wayland compositor also tells only
+  the focused client which layout is active: the Agent asks KDE Plasma over
+  D-Bus and works it out from GNOME's input source settings (not for IBus
+  sources); with several layouts on other compositors it types with the
+  first. Without libxkbcommon, or where the layout can't be read, it presses
+  a US keyboard's keys, as before. Windows and macOS send Unicode characters
+  directly.
 - **Ctrl+Alt+Del** is Windows' secure attention sequence. macOS's login
   window needs none, and on Linux the keys would only open a desktop's log
   out dialog, so the viewer leaves the button out for both
