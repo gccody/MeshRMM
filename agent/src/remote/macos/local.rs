@@ -295,6 +295,29 @@ fn paste_shortcut(
     })
 }
 
+/// Drags files the viewer dropped onto the app at the drop point, pressing,
+/// moving and releasing the pointer as the viewer's input
+/// (`meshrmm_file_transfer::macos::drop_files`).
+fn drop_on_display(
+    controller: &Arc<Mutex<input::InputController>>,
+) -> meshrmm_file_transfer::DropFiles {
+    let controller = Arc::clone(controller);
+    Box::new(move |paths, display_id, x, y| {
+        let lock = || {
+            controller
+                .lock()
+                .map_err(|_| anyhow::anyhow!("input controller lock was poisoned"))
+        };
+        let display = lock()?
+            .active_display()
+            .filter(|display| display.id == display_id)
+            .context("the drop targeted a display the viewer no longer shows")?;
+        meshrmm_file_transfer::macos::drop_files(paths, &display, x, y, &|input| {
+            lock()?.apply(input)
+        })
+    })
+}
+
 impl LocalInput {
     pub(crate) fn new() -> anyhow::Result<Self> {
         wallpaper::restore_interrupted();
@@ -323,9 +346,11 @@ impl LocalInput {
     /// chat, the banner when company policy shows it, and the connection
     /// notification once.
     pub(crate) fn begin_session(&self, session: &SessionUi) {
-        *self.files.lock().unwrap_or_else(|e| e.into_inner()) = Some(
-            meshrmm_file_transfer::TransferSession::agent(paste_shortcut(&self.controller)),
-        );
+        *self.files.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(meshrmm_file_transfer::TransferSession::agent(
+                paste_shortcut(&self.controller),
+                drop_on_display(&self.controller),
+            ));
         *self
             .blackout_message
             .lock()

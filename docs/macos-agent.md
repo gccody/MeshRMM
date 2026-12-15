@@ -15,7 +15,9 @@ most of what the Windows Agent does, and this page says where it differs.
   on macOS 12 sessions have no audio.
 - **Clipboard, file transfer and chat.** The Agent keeps a menu bar item
   while a user is signed in. During a session it opens the chat, which also
-  opens by itself for the technician's messages.
+  opens by itself for the technician's messages. Files dropped on the remote
+  view are dragged onto the app at the drop point; see
+  [Files](remote-sessions.md#files).
 - **Company policy.** The session banner, the connection notification and the
   connection approval prompt work as on Windows. The viewed-display border is
   left out of the capture, and the technician's annotations are drawn over

@@ -52,7 +52,9 @@ With a graphical session on the computer's screen, remote sessions too:
   directly, and GNOME through Xwayland. Copied files go on an X11 clipboard
   as both `text/uri-list` and GNOME's `x-special/gnome-copied-files`, the
   only format Thunar, Caja and Nemo paste. **Send files** asks with zenity or
-  kdialog. Files dropped on the remote view go to the transfer folder.
+  kdialog. Files dropped on the remote view are dragged, with XDND, onto
+  the window at the drop point in an X11 session, and go to the transfer
+  folder in a Wayland session or when the window declines them.
 - **Chat.** A chat window shows the conversation, with a box to answer in:
   Enter sends and Shift+Enter starts a new line. A message from the
   technician opens it, and the tray icon or the banner's **Chat** button

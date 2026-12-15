@@ -865,3 +865,22 @@ fn clipboard_budget_counts_a_copys_first_totals_only() {
         "the first totals still count"
     );
 }
+
+#[cfg(not(windows))]
+#[test]
+fn drop_points_are_fractions_of_the_display() {
+    let display = meshrmm_protocol::Display {
+        session: meshrmm_protocol::DesktopSession::Console,
+        id: meshrmm_protocol::DisplayId(3),
+        name: "HDMI-1".into(),
+        x: -1920,
+        y: 120,
+        width: 1920,
+        height: 1080,
+        primary: false,
+    };
+    assert_eq!(display_point(&display, 0, 0), (-1920.0, 120.0));
+    assert_eq!(display_point(&display, u16::MAX, u16::MAX), (-1.0, 1199.0));
+    let (x, y) = display_point(&display, u16::MAX / 2, u16::MAX / 2);
+    assert_eq!((x.round(), y.round()), (-961.0, 659.0));
+}

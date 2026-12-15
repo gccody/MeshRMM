@@ -217,11 +217,11 @@ Linux the picker first asks whether to send files or a folder.
 Other ways to move files:
 
 - Drag files from Finder or Explorer onto the remote view. On a Windows
-  device they arrive as a native drop at that position: in Explorer, on the
-  desktop, or on a browser's drop target. A target that declines them, and
-  every Mac or Linux device, leaves them in the transfer folder. The Linux
-  viewer takes drops on X11 desktops only and always sends them to the
-  transfer folder.
+  device, a Mac or an X11 Linux desktop they arrive as a native drop at
+  that position: in a file manager, on the desktop, or on a browser's drop
+  target. A target that declines them, and a Linux device in a Wayland
+  session, leaves them in the transfer folder. The Linux viewer takes drops
+  on X11 desktops only and always sends them to the transfer folder.
 - Copy files on one computer and paste on the other, while **Sync
   clipboard** is on. The viewer's paste shortcut sends the copied files
   first, and the device presses paste (Ctrl+V, or Command+V on a Mac) once
@@ -252,6 +252,29 @@ privileged capture and input helpers. A drop is a real OLE drag: the helper
 owns a message queue, supplies the drop position through a thread message
 hook, and pumps drag-over events before releasing, so browser targets can
 negotiate.
+
+On a Mac the Agent's process for the signed-in user starts a real AppKit
+drag (`crates/file-transfer/src/macos/dragging.rs`). AppKit drags only from
+a press one of the app's own windows received, so a small, nearly
+transparent panel that never activates the Agent goes over the drop point,
+and the Agent presses the left button there as the viewer's input. The
+press starts a drag of the files' URLs; the panel moves off the screen, and
+the pointer moves around the point for half a second, so browsers can
+decide, before the button is released over the target. When another window
+is above the panel, nothing is pressed and the files go to the transfer
+folder.
+
+On an X11 Linux desktop the session helper is an XDND drag source
+(`crates/file-transfer/src/linux/xdnd.rs`): it offers the files as
+`text/uri-list`, finds the XDND-aware window at the drop point and sends it
+the drag's messages there, asking again for up to a second while the target
+refuses, as browsers do at first. The target reads the files when they are
+dropped and says whether it took them; one that has read them but never
+answers keeps them. A Wayland compositor starts a drag only from a press on
+the dragging client's own surface, which the helper does not have under the
+user's pointer, so drops in a Wayland session go to the transfer folder.
+That includes X11 apps under Xwayland: the X server does not know which
+Wayland windows cover them.
 
 ## Chat
 

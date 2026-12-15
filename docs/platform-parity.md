@@ -551,7 +551,7 @@ yet.
 | Clipboard: text, HTML, images | Yes | Yes | Yes |
 | Clipboard: copied files | Yes | Yes | Yes |
 | Device-side picker for **Receive files** | Files and folders | Files and folders | Files or folders, with zenity or kdialog |
-| Dropped files land at the drop position | Yes (OLE drag and drop) | No: transfer folder | No: transfer folder |
+| Dropped files land at the drop position | Yes (OLE drag and drop) | Yes (AppKit drag) | Partly: X11 (XDND); Wayland uses the transfer folder |
 | Progress window on the device | Yes | Yes | Yes, with zenity or kdialog |
 | Received files marked as downloaded | Mark of the Web | Quarantine attribute | No |
 | Chat on the device | Notification-area icon and chat window | Menu bar item and popover | Tray icon and chat window |
@@ -560,10 +560,17 @@ yet.
   [Platforms and installation](#platforms-and-installation).
 - **Linux audio** needs `libpulse-simple` and a sound server; without them
   sessions have no audio.
-- **Drops** on Windows are a real OLE drag at the pointer's position
-  (`crates/file-transfer/src/windows.rs`). The macOS and Linux
-  `drop_files` return `false`, so dropped files are saved to the transfer
-  folder. Not implemented.
+- **Drops** are a real drag at the drop position on each platform, and a
+  target that declines the files leaves them in the transfer folder: an OLE
+  drag on Windows (`crates/file-transfer/src/windows.rs`), an AppKit drag
+  that the Agent starts with a press, as the viewer's input, on a small
+  panel of its own at the point on macOS (`macos/dragging.rs`), and an XDND
+  drag on X11 (`linux/xdnd.rs`). A Wayland compositor starts a drag only
+  from a press on the dragging client's own surface; the session helper has
+  none under the user's pointer, and the protocol that could put one there
+  (`wlr-layer-shell`) is missing from GNOME, so drops in a Wayland session
+  go to the transfer folder. A Mac drop also goes there when another
+  window that takes presses is above the Agent's panel.
 - **The Linux picker** uses zenity or kdialog, neither of which picks files
   and folders in one dialog, so it first asks which to send. kdialog picks
   one folder at a time.
