@@ -2,8 +2,9 @@
 //! scan runs `check-update`, which refreshes the repositories' metadata and
 //! lists each package with a newer version, and reads the advisories that
 //! cover them (`updateinfo`, or `advisory` in DNF 5) to tell security
-//! updates, their severity and their release date. Installed versions come
-//! from rpm.
+//! updates, their severity and their release date. DNF's `repoquery`
+//! gives the new versions' download sizes. Installed versions come from
+//! rpm.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -84,6 +85,39 @@ pub(super) fn scan(manager: UpdateManager) -> anyhow::Result<Vec<PendingUpdate>>
         ),
         Err(error) => tracing::warn!(error = ?error, "could not read the update advisories"),
     }
+    // Download sizes are a nicety: an upgrade still works without them.
+    // yum-utils' repoquery has no comparable query, so YUM reports none.
+    if manager == UpdateManager::Dnf {
+        match run(
+            &tool,
+            &[
+                "-q",
+                "repoquery",
+                "--upgrades",
+                "--queryformat",
+                SIZE_FORMAT,
+            ],
+            &[],
+            ADVISORY_TIMEOUT,
+        ) {
+            Ok(output) if output.success() => {
+                let sizes = parse_sizes(&output.stdout);
+                for update in &mut updates {
+                    if let Some(version) = &update.version {
+                        update.size_bytes =
+                            sizes.get(&(update.id.clone(), version.clone())).copied();
+                    }
+                }
+            }
+            Ok(output) => tracing::warn!(
+                error = output.complaint(),
+                "could not read the updates' download sizes"
+            ),
+            Err(error) => {
+                tracing::warn!(error = ?error, "could not read the updates' download sizes")
+            }
+        }
+    }
     if let Ok(installed) = installed_versions() {
         for update in &mut updates {
             update.current_version = installed
@@ -92,6 +126,33 @@ pub(super) fn scan(manager: UpdateManager) -> anyhow::Result<Vec<PendingUpdate>>
         }
     }
     Ok(updates)
+}
+
+/// What `repoquery` writes of each package: `name.arch`, its epoch, version
+/// and release, and its download size in bytes. DNF 5 writes only what the
+/// format says, so it ends with a line break; DNF 4 adds one of its own,
+/// which leaves blank lines between.
+const SIZE_FORMAT: &str = "%{name}.%{arch} %{epoch} %{version}-%{release} %{downloadsize}\n";
+
+/// Download sizes by `name.arch` and version (written as `check-update`
+/// writes it, with the epoch only when it isn't 0), from `repoquery` lines
+/// such as `vim-data.noarch 2 9.2.1202-1.fc44 25771`. A package can have
+/// several newer versions in the repositories; each has its own line.
+fn parse_sizes(text: &str) -> HashMap<(String, String), u64> {
+    text.lines()
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            let [id, epoch, version, size] = fields.as_slice() else {
+                return None;
+            };
+            let size = size.parse().ok()?;
+            let version = match *epoch {
+                "0" | "" => (*version).to_owned(),
+                epoch => format!("{epoch}:{version}"),
+            };
+            Some((((*id).to_owned(), version), size))
+        })
+        .collect()
 }
 
 pub(super) fn install(
@@ -124,7 +185,7 @@ pub(super) fn install(
 /// The versions of every installed package, by `name.arch`, oldest
 /// installed first, written as `check-update` writes them: with the epoch
 /// only when it isn't 0.
-fn installed_versions() -> anyhow::Result<HashMap<String, Vec<String>>> {
+pub(super) fn installed_versions() -> anyhow::Result<HashMap<String, Vec<String>>> {
     let rpm = find(&["rpm"]).context("rpm isn't installed")?;
     let output = run(
         &rpm,
@@ -408,6 +469,34 @@ FEDORA-2026-f708512ec9 security    None                          ImageMagick-1:7
         assert_eq!(split_nevra("nonsense"), None);
         assert_eq!(parse_time("1970-01-02", "00:00:01"), Some(86_401_000));
         assert_eq!(parse_time("2026-13-01", "00:00:00"), None);
+    }
+
+    #[test]
+    fn download_sizes_are_read_by_package_and_version() {
+        // DNF 4 on AlmaLinux 9, and DNF 5 on Fedora 44, with two newer
+        // versions of one package in the repositories.
+        let sizes = parse_sizes(
+            "kernel-core.x86_64 0 5.14.0-687.58.1.el9_8 18431065\n\
+             kernel-core.x86_64 0 5.14.0-687.59.1.el9_8 18437741\n\
+             openssh.x86_64 0 9.9p1-13.el9_8.alma.1 476093\n\
+             ImageMagick.x86_64 1 7.1.2.34-1.fc44 66941\n\
+             vim-data.noarch 2 9.2.1202-1.fc44 25771\n\
+             Last metadata expiration check: 0:00:01 ago.\n",
+        );
+        let mut alma = parse_check_update(ALMA_CHECK);
+        for update in &mut alma {
+            update.size_bytes = sizes
+                .get(&(update.id.clone(), update.version.clone().unwrap()))
+                .copied();
+        }
+        assert_eq!(alma[0].size_bytes, Some(18_437_741), "the version listed");
+        assert_eq!(alma[1].size_bytes, Some(476_093));
+        assert_eq!(alma[2].size_bytes, None);
+        assert_eq!(
+            sizes.get(&("ImageMagick.x86_64".into(), "1:7.1.2.34-1.fc44".into())),
+            Some(&66_941)
+        );
+        assert_eq!(sizes.len(), 5);
     }
 
     #[test]

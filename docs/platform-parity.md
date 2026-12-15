@@ -166,10 +166,10 @@ yet.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| [Scan for pending updates](patch-management.md#scanning) | Yes (Windows Update Agent) | Yes (`softwareupdate`) | APT, DNF, YUM, pacman; no zypper |
+| [Scan for pending updates](patch-management.md#scanning) | Yes (Windows Update Agent) | Yes (`softwareupdate`) | APT, DNF, YUM, pacman, zypper |
 | Category | Windows Update's classification | Partly: by title | Partly: security or other; Arch: other only |
-| Severity | Yes (MSRC) | No | DNF/YUM advisories only |
-| Download size | No | Yes | APT only |
+| Severity | Yes (MSRC) | No | Partly: DNF/YUM advisories and zypper patches |
+| Download size | No | Yes | Partly: APT, DNF and pacman; not YUM or zypper |
 | Restart pending | Yes | No | Yes |
 | Install chosen updates | Yes | Partly: not macOS itself on Apple silicon | Yes; pacman installs everything only |
 | Progress per update | Yes | Yes | Per install |
@@ -183,11 +183,15 @@ yet.
   itself through `softwareupdate` only with a volume owner's password, which
   a root Agent doesn't have; other updates install. Categories come from
   update titles, since Apple doesn't classify updates.
-- **Linux:** zypper (openSUSE, SLES) is not implemented. Distributions say
-  only whether a package update fixes security issues; Arch Linux publishes no
-  advisories at all, and supports only upgrading everything at once. Only DNF
-  and YUM advisories rate severity. The package managers install in one
-  transaction, so progress is per install, not per package.
+- **Linux:** distributions say only whether a package update fixes
+  security issues; Arch Linux publishes no advisories at all, and supports
+  only upgrading everything at once. Only Red Hat's family's advisories and
+  SUSE's patches rate severity; Debian, Ubuntu and Arch publish no rating
+  with their packages. zypper reports only a whole transaction's download
+  size, not each package's, and YUM's `repoquery` (yum-utils) has no query
+  for the upgrades' sizes, so their updates show none. The package managers
+  install in one transaction, so progress is per install, not per
+  package.
 - **macOS and Linux** have no countdown of their own: `shutdown` warns
   terminals (`wall`), and each signed-in user's session helper shows a
   notice when the restart is set (or when they sign in before it) and again

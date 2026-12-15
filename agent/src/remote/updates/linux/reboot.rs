@@ -7,6 +7,9 @@
 //!   the computer started. Without it, a kernel installed after the running
 //!   one says so.
 //! - Arch: a kernel upgrade removes the running kernel's modules folder.
+//! - openSUSE and SUSE: zypper creates `/run/reboot-needed` when it installs
+//!   a core package or a patch that asks for a restart, which is what
+//!   `zypper needs-rebooting` checks.
 use std::path::Path;
 use std::time::Duration;
 
@@ -27,6 +30,7 @@ pub(super) fn pending(manager: UpdateManager) -> bool {
         }
         UpdateManager::Pacman => running_kernel()
             .is_some_and(|kernel| !Path::new("/usr/lib/modules").join(kernel).exists()),
+        UpdateManager::Zypper => Path::new("/run/reboot-needed").exists(),
         UpdateManager::WindowsUpdate | UpdateManager::Softwareupdate => false,
     }
 }

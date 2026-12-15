@@ -1,7 +1,8 @@
 //! Updates on Linux, through the distribution's package manager: APT on
-//! Debian and Ubuntu, DNF (or YUM) on Fedora and Red Hat's family, and
-//! pacman on Arch Linux. Other package managers, such as zypper, aren't
-//! supported, and the scan says so by naming no manager.
+//! Debian and Ubuntu, zypper on openSUSE and SUSE Linux Enterprise, DNF (or
+//! YUM) on Fedora and Red Hat's family, and pacman on Arch Linux. Other
+//! package managers aren't supported, and the scan says so by naming no
+//! manager.
 //!
 //! A scan refreshes the package lists and asks the package manager what an
 //! upgrade would install, without changing anything installed. An install
@@ -11,6 +12,7 @@ mod apt;
 mod pacman;
 mod reboot;
 mod rpm;
+mod zypper;
 
 use std::collections::HashMap;
 
@@ -32,6 +34,7 @@ pub(super) fn scan() -> UpdateScan {
         UpdateManager::Apt => apt::scan(),
         UpdateManager::Dnf | UpdateManager::Yum => rpm::scan(manager),
         UpdateManager::Pacman => pacman::scan(),
+        UpdateManager::Zypper => zypper::scan(),
         UpdateManager::WindowsUpdate | UpdateManager::Softwareupdate => {
             unreachable!("not a Linux package manager")
         }
@@ -65,6 +68,7 @@ pub(super) fn install(
             rpm::install(manager, chosen, everything, progress)
         }
         UpdateManager::Pacman => pacman::install(chosen, progress),
+        UpdateManager::Zypper => zypper::install(chosen, everything, progress),
         UpdateManager::WindowsUpdate | UpdateManager::Softwareupdate => {
             anyhow::bail!("{} isn't available on Linux", manager.label())
         }
@@ -72,10 +76,13 @@ pub(super) fn install(
 }
 
 /// The package manager this computer updates with. APT comes first, since
-/// some Debian systems carry an rpm or dnf too.
+/// some Debian systems carry an rpm or dnf too, and zypper before DNF, which
+/// openSUSE also packages.
 fn manager() -> Option<UpdateManager> {
     if find(&["apt-get"]).is_some() && find(&["dpkg-query"]).is_some() {
         Some(UpdateManager::Apt)
+    } else if find(&["zypper"]).is_some() && find(&["rpm"]).is_some() {
+        Some(UpdateManager::Zypper)
     } else if find(&["dnf5", "dnf"]).is_some() {
         Some(UpdateManager::Dnf)
     } else if find(&["yum"]).is_some() {
@@ -88,30 +95,41 @@ fn manager() -> Option<UpdateManager> {
 }
 
 /// Whether upgrading the package named `name` usually needs a restart: the
-/// kernel, firmware, CPU microcode, the C library and the init system.
+/// kernel, firmware, CPU microcode, the C library, the init system and the
+/// message bus.
 fn needs_reboot(name: &str) -> bool {
     let name = name.split(':').next().unwrap_or(name);
-    const EXACT: [&str; 12] = [
+    const EXACT: [&str; 20] = [
         "linux",
         "linux-lts",
         "linux-zen",
         "linux-hardened",
         "kernel",
+        "kernel-default",
+        "kernel-default-base",
+        "kernel-preempt",
+        "kernel-rt",
+        "kernel-64kb",
+        "kernel-azure",
+        "kernel-longterm",
         "glibc",
         "libc6",
         "systemd",
         "dbus",
+        "dbus-1",
         "dbus-broker",
         "microcode_ctl",
         "linux-firmware",
     ];
-    const PREFIXES: [&str; 6] = [
+    const PREFIXES: [&str; 8] = [
         "linux-image-",
         "linux-modules-",
         "kernel-core",
         "kernel-modules",
+        "kernel-firmware",
         "linux-firmware",
         "linux-generic",
+        "ucode-",
     ];
     EXACT.contains(&name)
         || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
@@ -214,10 +232,15 @@ mod tests {
             "intel-microcode",
             "amd-gpu-firmware",
             "linux-firmware-intel",
+            "kernel-default",
+            "kernel-firmware-intel",
+            "ucode-intel",
+            "dbus-1",
         ] {
             assert!(needs_reboot(name), "{name}");
         }
         for name in [
+            "kernel-default-devel",
             "openssh-server",
             "systemd-libs",
             "kernel-tools",
@@ -269,7 +292,11 @@ mod tests {
         assert!(scan.manager.is_some(), "{scan:?}");
         assert_eq!(scan.error, None);
         for update in &scan.updates {
-            assert!(update.version.is_some(), "{update:?}");
+            // zypper's patches have no version of their own.
+            assert!(
+                update.version.is_some() || update.id.starts_with("patch:"),
+                "{update:?}"
+            );
         }
     }
 

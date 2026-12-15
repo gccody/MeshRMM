@@ -65,7 +65,7 @@ MeshRMM is in heavy development and not production ready.
   zone, once, or on each newly enrolled device, and notify when their jobs
   fail.
 - Patch management: Agents scan for pending Windows Update, macOS Software
-  Update, APT, DNF and pacman updates, with their category, severity and
+  Update, APT, DNF, pacman and zypper updates, with their category, severity and
   whether they need a restart; install chosen updates, categories such as
   security only, or everything, on one device or many, and restart never,
   if required or always after a warning; per-update results and a history,
