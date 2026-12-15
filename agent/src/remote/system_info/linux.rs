@@ -1,7 +1,7 @@
 //! System information from `/etc/os-release`, `/sys`, `/proc`, logind and
 //! the package databases.
 mod domain;
-mod flatpak;
+pub(crate) mod flatpak;
 mod packages;
 
 use std::collections::{BTreeSet, HashMap};

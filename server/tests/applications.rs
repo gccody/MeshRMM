@@ -1691,6 +1691,8 @@ async fn what_a_device_cant_use_is_skipped_without_alerts() {
                     "inventory": [
                         { "name": "htop", "source": "dpkg", "version": "3.3.0-4", "architecture": "amd64" },
                         { "name": "Old Toolbar", "source": "windows" },
+                        { "name": "Maps", "source": "flatpak_user", "user": " alice " },
+                        { "name": "Calculator", "source": "dpkg", "user": "alice" },
                     ],
                 }),
             )
@@ -1704,10 +1706,15 @@ async fn what_a_device_cant_use_is_skipped_without_alerts() {
         let command = command_of(&mut tux_control, "run_applications").await;
         assert_eq!(
             command["run"]["operation"]["items"],
-            json!([{
-                "method": "inventory", "name": "htop", "source": "dpkg",
-                "version": "3.3.0-4", "architecture": "amd64",
-            }]),
+            json!([
+                {
+                    "method": "inventory", "name": "htop", "source": "dpkg",
+                    "version": "3.3.0-4", "architecture": "amd64",
+                },
+                { "method": "inventory", "name": "Maps", "source": "flatpak_user", "user": "alice" },
+                // Only a per-user source's programs name an account.
+                { "method": "inventory", "name": "Calculator", "source": "dpkg" },
+            ]),
             "{name}"
         );
         let uninstall_id = uninstall.body["id"].as_str().unwrap().to_owned();
@@ -1730,6 +1737,16 @@ async fn what_a_device_cant_use_is_skipped_without_alerts() {
             )
             .await;
         assert_eq!(per_user.code(), "invalid_application_run", "{name}");
+        let nobodys = admin
+            .post(
+                &format!("/v1/agents/{}/application-runs", tux.device_id),
+                json!({
+                    "action": "uninstall",
+                    "inventory": [{ "name": "Maps", "source": "flatpak_user", "user": " " }],
+                }),
+            )
+            .await;
+        assert_eq!(nobodys.code(), "invalid_application_run", "{name}");
         let only_windows = admin
             .post(
                 &format!("/v1/agents/{}/application-runs", tux.device_id),

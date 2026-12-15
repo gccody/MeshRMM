@@ -280,6 +280,100 @@ pub(crate) fn flatpak_matches(
     ids
 }
 
+/// Whether `listed`, as the inventory lists an application, is the one it
+/// names by `name`, `version` and `architecture`: the name exactly, and the
+/// version and architecture where given.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn listed_as(
+    listed: &meshrmm_protocol::Application,
+    name: &str,
+    version: Option<&str>,
+    architecture: Option<&str>,
+) -> bool {
+    listed.name == name
+        && version.is_none_or(|version| listed.version.as_deref() == Some(version))
+        && architecture
+            .is_none_or(|architecture| listed.architecture.as_deref() == Some(architecture))
+}
+
+/// Whether a Flatpak in a user's own installation, with ID `id` and
+/// listed as `listed`, is the one the inventory names by `name` (its name
+/// or ID), `version` and `architecture`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn flatpak_user_is(
+    id: &str,
+    listed: &meshrmm_protocol::Application,
+    name: &str,
+    version: Option<&str>,
+    architecture: Option<&str>,
+) -> bool {
+    let name = if id == name { &listed.name } else { name };
+    listed_as(listed, name, version, architecture)
+}
+
+/// The environment Flatpak runs in as the user whose installation it
+/// changes: only the account's own, with `installation` as its user
+/// installation, so Flatpak changes the one the inventory read, and the
+/// account's session bus where it has one (`runtime`, its
+/// `XDG_RUNTIME_DIR`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn flatpak_user_environment(
+    name: &str,
+    home: &Path,
+    installation: &Path,
+    runtime: Option<&Path>,
+    locale: &str,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut environment = vec![
+        ("HOME", home.as_os_str().to_owned()),
+        ("USER", name.into()),
+        ("LOGNAME", name.into()),
+        ("PATH", "/usr/local/bin:/usr/bin:/bin".into()),
+        ("LC_ALL", locale.into()),
+        ("LANG", locale.into()),
+        ("FLATPAK_USER_DIR", installation.as_os_str().to_owned()),
+    ];
+    if let Some(runtime) = runtime {
+        environment.push(("XDG_RUNTIME_DIR", runtime.as_os_str().to_owned()));
+        let mut address = std::ffi::OsString::from("unix:path=");
+        address.push(runtime.as_os_str());
+        address.push("/bus");
+        environment.push(("DBUS_SESSION_BUS_ADDRESS", address));
+    }
+    environment
+}
+
+// ---- Windows: Microsoft Store apps ----
+
+/// The package family of App Installer, whose winget MeshRMM installs and
+/// updates applications with.
+const APP_INSTALLER_FAMILY: &str = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
+
+/// Why the Store app of package family `family` mustn't be removed, if so:
+/// Windows marks it non-removable, as `Get-AppxPackage` reports it, because
+/// it is signed as part of Windows (`system_signed`) or is on Windows' list
+/// of apps that can't be uninstalled (`blocklisted`, where Windows said);
+/// or it is App Installer, which MeshRMM needs.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn store_refusal(
+    name: &str,
+    family: &str,
+    system_signed: bool,
+    blocklisted: Option<bool>,
+) -> Option<String> {
+    if family.eq_ignore_ascii_case(APP_INSTALLER_FAMILY) {
+        return Some(format!(
+            "MeshRMM needs {name}: it installs and updates applications with App Installer's winget."
+        ));
+    }
+    if system_signed || blocklisted == Some(true) {
+        return Some(format!(
+            "{name} is part of Windows: Windows marks it as an app that can't be uninstalled."
+        ));
+    }
+    None
+}
+
 // ---- Linux: pinned versions ----
 
 /// Whether a pinned version is a Flatpak commit: 64 hexadecimal digits,
@@ -424,6 +518,14 @@ pub(crate) fn flatpak_commit(id: &str, commit: &str) -> Vec<String> {
     args.push(format!("--commit={commit}"));
     args.push(id.to_owned());
     args
+}
+
+/// Uninstalls the Flatpak `reference` (`app/<id>/<arch>/<branch>`) from
+/// the user installation, keeping the user's data in `~/.var/app`, as the
+/// system installation's uninstalls do.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn flatpak_user_uninstall(reference: &str) -> Vec<String> {
+    owned(&["uninstall", "--user", "--noninteractive", "-y", reference])
 }
 
 /// Homebrew's uninstall of the cask `token`.
@@ -768,6 +870,154 @@ Package: removed\nStatus: deinstall ok config-files\nArchitecture: amd64\nVersio
         assert_eq!(
             cask_uninstall("firefox"),
             ["uninstall", "--cask", "firefox"]
+        );
+        assert_eq!(
+            flatpak_user_uninstall("app/org.mozilla.firefox/x86_64/stable"),
+            [
+                "uninstall",
+                "--user",
+                "--noninteractive",
+                "-y",
+                "app/org.mozilla.firefox/x86_64/stable"
+            ]
+        );
+    }
+
+    #[test]
+    fn per_user_flatpaks_are_found_by_name_or_id_version_and_architecture() {
+        let listed = meshrmm_protocol::Application {
+            name: "Firefox".into(),
+            version: Some("131.0.3".into()),
+            publisher: None,
+            architecture: Some("x86_64".into()),
+            installed_at_unix_ms: None,
+            user: None,
+            source: meshrmm_protocol::ApplicationSource::FlatpakUser,
+        };
+        let id = "org.mozilla.firefox";
+        assert!(flatpak_user_is(
+            id,
+            &listed,
+            "Firefox",
+            Some("131.0.3"),
+            Some("x86_64")
+        ));
+        assert!(flatpak_user_is(id, &listed, id, None, None));
+        assert!(!flatpak_user_is(
+            id,
+            &listed,
+            "Firefox",
+            Some("131.0.2"),
+            None
+        ));
+        assert!(!flatpak_user_is(
+            id,
+            &listed,
+            "Firefox",
+            None,
+            Some("aarch64")
+        ));
+        assert!(!flatpak_user_is(id, &listed, "firefox", None, None));
+        let unversioned = meshrmm_protocol::Application {
+            version: None,
+            ..listed
+        };
+        assert!(!flatpak_user_is(
+            id,
+            &unversioned,
+            "Firefox",
+            Some("131.0.3"),
+            None
+        ));
+    }
+
+    #[test]
+    fn store_apps_windows_keeps_and_app_installer_are_refused() {
+        let weather = "Microsoft.BingWeather_8wekyb3d8bbwe";
+        assert_eq!(store_refusal("Weather", weather, false, Some(false)), None);
+        // Without Windows' answer, its own refusal decides.
+        assert_eq!(store_refusal("Weather", weather, false, None), None);
+        for (system_signed, blocklisted) in [(true, None), (false, Some(true)), (true, Some(false))]
+        {
+            assert!(
+                store_refusal(
+                    "Windows Security",
+                    "Microsoft.SecHealthUI_8wekyb3d8bbwe",
+                    system_signed,
+                    blocklisted
+                )
+                .is_some_and(|reason| reason.contains("part of Windows")),
+                "{system_signed} {blocklisted:?}"
+            );
+        }
+        assert!(
+            store_refusal(
+                "App Installer",
+                "microsoft.desktopappinstaller_8wekyb3d8bbwe",
+                false,
+                Some(false)
+            )
+            .is_some_and(|reason| reason.contains("winget"))
+        );
+    }
+
+    #[test]
+    fn listed_applications_match_by_name_version_and_architecture() {
+        let weather = meshrmm_protocol::Application {
+            name: "MSN Weather".into(),
+            version: Some("4.53.70822.0".into()),
+            publisher: Some("Microsoft Corporation".into()),
+            architecture: Some("x86_64".into()),
+            installed_at_unix_ms: None,
+            user: None,
+            source: meshrmm_protocol::ApplicationSource::WindowsStore,
+        };
+        assert!(listed_as(
+            &weather,
+            "MSN Weather",
+            Some("4.53.70822.0"),
+            Some("x86_64")
+        ));
+        assert!(listed_as(&weather, "MSN Weather", None, None));
+        assert!(!listed_as(&weather, "msn weather", None, None));
+        assert!(!listed_as(
+            &weather,
+            "MSN Weather",
+            Some("4.53.70821.0"),
+            None
+        ));
+        assert!(!listed_as(&weather, "MSN Weather", None, Some("arm64")));
+    }
+
+    #[test]
+    fn per_user_flatpaks_run_in_their_users_own_environment() {
+        let home = Path::new("/home/alice");
+        let installation = Path::new("/home/alice/.local/share/flatpak");
+        let environment = |runtime| {
+            flatpak_user_environment("alice", home, installation, runtime, "C.UTF-8")
+                .into_iter()
+                .map(|(name, value)| format!("{name}={}", value.to_string_lossy()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            environment(None),
+            [
+                "HOME=/home/alice",
+                "USER=alice",
+                "LOGNAME=alice",
+                "PATH=/usr/local/bin:/usr/bin:/bin",
+                "LC_ALL=C.UTF-8",
+                "LANG=C.UTF-8",
+                "FLATPAK_USER_DIR=/home/alice/.local/share/flatpak",
+            ]
+        );
+        let signed_in = environment(Some(Path::new("/run/user/1000")));
+        assert_eq!(
+            signed_in[7..],
+            [
+                "XDG_RUNTIME_DIR=/run/user/1000",
+                "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+            ]
         );
     }
 

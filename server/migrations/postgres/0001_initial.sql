@@ -766,6 +766,9 @@ CREATE TABLE device_applications (
   publisher TEXT,
   architecture TEXT,
   installed_at BIGINT,
+  -- The account a per-user source installed it for, such as a Flatpak in a
+  -- home folder.
+  user_name TEXT,
   source TEXT NOT NULL CHECK (source IN ('windows', 'windows_user', 'windows_store', 'macos_app', 'dpkg', 'rpm', 'pacman', 'flatpak', 'flatpak_user', 'snap'))
 );
 

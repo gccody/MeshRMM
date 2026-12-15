@@ -116,7 +116,9 @@ its files, since `flatpak list` sees only its own user's: the architecture
 from `app/<id>/current`, and the name and version from the active
 deployment's AppStream file, as `flatpak list` shows them. Only regular
 files the home's owner owns are read, not through a final link, so a link
-planted in a home can't make the Agent read another's file. See
+planted in a home can't make the Agent read another's file. Each of these
+applications names its user (`user`): the home's owner, by the account name
+the user database gives, else by the account's ID. See
 [platform parity](platform-parity.md#hardware-and-software) for what each
 platform can't report.
 

@@ -131,6 +131,7 @@ fn application(bundle: &Path) -> Option<Application> {
         publisher: signer(bundle).as_deref().and_then(publisher),
         architecture: None,
         installed_at_unix_ms: created_ms(bundle),
+        user: None,
         source: ApplicationSource::MacosApp,
     })
 }

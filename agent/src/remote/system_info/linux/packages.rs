@@ -119,6 +119,7 @@ fn parse_dpkg(status: &str) -> Vec<Application> {
                 publisher: field("Maintainer").map(|maintainer| without_email(&maintainer)),
                 architecture: field("Architecture"),
                 installed_at_unix_ms: None,
+                user: None,
                 source: ApplicationSource::Dpkg,
             })
         })
@@ -158,6 +159,7 @@ fn parse_pacman(description: &str) -> Option<Application> {
         installed_at_unix_ms: field("INSTALLDATE")
             .and_then(|seconds| seconds.parse::<i64>().ok())
             .map(|seconds| seconds * 1000),
+        user: None,
         source: ApplicationSource::Pacman,
     })
 }
@@ -187,6 +189,7 @@ fn parse_rpm(output: &str) -> Vec<Application> {
                 publisher: known(vendor),
                 architecture: known(architecture),
                 installed_at_unix_ms: installed.parse::<i64>().ok().map(|seconds| seconds * 1000),
+                user: None,
                 source: ApplicationSource::Rpm,
             })
         })
@@ -216,6 +219,7 @@ fn parse_flatpak(output: &str) -> Vec<Application> {
                 publisher: None,
                 architecture: known(architecture),
                 installed_at_unix_ms: None,
+                user: None,
                 source: ApplicationSource::Flatpak,
             })
         })
@@ -247,6 +251,7 @@ fn parse_snap(output: &str) -> Vec<Application> {
                     .then(|| publisher.to_owned()),
                 architecture: None,
                 installed_at_unix_ms: None,
+                user: None,
                 source: ApplicationSource::Snap,
             })
         })

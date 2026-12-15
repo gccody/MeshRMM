@@ -171,7 +171,8 @@ async fn agents_send_system_information_the_website_shows_and_searches() {
             vec![
                 application("7-Zip", Some("23.01")),
                 application("Firefox", Some("130.0")),
-                application("Notepad++", None),
+                // An application a per-user source installed names its user.
+                json!({ "name": "Notepad++", "source": "windows", "user": "ada" }),
             ],
         );
         let first_hash = hash_of(&first);
@@ -212,6 +213,8 @@ async fn agents_send_system_information_the_website_shows_and_searches() {
             .map(|application| application["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["7-Zip", "Firefox", "Notepad++"]);
+        assert_eq!(listed.body["applications"][0]["user"], Value::Null);
+        assert_eq!(listed.body["applications"][2]["user"], "ada");
 
         // A refresh reaches the Agent, and its new list is compared with the
         // last one.

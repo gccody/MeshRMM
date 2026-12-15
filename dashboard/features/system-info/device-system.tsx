@@ -19,7 +19,7 @@ import {
   formatLinkSpeed,
   nextSort,
   sortAdapters,
-  sourceLabel,
+  listedIn,
   visibleApplications,
 } from "./model";
 import { fetchApplications, fetchChanges, fetchSnapshot, requestRefresh } from "./system-info-api";
@@ -355,12 +355,12 @@ function SoftwarePanel({ agent, receivedAt, count }: { agent: Agent; receivedAt:
               </thead>
               <tbody>
                 {visible.map((application, index) => (
-                  <tr key={`${application.name}\u0000${application.version}\u0000${application.source}\u0000${application.architecture}\u0000${index}`}>
+                  <tr key={`${application.name}\u0000${application.version}\u0000${application.source}\u0000${application.architecture}\u0000${application.user}\u0000${index}`}>
                     <td className="software-name">{application.name}{application.architecture && <span className="badge badge-muted">{application.architecture}</span>}</td>
                     <td className="mono">{application.version ?? "—"}</td>
                     <td>{application.publisher ?? "—"}</td>
                     <td className="numeric">{formatDate(application.installed_at)}</td>
-                    <td>{sourceLabel(application.source)}</td>
+                    <td>{listedIn(application)}</td>
                   </tr>
                 ))}
               </tbody>

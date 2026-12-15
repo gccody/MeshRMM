@@ -227,12 +227,16 @@ yet.
 | Install a pinned version | Yes | No: holds it back from updates | Snap: the version a channel offers now; Flatpak: a commit. Otherwise holds it back from updates |
 | Custom installers | `.msi`, `.exe`, `.ps1`, `.cmd`, `.bat` | `.pkg`, `.sh` | `.deb`, `.rpm`, `.sh`, `.run`, `.bin` |
 | Detection rules | Application, file, registry | Application, file | Application, file |
-| Uninstall any listed program | Partly: programs installed for every user, with a quiet uninstaller or as a Windows Installer package; not Microsoft Store apps | Yes: with Homebrew for a cask's app, with its installer package's files for a package's, else the bundle alone; never Apple's | Yes, with APT (or dpkg), DNF (or YUM, or rpm), pacman, Flatpak or snapd; never what the system needs; not per-user Flatpak apps |
+| Uninstall any listed program | Yes: programs installed for every user, with a quiet uninstaller or as a Windows Installer package; Microsoft Store apps for every user who has them, never what Windows marks as non-removable; not programs installed for one user | Yes: with Homebrew for a cask's app, with its installer package's files for a package's, else the bundle alone; never Apple's | Yes, with APT (or dpkg), DNF (or YUM, or rpm), pacman, Flatpak (system-wide, or as the user for their own) or snapd; never what the system needs |
 
 - **Windows:** winget is registered for signed-in users only, so the SYSTEM
   service runs the App Installer package's `winget.exe` directly. Per-user
   programs can't be uninstalled, since they live in a user's registry hive
-  and often need that user signed in.
+  and often need that user signed in. A Microsoft Store app is removed for
+  every user and deprovisioned; users' data folders may stay, as a Flatpak
+  user's do. What `Get-AppxPackage` reports as `NonRemovable` (signed as
+  part of Windows, or on Windows' uninstall blocklist) and App Installer are
+  refused.
 - **macOS:** Homebrew refuses to run as root, so the Agent runs it as the
   owner of its installation with `sudo -n`; a Homebrew owned by root is
   refused, and a cask whose installer asks for a password fails. Homebrew
@@ -261,7 +265,10 @@ yet.
   packages, pacman's `HoldPkg`, the running kernel's packages, a package
   that owns MeshRMM's Agent, snaps that aren't applications, and any
   package another installed package needs (APT's dry run would remove
-  something else, or rpm's or pacman's fails).
+  something else, or rpm's or pacman's fails). A Flatpak in a user's own
+  installation is uninstalled as that user, outside the systemd scope root's
+  package work runs in, so it stops with the Agent's service; the user's
+  data in `~/.var/app` stays, as for the system installation's.
 
 ## Toolbox
 

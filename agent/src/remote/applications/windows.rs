@@ -1,5 +1,6 @@
-//! Applications on Windows: winget and Chocolatey, installer files, and the
-//! programs Programs and Features lists.
+//! Applications on Windows: winget and Chocolatey, installer files, the
+//! programs Programs and Features lists, and Microsoft Store apps (see
+//! `store`).
 //!
 //! winget comes with the App Installer package, which registers it for
 //! signed-in users only, so the SYSTEM service runs the `winget.exe` in the
@@ -24,6 +25,8 @@ use windows::Win32::System::Registry::{
 use super::{Attempt, ITEM_TIMEOUT, Program, Verdict, extension, parse};
 use crate::remote::process::{self, Ran};
 use crate::remote::system_info::windows::registry::Key;
+
+mod store;
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(APPLICATION_SCAN_TIMEOUT_SECONDS);
 /// How long looking up the ID a package is listed by may take.
@@ -538,15 +541,20 @@ fn quiet_command(entry: &Entry) -> Option<Command> {
     Some(command)
 }
 
-/// Uninstalls a program Programs and Features lists for every user, by its
-/// quiet uninstaller or its Windows Installer product code, and waits up to
+/// Uninstalls a Store app (see `store`), or a program Programs and Features
+/// lists for every user, by its quiet uninstaller or its Windows Installer product code, and waits up to
 /// two minutes for its entry to go, since some uninstallers hand the work to
 /// a copy of themselves and exit at once.
 pub(super) fn uninstall_inventory(_tools: &[Tool], program: &Program) -> Attempt {
-    if program.source != ApplicationSource::Windows {
-        return Attempt::failed(
-            "It is installed for one user, and programs installed per user can't be uninstalled.",
-        );
+    match program.source {
+        ApplicationSource::Windows => {}
+        ApplicationSource::WindowsStore => return store::uninstall(program),
+        ApplicationSource::WindowsUser => {
+            return Attempt::failed(
+                "It is installed for one user, and programs installed per user can't be uninstalled.",
+            );
+        }
+        _ => return Attempt::failed("It isn't from a Windows software list."),
     }
     let (name, version) = (program.name, program.version);
     let found = entries(name, version);

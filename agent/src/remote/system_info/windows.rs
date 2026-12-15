@@ -12,7 +12,7 @@ mod network;
 mod os;
 pub(crate) mod registry;
 mod smbios;
-mod store_apps;
+pub(crate) mod store_apps;
 mod users;
 
 /// The IPv4 addresses of the adapters that are up.

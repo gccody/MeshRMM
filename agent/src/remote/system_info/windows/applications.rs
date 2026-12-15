@@ -94,6 +94,7 @@ fn read(
                 .string("InstallDate")
                 .as_deref()
                 .and_then(install_date),
+            user: None,
             source,
         });
     }

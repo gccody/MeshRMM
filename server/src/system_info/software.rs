@@ -195,6 +195,7 @@ mod tests {
             publisher: publisher.map(str::to_owned),
             architecture: None,
             installed_at: None,
+            user: None,
             source: "windows".into(),
         }
     }

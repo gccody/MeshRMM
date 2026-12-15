@@ -5,7 +5,7 @@ import { AuthenticationRequired, asSentence, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useResource } from "../../lib/use-resource";
 import { type Agent, PLATFORM_LABELS } from "../agents/types";
-import { sourceLabel } from "../system-info/model";
+import { listedIn } from "../system-info/model";
 import { fetchApplications as fetchInventory } from "../system-info/system-info-api";
 import { formatAge } from "../updates/model";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -416,11 +416,11 @@ function InventoryUninstallDialog({ agent, returnFocus, onClose, onStarted }: {
           {shown.map((program) => {
             const entry = inventoryProgram(program);
             return (
-              <label key={[program.source, program.name, program.version ?? "", program.architecture ?? ""].join("\u0000")}>
+              <label key={[program.source, program.name, program.version ?? "", program.architecture ?? "", program.user ?? ""].join("\u0000")}>
                 <input type="checkbox" checked={isChosen(entry)} onChange={(event) => setChosen((current) => event.target.checked
                   ? [...current, entry]
                   : current.filter((candidate) => !sameProgram(candidate, entry)))} />
-                <span><strong>{program.name}</strong>{[program.version, program.architecture, program.publisher, agent.platform === "linux" ? sourceLabel(program.source) : null].filter(Boolean).join(" · ")}</span>
+                <span><strong>{program.name}</strong>{[program.version, program.architecture, program.publisher, agent.platform === "linux" || program.source === "windows_store" ? listedIn(program) : null].filter(Boolean).join(" · ")}</span>
               </label>
             );
           })}
