@@ -1301,6 +1301,9 @@ Package: removed\nStatus: deinstall ok config-files\nArchitecture: amd64\nVersio
         assert!(cask_applications("Error: no casks").is_err());
     }
 
+    // macOS paths: on Windows `/Library/…` isn't absolute, so every path
+    // would count as protected.
+    #[cfg(unix)]
     #[test]
     fn receipts_name_the_files_outside_the_bundle() {
         assert_eq!(
