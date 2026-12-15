@@ -7,6 +7,7 @@ import {
   firewallSummary,
   parseSecurityFilters,
   protects,
+  recoveryKeyState,
   securityKey,
   securityPagePath,
   securityParams,
@@ -91,4 +92,23 @@ test("alert rules know the security conditions", () => {
 
 test("a recovery key reveal names its volume, never the key", () => {
   assert.equal(eventLabel({ action: "recovery_key.reveal", metadata: { key_id: "{K}", volume: "C:" } }), "Revealed a disk recovery key: C:");
+});
+
+test("a volume's recovery key is escrowed when the server holds one in use, or says why not", () => {
+  const volume = (extra = {}) => ({ volume: "/", system: true, status: "encrypted", method: "LUKS2", ...extra });
+  const key = (key_id, volume, removed_at = null) => ({ key_id, volume, first_reported_at: 1, removed_at });
+  assert.deepEqual(recoveryKeyState(volume({ escrowed_key_ids: ["u:1"] }), [key("u:1", "/")]), { escrowed: true, text: "Escrowed" });
+  assert.deepEqual(
+    recoveryKeyState(volume({ volume: "/home", escrowed_key_ids: ["u:1"] }), [key("u:1", "/")]),
+    { escrowed: true, text: "Escrowed" },
+    "another volume on the same container",
+  );
+  assert.deepEqual(recoveryKeyState({ ...volume(), volume: "C:", method: "BitLocker" }, [key("{K}", "C:")]), { escrowed: true, text: "Escrowed" });
+  assert.deepEqual(
+    recoveryKeyState(volume({ escrow_problem: "No recovery key can be added without a passphrase." }), [key("u:0", "/", 5)]),
+    { escrowed: false, text: "No recovery key can be added without a passphrase." },
+    "a removed key doesn't count",
+  );
+  assert.equal(recoveryKeyState(volume({ escrowed_key_ids: ["u:9"] }), []).escrowed, false);
+  assert.equal(recoveryKeyState(volume({ status: "unencrypted", method: null }), []), null);
 });

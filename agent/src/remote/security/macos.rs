@@ -6,8 +6,7 @@
 //! - **Firewall:** the Application Firewall's global state
 //!   (`socketfilterfw --getglobalstate`).
 //! - **Encryption:** FileVault on the startup volume (`fdesetup status`).
-//!   Its personal recovery key can't be read back once made, so none is
-//!   reported.
+//!   No recovery key is escrowed: see [`NO_ESCROW`].
 //! - **Administrators:** the `admin` group's members (`dscl`).
 //! - **Secure Boot:** not reported: Apple silicon Macs always boot securely
 //!   unless a person lowers it in recoveryOS, and reading the policy needs
@@ -32,8 +31,19 @@ const XPROTECT_BUNDLES: &[&str] = &[
     "/Library/Apple/System/Library/CoreServices/XProtect.bundle",
 ];
 const FIREWALL: &str = "Application Firewall";
+/// Why a Mac's FileVault recovery key isn't escrowed. A personal recovery
+/// key is shown once, when it's made, and can't be read back. Making a new
+/// personal or institutional one (`fdesetup changerecovery`) unwraps
+/// FileVault's key, which only a FileVault user's password or the current
+/// personal recovery key can do; root alone can't, and on T2 and Apple
+/// silicon Macs the key never leaves the Secure Enclave. Even an MDM
+/// server's `RotateFileVaultKey` sends the current key or a password.
+/// Without one, a key can be captured only as FileVault is turned on
+/// (`fdesetup enable -defer`, or an MDM escrow profile), which the Agent
+/// doesn't do.
+const NO_ESCROW: &str = "macOS lets no program make a FileVault recovery key without a FileVault user's password or the current recovery key, so none is escrowed. Escrow it with an MDM server when FileVault is turned on.";
 
-pub(super) fn check(problems: &mut Problems) -> SecurityPosture {
+pub(super) fn check(problems: &mut Problems, _context: &super::Context) -> SecurityPosture {
     SecurityPosture {
         antivirus: Some(antivirus()),
         firewall: problems.take("firewall", firewall()),
@@ -133,7 +143,8 @@ fn encryption() -> anyhow::Result<Vec<VolumeEncryption>> {
         system: true,
         status,
         method: Some("FileVault".into()),
-        recovery_keys: Vec::new(),
+        escrow_problem: (status != EncryptionStatus::Unencrypted).then(|| NO_ESCROW.into()),
+        ..Default::default()
     }])
 }
 

@@ -56,7 +56,7 @@ const DRIVE_FIXED: u32 = 3;
 /// WMI takes a `uint32` argument as a signed 32-bit VARIANT.
 const NUMERICAL_PASSWORD: i32 = 3;
 
-pub(super) fn check(problems: &mut Problems) -> SecurityPosture {
+pub(super) fn check(problems: &mut Problems, _context: &super::Context) -> SecurityPosture {
     let _com = Com::new();
     // `None` if it couldn't be read; `Some(None)` on Windows Server, which
     // doesn't have it.
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn this_computer_is_checked() {
         let mut problems = Problems::default();
-        let posture = check(&mut problems);
+        let posture = check(&mut problems, &super::super::Context::default());
         let problems = problems.into_vec();
         assert!(posture.firewall.is_some(), "{problems:?}");
         assert!(posture.encryption.is_some(), "{problems:?}");

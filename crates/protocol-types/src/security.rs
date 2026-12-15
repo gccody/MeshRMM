@@ -117,6 +117,16 @@ pub struct VolumeEncryption {
     /// to those who may see them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovery_keys: Vec<RecoveryKey>,
+    /// The IDs of recovery keys the Agent made and escrowed itself, apart
+    /// from the posture ([`RecoveryKeyEscrow`]), that are still in use:
+    /// MeshRMM's LUKS recovery key. The Agent keeps no copy, so only the ID
+    /// is reported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub escrowed_key_ids: Vec<String>,
+    /// Why the volume has no escrowed recovery key, when it is encrypted
+    /// but the Agent couldn't make or escrow one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escrow_problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -159,6 +169,47 @@ pub struct RecoveryKey {
     pub id: String,
     pub key: String,
 }
+
+/// A recovery key the Agent made, escrowed over HTTPS before it is
+/// committed (`POST /v1/agents/{id}/recovery-keys`): MeshRMM's LUKS recovery
+/// key. The server's success is the acknowledgement; the Agent sends the same
+/// key again until it has one. `Debug` leaves the key out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryKeyEscrow {
+    /// The volume it unlocks, as the posture names it.
+    pub volume: String,
+    pub key_id: String,
+    pub key: String,
+}
+
+impl std::fmt::Debug for RecoveryKeyEscrow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RecoveryKeyEscrow")
+            .field("volume", &self.volume)
+            .field("key_id", &self.key_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RecoveryKeyEscrow {
+    /// Whether it is one a well-behaved Agent sends: every part present,
+    /// within bounds and without control characters.
+    pub fn is_valid(&self) -> bool {
+        let fits = |text: &str, most: usize| {
+            !text.trim().is_empty()
+                && text.chars().count() <= most
+                && !text.chars().any(char::is_control)
+        };
+        fits(&self.volume, crate::MAX_SYSTEM_INFO_TEXT_CHARS)
+            && fits(&self.key_id, MAX_KEY_ID_CHARS)
+            && fits(&self.key, MAX_KEY_CHARS)
+    }
+}
+
+/// The longest recovery key ID and key the server takes.
+pub const MAX_KEY_ID_CHARS: usize = 128;
+pub const MAX_KEY_CHARS: usize = 256;
 
 fn clean_list(list: &mut Vec<String>) {
     for item in list.iter_mut() {
@@ -208,6 +259,9 @@ impl SecurityPosture {
                 volume.recovery_keys.sort_by(|a, b| a.id.cmp(&b.id));
                 volume.recovery_keys.dedup_by(|a, b| a.id == b.id);
                 volume.recovery_keys.truncate(MAX_RECOVERY_KEYS);
+                clean_list(&mut volume.escrowed_key_ids);
+                volume.escrowed_key_ids.truncate(MAX_RECOVERY_KEYS);
+                volume.escrow_problem = clean_optional(volume.escrow_problem.as_deref());
             }
             volumes.retain(|volume| !volume.volume.is_empty());
             volumes.sort_by(|a, b| b.system.cmp(&a.system).then(a.volume.cmp(&b.volume)));
@@ -292,6 +346,7 @@ mod tests {
                     id: "{11111111-2222-3333-4444-555555555555}".into(),
                     key: "111111-222222-333333-444444-555555-666666-777777-888888".into(),
                 }],
+                ..Default::default()
             }]),
             local_administrators: Some(vec!["Administrator".into(), "DESK\\ada".into()]),
             secure_boot: Some(true),

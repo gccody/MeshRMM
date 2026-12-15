@@ -60,17 +60,41 @@ pub(in crate::remote) fn run(
     arguments: &[&str],
     timeout: Duration,
 ) -> anyhow::Result<Finished> {
+    run_with(program, arguments, &[], None, timeout)
+}
+
+/// Runs `program` as [`run`] does, with `environment` added and `input` on
+/// its standard input, which is how secrets reach it: never in its
+/// arguments, which every process can read.
+pub(in crate::remote) fn run_with(
+    program: &str,
+    arguments: &[&str],
+    environment: &[(&str, &str)],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> anyhow::Result<Finished> {
     let mut child = Command::new(program)
         .args(arguments)
         .env("LC_ALL", "C")
         .env("PATH", PATH)
-        .stdin(Stdio::null())
+        .envs(environment.iter().copied())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| anyhow::anyhow!("could not run {program}: {error}"))?;
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        use std::io::Write;
+        // A program that exits without reading it all closes the pipe; what
+        // it says about that is in its exit code and output.
+        let _ = pipe.write_all(input);
+    }
     let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait()? {
