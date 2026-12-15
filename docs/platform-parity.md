@@ -103,12 +103,12 @@ yet.
 |---|---|---|---|
 | [Operating system, hardware, disks, adapters](hardware-and-software.md) | Yes | Yes | Yes |
 | Serial number | Yes, unless the firmware has only a placeholder | Yes | Yes |
-| Domain or workgroup | Yes | No | No |
+| Domain or workgroup | Yes | Active Directory domain, or the SMB workgroup | Active Directory or FreeIPA domain through SSSD or winbind, or Samba's workgroup |
 | DNS servers | Per adapter | System-wide | System-wide |
-| Adapter link speed | Yes | No | Yes |
+| Adapter link speed | Yes | Yes | Yes, except most Wi-Fi |
 | Time zone | Windows' own name | IANA name | IANA name |
 | Signed-in users | Console and Remote Desktop sessions | Console and terminal logins | logind sessions |
-| Applications | Uninstall keys, machine-wide and per signed-in user | `.app` bundles | dpkg, rpm, pacman, Flatpak (system-wide), Snap |
+| Applications | Uninstall keys, machine-wide and per signed-in user | `.app` bundles | dpkg, rpm, pacman, Flatpak (system-wide and per user), Snap |
 | Application publisher | Yes | From the code signature; none for Mac App Store apps | Package maintainer or vendor |
 | Application install date | Yes | The bundle's creation date | dpkg and pacman yes; rpm yes; Flatpak and Snap no |
 
@@ -116,14 +116,28 @@ yet.
   what Settings' installed apps shows except Microsoft Store (MSIX) apps; those
   are not implemented. Per-user programs show only for users whose registry
   hive is loaded, usually those signed in.
-- **macOS** has no Active Directory binding check (not implemented) and
-  reports no link speed (not implemented). Mac App Store certificates don't
-  name the developer, so those apps have no publisher. An install date is
-  when the bundle was created on this Mac, which an archive can set earlier.
-- **Linux** has no Windows-style domain or workgroup. The install date is
-  the root file system's creation, which for a cloud image is when the image
-  was built. Flatpak apps installed per user aren't listed. Virtual disks
-  report themselves as rotational, so Hyper-V's show as hard disks.
+- **Windows** reports a domain by its short (NetBIOS) name, as
+  `NetGetJoinInformation` gives it; macOS and Linux report the DNS name.
+- **macOS** reports the Active Directory domain the Mac is bound to, from
+  opendirectoryd's state or the binding's configuration; binding to another
+  directory, such as Open Directory or LDAP, is not a domain. An unbound
+  Mac reports the NetBIOS workgroup its SMB settings name. A link speed is
+  the controller's in IOKit; where an interface has no such controller, as
+  Wi-Fi on Apple silicon may not, it is the rate the driver gave the
+  kernel, which macOS keeps in 32 bits, so a faster one is left out. Mac
+  App Store certificates don't name the developer, so those apps have no
+  publisher. An install date is when the bundle was created on this Mac,
+  which an archive can set earlier.
+- **Linux** reports the Active Directory or FreeIPA domain SSSD serves
+  (which `realm join` and `ipa-client-install` set up), or the domain of a
+  Samba winbind member (`security = ads` or `domain`); a computer that
+  joined neither reports the workgroup Samba's configuration names, if any.
+  Most Wi-Fi drivers report no link speed to sysfs. Flatpak apps installed
+  per user are read from each home in `/etc/passwd` and `/home`; homes
+  elsewhere, such as `/home/DOMAIN/user`, aren't searched. The install date
+  is the root file system's creation, which for a cloud image is when the
+  image was built. Virtual disks report themselves as rotational, so
+  Hyper-V's show as hard disks.
 
 ## Security posture
 
