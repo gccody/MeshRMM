@@ -4,7 +4,7 @@ use std::ffi::{CString, c_char, c_void};
 use std::ptr::NonNull;
 
 use anyhow::{Context, ensure};
-use objc2_core_foundation::{CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFData, CFRetained, CFString, CFType};
 
 use super::text;
 
@@ -132,6 +132,23 @@ impl Entry {
 /// `product-name`.
 pub(super) fn device_tree_string(path: &str, key: &str) -> Option<String> {
     text(&*Entry::at_path(path)?.property(key)?)
+}
+
+/// An NVRAM variable's value, named as `nvram` names it, such as
+/// `<guid>:AppleSecureBootPolicy`; `None` when it isn't set. Some variables
+/// only root can read.
+pub(super) fn nvram_variable(name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let options = Entry::at_path("IODeviceTree:/options").context("no NVRAM in the registry")?;
+    let Some(value) = options.property(name) else {
+        return Ok(None);
+    };
+    if let Some(data) = value.downcast_ref::<CFData>() {
+        return Ok(Some(data.to_vec()));
+    }
+    if let Some(string) = value.downcast_ref::<CFString>() {
+        return Ok(Some(string.to_string().into_bytes()));
+    }
+    anyhow::bail!("{name} is neither data nor text")
 }
 
 pub(super) fn serial_number() -> anyhow::Result<String> {

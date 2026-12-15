@@ -66,8 +66,18 @@ the same posture always has the same JSON.
 
 ### macOS
 
-- **Antivirus:** XProtect, with its bundle's version and date, plus the
-  endpoint protection products the Agent recognizes by their processes.
+- **Antivirus:** XProtect, with its bundle's version and date. Its
+  real-time protection is on: it checks every app when it first opens and
+  after it changes, and no setting turns that off. XProtect Remediator
+  (`XProtect.app`), which scans for known malware on a schedule, with its
+  version and date; its real-time protection is unknown, as it doesn't
+  scan files as they open. Then the endpoint protection products the Agent
+  recognizes by their processes. Microsoft Defender for Endpoint's
+  real-time protection and definitions' version come from its own tool
+  (`mdatp health --field real_time_protection_enabled` and
+  `definitions_version`). The Agent doesn't ask other products' tools,
+  which differ by product and some of which need a passphrase of their
+  own, so their real-time protection is unknown.
 - **Firewall:** the Application Firewall (`socketfilterfw
   --getglobalstate`).
 - **Encryption:** FileVault on the startup volume (`fdesetup status`).
@@ -83,8 +93,19 @@ the same posture always has the same JSON.
   Agent doesn't turn FileVault on. Escrow FileVault keys with an MDM
   server.
 - **Administrators:** the `admin` group (`dscl`).
-- **Secure Boot:** not reported. Reading the boot policy needs tools that
-  ask for a password.
+- **Secure Boot:** the startup security policy, as Startup Security
+  Utility sets it. On Apple silicon it is the booted macOS's LocalPolicy's
+  security mode (`bputil -d`, which root runs without a password: `Security
+  Mode: Full`). On an Intel Mac it is the T2's
+  `94b73556-2197-4702-82a8-3e1337dafbfb:AppleSecureBootPolicy` NVRAM
+  variable, read from the IOKit registry (`IODeviceTree:/options`): 2 for
+  Full Security, 1 for Medium, 0 for No Security. A Mac without a T2 has no
+  such variable and no Secure Boot, so it reads off. Full, Medium and
+  Reduced Security count as on: each boots only macOS that Apple signed,
+  Medium and Reduced any version of it, much as a PC's Secure Boot accepts
+  any signed loader. Permissive Security (Apple silicon, where kernels and
+  kernel extensions the owner signed load and System Integrity Protection
+  can be turned off) and No Security count as off.
 
 ### Linux
 

@@ -146,21 +146,27 @@ yet.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| [Antivirus](security-posture.md) | Windows Security Center, with Defender's definitions | XProtect, and known endpoint products by process | ClamAV, and known endpoint products by process |
-| Real-time protection | Defender; others no | No | ClamAV (`clamonacc`) |
+| [Antivirus](security-posture.md) | Windows Security Center, with Defender's definitions | XProtect and XProtect Remediator, and known endpoint products by process | ClamAV, and known endpoint products by process |
+| Real-time protection | Defender; others no | XProtect (always on); Microsoft Defender for Endpoint; others no | ClamAV (`clamonacc`) |
 | Firewall | Windows Firewall's three profiles, or another firewall Security Center lists | Application Firewall | firewalld, ufw, nftables or iptables |
 | Disk encryption | BitLocker, each fixed drive | FileVault, the startup volume | dm-crypt (LUKS), each mounted local device |
 | Recovery key escrow | BitLocker recovery passwords | No | A recovery key MeshRMM adds to each LUKS2 container, when the volume key or a TPM2 can authorize it |
 | Local administrators | Administrators group | `admin` group | root, `sudo`, `wheel`, `admin` |
-| Secure Boot | Yes | No | Yes, on UEFI |
+| Secure Boot | Yes | Yes: Apple silicon and T2 startup security; off on an Intel Mac without a T2 | Yes, on UEFI |
 
 - **macOS** escrows no FileVault recovery key, and can't: a personal
   recovery key can't be read back once made, and making a new personal or
   institutional one needs a FileVault user's password or the current
   recovery key, which root doesn't have (see
   [Security posture](security-posture.md#macos)). The website says so on
-  the volume. Secure Boot's policy needs tools that ask for a password
-  (not implemented).
+  the volume. Secure Boot is the startup security policy: Full, Medium
+  (T2) and Reduced (Apple silicon) count as on, as each boots only macOS
+  Apple signed; Permissive and No Security count as off. Real-time
+  protection is known for XProtect, which checks every app as it opens and
+  can't be turned off, and for Microsoft Defender, whose tool (`mdatp`)
+  says. The Agent doesn't ask other endpoint products' tools, which differ
+  by product and some of which need a passphrase of their own, so theirs
+  is unknown.
 - **Linux** can't read a LUKS passphrase either, so the Agent adds a key
   slot of its own. Adding one without a passphrase takes the volume key
   (readable when the container was opened without the kernel keyring, as
@@ -178,7 +184,7 @@ yet.
 | Category | Windows Update's classification | Partly: by title | Partly: security or other; Arch: other only |
 | Severity | Yes (MSRC) | No | Partly: DNF/YUM advisories and zypper patches |
 | Download size | No | Yes | Partly: APT, DNF and pacman; not YUM or zypper |
-| Restart pending | Yes | No | Yes |
+| Restart pending | Yes | Partly: after updates the Agent installed | Yes |
 | Install chosen updates | Yes | Partly: not macOS itself on Apple silicon | Yes; pacman installs everything only |
 | Progress per update | Yes | Yes | Per install |
 | Restart after installing, with a delay | Yes, with Windows' countdown notification | Yes, with a notice on the desktop as it nears | Yes, with a desktop notification as it nears |
@@ -186,11 +192,14 @@ yet.
 - **Windows** reports no download size: Windows Update's `MaxDownloadSize`
   is the largest of every package variant, tens of gigabytes for a
   cumulative update, so it would mislead.
-- **macOS** has no reliable flag for a pending restart (not implemented
-  beyond each update's own restart flag). Apple silicon Macs install macOS
-  itself through `softwareupdate` only with a volume owner's password, which
-  a root Agent doesn't have; other updates install. Categories come from
-  update titles, since Apple doesn't classify updates.
+- **macOS** has no flag a program can read for a pending restart: Apple
+  reports a prepared update only to an MDM server. The Agent records the
+  updates it installed that need one, until the Mac starts again; one a
+  person installed in System Settings and hasn't restarted for isn't seen
+  (see [Patch management](patch-management.md#per-platform)). Apple silicon
+  Macs install macOS itself through `softwareupdate` only with a volume
+  owner's password, which a root Agent doesn't have; other updates install.
+  Categories come from update titles, since Apple doesn't classify updates.
 - **Linux:** distributions say only whether a package update fixes
   security issues; Arch Linux publishes no advisories at all, and supports
   only upgrading everything at once. Only Red Hat's family's advisories and

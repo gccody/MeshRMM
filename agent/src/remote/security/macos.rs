@@ -1,16 +1,20 @@
 //! The macOS posture, from the system's own tools, each run in the C locale.
 //!
-//! - **Antivirus:** XProtect, which every Mac runs, with the version and
-//!   date of its definitions; and the endpoint protection products
-//!   [`super::unix`] knows by their processes.
+//! - **Antivirus:** XProtect, which every Mac runs and which checks apps as
+//!   they open, so its real-time protection is on, with the version and date
+//!   of its definitions; XProtect Remediator, which scans on a schedule, with
+//!   its version; and the endpoint protection products [`super::unix`] knows
+//!   by their processes, with Microsoft Defender's real-time protection and
+//!   definitions from `mdatp`.
 //! - **Firewall:** the Application Firewall's global state
 //!   (`socketfilterfw --getglobalstate`).
 //! - **Encryption:** FileVault on the startup volume (`fdesetup status`).
 //!   No recovery key is escrowed: see [`NO_ESCROW`].
 //! - **Administrators:** the `admin` group's members (`dscl`).
-//! - **Secure Boot:** not reported: Apple silicon Macs always boot securely
-//!   unless a person lowers it in recoveryOS, and reading the policy needs
-//!   tools that ask for a password.
+//! - **Secure Boot:** the startup security policy ([`BootSecurity`]): on
+//!   Apple silicon the booted macOS's LocalPolicy (`bputil -d`, which root
+//!   runs without a password); on an Intel Mac the T2's
+//!   `AppleSecureBootPolicy` NVRAM variable, and off without a T2.
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -20,9 +24,13 @@ use meshrmm_protocol::{
     VolumeEncryption,
 };
 
+use super::macos_parse::{
+    BootSecurity, parse_bputil, parse_mdatp_bool, parse_mdatp_text, parse_t2_policy,
+};
 use super::unix;
 use crate::remote::monitors::command;
-use crate::remote::system_info::{Problems, macos::plist_text, unix_ms};
+use crate::remote::system_info::macos::{apple_silicon, nvram_variable, plist_text};
+use crate::remote::system_info::{Problems, unix_ms};
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(20);
 const XPROTECT_BUNDLES: &[&str] = &[
@@ -30,6 +38,14 @@ const XPROTECT_BUNDLES: &[&str] = &[
     "/private/var/protected/xprotect/XProtect.bundle",
     "/Library/Apple/System/Library/CoreServices/XProtect.bundle",
 ];
+/// XProtect Remediator, which scans for and removes known malware on a
+/// schedule.
+const XPROTECT_REMEDIATOR: &str = "/Library/Apple/System/Library/CoreServices/XProtect.app";
+/// Microsoft Defender for Endpoint's command line tool.
+const MDATP: &str = "/usr/local/bin/mdatp";
+const DEFENDER: &str = "Microsoft Defender for Endpoint";
+/// The T2's Secure Boot policy on an Intel Mac.
+const T2_POLICY: &str = "94b73556-2197-4702-82a8-3e1337dafbfb:AppleSecureBootPolicy";
 const FIREWALL: &str = "Application Firewall";
 /// Why a Mac's FileVault recovery key isn't escrowed. A personal recovery
 /// key is shown once, when it's made, and can't be read back. Making a new
@@ -49,7 +65,9 @@ pub(super) fn check(problems: &mut Problems, _context: &super::Context) -> Secur
         firewall: problems.take("firewall", firewall()),
         encryption: problems.take("encryption", encryption()),
         local_administrators: problems.take("local administrators", administrators()),
-        secure_boot: None,
+        secure_boot: problems
+            .take("secure boot", boot_security())
+            .map(BootSecurity::is_secure_boot),
         ..Default::default()
     }
 }
@@ -68,6 +86,11 @@ fn process_names() -> BTreeSet<String> {
 
 fn antivirus() -> Vec<AntivirusProduct> {
     let mut products = unix::running_products(&process_names());
+    for product in &mut products {
+        if product.name == DEFENDER {
+            defender(product);
+        }
+    }
     let bundle = XPROTECT_BUNDLES
         .iter()
         .map(Path::new)
@@ -77,17 +100,67 @@ fn antivirus() -> Vec<AntivirusProduct> {
         products.push(AntivirusProduct {
             name: "XProtect".into(),
             enabled: true,
-            // It checks apps as they open, which is what it does.
-            real_time_protection: None,
+            // It checks every app when it first opens and after it changes,
+            // and nothing turns that off.
+            real_time_protection: Some(true),
             definitions_up_to_date: None,
             definitions_version: plist_text(&info, "CFBundleShortVersionString"),
-            definitions_updated_at_unix_ms: std::fs::metadata(&info)
-                .ok()
-                .and_then(|metadata| metadata.modified().ok())
-                .and_then(unix_ms),
+            definitions_updated_at_unix_ms: modified(&info),
+        });
+    }
+    let remediator = Path::new(XPROTECT_REMEDIATOR).join("Contents/Info.plist");
+    if remediator.exists() {
+        products.push(AntivirusProduct {
+            name: "XProtect Remediator".into(),
+            enabled: true,
+            // It scans on a schedule, not as files open.
+            real_time_protection: None,
+            definitions_up_to_date: None,
+            definitions_version: plist_text(&remediator, "CFBundleShortVersionString"),
+            definitions_updated_at_unix_ms: modified(&remediator),
         });
     }
     products
+}
+
+fn modified(path: &Path) -> Option<i64> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(unix_ms)
+}
+
+/// Microsoft Defender's real-time protection and definitions, from its own
+/// tool, which any user may ask. A field it doesn't answer stays unknown.
+fn defender(product: &mut AntivirusProduct) {
+    let field = |name: &str| {
+        command::run(MDATP, &["health", "--field", name], TOOL_TIMEOUT)
+            .ok()
+            .filter(|finished| finished.code == Some(0))
+            .map(|finished| finished.stdout)
+    };
+    product.real_time_protection = field("real_time_protection_enabled")
+        .as_deref()
+        .and_then(parse_mdatp_bool);
+    product.definitions_version = field("definitions_version")
+        .as_deref()
+        .and_then(parse_mdatp_text);
+}
+
+/// The startup security policy.
+fn boot_security() -> anyhow::Result<BootSecurity> {
+    if apple_silicon() {
+        let finished = command::run("bputil", &["-d"], TOOL_TIMEOUT)?;
+        let text = format!("{}\n{}", finished.stdout, finished.stderr);
+        return parse_bputil(&text)
+            .ok_or_else(|| anyhow::anyhow!("bputil: {}", finished.complaint()));
+    }
+    match nvram_variable(T2_POLICY)? {
+        Some(bytes) => parse_t2_policy(&bytes)
+            .ok_or_else(|| anyhow::anyhow!("AppleSecureBootPolicy is {bytes:02x?}")),
+        // A Mac without a T2 has no Secure Boot.
+        None => Ok(BootSecurity::NoSecurity),
+    }
 }
 
 /// The global state `socketfilterfw --getglobalstate` prints:

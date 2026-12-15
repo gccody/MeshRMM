@@ -28,6 +28,10 @@ mod linux;
 mod luks;
 #[cfg(target_os = "macos")]
 mod macos;
+// Reads what the Mac's tools say the same everywhere, so its tests run on
+// every platform.
+#[cfg(any(target_os = "macos", test))]
+mod macos_parse;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

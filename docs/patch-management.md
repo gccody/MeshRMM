@@ -74,14 +74,23 @@ failed scan first.
 | Size | No | Yes | APT, DNF, pacman |
 | Release date | Yes | No | DNF 5 advisories, zypper patches |
 | May need a restart | Each update's install behavior | `Action: restart` | The patch's restart flag (zypper); kernels, firmware, microcode, glibc, systemd and D-Bus |
-| Restart pending | Windows Update's flag, `RebootRequired` and `RebootPending` | No | `/run/reboot-required` (APT); `needs-restarting -r`, else the newest kernel against the running one (DNF/YUM); the running kernel's modules removed (pacman); `/run/reboot-needed`, as `zypper needs-rebooting` checks (zypper) |
+| Restart pending | Windows Update's flag, `RebootRequired` and `RebootPending` | Updates the Agent installed that need a restart, until the Mac starts again | `/run/reboot-required` (APT); `needs-restarting -r`, else the newest kernel against the running one (DNF/YUM); the running kernel's modules removed (pacman); `/run/reboot-needed`, as `zypper needs-rebooting` checks (zypper) |
 
 - **Windows** reports no size: `MaxDownloadSize` is the largest of every
   package variant (tens of gigabytes for a cumulative update), not what the
   computer downloads.
-- **macOS** has no reliable "restart pending" flag, so it is never set; each
-  update's own restart flag still shows. `softwareupdate` can take a minute
-  or more and needs Apple's servers.
+- **macOS** has no "restart pending" flag a program can read: an update
+  `softwareupdate` has prepared waits on the Update volume, and Apple
+  reports that state only to an MDM server
+  (`softwareupdate.install-state`). So the Agent keeps its own record. When
+  an update it installed needs a restart (`Action: restart`, or
+  `softwareupdate` saying "Please restart immediately"), it writes the
+  kernel's ID for the running boot (`kern.bootsessionuuid`) to
+  `restart-pending` in its folder, and scans say a restart is pending until
+  the Mac starts again, when the record is removed. An update a person
+  installed in System Settings or with `softwareupdate`, and hasn't
+  restarted for, isn't seen. `softwareupdate` can take a minute or more and
+  needs Apple's servers.
 - **APT** refreshes its lists (`apt-get update`) and simulates
   `dist-upgrade`, so it lists upgrades only (new dependencies install with
   them), and leaves out phased Ubuntu updates as `apt` does.
