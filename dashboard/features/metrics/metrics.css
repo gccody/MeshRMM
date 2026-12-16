@@ -1,0 +1,86 @@
+/* A device's page: a line of facts under its name, its tabs, and the
+   Overview's usage, sections and side cards; the Performance tab's charts. */
+.device-page { display: grid; gap: 14px; }
+.device-page > .device-tabs { margin: 2px 0 0; }
+
+/* What the device is, in a line that wraps on narrow screens. */
+.device-facts { margin-top: -6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; color: var(--text-muted); font-size: 13px; }
+.device-state { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-weight: 580; }
+.device-state.offline { color: var(--text-muted); }
+.device-state .muted { font-weight: 450; }
+.device-fact { min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 6px; }
+.device-fact > svg { flex: none; color: var(--text-subtle); }
+.device-fact > a { color: var(--text-muted); text-decoration: none; }
+.device-fact > a:hover { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.device-fact .link-button { font-size: 12.5px; }
+.device-fact-tags .tag-chips { flex-wrap: nowrap; }
+.heading-actions .action-label { white-space: nowrap; }
+
+/* The Overview: what's happening on the left, what's known on the right,
+   each a column of cards. */
+.device-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); gap: 16px; align-items: start; }
+
+/* The latest reading at a glance. */
+.metric-summary { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.metric-summary > div { min-width: 0; padding: 12px 14px; display: grid; gap: 6px; align-content: start; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
+.metric-summary dt { color: var(--text-muted); font-size: 12.5px; font-weight: 560; }
+.metric-summary dd { margin: 0; color: var(--text); font-size: 22px; font-weight: 640; line-height: 1.15; letter-spacing: -.015em; font-variant-numeric: tabular-nums; }
+.metric-summary small { color: var(--text-subtle); font-size: 12px; }
+
+.volume-list ul { margin: 0; padding: 0; display: grid; gap: 2px; list-style: none; }
+.volume-list li { padding: 7px 0; display: grid; grid-template-columns: minmax(60px, 160px) minmax(80px, 1fr) 44px minmax(0, auto); align-items: center; gap: 12px; border-top: 1px solid var(--border); }
+.volume-list li:first-child { border-top: 0; }
+.volume-list strong { overflow: hidden; font-size: 13px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+.volume-list span { color: var(--text-muted); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; }
+.volume-list small { color: var(--text-subtle); font-size: 12px; white-space: nowrap; }
+
+/* Performance: a range, the charts, and the readings as a table. */
+.device-performance { display: grid; gap: 14px; }
+.tab-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.metric-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 12px; transition: opacity .15s ease; }
+.metric-charts.refreshing { opacity: .55; }
+.metric-chart { min-width: 0; padding: 12px 14px 8px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
+.metric-chart header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.metric-chart h3 { font-size: 13.5px; }
+.metric-headline { color: var(--text-muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: pre; }
+.chart-legend { margin: 6px 0 0; padding: 0; display: flex; gap: 16px; color: var(--text-muted); font-size: 12px; list-style: none; }
+.chart-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.line-key { width: 14px; height: 2px; display: inline-block; border-radius: 1px; }
+.line-key.series-1 { background: var(--series-1); }
+.line-key.series-2 { background: var(--series-2); }
+.chart-frame { margin-top: 8px; min-height: 160px; }
+.chart-frame svg { display: block; overflow: visible; }
+.chart-frame svg:focus-visible { outline-offset: 4px; border-radius: 4px; }
+.chart-grid line { stroke: var(--border); stroke-width: 1; shape-rendering: crispEdges; }
+.chart-grid text, .chart-axis { fill: var(--text-subtle); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-area { stroke: none; fill-opacity: .1; }
+.series-1 .chart-line, .chart-tooltip line.series-1 { stroke: var(--series-1); }
+.series-2 .chart-line, .chart-tooltip line.series-2 { stroke: var(--series-2); }
+.series-1 .chart-area, circle.series-1 { fill: var(--series-1); }
+.series-2 .chart-area, circle.series-2 { fill: var(--series-2); }
+.chart-crosshair > line { stroke: var(--text-subtle); stroke-width: 1; shape-rendering: crispEdges; }
+.chart-crosshair circle { stroke: var(--surface); stroke-width: 2; }
+.chart-tooltip rect { fill: var(--overlay); stroke: var(--border-strong); stroke-width: 1; }
+.chart-tooltip line { stroke-width: 2; stroke-linecap: round; }
+.chart-tooltip text { font-size: 12px; }
+.tooltip-time { fill: var(--text-muted); }
+.tooltip-value { fill: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tooltip-label { fill: var(--text-subtle); }
+.metric-table summary { width: fit-content; color: var(--text-muted); cursor: pointer; font-size: 12.5px; }
+.metric-table summary:hover { color: var(--text); }
+.metric-table .table-scroll { max-height: 360px; margin-top: 10px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.metric-table td, .metric-table th { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.metric-table thead th { position: sticky; top: 0; }
+.metric-table tbody th { padding: 8px 12px; color: var(--text-muted); font-weight: 500; text-align: left; border-bottom: 1px solid var(--border); }
+
+@media (max-width: 1100px) {
+  .device-overview { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 720px) {
+  .heading-actions .action-label { display: none; }
+  .device-facts { gap: 6px 12px; }
+  .volume-list li { grid-template-columns: 1fr auto; }
+  .volume-list li .usage-bar { grid-column: 1 / -1; }
+}

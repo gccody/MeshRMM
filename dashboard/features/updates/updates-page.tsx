@@ -38,6 +38,7 @@ import {
 } from "./model";
 import { fetchFleetPage, startUpdateJob } from "./updates-api";
 import { useUpdateEvents } from "./use-update-feed";
+import "./updates.css";
 
 const TILES: { status: Exclude<FleetStatusFilter, "" | "pending">; label: string; empty: string }[] = [
   { status: "security", label: "Security updates pending", empty: "No device" },
@@ -193,11 +194,11 @@ export function UpdatesPage() {
         </div>
       )}
       {totals && (
-        <div className="update-tiles" role="group" aria-label="Show devices">
+        <div className="stat-tiles" role="group" aria-label="Show devices">
           {TILES.map((tile) => {
             const count = totals[tile.status];
             return (
-              <button key={tile.status} type="button" aria-pressed={filters.status === tile.status} className={`update-tile${count > 0 && tile.status !== "stale" ? " attention" : ""}`} onClick={() => choose({ status: filters.status === tile.status ? "" : tile.status })}>
+              <button key={tile.status} type="button" aria-pressed={filters.status === tile.status} className={`stat-tile${count > 0 && tile.status !== "stale" ? " attention" : ""}`} onClick={() => choose({ status: filters.status === tile.status ? "" : tile.status })}>
                 <span>{tile.label}</span>
                 <strong>{count}</strong>
                 <small>{count === 0 ? tile.empty : `of ${deviceCount(totals.devices)}`}</small>
@@ -216,7 +217,7 @@ export function UpdatesPage() {
           </div>
         </div>
       )}
-      <section className="agent-panel">
+      <section className="panel">
         <div className="table-toolbar">
           <label className="search-field software-search">
             <Search size={16} aria-hidden="true" />

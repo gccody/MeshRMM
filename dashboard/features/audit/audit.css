@@ -1,0 +1,10 @@
+/* The audit log: when, who, what, and the request's details on demand. */
+.audit-table td:first-child { width: 180px; color: var(--text-muted); white-space: nowrap; }
+.audit-table td:last-child { color: var(--text-subtle); font-variant-numeric: tabular-nums; }
+.audit-details { margin-top: 4px; }
+.audit-details summary { width: fit-content; color: var(--accent-text); cursor: pointer; font-size: 12.5px; }
+.audit-details pre { max-width: 640px; margin-top: 6px; }
+
+@media (max-width: 720px) {
+  .audit-table td:first-child { width: auto; }
+}

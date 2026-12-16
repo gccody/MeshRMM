@@ -1,0 +1,6 @@
+/* A company's page: how many of its devices are online, then its cards. */
+.company-page { display: grid; gap: 14px; }
+.company-facts { margin: -6px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; color: var(--text-muted); font-size: 13px; }
+.company-facts > span { display: inline-flex; align-items: center; gap: 7px; }
+.company-facts a { color: var(--accent-text); font-weight: 560; text-decoration: none; }
+.company-facts a:hover { text-decoration: underline; text-underline-offset: 3px; }

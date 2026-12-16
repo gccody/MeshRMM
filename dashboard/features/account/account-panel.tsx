@@ -12,6 +12,7 @@ import { useWorkspace } from "../workspace/workspace-context";
 import { twoFactorSummary } from "./model";
 import { PasskeysSection } from "./passkeys-section";
 import { PasswordPrompt, RecoveryCodes } from "./security-dialogs";
+import "./account.css";
 
 // The signed-in user's own account. While the server requires two-factor
 // authentication of a user who hasn't set it up, this is the only page open

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { VIEW_COPY, VIEW_PATHS, canView, homeView, navViewFor, viewForPath } from "../features/workspace/views.ts";
+import { NAV_SECTIONS, VIEWS, VIEW_LIST, VIEW_PATHS, canView, groupViews, homeView, navViewFor, tabLabel, viewForPath } from "../features/workspace/views.ts";
 
 const account = (permissions, is_administrator = false) => ({ permissions, is_administrator });
 
@@ -11,7 +11,7 @@ test("maps each workspace route to its view", () => {
   assert.equal(viewForPath("/audit"), "audit");
   for (const [view, path] of Object.entries(VIEW_PATHS)) {
     assert.equal(viewForPath(path), view);
-    assert.ok(VIEW_COPY[view].title);
+    assert.ok(VIEWS[view].title);
   }
 });
 
@@ -89,8 +89,35 @@ test("the Alerts area opens to who may see alerts, and its channels to who manag
   assert.equal(homeView(account(["alerts.view"])), "alerts");
   assert.equal(viewForPath("/alert-rules"), "alert-rules");
   assert.equal(navViewFor("alert-rules"), "alerts");
-  assert.equal(navViewFor("tags"), "companies");
+  assert.equal(navViewFor("tags"), "tags");
   assert.equal(navViewFor("notification-channels"), "alerts");
   assert.equal(navViewFor("device"), "devices");
   assert.equal(navViewFor("users"), "users");
+});
+
+test("every page can be reached: from the sidebar, its parent, its group or the account menu", () => {
+  const listed = NAV_SECTIONS.flatMap((section) => section.views);
+  assert.equal(new Set(listed).size, listed.length, "no page is listed twice");
+  for (const view of listed) assert.ok(VIEWS[view], view);
+  for (const view of VIEW_LIST) {
+    if (view === "account") continue;
+    const entry = navViewFor(view);
+    assert.ok(listed.includes(entry), `${view} lights up ${entry}, which the sidebar lists`);
+    // A page under another is never in the sidebar itself.
+    if (entry !== view) assert.ok(!listed.includes(view), view);
+  }
+});
+
+test("pages in a group show as tabs, in the registry's order", () => {
+  assert.deepEqual(groupViews("alerts"), ["alerts", "alert-rules", "notification-channels"]);
+  assert.deepEqual(groupViews("notification-channels"), groupViews("alerts"));
+  assert.deepEqual(groupViews("devices"), []);
+  assert.equal(tabLabel("alerts"), "Alerts");
+  assert.equal(tabLabel("alert-rules"), "Rules");
+  assert.equal(tabLabel("notification-channels"), "Channels");
+  // The group is named for its first page, which the sidebar lists.
+  for (const view of VIEW_LIST) {
+    const group = VIEWS[view].group;
+    if (group) assert.equal(groupViews(view)[0], group, view);
+  }
 });

@@ -4,7 +4,6 @@ import { AuthenticationRequired, RequestError, errorText } from "../../lib/http"
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useResource } from "../../lib/use-resource";
 import { useCompanies, useTags } from "../agents/use-devices";
-import { GroupingTabs } from "../companies/area-tabs";
 import { TagTargetFields } from "../tags/tag-chip";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -75,11 +74,11 @@ function PolicyDialog({ policy, returnFocus, onClose, onSaved }: {
 
   const shown = error ?? (attempted ? problem : null);
   return (
-    <ModalDialog className="settings-modal role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{policy ? `Edit ${policy.name}` : "New local admin password policy"}</h2>
       <form onSubmit={(event) => void submit(event)} noValidate>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <label>Name<input required maxLength={MAX_NAME_CHARS} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Workstations" autoComplete="off" /></label>
           <label className="checkbox-row"><input type="checkbox" checked={draft.enabled} onChange={(event) => update({ enabled: event.target.checked })} /> Enabled</label>
           <fieldset className="choice-list">
@@ -132,8 +131,8 @@ function PolicyDialog({ policy, returnFocus, onClose, onSaved }: {
           </label>
         </fieldset>
         {rotates && <p className="field-help" role="status">Saving gives every device this policy covers a new password.</p>}
-        {shown && <p role="alert" className="installer-error">{shown}</p>}
-        <div className="connection-reason-actions">
+        {shown && <p role="alert" className="dialog-error">{shown}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || (attempted && problem !== null)}>{busy && <LoaderCircle size={16} className="spin" />}{policy ? "Save" : "Add policy"}</button>
         </div>
@@ -201,8 +200,7 @@ export function LocalAdminPoliciesPage() {
       <HeaderActions>
         {canManage && <button type="button" className="primary-button" onClick={(event) => open(null, event.currentTarget)} aria-haspopup="dialog"><Plus size={16} /> New policy</button>}
       </HeaderActions>
-      <GroupingTabs current="local-admin-passwords" />
-      <section className="agent-panel">
+      <section className="panel">
         <p className="field-help">
           The server sets a random password on each device’s local administrator account, keeps it encrypted, and rotates it. A device covered by several policies takes the first in this list; reveal or rotate its password on its page.
         </p>
@@ -232,10 +230,10 @@ export function LocalAdminPoliciesPage() {
                   <td>{everyText(policy.rotation_days)}{policy.rotate_after_reveal_hours !== null && <span>And {policy.rotate_after_reveal_hours} h after a reveal</span>}</td>
                   <td className="row-actions">
                     {canManage && <>
-                      <button type="button" className="close-session-button" disabled={busyId !== null || index === 0} onClick={() => void move(policy, -1)} aria-label={`Move ${policy.name} up`} title="Move up"><ArrowUp size={16} /></button>
-                      <button type="button" className="close-session-button" disabled={busyId !== null || index === data.length - 1} onClick={() => void move(policy, 1)} aria-label={`Move ${policy.name} down`} title="Move down"><ArrowDown size={16} /></button>
-                      <button type="button" className="close-session-button" onClick={(event) => open(policy, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${policy.name}`} title="Edit policy"><Pencil size={16} /></button>
-                      <button type="button" className="agent-delete-button" disabled={busyId === policy.id} onClick={() => void remove(policy)} aria-label={`Delete ${policy.name}`} title="Delete policy">{busyId === policy.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
+                      <button type="button" className="row-button" disabled={busyId !== null || index === 0} onClick={() => void move(policy, -1)} aria-label={`Move ${policy.name} up`} title="Move up"><ArrowUp size={16} /></button>
+                      <button type="button" className="row-button" disabled={busyId !== null || index === data.length - 1} onClick={() => void move(policy, 1)} aria-label={`Move ${policy.name} down`} title="Move down"><ArrowDown size={16} /></button>
+                      <button type="button" className="row-button" onClick={(event) => open(policy, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${policy.name}`} title="Edit policy"><Pencil size={16} /></button>
+                      <button type="button" className="row-button danger" disabled={busyId === policy.id} onClick={() => void remove(policy)} aria-label={`Delete ${policy.name}`} title="Delete policy">{busyId === policy.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
                     </>}
                   </td>
                 </tr>

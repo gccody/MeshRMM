@@ -70,7 +70,7 @@ export function TagDialog({ tag, returnFocus, onClose, onSaved }: {
   };
 
   return (
-    <ModalDialog className="settings-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{tag ? `Edit ${tag.name}` : "New tag"}</h2>
       {!tag && <p>Tags group devices any way you like, such as by role, site or owner. A device can have many.</p>}
@@ -78,8 +78,8 @@ export function TagDialog({ tag, returnFocus, onClose, onSaved }: {
         <label>Name<input required maxLength={MAX_TAG_NAME_CHARS} value={name} disabled={busy} onChange={(event) => setName(event.target.value)} placeholder="Servers" /></label>
         <ColorChoice color={color} onChange={setColor} disabled={busy} />
         <p className="tag-preview"><TagChip tag={{ name: name.trim() || "Tag", color }} /></p>
-        {(error || (problem && name.trim())) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || (problem && name.trim())) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null || unchanged}>{busy && <LoaderCircle size={16} className="spin" />} {tag ? "Save tag" : "Create tag"}</button>
         </div>
@@ -131,7 +131,7 @@ export function TagDevicesDialog({ agents, returnFocus, onClose }: {
   };
 
   return (
-    <ModalDialog className="settings-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{title}</h2>
       <p>{tags.length
@@ -156,8 +156,8 @@ export function TagDevicesDialog({ agents, returnFocus, onClose }: {
           ))}
           {tags.length > 0 && !shown.length && <p className="field-help">No tags match.</p>}
         </fieldset>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || (!add.length && !remove.length)}>{busy && <LoaderCircle size={16} className="spin" />} Save tags</button>
         </div>

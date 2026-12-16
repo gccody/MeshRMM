@@ -7,7 +7,6 @@ import { useWorkspace } from "../workspace/workspace-context";
 import { useCompanies, useTags } from "../agents/use-devices";
 import { deleteRule, fetchChannels, fetchRules } from "./alerts-api";
 import { SeverityBadge } from "./alert-table";
-import { AlertAreaTabs } from "./area-tabs";
 import { type AlertRule, type ChannelList, scopeLabel } from "./model";
 import { RuleEditor } from "./rule-editor";
 
@@ -65,14 +64,13 @@ export function RulesPage() {
       <HeaderActions>
         {canManage && data && <button type="button" className="primary-button" onClick={(event) => open(null, event.currentTarget)} aria-haspopup="dialog"><Plus size={16} /> New rule</button>}
       </HeaderActions>
-      <AlertAreaTabs current="alert-rules" />
       {actionError && (
         <div className="error-banner" role="alert">
           <CircleAlert size={17} aria-hidden="true" /><span>{actionError}</span>
           <button onClick={() => setActionError(null)} aria-label="Dismiss"><X size={16} /></button>
         </div>
       )}
-      <section className="agent-panel">
+      <section className="panel">
         {!data ? (
           error
             ? <div className="empty-state"><CircleAlert size={22} aria-hidden="true" /><strong>{error}</strong><button type="button" className="secondary-button" onClick={reload}><RefreshCw size={16} /> Try again</button></div>
@@ -110,8 +108,8 @@ export function RulesPage() {
                   <td>{notifies(rule)}{rule.channel_ids.length > 0 && rule.notify_when === "remediation_failed" && <span>Only if self-healing fails</span>}{rule.channel_ids.length > 0 && rule.notify_on_resolve && <span>Also when resolved</span>}</td>
                   <td className="row-actions">
                     {canManage && <>
-                      <button type="button" className="close-session-button" onClick={(event) => open(rule, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${rule.name}`} title="Edit rule"><Pencil size={16} /></button>
-                      <button type="button" className="agent-delete-button" disabled={busyId === rule.id} onClick={() => void remove(rule)} aria-label={`Delete ${rule.name}`} title="Delete rule">{busyId === rule.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
+                      <button type="button" className="row-button" onClick={(event) => open(rule, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${rule.name}`} title="Edit rule"><Pencil size={16} /></button>
+                      <button type="button" className="row-button danger" disabled={busyId === rule.id} onClick={() => void remove(rule)} aria-label={`Delete ${rule.name}`} title="Delete rule">{busyId === rule.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
                     </>}
                   </td>
                 </tr>

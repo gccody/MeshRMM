@@ -48,9 +48,10 @@ origin as its API. Nothing runs on Node in production.
   a fleet reconnecting at once costs one render. Components subscribe to
   what they show (`features/agents/use-devices.ts`): one device, one
   device's reading, the list, the counts, the companies or the tags. A
-  device's tile on the wall redraws for its own device and reading only.
+  device's row in the table, or its tile on the wall, redraws for its own
+  device and reading only.
 - **One bundle, two lazy chunks.** Every page hydrates from a single entry
-  script (kept under 1,050 kB by `tests/prerender.test.mjs`). Only the
+  script (kept under 1,100 kB by `tests/prerender.test.mjs`). Only the
   [terminal](../docs/terminal.md)'s xterm.js is split out, loaded with
   `React.lazy` when a terminal opens (`features/terminal/terminal-view.tsx`),
   and the [remote tools](../docs/remote-tools.md)' panels, loaded when their
@@ -59,16 +60,70 @@ origin as its API. Nothing runs on Node in production.
   so while a terminal is open they become inert elements whose rules go into
   constructed stylesheets.
 - **Large lists without inline styles.** The [file browser](../docs/files.md),
-  the many-device picker and the Devices wall draw only the rows on screen
-  (`lib/use-windowed-rows.ts`) and set the space of the rest through the DOM,
-  which the Content-Security-Policy allows, rather than with `style`
-  attributes. The wall is a grid that scrolls with the page: it measures its
-  columns and its tiles, which are all one height, and pads itself for the
-  rows not drawn. Pickers that choose one device search the fleet and list the
+  the many-device picker and the Devices table and wall draw only the rows on
+  screen (`lib/use-windowed-rows.ts`) and set the space of the rest through
+  the DOM, which the Content-Security-Policy allows, rather than with `style`
+  attributes. The table and the wall scroll with the page: each measures its
+  rows, which are all one height, and pads itself for the rows not drawn. Pickers that choose one device search the fleet and list the
   first matches (`features/device-picker/`), so neither puts every device in
   the page. Its uploads hash files with
   an incremental SHA-256 (`lib/sha256.ts`), since `crypto.subtle` needs a
   file whole.
+
+## Building on it
+
+The website is made of a few registries and shared pieces, so a feature is
+mostly entries in them and keeps the look of the rest.
+
+- **Pages.** `features/workspace/views.ts` lists every workspace page: its
+  path, title, the permissions that open it, and either its place in the
+  sidebar (`NAV_SECTIONS`), the page it opens from (`parent`, whose sidebar
+  entry it lights up and whose name heads its breadcrumb), or the pages it
+  shares tabs with (`group`, like Alerts, Rules and Channels). `src/app.tsx`
+  gives each its content and `features/workspace/nav-icons.ts` its icon; both
+  are typed over every page, so TypeScript names any a new page is missing.
+  `tests/workspace-views.test.mjs` checks every page can be reached.
+- **The frame.** The shell draws the sidebar (sections fold away; it narrows
+  to icons, or becomes a drawer on small screens), the top bar with the
+  device search (Ctrl K or /), the connection state and the account menu,
+  and each page's heading. A page puts its buttons beside its heading with
+  `HeaderActions`, and its content below. A page of categories, like
+  Settings or Authentication, is a `CategoryPage`
+  (`features/workspace/category-tabs.tsx`): it lays the categories beside
+  whatever panels it's given, however they're grouped in forms.
+- **Styles in layers.** `src/styles/index.css` loads the design tokens (every
+  color in a light and a dark shade, sizes, radii), then the base, the
+  controls, the shared surfaces (panels, tables, menus, dialogs, badges,
+  tags, tabs, empty states), the shared sections (detail lists, stat tiles,
+  cards) and the shell. A feature keeps only its own rules, beside its
+  components (`features/alerts/alerts.css`), imported by the component that
+  uses them, and builds them from the tokens and the shared classes. A
+  stylesheet imported by a lazy chunk arrives only with it, so the terminal
+  and remote tools pages import theirs from the page itself, which every
+  visit loads.
+- **Themes and choices.** Light and dark follow the system unless the account
+  menu picks one. That, the sidebar's state and the Devices page's view and
+  columns are per-browser choices in `localStorage` (`lib/preferences.ts`,
+  `lib/use-preference.ts`); the theme is applied before hydration in
+  `src/main.tsx`.
+- **The Devices page.** Its filters and sort live in the URL
+  (`features/agents/device-filters.ts`). Its table's optional columns are a
+  registry (`features/agents/device-columns.tsx`): users choose them, and
+  those a window has no room for drop out, lowest priority first
+  (`lib/columns.ts`); a new column is one entry. A device's actions, in its
+  row, tile and page alike, come from `features/agents/device-actions.tsx`.
+- **The device page.** Its tabs are a registry in
+  `features/metrics/device-page.tsx`: a new tab is an entry and its content.
+  The Overview, like a company's page, shows its sections as cards
+  (`card-stack`, `card-grid`), so a feature that adds a section to a device
+  or a company adds one component.
+- **Menus.** `lib/use-popover.ts` opens a menu from its button, closes it on
+  Escape or a click elsewhere, opens it upward when there's no room below,
+  and pins it to the window when a panel or table around it would cut it
+  off.
+- **Small screens.** Below 860 px the sidebar is a drawer; below 720 px
+  tables keep their headings and scroll sideways, and the device table keeps
+  each device's name, state and actions.
 
 ## Local development
 

@@ -1,0 +1,6 @@
+/* Users: their roles as chips, and the roles their groups give them. */
+.role-chips { margin: 6px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; list-style: none; }
+.role-chips li { padding: 0 8px; border: 1px dashed var(--border-strong); border-radius: 999px; color: var(--text-muted); font-size: 12px; }
+.group-roles { padding: 12px; display: grid; gap: 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.group-roles > span { color: var(--text-muted); font-size: 12.5px; font-weight: 560; }
+.group-roles .role-chips { margin: 0; }

@@ -178,11 +178,12 @@ deletes everything it sent.
 ## The website
 
 - **Device page:** the **Hardware**, **Software** and **Network** tabs beside
-  **Usage**, with when the snapshot was collected and **Refresh**, which asks
+  **Overview** and **Performance**, with when the snapshot was collected and
+  **Refresh**, which asks
   an online device for a new one. The page updates when it arrives. Software
   is searchable and sortable by name, version, publisher, install date and
   source, and lists the recent changes below.
-- **Device wall:** each tile shows the operating system, and the search box
+- **Devices page:** each row and tile shows the operating system, and the search box
   also matches the operating system, manufacturer, model, serial number and
   IP addresses, public ones included. The device list's event socket carries
   this summary (`system` on each device), so it updates live.

@@ -7,8 +7,7 @@ import { fetchDefinitions, matchingDevices } from "../custom-fields/fields-api";
 import { type FieldDefinition, type FieldFilter, sameFieldFilter } from "../custom-fields/model";
 import { EnrollmentModal } from "../enrollment/enrollment-modal";
 import { useInstallerDownload } from "../enrollment/use-installer-download";
-import { ConnectionReasonModal } from "../session/connection-reason-modal";
-import { ViewerLaunchNotice } from "../session/viewer-launch-notice";
+import { RemoteNotices, useConnectFlow } from "../session/connect-flow";
 import { StartJobModal } from "../automation/start-job-modal";
 import { TagDevicesDialog } from "../tags/tag-dialogs";
 import type { TagMatch } from "../tags/model";
@@ -18,7 +17,8 @@ import { StartMaintenanceDialog } from "../maintenance/maintenance-dialog";
 import { type ActionErrorSource, listActionErrors } from "../workspace/action-errors";
 import { useWorkspace } from "../workspace/workspace-context";
 import { AuthenticationRequired, errorText } from "../../lib/http";
-import { AgentOverview, type DeviceActions, type FieldControls } from "./agent-overview";
+import { AgentOverview, type FieldControls } from "./agent-overview";
+import type { DeviceActions } from "./device-actions";
 import { chosenAgents } from "./model";
 import type { Agent } from "./types";
 import { useCompanies, useDevices, useTags } from "./use-devices";
@@ -26,7 +26,9 @@ import {
   type AgentStatusFilter,
   type CompanyFilter,
   DEFAULT_DEVICE_FILTERS,
+  DEFAULT_DEVICE_SORT,
   type DeviceFilters,
+  type DeviceSort,
   NO_COMPANY,
   clampDeviceQuery,
   filterAgents,
@@ -42,7 +44,7 @@ const DEVICE_ACTIONS: readonly ActionErrorSource[] = ["remote", "close-session",
 const QUERY_WRITE_DELAY_MS = 250;
 
 export function DevicesPanel() {
-  const { account, authorizedFetch, can, inventory, remote, deleteAgent, deletingId, setDevicesSearch, actionErrors, reportActionError } = useWorkspace();
+  const { authorizedFetch, can, inventory, remote, deleteAgent, deletingId, setDevicesSearch, actionErrors, reportActionError } = useWorkspace();
   const { devices } = inventory;
   // The list, but not the readings: those redraw only their own tiles.
   const agents = useDevices(devices);
@@ -71,8 +73,6 @@ export function DevicesPanel() {
     moveCompany: can("companies.manage"),
     editTags: can("devices.edit"),
   }), [can]);
-  // A connection the device's user must approve, waiting for its reason.
-  const [pendingConnect, setPendingConnect] = useState<{ agent: Agent; background: boolean } | null>(null);
   // The device a script is about to run on, and the button that asked.
   const [runScriptOn, setRunScriptOn] = useState<Agent | null>(null);
   const runScriptOpener = useRef<HTMLElement | null>(null);
@@ -101,18 +101,12 @@ export function DevicesPanel() {
   // Counts the values set here, which the filter's devices may follow.
   const [fieldRound, setFieldRound] = useState(0);
 
-  // The tiles' actions keep their identity, so a tile redraws only when its
+  // The rows' actions keep their identity, so a row redraws only when its
   // own device, reading or state changes.
-  const { connect, closeSession } = remote;
-  const approval = account.connection_approval;
-  const onRemote = useCallback((agent: Agent) => {
-    if (approval) setPendingConnect({ agent, background: false });
-    else void connect(agent, false);
-  }, [approval, connect]);
-  const onRemoteBackground = useCallback((agent: Agent) => {
-    if (approval) setPendingConnect({ agent, background: true });
-    else void connect(agent, true);
-  }, [approval, connect]);
+  const { closeSession } = remote;
+  const { connect, dialog: connectDialog } = useConnectFlow();
+  const onRemote = useCallback((agent: Agent) => connect(agent, false), [connect]);
+  const onRemoteBackground = useCallback((agent: Agent) => connect(agent, true), [connect]);
   const onCloseSession = useCallback((agent: Agent) => void closeSession(agent), [closeSession]);
   const onDelete = useCallback((agent: Agent) => void deleteAgent(agent), [deleteAgent]);
   const onRunScript = useCallback((agent: Agent, opener: HTMLElement) => { runScriptOpener.current = opener; setRunScriptOn(agent); }, []);
@@ -120,6 +114,10 @@ export function DevicesPanel() {
   const onMaintenance = useCallback((chosen: Agent[], opener: HTMLElement) => { maintenanceOpener.current = opener; setMaintaining(chosen); }, []);
   const onMove = useCallback((agent: Agent, opener: HTMLElement) => { moveOpener.current = opener; setMoving(agent); }, []);
   const onEditTags = useCallback((chosen: Agent[], opener: HTMLElement) => { tagOpener.current = opener; setTagging(chosen); }, []);
+  const handlers = useMemo(
+    () => ({ onRemote, onRemoteBackground, onCloseSession, onDelete, onRunScript, onWake, onMaintenance, onMove, onEditTags }),
+    [onRemote, onRemoteBackground, onCloseSession, onDelete, onRunScript, onWake, onMaintenance, onMove, onEditTags],
+  );
   const onSelect = useCallback((agent: Agent, chosen: boolean) => setSelected((current) => {
     const next = new Set(current);
     if (chosen) next.add(agent.id);
@@ -162,6 +160,7 @@ ${fieldFilter.value}` : "";
   const changeStatus = (next: AgentStatusFilter) => writeFilters({ ...filters, query: queryInput, status: next });
   const changeCompany = (next: CompanyFilter) => writeFilters({ ...filters, query: queryInput, company: next });
   const changeTags = (next: string[], match: TagMatch) => writeFilters({ ...filters, query: queryInput, tags: next, tagMatch: match });
+  const changeSort = (next: DeviceSort) => writeFilters({ ...filters, query: queryInput, sort: next });
 
   useEffect(() => {
     let cancelled = false;
@@ -204,8 +203,7 @@ ${fieldFilter.value}` : "";
 
   return (
     <>
-      {remote.sessionNotice && <div className="session-notice" role="status">{remote.sessionNotice}</div>}
-      {remote.launch && <ViewerLaunchNotice key={remote.launch.attempt} launch={remote.launch} offline={inventory.connection === "offline"} onRetry={() => remote.retryLaunch((id) => devices.get(id))} onDismiss={remote.dismissLaunch} />}
+      <RemoteNotices />
       {fieldError && (
         <div className="error-banner" role="alert">
           <CircleAlert size={16} aria-hidden="true" /><span>{fieldError}</span>
@@ -231,6 +229,7 @@ ${fieldFilter.value}` : "";
         company={company}
         tagFilter={tags}
         tagMatch={tagMatch}
+        sort={filters.sort ?? DEFAULT_DEVICE_SORT}
         connectingId={remote.connectingId}
         connectingBackgroundId={remote.connectingBackgroundId}
         deletingId={deletingId}
@@ -240,16 +239,9 @@ ${fieldFilter.value}` : "";
         onStatusChange={changeStatus}
         onCompanyChange={changeCompany}
         onTagsChange={changeTags}
-        onClearFilters={() => { setQueryInput(""); writeFilters(DEFAULT_DEVICE_FILTERS); }}
-        onEditTags={onEditTags}
-        onMove={onMove}
-        onRemote={onRemote}
-        onRemoteBackground={onRemoteBackground}
-        onCloseSession={onCloseSession}
-        onDelete={onDelete}
-        onRunScript={onRunScript}
-        onWake={onWake}
-        onMaintenance={onMaintenance}
+        onSortChange={changeSort}
+        onClearFilters={() => { setQueryInput(""); writeFilters({ ...DEFAULT_DEVICE_FILTERS, sort: filters.sort }); }}
+        handlers={handlers}
         selection={{
           ids: selected,
           onChange: onSelect,
@@ -289,15 +281,7 @@ ${fieldFilter.value}` : "";
       {maintaining && <StartMaintenanceDialog agents={maintaining} returnFocus={maintenanceOpener} onClose={() => setMaintaining(null)} />}
       {tagging && <TagDevicesDialog agents={tagging} returnFocus={tagOpener} onClose={() => setTagging(null)} />}
       {moving && <MoveDeviceDialog agent={moving} returnFocus={moveOpener} onClose={() => setMoving(null)} />}
-      {pendingConnect && <ConnectionReasonModal
-        agentName={pendingConnect.agent.name}
-        background={pendingConnect.background}
-        onCancel={() => setPendingConnect(null)}
-        onConnect={(reason) => {
-          setPendingConnect(null);
-          void connect(pendingConnect.agent, pendingConnect.background, reason);
-        }}
-      />}
+      {connectDialog}
     </>
   );
 }

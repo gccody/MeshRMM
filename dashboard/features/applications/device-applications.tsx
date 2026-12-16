@@ -173,7 +173,7 @@ function PackagesBody({ agent, data, canDeploy, onStarted }: {
           <span>The device’s package managers have nothing installed.</span>
         </div>
       ) : (
-        <section className="agent-panel">
+        <section className="panel">
           <div className="table-toolbar">
             <label className="search-field software-search">
               <Search size={16} aria-hidden="true" />
@@ -341,7 +341,7 @@ function LibraryInstallDialog({ agent, returnFocus, onClose, onStarted }: {
   };
 
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>Install on {agent.name}</h2>
       <p>The device installs each application from the first way the library lists for {PLATFORM_LABELS[agent.platform]} that works. Applications it already has are left as they are.</p>
@@ -357,8 +357,8 @@ function LibraryInstallDialog({ agent, returnFocus, onClose, onStarted }: {
             </label>
           ))}
         </fieldset>
-        {(error || loadError || chosen.length > MAX_RUN_ITEMS) && <p role="alert" className="installer-error">{error ?? loadError ?? `Choose at most ${MAX_RUN_ITEMS} applications.`}</p>}
-        <div className="connection-reason-actions">
+        {(error || loadError || chosen.length > MAX_RUN_ITEMS) && <p role="alert" className="dialog-error">{error ?? loadError ?? `Choose at most ${MAX_RUN_ITEMS} applications.`}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || !chosen.length || chosen.length > MAX_RUN_ITEMS}>{busy ? <LoaderCircle size={16} className="spin" /> : <PackagePlus size={16} />} Install</button>
         </div>
@@ -403,7 +403,7 @@ function InventoryUninstallDialog({ agent, returnFocus, onClose, onStarted }: {
   };
 
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>Uninstall programs from {agent.name}</h2>
       <p>{INVENTORY_UNINSTALL_HELP[agent.platform]}</p>
@@ -425,8 +425,8 @@ function InventoryUninstallDialog({ agent, returnFocus, onClose, onStarted }: {
             );
           })}
         </fieldset>
-        {(error || loadError || chosen.length > MAX_RUN_ITEMS) && <p role="alert" className="installer-error">{error ?? loadError ?? `Choose at most ${MAX_RUN_ITEMS} programs.`}</p>}
-        <div className="connection-reason-actions">
+        {(error || loadError || chosen.length > MAX_RUN_ITEMS) && <p role="alert" className="dialog-error">{error ?? loadError ?? `Choose at most ${MAX_RUN_ITEMS} programs.`}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || !chosen.length || chosen.length > MAX_RUN_ITEMS}>{busy ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />} Uninstall</button>
         </div>

@@ -1,0 +1,18 @@
+/* Tags: choosing them, their colors, and the Devices filter. The chips and
+   their palette are shared (src/styles/surfaces.css). */
+.tag-checklist { display: grid; gap: 8px; }
+.tag-checklist .search-field, .dialog form > .search-field { width: 100%; }
+.dialog .picker-list label:has(.tag-chip) { align-items: center; }
+.tag-match { justify-self: start; }
+.tag-target { display: grid; gap: 8px; }
+.tag-colors { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag-swatch { position: relative; width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--tag-bg); cursor: pointer; }
+.tag-swatch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.tag-swatch i { width: 12px; height: 12px; border-radius: 50%; background: var(--tag-fg); }
+.tag-swatch:has(input:checked) { border-color: var(--tag-fg); box-shadow: 0 0 0 2px var(--tag-bg), 0 0 0 3px var(--tag-fg); }
+.tag-swatch:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+.tag-preview { margin: 4px 0 0; }
+.tag-filter-menu .tag-match { height: 30px; margin-bottom: 4px; flex: none; }
+.tag-filter-menu .tag-match button { flex: 1; justify-content: center; }
+.tag-filter-menu .menu-options .tag-chip { max-width: 100%; }
+.tag-filter-clear { margin: 6px 4px 2px; align-self: flex-start; font-size: 12.5px; }

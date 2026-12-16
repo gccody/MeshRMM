@@ -95,13 +95,13 @@ export function SecurityPage() {
         <button type="button" className="icon-button" onClick={reload} aria-label="Refresh" title="Refresh"><RefreshCw size={16} /></button>
       </HeaderActions>
       {shownCounts && (
-        <div className="update-tiles" role="group" aria-label="Show devices">
+        <div className="stat-tiles" role="group" aria-label="Show devices">
           {TILES.map((tile) => {
             const count = tile.count(shownCounts);
             const [name, value] = Object.entries(tile.filter)[0] as [keyof SecurityFilters, string];
             const pressed = filters[name] === value;
             return (
-              <button key={tile.label} type="button" aria-pressed={pressed} className={`update-tile${count > 0 ? " attention" : ""}`} onClick={() => choose({ ...NO_STATE_FILTERS, ...(pressed ? {} : tile.filter) })}>
+              <button key={tile.label} type="button" aria-pressed={pressed} className={`stat-tile${count > 0 ? " attention" : ""}`} onClick={() => choose({ ...NO_STATE_FILTERS, ...(pressed ? {} : tile.filter) })}>
                 <span>{tile.label}</span>
                 <strong>{count}</strong>
                 <small>{count === 0 ? tile.empty : `of ${deviceCount(shownCounts.reported)} reporting`}</small>
@@ -110,7 +110,7 @@ export function SecurityPage() {
           })}
         </div>
       )}
-      <section className="agent-panel">
+      <section className="panel">
         <div className="table-toolbar">
           <label className="search-field software-search">
             <Search size={16} aria-hidden="true" />

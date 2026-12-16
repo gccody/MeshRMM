@@ -21,7 +21,7 @@ const companyPath = (id: string) => `/company?id=${encodeURIComponent(id)}`;
 
 function Changed({ credential }: { credential: StoredCredential }) {
   return (
-    <span className="notes-meta">
+    <span className="meta-text">
       {credential.updated_by ? `Changed by ${credential.updated_by.name} ` : "Changed "}
       <time dateTime={new Date(credential.updated_at).toISOString()} title={formatDateTime(credential.updated_at)}>{formatRelative(credential.updated_at)}</time>
     </span>
@@ -79,7 +79,7 @@ function CredentialDialog({ owner, credential, existing, returnFocus, onClose, o
 
   const shown = error ?? (attempted ? problem : null);
   return (
-    <ModalDialog className="settings-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{credential ? `Edit ${credential.name}` : "Add a credential"}</h2>
       <form className="form-stack" onSubmit={(event) => void submit(event)} noValidate>
@@ -104,8 +104,8 @@ function CredentialDialog({ owner, credential, existing, returnFocus, onClose, o
             {editing ? "Leave it blank to keep the saved password. " : ""}Nobody sees the password once it’s saved, not even you.
           </small>
         </label>
-        {shown && <p role="alert" className="installer-error">{shown}</p>}
-        <div className="connection-reason-actions">
+        {shown && <p role="alert" className="dialog-error">{shown}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || (attempted && problem !== null)}>{busy && <LoaderCircle size={16} className="spin" />}{credential ? "Save" : "Add credential"}</button>
         </div>
@@ -177,8 +177,8 @@ export function CredentialsSection({ owner, companyName }: {
   };
 
   return (
-    <section className="device-notes custom-fields" aria-labelledby={titleId}>
-      <div className="device-alerts-heading">
+    <section className="device-section" aria-labelledby={titleId}>
+      <div className="section-heading">
         <h3 id={titleId}>Credentials</h3>
         {data && <button type="button" className="link-button" onClick={reload}>Refresh</button>}
         {data && canManage && (
@@ -190,7 +190,7 @@ export function CredentialsSection({ owner, companyName }: {
       <p className="field-help">
         Filled into sign-in, lock screen, UAC, macOS authorization and polkit password prompts from the viewer’s key menu during a remote session. Nobody sees a password once it’s saved.
       </p>
-      {actionError && <p role="alert" className="installer-error">{actionError}</p>}
+      {actionError && <p role="alert" className="dialog-error">{actionError}</p>}
       {!data ? (
         error
           ? <p className="form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</p>
@@ -200,14 +200,14 @@ export function CredentialsSection({ owner, companyName }: {
           No credentials yet.{owner.kind === "device" && " A device is also offered its company’s."}
         </p>
       ) : (
-        <dl className="custom-field-list">
+        <dl className="detail-list">
           {credentials.map((credential) => {
             const own = credential.owner === owner.kind;
             return (
-              <div key={credential.id} className="custom-field-row">
+              <div key={credential.id} className="detail-row">
                 <dt>{credential.name}</dt>
                 <dd>
-                  <div className="custom-field-value">
+                  <div className="detail-value">
                     <code>{credential.username}</code>
                     {own && canManage && (
                       <>
@@ -220,11 +220,11 @@ export function CredentialsSection({ owner, companyName }: {
                       </>
                     )}
                   </div>
-                  <div className="custom-field-meta">
+                  <div className="detail-meta">
                     {owner.kind === "device" && (credential.owner === "device"
-                      ? <span className="notes-meta">This device’s own</span>
+                      ? <span className="meta-text">This device’s own</span>
                       : (
-                        <span className="notes-meta">
+                        <span className="meta-text">
                           From {credential.company_id
                             ? <Link to={companyPath(credential.company_id)}>{companyName ?? "its company"}</Link>
                             : companyName ?? "its company"}

@@ -1,0 +1,11 @@
+/* Reports: templates to start from, and the one just opened. */
+.report-templates { margin: 0 0 16px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; list-style: none; }
+.report-templates li { padding: 14px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
+.report-templates span { flex: 1; color: var(--text-muted); font-size: 12.5px; line-height: 1.45; }
+.report-templates button { margin-top: 6px; }
+.report-opened { margin-bottom: 16px; padding: 12px 14px; }
+.report-opened header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.report-opened header span { flex: 1; color: var(--text-muted); font-size: 12.5px; }
+.report-opened ul { margin: 10px 0 0; padding: 0; display: grid; gap: 6px; font-size: 13px; list-style: none; }
+.report-opened li a { display: inline-flex; align-items: center; gap: 6px; }
+.report-opened li span { color: var(--text-subtle); }

@@ -146,7 +146,7 @@ export function RegistryPanel({ agent, canManage }: { agent: Agent; canManage: b
   };
 
   return (
-    <section className="agent-panel tools-panel registry-panel" aria-label="Registry">
+    <section className="panel tools-panel registry-panel" aria-label="Registry">
       <div className="table-toolbar">
         <div className="segmented" role="group" aria-label="Root key">
           {REGISTRY_ROOTS.map((root: RegistryRoot) => (
@@ -307,7 +307,7 @@ function RegistryDialog({ title, busy, onClose, returnFocus, children }: {
 }) {
   const id = useId();
   return (
-    <ModalDialog className="settings-modal file-dialog" labelledBy={`${id}-title`} onClose={busy ? () => {} : onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog file-dialog" labelledBy={`${id}-title`} onClose={busy ? () => {} : onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close" disabled={busy}><X size={19} /></button>
       <h2 id={`${id}-title`}>{title}</h2>
       {children(id)}
@@ -344,8 +344,8 @@ function Actions({ busy, error, onClose, label, danger, disabled, icon }: {
 }) {
   return (
     <>
-      {error && <p role="alert" className="installer-error">{error}</p>}
-      <div className="connection-reason-actions">
+      {error && <p role="alert" className="dialog-error">{error}</p>}
+      <div className="dialog-actions">
         <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
         <button className={danger ? "danger-button" : "primary-button"} disabled={busy || disabled}>
           {busy ? <LoaderCircle size={16} className="spin" /> : icon} {label}
@@ -483,8 +483,8 @@ function ValueDialog({ agent, target, value, taken, returnFocus, onClose, onDone
             </select>
           </label>
           {!ready ? (
-            readError ? <p role="alert" className="installer-error">{readError}</p>
-              : tooLarge ? <p className="installer-error">This value holds {whole?.size.toLocaleString()} bytes, more than the registry tool edits. Use Regedit or a script.</p>
+            readError ? <p role="alert" className="dialog-error">{readError}</p>
+              : tooLarge ? <p className="dialog-error">This value holds {whole?.size.toLocaleString()} bytes, more than the registry tool edits. Use Regedit or a script.</p>
               : <p className="field-help"><LoaderCircle size={14} className="spin" aria-hidden="true" /> Reading the whole value…</p>
           ) : (
             <>

@@ -81,11 +81,11 @@ function RunDetailsModal({ run: listed, onClose, returnFocus }: { run: ScriptRun
   const { run, error } = useScriptRun(authorizedFetch, listed);
   const deviceName = useDevice(inventory.devices, listed.device_id)?.name ?? listed.device_id;
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy="run-details-title" onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy="run-details-title" onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id="run-details-title">{listed.script_name}</h2>
       {run && <RunResult run={run} deviceName={deviceName} error={error} />}
-      <div className="connection-reason-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
+      <div className="dialog-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
     </ModalDialog>
   );
 }

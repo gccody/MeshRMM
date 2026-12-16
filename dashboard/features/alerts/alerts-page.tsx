@@ -6,7 +6,6 @@ import { useWorkspace } from "../workspace/workspace-context";
 import { useCompanies, useDevices } from "../agents/use-devices";
 import { HeaderActions } from "../workspace/header-actions";
 import { AlertTable } from "./alert-table";
-import { AlertAreaTabs } from "./area-tabs";
 import {
   type AlertFilters,
   NO_COMPANY_FILTER,
@@ -17,6 +16,7 @@ import {
   parseAlertFilters,
 } from "./model";
 import { useLiveAlerts } from "./use-live-alerts";
+import "./alerts.css";
 
 const STATES: { id: StateFilter; label: string }[] = [
   { id: "active", label: "Active" },
@@ -51,14 +51,13 @@ export function AlertsPage() {
       <HeaderActions>
         <button type="button" className="icon-button" onClick={reload} aria-label="Refresh" title="Refresh"><RefreshCw size={16} /></button>
       </HeaderActions>
-      <AlertAreaTabs current="alerts" />
       {actionError && (
         <div className="error-banner" role="alert">
           <CircleAlert size={17} aria-hidden="true" /><span>{actionError}</span>
           <button onClick={() => setActionError(null)} aria-label="Dismiss"><X size={16} /></button>
         </div>
       )}
-      <section className="agent-panel">
+      <section className="panel">
         <div className="table-toolbar alert-filters">
           <div className="segmented" role="group" aria-label="State">
             {STATES.map((state) => (

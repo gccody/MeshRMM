@@ -1,0 +1,5 @@
+/* Security: a device's posture, its escrowed recovery keys, and the fleet's. */
+.security-list { margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; list-style: none; }
+.security-keys td .link-button { margin-left: 10px; display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
+.security-keys td > code.recovery-key { display: block; margin-top: 4px; color: var(--text); font-size: 13px; user-select: all; }
+.fleet-security td .badge { margin: 2px 6px 2px 0; }

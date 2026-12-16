@@ -49,7 +49,7 @@ export function InstallHistory({ deviceId, reloadKey }: { deviceId: string; relo
   });
 
   return (
-    <section className="agent-panel">
+    <section className="panel">
       <div className="panel-header"><div><h2>Install history</h2></div></div>
       {state.error && <p className="table-message form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{state.error}</p>}
       {state.runs === null ? (

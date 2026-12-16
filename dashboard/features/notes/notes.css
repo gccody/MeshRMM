@@ -1,0 +1,16 @@
+/* A device's notes: the text, its editor, a conflict, and past versions. */
+.notes-text { margin: 0; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); background: var(--surface); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notes-editor { display: grid; gap: 8px; }
+.app-root .notes-editor textarea { width: 100%; min-height: 9em; padding: 9px 12px; font-size: 13px; line-height: 1.5; }
+.notes-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.notes-count { margin-right: auto; color: var(--text-subtle); font-size: 12px; font-variant-numeric: tabular-nums; }
+.notes-count.over { color: var(--danger-text); }
+.notes-conflict { padding: 10px 12px; display: grid; gap: 8px; border: 1px solid var(--warn-border); border-radius: var(--radius); background: var(--warn-soft); }
+.notes-conflict > p { margin: 0; display: flex; align-items: flex-start; gap: 8px; color: var(--text); font-size: 13px; }
+.notes-conflict > p svg { flex: none; margin-top: 2px; color: var(--warn); }
+.notes-conflict .notes-actions { justify-content: flex-start; }
+.notes-history summary { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); cursor: pointer; font-size: 12.5px; }
+.notes-history ul { margin: 8px 0; padding: 0; display: grid; gap: 6px; list-style: none; }
+.notes-history li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--text-muted); font-size: 12.5px; }
+.notes-version { width: 100%; display: grid; justify-items: start; gap: 8px; }
+.notes-version .notes-text { width: 100%; }

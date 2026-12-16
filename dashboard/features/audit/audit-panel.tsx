@@ -6,6 +6,7 @@ import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useDeviceNames } from "../agents/use-devices";
 import { AUDIT_CATEGORIES, type AuditEvent, type AuditPage, eventLabel, targetLabel } from "./model";
+import "./audit.css";
 
 const PAGE_SIZE = 50;
 
@@ -63,7 +64,7 @@ export function AuditPanel() {
   };
 
   return (
-    <section className="agent-panel">
+    <section className="panel">
       <HeaderActions>
         <select className="audit-filter" value={category} onChange={(event) => setCategory(event.target.value)} aria-label="Show events about">
           {AUDIT_CATEGORIES.map(({ prefix, label }) => <option key={prefix} value={prefix}>{label}</option>)}

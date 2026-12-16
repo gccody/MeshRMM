@@ -11,10 +11,17 @@ export type AgentStatusFilter = "all" | "online" | "offline" | "maintenance";
 export type CompanyFilter = string;
 export const NO_COMPANY = "none";
 
+// What the list is ordered by. "status" is online devices first, then by
+// name, as the list starts.
+export type DeviceSortKey = "status" | "name" | "company" | "os" | "ip" | "model" | "serial" | "enrolled";
+export type DeviceSort = { key: DeviceSortKey; descending: boolean };
+export const DEFAULT_DEVICE_SORT: DeviceSort = { key: "status", descending: false };
+const SORT_KEYS: readonly DeviceSortKey[] = ["status", "name", "company", "os", "ip", "model", "serial", "enrolled"];
+
 // Tags' IDs (devices with any, or all, of them), or none for every device.
 // `field` keeps the devices whose custom field matches, which the server
-// finds (see filterAgents).
-export type DeviceFilters = { query: string; status: AgentStatusFilter; company: CompanyFilter; tags: string[]; tagMatch: TagMatch; field?: FieldFilter | null };
+// finds (see filterAgents). `sort` is there only when it isn't the default.
+export type DeviceFilters = { query: string; status: AgentStatusFilter; company: CompanyFilter; tags: string[]; tagMatch: TagMatch; field?: FieldFilter | null; sort?: DeviceSort };
 
 export const DEFAULT_DEVICE_FILTERS: DeviceFilters = { query: "", status: "all", company: "", tags: [], tagMatch: "any" };
 export const MAX_DEVICE_QUERY_LENGTH = 200;
@@ -32,13 +39,24 @@ export function clampDeviceQuery(query: string) {
   return query.slice(0, MAX_DEVICE_QUERY_LENGTH);
 }
 
+// "name" sorts by name, "-name" the other way.
+export function parseDeviceSort(value: string | null | undefined): DeviceSort {
+  const descending = Boolean(value?.startsWith("-"));
+  const key = descending ? value?.slice(1) : value;
+  return SORT_KEYS.includes(key as DeviceSortKey) ? { key: key as DeviceSortKey, descending } : DEFAULT_DEVICE_SORT;
+}
+
+export const isDefaultSort = (sort: DeviceSort | undefined) => !sort || (sort.key === DEFAULT_DEVICE_SORT.key && sort.descending === DEFAULT_DEVICE_SORT.descending);
+
 export function parseDeviceFilters(params: { get(name: string): string | null } | null | undefined): DeviceFilters {
   const status = params?.get("status");
   const company = params?.get("company") ?? "";
   const tags = (params?.get("tags") ?? "").split(",").filter((id) => id && id.length <= MAX_TAG_ID_LENGTH);
   const field = parseFieldFilter(params);
+  const sort = parseDeviceSort(params?.get("sort"));
   return {
     ...(field ? { field } : {}),
+    ...(isDefaultSort(sort) ? {} : { sort }),
     query: clampDeviceQuery(params?.get("q") ?? ""),
     status: isAgentStatusFilter(status) ? status : "all",
     company: company.length <= MAX_COMPANY_LENGTH ? company : "",
@@ -48,7 +66,7 @@ export function parseDeviceFilters(params: { get(name: string): string | null } 
 }
 
 // Returns "" for the defaults, otherwise a "?…" search string.
-export function serializeDeviceFilters({ query, status, company, tags, tagMatch, field }: DeviceFilters) {
+export function serializeDeviceFilters({ query, status, company, tags, tagMatch, field, sort }: DeviceFilters) {
   const params = new URLSearchParams();
   if (query) params.set("q", clampDeviceQuery(query));
   if (status !== "all") params.set("status", status);
@@ -58,6 +76,7 @@ export function serializeDeviceFilters({ query, status, company, tags, tagMatch,
     if (tagMatch === "all") params.set("tag_match", "all");
   }
   writeFieldFilter(params, field ?? null);
+  if (sort && !isDefaultSort(sort)) params.set("sort", `${sort.descending ? "-" : ""}${sort.key}`);
   const search = params.toString();
   return search ? `?${search}` : "";
 }

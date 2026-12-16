@@ -66,12 +66,12 @@ export function ScheduleEditor({ schedule, templates, returnFocus, onClose, onSa
   };
 
   return (
-    <ModalDialog className="settings-modal role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{schedule ? `Edit ${schedule.name}` : "New report schedule"}</h2>
       <p>The server makes the report on time, keeps it here, and emails it to the recipients. It runs with your access: saving makes you its owner{schedule && !schedule.owned_by_you ? ` in place of ${schedule.owner}` : ""}.</p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <label htmlFor="schedule-name">Name<input id="schedule-name" required maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Weekly summary for Acme" /></label>
           <label htmlFor="schedule-template">Report
             <select id="schedule-template" value={draft.template} onChange={(event) => update({ template: event.target.value as TemplateId })}>
@@ -111,7 +111,7 @@ export function ScheduleEditor({ schedule, templates, returnFocus, onClose, onSa
               <input id="schedule-day" type="number" inputMode="numeric" min={1} max={MAX_DAY_OF_MONTH} step={1} required value={draft.dayOfMonth} onChange={(event) => update({ dayOfMonth: event.target.value })} />
             </label>
           )}
-          <div className="script-editor-row">
+          <div className="form-row">
             <label htmlFor="schedule-time">At<input id="schedule-time" type="time" required value={draft.time} onChange={(event) => update({ time: event.target.value.slice(0, 5) })} /></label>
             <ZoneSelect id="schedule-zone" zones={zones} value={draft.timeZone} onChange={(timeZone) => update({ timeZone })} />
           </div>
@@ -137,8 +137,8 @@ export function ScheduleEditor({ schedule, templates, returnFocus, onClose, onSa
             <span><strong>Turned on</strong>A schedule that&apos;s off makes nothing; Run now still works.</span>
           </label>
         </fieldset>
-        {(error || (problem && draft.name.trim())) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || (problem && draft.name.trim())) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null}>{busy && <LoaderCircle size={16} className="spin" />} {schedule ? "Save schedule" : "Create schedule"}</button>
         </div>

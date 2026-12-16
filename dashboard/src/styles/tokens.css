@@ -1,0 +1,89 @@
+/* MeshRMM's design tokens. Every color is a pair, light and dark, chosen by
+   the root's color-scheme: the system's by default, or the theme the user
+   picked (lib/preferences.ts sets data-theme). Components use only these
+   names, so a feature's styles follow both themes without knowing them.
+
+   Calm surfaces and quiet rules; one indigo accent for actions, links and
+   focus; green, amber and red only for states. */
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces, from the page back to the front. */
+  --bg: light-dark(#f4f5f8, #0e1117);
+  --sidebar-bg: light-dark(#fbfbfd, #0b0d12);
+  --surface: light-dark(#ffffff, #151922);
+  --surface-2: light-dark(#f6f7f9, #1b2029);
+  --surface-3: light-dark(#eceef3, #232936);
+  --hover: light-dark(rgb(20 30 60 / 4.5%), rgb(255 255 255 / 4.5%));
+  --hover-strong: light-dark(rgb(20 30 60 / 8%), rgb(255 255 255 / 8%));
+  --sunken: light-dark(#f1f3f6, #0b0e13);
+  --field: light-dark(#ffffff, #0f1218);
+  --overlay: light-dark(#ffffff, #1a1f29);
+  --screen: #07090d;
+
+  /* Rules. */
+  --border: light-dark(#e3e6ec, #232a36);
+  --border-strong: light-dark(#cdd2db, #313949);
+
+  /* Text. */
+  --text: light-dark(#151922, #e6e9ef);
+  --text-muted: light-dark(#525b6b, #a3abba);
+  --text-subtle: light-dark(#8a92a2, #6f788a);
+
+  /* The accent: actions, links, the current page and focus. */
+  --accent: light-dark(#4a55d4, #8c95ff);
+  --accent-hover: light-dark(#3c46c0, #a6acff);
+  --accent-text: light-dark(#3f49c6, #a9afff);
+  --accent-soft: light-dark(rgb(74 85 212 / 9%), rgb(140 149 255 / 14%));
+  --accent-border: light-dark(rgb(74 85 212 / 38%), rgb(140 149 255 / 42%));
+  --on-accent: light-dark(#ffffff, #0f1236);
+
+  /* States. */
+  --ok: light-dark(#169c66, #45d197);
+  --ok-text: light-dark(#0b7a4e, #84e2b8);
+  --ok-soft: light-dark(rgb(22 156 102 / 10%), rgb(69 209 151 / 12%));
+  --ok-border: light-dark(rgb(22 156 102 / 30%), rgb(69 209 151 / 28%));
+  --warn: light-dark(#cf8508, #f0b44c);
+  --warn-text: light-dark(#8f5a05, #f5cd86);
+  --warn-soft: light-dark(rgb(207 133 8 / 11%), rgb(240 180 76 / 12%));
+  --warn-border: light-dark(rgb(207 133 8 / 34%), rgb(240 180 76 / 30%));
+  --danger: light-dark(#d33445, #f2737e);
+  --danger-text: light-dark(#b01f31, #f6a4ab);
+  --danger-soft: light-dark(rgb(211 52 69 / 8%), rgb(242 115 126 / 12%));
+  --danger-border: light-dark(rgb(211 52 69 / 30%), rgb(242 115 126 / 32%));
+
+  /* Chart series, a pair that stays apart for color-vision deficiencies. */
+  --series-1: light-dark(#5560e0, #7c86ef);
+  --series-2: light-dark(#c03d8c, #cd6caa);
+
+  /* Shadows, faint in the light and deeper in the dark. */
+  --shadow-color: light-dark(rgb(16 24 40 / 10%), rgb(0 0 0 / 40%));
+  --shadow-color-strong: light-dark(rgb(16 24 40 / 16%), rgb(0 0 0 / 55%));
+  --shadow-sm: 0 1px 2px var(--shadow-color);
+  --shadow-md: 0 4px 14px var(--shadow-color), 0 1px 3px var(--shadow-color);
+  --shadow-lg: 0 18px 48px var(--shadow-color-strong), 0 2px 8px var(--shadow-color);
+  --backdrop: light-dark(rgb(15 20 30 / 38%), rgb(3 5 9 / 66%));
+
+  /* Type. */
+  --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* Shape and size. */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --control-h: 32px;
+  --field-h: 36px;
+  --row-h: 42px;
+  --topbar-h: 52px;
+  --sidebar-w: 232px;
+  --sidebar-rail: 60px;
+  --page-pad: 24px;
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+@media (max-width: 720px) {
+  :root { --page-pad: 14px; --row-h: 46px; }
+}

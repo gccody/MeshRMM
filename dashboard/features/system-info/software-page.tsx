@@ -74,7 +74,7 @@ export function SoftwarePage() {
       <HeaderActions>
         <button type="button" className="icon-button" onClick={reload} aria-label="Refresh" title="Refresh"><RefreshCw size={16} /></button>
       </HeaderActions>
-      <section className="agent-panel">
+      <section className="panel">
         <div className="table-toolbar">
           <label className="search-field software-search">
             <Search size={16} aria-hidden="true" />

@@ -1,3 +1,4 @@
+import type { DeviceSort, DeviceSortKey } from "./device-filters.ts";
 import { type Agent, type AgentEvent, type Company, type Inventory, PLATFORM_LABELS, type SystemSummary, TAG_COLORS, type Tag } from "./types.ts";
 
 const PLATFORMS: string[] = Object.keys(PLATFORM_LABELS);
@@ -5,6 +6,8 @@ const PLATFORMS: string[] = Object.keys(PLATFORM_LABELS);
 // Built once: localeCompare with options builds a collator each call.
 const NAMES = new Intl.Collator();
 const NAMES_IGNORING_CASE = new Intl.Collator(undefined, { sensitivity: "base" });
+// Numbers within text in order: PC-2 before PC-10, 10.0.0.2 before 10.0.0.12.
+const NATURAL = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 // The order the device list shows: online devices first, then by name, then
 // by ID. The server sorts by lowercased name, which the browser's collation
@@ -13,6 +16,42 @@ export const compareAgents = (left: Agent, right: Agent) =>
   Number(right.connected) - Number(left.connected) ||
   NAMES.compare(left.name, right.name) ||
   NAMES.compare(left.id, right.id);
+
+// What a column sorts by, as text; empty for a device without it.
+function sortText(agent: Agent, key: Exclude<DeviceSortKey, "status" | "enrolled">, companyNames: { get(id: string): string | undefined }) {
+  switch (key) {
+    case "name": return agent.name;
+    case "company": return (agent.company_id && companyNames.get(agent.company_id)) || "";
+    case "os": return agent.system?.os ?? "";
+    case "ip": return agent.system?.ip_addresses[0] ?? agent.system?.public_ip ?? "";
+    case "model": return [agent.system?.manufacturer, agent.system?.model].filter(Boolean).join(" ");
+    case "serial": return agent.system?.serial_number ?? "";
+  }
+}
+
+// The devices in a column's order, either way. Devices without the value go
+// last, and ties fall back to the list's own order: online first, then by
+// name. By status, the other way round puts offline devices first.
+export function sortAgents(agents: readonly Agent[], sort: DeviceSort, companyNames: { get(id: string): string | undefined }): readonly Agent[] {
+  const direction = sort.descending ? -1 : 1;
+  if (sort.key === "status") return sort.descending ? [...agents].sort((left, right) => Number(left.connected) - Number(right.connected) || compareAgents(left, right)) : agents;
+  if (sort.key === "enrolled") {
+    return [...agents].sort((left, right) => {
+      const a = left.created_at;
+      const b = right.created_at;
+      if (a === undefined || b === undefined) return Number(a === undefined) - Number(b === undefined) || compareAgents(left, right);
+      return direction * (a - b) || compareAgents(left, right);
+    });
+  }
+  const key = sort.key;
+  const texts = new Map(agents.map((agent) => [agent.id, sortText(agent, key, companyNames)]));
+  return [...agents].sort((left, right) => {
+    const a = texts.get(left.id) ?? "";
+    const b = texts.get(right.id) ?? "";
+    if (!a || !b) return Number(!a) - Number(!b) || compareAgents(left, right);
+    return direction * NATURAL.compare(a, b) || compareAgents(left, right);
+  });
+}
 
 // The chosen devices still in the inventory, in the list's order: found by
 // ID rather than by going through every device.

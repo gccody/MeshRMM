@@ -52,12 +52,12 @@ export function UploadFilesModal({ folders, initialFolder = "", maxBytes, sharin
 
   const uploading = progress !== null;
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy="upload-files-title" onClose={uploading ? () => {} : onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy="upload-files-title" onClose={uploading ? () => {} : onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close" disabled={uploading}><X size={19} /></button>
       <h2 id="upload-files-title">Upload files</h2>
       <p>Technicians can send library files to a device from the toolbox in a remote session. Each file can be up to {formatBytes(maxBytes ?? MAX_TOOLBOX_FILE_BYTES)}.</p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={uploading}>
+        <fieldset className="form-fields" disabled={uploading}>
           <label htmlFor="upload-files">Files<input id="upload-files" type="file" multiple onChange={(event) => { setErrors([]); setFiles(Array.from(event.target.files ?? [])); }} /></label>
           {files.length > 0 && (
             <ul className="upload-list">
@@ -77,8 +77,8 @@ export function UploadFilesModal({ folders, initialFolder = "", maxBytes, sharin
           </label>
         </fieldset>
         {progress && <p role="status" className="field-help"><LoaderCircle size={14} className="spin" /> {progress}</p>}
-        {errors.map((message) => <p key={message} role="alert" className="installer-error">{message}</p>)}
-        <div className="connection-reason-actions">
+        {errors.map((message) => <p key={message} role="alert" className="dialog-error">{message}</p>)}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={uploading}>Cancel</button>
           <button className="primary-button" disabled={uploading || !uploadable.length || normalizedFolder === null}>
             {uploading ? <LoaderCircle size={16} className="spin" /> : <Upload size={16} />} Upload {uploadable.length > 1 ? `${uploadable.length} files` : "file"}
@@ -128,12 +128,12 @@ export function FileDetailsModal({ file, folders, canShare, canKeepPrivate, onCl
   };
 
   return (
-    <ModalDialog className="settings-modal" labelledBy="file-details-title" onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy="file-details-title" onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id="file-details-title">{readOnly ? file.name : "File details"}</h2>
       <p>{formatBytes(file.size_bytes)} · SHA-256 <code className="file-digest">{file.sha256}</code></p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={readOnly || saving}>
+        <fieldset className="form-fields" disabled={readOnly || saving}>
           <label htmlFor="file-name">Name<input id="file-name" value={name} onChange={(event) => setName(event.target.value)} aria-invalid={!nameValid} /></label>
           {!nameValid && <small className="field-help">Use a name Windows allows: no \ / : * ? &quot; &lt; &gt; |, no trailing dot or space, and not a device name such as CON.</small>}
           <label htmlFor="file-folder">Folder<input id="file-folder" value={folder} list={folderList} placeholder="Top level" onChange={(event) => setFolder(event.target.value)} aria-invalid={normalizedFolder === null} /></label>
@@ -145,8 +145,8 @@ export function FileDetailsModal({ file, folders, canShare, canKeepPrivate, onCl
           </label>
         </fieldset>
         {readOnly && <p className="field-help">Only its owner can change this file, or someone who manages shared files while it is shared.</p>}
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>{readOnly ? "Close" : "Cancel"}</button>
           {!readOnly && <button className="primary-button" disabled={saving || !nameValid || normalizedFolder === null}>{saving && <LoaderCircle size={16} className="spin" />} Save</button>}
         </div>

@@ -74,7 +74,7 @@ export type UploadView = { id: string; device_id: string; path: string; size: nu
 
 // Entries a listing page asks for.
 export const PAGE_SIZE = 500;
-// The height of a listing row, in pixels; globals.css matches it.
+// The height of a listing row, in pixels; files.css (.file-table td) matches it.
 export const ROW_HEIGHT = 36;
 
 // The accounts the user may browse as, the device's own first.

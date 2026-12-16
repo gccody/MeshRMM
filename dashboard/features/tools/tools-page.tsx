@@ -5,6 +5,7 @@ import type { Agent } from "../agents/types";
 import { useDevice } from "../agents/use-devices";
 import { useWorkspace } from "../workspace/workspace-context";
 import { TOOLS, TOOL_LABELS, type Tool, canManageTool, canViewTool, parseTool, toolsPagePath, unavailableReason } from "./model";
+import "./tools.css";
 
 // The panels load when the page opens; they are a chunk of their own.
 const ToolPanel = lazy(() => import("./tools-panels"));
@@ -65,7 +66,7 @@ const TAB_ICONS: Record<Tool, typeof Cog> = { processes: Workflow, services: Cog
 // why.
 export function ToolTabs({ agent, current, visible }: { agent: Agent; current: Tool; visible: readonly Tool[] }) {
   return (
-    <nav className="toolbox-tabs area-tabs" aria-label="Remote tools">
+    <nav className="tabs" aria-label="Remote tools">
       {visible.map((tool) => {
         const reason = unavailableReason(tool, agent.platform);
         const Icon = TAB_ICONS[tool];

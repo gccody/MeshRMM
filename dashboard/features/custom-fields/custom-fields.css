@@ -1,0 +1,5 @@
+/* Custom fields: editing a value, a field's options, and secrets. */
+.custom-field-editor { display: grid; gap: 8px; }
+.custom-field-editor input, .custom-field-editor select, .custom-field-editor textarea { width: 100%; }
+.field-options { display: grid; gap: 6px; }
+.field-secret { font-family: var(--font-mono); letter-spacing: .04em; }

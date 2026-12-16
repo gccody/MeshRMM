@@ -127,7 +127,7 @@ test("the policies page is for those who manage policies or reveal passwords, un
   assert.equal(canView(account(["devices.view"]), "local-admin-passwords"), false);
   assert.equal(canView(account(["local_admin_passwords.reveal"]), "local-admin-passwords"), true);
   assert.equal(canView(account(["local_admin_passwords.manage"]), "local-admin-passwords"), true);
-  assert.equal(navViewFor("local-admin-passwords"), "companies");
+  assert.equal(navViewFor("local-admin-passwords"), "local-admin-passwords");
 });
 
 test("the audit log words reveals, rotations and policy changes", () => {

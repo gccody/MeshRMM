@@ -26,6 +26,7 @@ import {
 import { deleteReport, deleteSchedule, fetchReport, fetchReports, fetchSchedules, fetchTemplates, runSchedule } from "./reports-api";
 import { RunDialog } from "./run-dialog";
 import { ScheduleEditor } from "./schedule-editor";
+import "./reports.css";
 
 // How often the list is read again while a report is being made or sent.
 const POLL_MS = 2000;
@@ -141,7 +142,7 @@ export function ReportsPage() {
       <HeaderActions>
         {data && manage && tab === "schedules" && <button type="button" className="primary-button" onClick={(event) => openEditor(null, event.currentTarget)} aria-haspopup="dialog"><Plus size={16} /> New schedule</button>}
       </HeaderActions>
-      <div className="toolbox-tabs area-tabs" role="tablist" aria-label="Reports">
+      <div className="tabs" role="tablist" aria-label="Reports">
         <button type="button" role="tab" aria-selected={tab === "reports"} onClick={() => choose("reports")}><FileBarChart size={16} aria-hidden="true" />Reports</button>
         <button type="button" role="tab" aria-selected={tab === "schedules"} onClick={() => choose("schedules")}><CalendarClock size={16} aria-hidden="true" />Schedules{data ? <em>{data.schedules.length}</em> : null}</button>
       </div>
@@ -155,7 +156,7 @@ export function ReportsPage() {
         <p className="auth-note page-notice">Email isn&apos;t set up on this server, so schedules can&apos;t email their reports. They still make them, and keep them here. An administrator can set up email under Authentication, in Email.</p>
       )}
       {!data ? (
-        <section className="agent-panel">
+        <section className="panel">
           {error
             ? <div className="empty-state"><CircleAlert size={22} aria-hidden="true" /><strong>{error}</strong><button type="button" className="secondary-button" onClick={reload}><RefreshCw size={16} /> Try again</button></div>
             : <div className="empty-state"><LoaderCircle size={22} className="spin" aria-hidden="true" /><strong>Loading reports…</strong></div>}
@@ -164,7 +165,7 @@ export function ReportsPage() {
         <>
           <TemplateCards templates={data.templates} onRun={(template, button) => { opener.current = button; setRunning(template); }} />
           {opened && <OpenedReport report={opened} onClose={() => { setOpened(null); setParams({}, { replace: true }); }} />}
-          <section className="agent-panel">
+          <section className="panel">
             {data.reports.length === 0 ? (
               <div className="empty-state">
                 <FileBarChart size={22} aria-hidden="true" />
@@ -192,9 +193,9 @@ export function ReportsPage() {
                       <td className="row-actions">
                         {report.status === "succeeded" && <>
                           <a className="secondary-button" href={reportPage(report.id)} target="_blank" rel="noreferrer"><ExternalLink size={15} aria-hidden="true" /> Open</a>
-                          <a className="close-session-button" href={reportDownload(report.id)} aria-label={`Download ${report.title ?? "report"} as HTML`} title={`Download (${formatSize(report.size_bytes)})`}><Download size={16} /></a>
+                          <a className="row-button" href={reportDownload(report.id)} aria-label={`Download ${report.title ?? "report"} as HTML`} title={`Download (${formatSize(report.size_bytes)})`}><Download size={16} /></a>
                         </>}
-                        {manage && <button type="button" className="agent-delete-button" disabled={busyId === report.id} onClick={() => removeReport(report)} aria-label={`Delete ${report.title ?? "report"}`} title="Delete report"><Trash2 size={16} /></button>}
+                        {manage && <button type="button" className="row-button danger" disabled={busyId === report.id} onClick={() => removeReport(report)} aria-label={`Delete ${report.title ?? "report"}`} title="Delete report"><Trash2 size={16} /></button>}
                       </td>
                     </tr>
                   ))}
@@ -205,7 +206,7 @@ export function ReportsPage() {
           {data.nextBefore !== null && <button type="button" className="secondary-button" disabled={busyId === "more"} onClick={showMore}>Show older reports</button>}
         </>
       ) : (
-        <section className="agent-panel">
+        <section className="panel">
           {data.schedules.length === 0 ? (
             <div className="empty-state">
               <CalendarClock size={22} aria-hidden="true" />
@@ -242,8 +243,8 @@ export function ReportsPage() {
                       <td className="row-actions">
                         {manage && <>
                           <button type="button" className="secondary-button" disabled={busyId === schedule.id} onClick={() => runNow(schedule)}>{busyId === schedule.id ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />} Run now</button>
-                          <button type="button" className="close-session-button" onClick={(event) => openEditor(schedule, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${schedule.name}`} title="Edit schedule"><Pencil size={16} /></button>
-                          <button type="button" className="agent-delete-button" disabled={busyId === schedule.id} onClick={() => removeSchedule(schedule)} aria-label={`Delete ${schedule.name}`} title="Delete schedule"><Trash2 size={16} /></button>
+                          <button type="button" className="row-button" onClick={(event) => openEditor(schedule, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${schedule.name}`} title="Edit schedule"><Pencil size={16} /></button>
+                          <button type="button" className="row-button danger" disabled={busyId === schedule.id} onClick={() => removeSchedule(schedule)} aria-label={`Delete ${schedule.name}`} title="Delete schedule"><Trash2 size={16} /></button>
                         </>}
                       </td>
                     </tr>
@@ -306,11 +307,11 @@ function ReportStatus({ report }: { report: Report }) {
 // One report's tables, each downloadable as CSV.
 function OpenedReport({ report, onClose }: { report: Report; onClose: () => void }) {
   return (
-    <section className="agent-panel report-opened" aria-label={report.title ?? "Report"}>
+    <section className="panel report-opened" aria-label={report.title ?? "Report"}>
       <header>
         <strong>{report.title}</strong>
         <span>{report.scope_label} · {report.period_label}</span>
-        <button type="button" className="close-session-button" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        <button type="button" className="row-button" onClick={onClose} aria-label="Close"><X size={16} /></button>
       </header>
       {report.status !== "succeeded" ? <p>{report.error ?? "This report isn't ready yet."}</p> : (
         <>

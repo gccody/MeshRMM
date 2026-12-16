@@ -5,7 +5,6 @@ import { formatDateTime } from "../../lib/format";
 import { useNow } from "../../lib/use-now";
 import { useResource } from "../../lib/use-resource";
 import { useCompanies } from "../agents/use-devices";
-import { GroupingTabs } from "../companies/area-tabs";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { type DeploymentToken, STATE_LABELS, canRevoke, expiryText, lastUsedText, revoked, usesText } from "./model";
@@ -49,8 +48,7 @@ export function DeploymentPage() {
       <HeaderActions>
         <button ref={opener} type="button" className="primary-button" disabled={companies.length === 0} title={companies.length === 0 ? "Create a company first" : undefined} onClick={() => setCreating(true)} aria-haspopup="dialog"><Plus size={16} /> New deployment token</button>
       </HeaderActions>
-      <GroupingTabs current="deployment" />
-      <section className="agent-panel">
+      <section className="panel">
         {!data ? (
           error
             ? <div className="empty-state"><p role="alert" className="form-error">{error}</p><button type="button" className="secondary-button" onClick={reload}><RefreshCw size={15} /> Try again</button></div>

@@ -52,6 +52,7 @@ import {
 } from "./model";
 import { type Picked, fromDrop, fromFileList } from "./picked";
 import { TransfersPanel, useTransfers } from "./transfers";
+import "./files.css";
 
 const HIDDEN_KEY = "meshrmm.files.hidden";
 

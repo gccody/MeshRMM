@@ -43,11 +43,11 @@ export function ChannelEditor({ channel, recipients, emailAvailable, returnFocus
   };
 
   return (
-    <ModalDialog className="settings-modal role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{channel ? `Edit ${channel.name}` : "New notification channel"}</h2>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <label htmlFor="channel-name">Name<input id="channel-name" required maxLength={80} value={form.name} onChange={(event) => update({ name: event.target.value })} placeholder="On-call team" /></label>
           {!channel && (
             <fieldset className="run-as-choice">
@@ -112,8 +112,8 @@ export function ChannelEditor({ channel, recipients, emailAvailable, returnFocus
             <span><strong>Turned on</strong>A channel that&apos;s off receives nothing but tests.</span>
           </label>
         </fieldset>
-        {(error || (problem && form.name.trim())) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || (problem && form.name.trim())) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null}>{busy && <LoaderCircle size={16} className="spin" />} {channel ? "Save channel" : "Create channel"}</button>
         </div>

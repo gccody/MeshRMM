@@ -51,14 +51,14 @@ export function CompanyDialog({ company, returnFocus, onClose, onSaved }: {
   };
 
   return (
-    <ModalDialog className="settings-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{company ? `Rename ${company.name}` : "New company"}</h2>
       {!company && <p>Group devices by the company they belong to, such as each customer you support.</p>}
       <form onSubmit={(event) => void submit(event)}>
         <label>Name<input required maxLength={MAX_NAME_LENGTH} value={name} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || !name.trim()}>{busy && <LoaderCircle size={16} className="spin" />} {company ? "Rename" : "Create company"}</button>
         </div>
@@ -99,7 +99,7 @@ export function MoveDeviceDialog({ agent, returnFocus, onClose }: {
   };
 
   return (
-    <ModalDialog className="settings-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>Move {agent.name}</h2>
       <p>{companies.length ? "Choose the company this device belongs to." : "There are no companies yet. Create one on the Companies page."}</p>
@@ -110,8 +110,8 @@ export function MoveDeviceDialog({ agent, returnFocus, onClose }: {
             {companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
           </select>
         </label>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || companyId === (agent.company_id ?? "")}>{busy && <LoaderCircle size={16} className="spin" />} Move device</button>
         </div>

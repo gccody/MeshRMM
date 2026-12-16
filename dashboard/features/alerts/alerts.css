@@ -1,0 +1,7 @@
+/* Alerts, their rules and channels, and a device's open alerts. */
+.alert-table td:first-child { width: 110px; }
+.alert-table td.row-actions .secondary-button { gap: 6px; }
+.channel-name { display: flex !important; align-items: center; gap: 7px; }
+.channel-name svg { flex: none; color: var(--text-subtle); }
+.channel-target { max-width: 280px; color: var(--text-muted); }
+.device-alerts .table-message { display: flex; align-items: center; gap: 8px; }

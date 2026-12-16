@@ -6,7 +6,6 @@ import { useResource } from "../../lib/use-resource";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { deleteChannel, fetchChannels, fetchRecipients, testChannel } from "./alerts-api";
-import { AlertAreaTabs } from "./area-tabs";
 import { ChannelEditor } from "./channel-editor";
 import type { Channel, Recipients } from "./model";
 
@@ -73,7 +72,6 @@ export function ChannelsPage() {
       <HeaderActions>
         {data && <button type="button" className="primary-button" onClick={(event) => open(null, event.currentTarget)} aria-haspopup="dialog"><Plus size={16} /> New channel</button>}
       </HeaderActions>
-      <AlertAreaTabs current="notification-channels" />
       {actionError && (
         <div className="error-banner" role="alert">
           <CircleAlert size={17} aria-hidden="true" /><span>{actionError}</span>
@@ -84,7 +82,7 @@ export function ChannelsPage() {
       {data && !data.email_available && (
         <p className="auth-note page-notice">Email isn&apos;t set up on this server, so email channels can&apos;t deliver. An administrator can set it up under Authentication, in Email.</p>
       )}
-      <section className="agent-panel">
+      <section className="panel">
         {!data ? (
           error
             ? <div className="empty-state"><CircleAlert size={22} aria-hidden="true" /><strong>{error}</strong><button type="button" className="secondary-button" onClick={reload}><RefreshCw size={16} /> Try again</button></div>
@@ -122,8 +120,8 @@ export function ChannelsPage() {
                   </td>
                   <td className="row-actions">
                     <button type="button" className="secondary-button" disabled={busyId === channel.id} onClick={() => void test(channel)}>{busyId === channel.id ? <LoaderCircle size={15} className="spin" /> : <Send size={15} />} Send test</button>
-                    <button type="button" className="close-session-button" onClick={(event) => open(channel, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${channel.name}`} title="Edit channel"><Pencil size={16} /></button>
-                    <button type="button" className="agent-delete-button" disabled={busyId === channel.id} onClick={() => void remove(channel)} aria-label={`Delete ${channel.name}`} title="Delete channel"><Trash2 size={16} /></button>
+                    <button type="button" className="row-button" onClick={(event) => open(channel, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${channel.name}`} title="Edit channel"><Pencil size={16} /></button>
+                    <button type="button" className="row-button danger" disabled={busyId === channel.id} onClick={() => void remove(channel)} aria-label={`Delete ${channel.name}`} title="Delete channel"><Trash2 size={16} /></button>
                   </td>
                 </tr>
               ))}

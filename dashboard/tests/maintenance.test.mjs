@@ -134,7 +134,7 @@ test("a maintenance policy sets windows of a length on a schedule", () => {
 test("the maintenance page sits with the device groups, for those who see devices", () => {
   const viewer = { permissions: ["devices.view"], is_administrator: false };
   assert.equal(viewForPath("/maintenance"), "maintenance");
-  assert.equal(navViewFor("maintenance"), "companies");
+  assert.equal(navViewFor("maintenance"), "maintenance");
   assert.equal(canView(viewer, "maintenance"), true);
   assert.equal(canView({ permissions: ["scripts.run"], is_administrator: false }, "maintenance"), false);
 });

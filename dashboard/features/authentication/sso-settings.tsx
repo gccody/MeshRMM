@@ -197,7 +197,7 @@ function SsoRoleFields({ form, roles, edit, editMapping }: {
                 <option value="" disabled>Choose a role</option>
                 {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
               </select>
-              <button type="button" className="agent-delete-button" onClick={() => edit({ groupRoles: form.groupRoles.filter((_, at) => at !== index) })} aria-label={`Remove group ${index + 1}`} title="Remove"><X size={16} /></button>
+              <button type="button" className="row-button danger" onClick={() => edit({ groupRoles: form.groupRoles.filter((_, at) => at !== index) })} aria-label={`Remove group ${index + 1}`} title="Remove"><X size={16} /></button>
             </div>
           ))}
           <div><button type="button" className="secondary-button" onClick={() => edit({ groupRoles: [...form.groupRoles, { group: "", role_id: "" }] })}><Plus size={15} /> Add a group</button></div>

@@ -23,6 +23,7 @@ import {
   visibleApplications,
 } from "./model";
 import { fetchApplications, fetchChanges, fetchSnapshot, requestRefresh } from "./system-info-api";
+import "./system-info.css";
 
 export type SystemTab = "hardware" | "software" | "network";
 
@@ -201,7 +202,7 @@ function HardwarePanel({ snapshot }: { snapshot: Snapshot }) {
         ]} />
       </div>
 
-      <section className="agent-panel">
+      <section className="panel">
         <div className="panel-header"><div><h2>Disks</h2></div></div>
         {hardware.disks.length ? (
           <div className="table-scroll">
@@ -223,7 +224,7 @@ function HardwarePanel({ snapshot }: { snapshot: Snapshot }) {
         ) : <p className="table-message field-help">No physical disks were reported.</p>}
       </section>
 
-      <section className="agent-panel">
+      <section className="panel">
         <div className="panel-header"><div><h2>Signed-in users</h2></div></div>
         {users.length ? (
           <div className="table-scroll">
@@ -262,7 +263,7 @@ function NetworkPanel({ snapshot }: { snapshot: Snapshot }) {
           ["DNS servers", network.dns_servers.length ? <span className="mono">{network.dns_servers.join(", ")}</span> : null],
         ]} />
       </div>
-      <section className="agent-panel">
+      <section className="panel">
         <div className="panel-header"><div><h2>Adapters</h2><span>{adapters.length}</span></div></div>
         {adapters.length ? (
           <div className="table-scroll">
@@ -324,7 +325,7 @@ function SoftwarePanel({ agent, receivedAt, count }: { agent: Agent; receivedAt:
 
   return (
     <>
-      <section className="agent-panel">
+      <section className="panel">
         <div className="table-toolbar">
           <label className="search-field"><Search size={16} aria-hidden="true" /><input type="search" aria-label="Search applications" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search applications" /></label>
           <span className="field-help" role="status">{query.trim() ? `${visible.length} of ${count}` : `${count} applications`}</span>
@@ -369,7 +370,7 @@ function SoftwarePanel({ agent, receivedAt, count }: { agent: Agent; receivedAt:
         )}
       </section>
 
-      <section className="agent-panel">
+      <section className="panel">
         <div className="panel-header"><div><h2>Recent changes</h2></div></div>
         {changes.error && <p className="table-message form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{changes.error}</p>}
         {changes.data && changes.data.length > 0 ? (

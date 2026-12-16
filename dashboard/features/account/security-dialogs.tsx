@@ -32,7 +32,7 @@ export function PasswordPrompt({ title, description, action, danger = false, onC
   };
 
   return (
-    <ModalDialog className="settings-modal" labelledBy={`${id}-title`} onClose={busy ? () => {} : onClose}>
+    <ModalDialog className="dialog" labelledBy={`${id}-title`} onClose={busy ? () => {} : onClose}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close" disabled={busy}><X size={19} /></button>
       <h2 id={`${id}-title`}>{title}</h2>
       <p>{description}</p>
@@ -40,8 +40,8 @@ export function PasswordPrompt({ title, description, action, danger = false, onC
         <label htmlFor={`${id}-password`}>Your password
           <input id={`${id}-password`} type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
         </label>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
           <button className={danger ? "danger-button" : "primary-button"} disabled={busy}>{busy && <LoaderCircle size={16} className="spin" />} {action}</button>
         </div>

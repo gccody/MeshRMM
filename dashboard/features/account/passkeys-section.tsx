@@ -143,7 +143,7 @@ function AddPasskeyDialog({ onAdded, onClose }: { onAdded: (added: AddedPasskey)
   };
 
   return (
-    <ModalDialog className="settings-modal" labelledBy={`${id}-title`} onClose={busy ? () => {} : onClose}>
+    <ModalDialog className="dialog" labelledBy={`${id}-title`} onClose={busy ? () => {} : onClose}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close" disabled={busy}><X size={19} /></button>
       <h2 id={`${id}-title`}>Add a passkey</h2>
       <p>Name it after where it lives, then follow your browser&apos;s prompt.</p>
@@ -155,8 +155,8 @@ function AddPasskeyDialog({ onAdded, onClose }: { onAdded: (added: AddedPasskey)
         <label htmlFor={`${id}-password`}>Your password
           <input id={`${id}-password`} type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
         </label>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
           <button className="primary-button" disabled={busy || !name.trim()}>{busy && <LoaderCircle size={16} className="spin" />} Continue</button>
         </div>
@@ -194,7 +194,7 @@ function RenamePasskeyDialog({ passkey, onRenamed, onClose }: {
   };
 
   return (
-    <ModalDialog className="settings-modal" labelledBy={`${id}-title`} onClose={busy ? () => {} : onClose}>
+    <ModalDialog className="dialog" labelledBy={`${id}-title`} onClose={busy ? () => {} : onClose}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close" disabled={busy}><X size={19} /></button>
       <h2 id={`${id}-title`}>Rename passkey</h2>
       <p>Only you see this name.</p>
@@ -202,8 +202,8 @@ function RenamePasskeyDialog({ passkey, onRenamed, onClose }: {
         <label htmlFor={`${id}-name`}>Passkey name
           <input id={`${id}-name`} required maxLength={MAX_PASSKEY_NAME_LENGTH} value={name} onChange={(event) => setName(event.target.value)} />
         </label>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
           <button className="primary-button" disabled={busy || !name.trim() || name.trim() === passkey.name}>{busy && <LoaderCircle size={16} className="spin" />} Rename</button>
         </div>

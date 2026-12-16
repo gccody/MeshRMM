@@ -12,7 +12,6 @@ import { RunResult, useScriptRun } from "../toolbox/run-result";
 import { fetchRun } from "../toolbox/toolbox-api";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
-import { AutomationAreaTabs } from "./area-tabs";
 import { cancelJob, fetchJob, fetchJobDevices } from "./automation-api";
 import { JobProgressBar, OutcomeChips, OutcomePill } from "./job-progress";
 import { JOB_DEVICES_PAGE, type Job, type JobDevice, type JobDeviceList, MAX_JOB_DEVICES_PAGE, type Outcome, applicationProblems, applyJobDevicesAnswer, countsSummary, deviceResult, devicesRefreshDelay, isApplicationJob, isJobFinished, isUpdateJob, jobChanged, jobDevicesKey, jobStarter, moreJobDevices, progressLabel } from "./model";
@@ -35,7 +34,7 @@ export function JobPage() {
   const id = searchParams.get("id") ?? "";
   if (!id) {
     return (
-      <section className="agent-panel">
+      <section className="panel">
         <div className="empty-state"><SearchX size={22} aria-hidden="true" /><strong>No job chosen</strong><Link className="secondary-button" to="/jobs">See all jobs</Link></div>
       </section>
     );
@@ -188,8 +187,7 @@ function JobView({ id }: { id: string }) {
   if (!job) {
     return (
       <>
-        <AutomationAreaTabs current="job" />
-        <section className="agent-panel">
+        <section className="panel">
           {error
             ? <div className="empty-state"><CircleAlert size={22} aria-hidden="true" /><strong>{error}</strong><button type="button" className="secondary-button" onClick={reload}><RefreshCw size={16} /> Try again</button></div>
             : <div className="empty-state"><LoaderCircle size={22} className="spin" aria-hidden="true" /><strong>Loading the job…</strong></div>}
@@ -207,14 +205,13 @@ function JobView({ id }: { id: string }) {
         {job.can_cancel && <button type="button" className="danger-button" onClick={() => void cancel()} disabled={cancelling}>{cancelling ? <LoaderCircle size={16} className="spin" /> : <Ban size={16} />} Cancel the rest</button>}
         <button type="button" className="icon-button" onClick={refresh} aria-label="Refresh" title="Refresh"><RefreshCw size={16} /></button>
       </HeaderActions>
-      <AutomationAreaTabs current="job" />
       {(actionError || (error && job)) && (
         <div className="error-banner" role="alert">
           <CircleAlert size={17} aria-hidden="true" /><span>{actionError ?? error}</span>
           {actionError && <button onClick={() => setActionError(null)} aria-label="Dismiss"><X size={16} /></button>}
         </div>
       )}
-      <section className="agent-panel job-summary">
+      <section className="panel job-summary">
         <JobFacts job={job} />
         <div className="job-summary-progress">
           <JobProgressBar counts={job.counts} />
@@ -222,7 +219,7 @@ function JobView({ id }: { id: string }) {
         </div>
         <OutcomeChips counts={job.counts} kind={job.kind} selected={filter} onSelect={setFilter} />
       </section>
-      <section className="agent-panel">
+      <section className="panel">
         {!list ? (
           devicesError
             ? <div className="empty-state"><CircleAlert size={22} aria-hidden="true" /><strong>{devicesError}</strong><button type="button" className="secondary-button" onClick={refresh}><RefreshCw size={16} /> Try again</button></div>
@@ -335,13 +332,13 @@ function RunOutputModal({ runId, deviceName, returnFocus, onClose }: {
   const { data: loaded, error: loadError } = useResource(load, "The run could not be loaded.");
   const { run, error } = useScriptRun(authorizedFetch, loaded);
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy="job-run-title" onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy="job-run-title" onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id="job-run-title">{deviceName}</h2>
       {run
         ? <RunResult run={run} deviceName={deviceName} error={error} />
-        : loadError ? <p role="alert" className="installer-error">{loadError}</p> : <p className="page-status" role="status"><LoaderCircle size={16} className="spin" /> Loading the output…</p>}
-      <div className="connection-reason-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
+        : loadError ? <p role="alert" className="dialog-error">{loadError}</p> : <p className="page-status" role="status"><LoaderCircle size={16} className="spin" /> Loading the output…</p>}
+      <div className="dialog-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
     </ModalDialog>
   );
 }

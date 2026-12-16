@@ -9,6 +9,7 @@ import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { type CreatedInvitation, type GroupRoleRef, type InvitationView, type ResetLink, type Role, type UserView, groupRoleLabel, matchesUser, sortRoles, sortUsers } from "./model";
 import { OneTimeLink } from "./one-time-link";
+import "./users.css";
 
 type Dialog =
   | { kind: "invite" }
@@ -99,7 +100,7 @@ export function UsersPanel() {
         <label className="search-field"><Search size={16} aria-hidden="true" /><input type="search" aria-label="Search users" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search users" /></label>
         <button type="button" className="primary-button" onClick={(event) => open({ kind: "invite" }, event.currentTarget)} aria-haspopup="dialog"><MailPlus size={16} /> Invite user</button>
       </HeaderActions>
-      <section className="agent-panel">
+      <section className="panel">
         <table className="data-table" aria-label="Users">
           <thead><tr><th scope="col">User</th><th scope="col">Roles</th><th scope="col">Two-factor</th><th scope="col">Last active</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>
@@ -164,7 +165,7 @@ function InvitationsSection({ invitations, busyId, onRenew, onRevoke }: {
   onRevoke: (invitation: InvitationView) => void;
 }) {
   return (
-    <section className="agent-panel">
+    <section className="panel">
       <div className="panel-header"><h2>Pending invitations</h2></div>
       <table className="data-table" aria-label="Pending invitations">
         <thead><tr><th scope="col">Email</th><th scope="col">Roles</th><th scope="col">Expires</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
@@ -180,7 +181,7 @@ function InvitationsSection({ invitations, busyId, onRenew, onRevoke }: {
               </td>
               <td className="row-actions">
                 <button type="button" className="secondary-button" disabled={busyId === invitation.id} onClick={(event) => onRenew(invitation, event.currentTarget)} title="Send a new link; the old one stops working">{busyId === invitation.id ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} New link</button>
-                <button type="button" className="agent-delete-button" disabled={busyId === invitation.id} onClick={() => onRevoke(invitation)} aria-label={`Revoke the invitation for ${invitation.email}`} title="Revoke"><Trash2 size={16} /></button>
+                <button type="button" className="row-button danger" disabled={busyId === invitation.id} onClick={() => onRevoke(invitation)} aria-label={`Revoke the invitation for ${invitation.email}`} title="Revoke"><Trash2 size={16} /></button>
               </td>
             </tr>
           ))}
@@ -262,15 +263,15 @@ function InviteDialog({ roles, returnFocus, onClose, onInvited }: {
   };
 
   return (
-    <ModalDialog className="settings-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>Invite a user</h2>
       <p>They get a one-time link that works for 7 days.</p>
       <form onSubmit={(event) => void submit(event)}>
         <label htmlFor="invite-email">Email<input id="invite-email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
         <RoleChoices roles={roles} selected={selected} onChange={setSelected} />
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <MailPlus size={16} />} Invite</button>
         </div>
@@ -282,11 +283,11 @@ function InviteDialog({ roles, returnFocus, onClose, onInvited }: {
 function InvitedDialog({ created, returnFocus, onClose }: { created: CreatedInvitation; returnFocus: RefObject<HTMLElement | null>; onClose: () => void }) {
   const titleId = useId();
   return (
-    <ModalDialog className="settings-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{created.emailed ? "Invitation sent" : "Invitation link"}</h2>
       <OneTimeLink delivery={created} recipient={created.invitation.email} expiresAt={created.invitation.expires_at} />
-      <div className="connection-reason-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
+      <div className="dialog-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
     </ModalDialog>
   );
 }
@@ -361,12 +362,12 @@ function UserDialog({ user, roles, returnFocus, onClose, onChanged }: {
   };
 
   return (
-    <ModalDialog className="settings-modal user-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog user-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{user.display_name}{self && <span className="badge badge-muted">You</span>}{user.disabled && <span className="badge badge-warn">Disabled</span>}</h2>
       <p>{user.email}<IdentityBadges user={user} /></p>
       <form onSubmit={save}>
-        <fieldset className="script-editor-fields" disabled={busy !== null}>
+        <fieldset className="form-fields" disabled={busy !== null}>
           <label htmlFor="user-name">Name<input id="user-name" required value={name} onChange={(event) => setName(event.target.value)} /></label>
           <RoleChoices roles={roles} selected={selected} onChange={setSelected} />
           {user.group_roles.length > 0 && (
@@ -377,10 +378,10 @@ function UserDialog({ user, roles, returnFocus, onClose, onChanged }: {
             </div>
           )}
         </fieldset>
-        {error && <p role="alert" className="installer-error">{error}</p>}
+        {error && <p role="alert" className="dialog-error">{error}</p>}
         {notice && <p role="status" className="form-notice">{notice}</p>}
         {reset && <OneTimeLink delivery={reset} recipient={user.email} expiresAt={reset.expires_at} />}
-        <div className="connection-reason-actions">
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Close</button>
           <button className="primary-button" disabled={busy !== null || !changed}>{busy === "save" && <LoaderCircle size={16} className="spin" />} Save</button>
         </div>

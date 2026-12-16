@@ -213,7 +213,7 @@ function ProcessesPanel({ agent, canManage }: { agent: Agent; canManage: boolean
   }
   const status = !live ? "Paused" : !pageVisible ? "Paused while this tab is hidden" : `Live, every ${PROCESS_REFRESH_MS / 1000} seconds`;
   return (
-    <section className="agent-panel tools-panel" aria-label="Processes">
+    <section className="panel tools-panel" aria-label="Processes">
       <div className="table-toolbar">
         <label className="search-field">
           <Search size={16} aria-hidden="true" />
@@ -239,7 +239,7 @@ function ProcessesPanel({ agent, canManage }: { agent: Agent; canManage: boolean
         </div>
       </div>
       {problem && <ProblemBanner problem={problem} />}
-      {notice && <p className={notice.error ? "installer-error tools-notice" : "field-help tools-notice"} role="status">{notice.text}</p>}
+      {notice && <p className={notice.error ? "dialog-error tools-notice" : "field-help tools-notice"} role="status">{notice.text}</p>}
       {list.truncated && <p className="field-help tools-notice">The device runs more processes than one list carries; it lists the first {processes.length.toLocaleString()}.</p>}
       <div className="table-scroll">
         <table className="data-table process-table" aria-label="Processes">
@@ -315,7 +315,7 @@ function ActionDialog({ id, title, busy, onClose, returnFocus, children }: {
   children: ReactNode;
 }) {
   return (
-    <ModalDialog className="settings-modal file-dialog" labelledBy={id} onClose={busy ? () => {} : onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog file-dialog" labelledBy={id} onClose={busy ? () => {} : onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close" disabled={busy}><X size={19} /></button>
       <h2 id={id}>{title}</h2>
       {children}
@@ -355,10 +355,10 @@ function EndDialog({ agent, confirming, returnFocus, onClose, onEnded }: {
       <ul className="file-delete-list tools-end-list">
         {processes.map((process) => <li key={process.pid}><strong>{process.name}</strong> · PID {process.pid}{process.user ? ` · ${process.user}` : ""}</li>)}
       </ul>
-      {tooMany && <p className="installer-error">At most {MAX_ENDED_PROCESSES} processes end at once.</p>}
+      {tooMany && <p className="dialog-error">At most {MAX_ENDED_PROCESSES} processes end at once.</p>}
       <form onSubmit={submit}>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
           <button className="danger-button" disabled={busy || tooMany}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <XCircle size={16} />} End {processes.length === 1 ? "process" : `${processes.length} processes`}
@@ -419,7 +419,7 @@ function ServicesPanel({ agent, canManage }: { agent: Agent; canManage: boolean 
       : <div className="empty-state compact"><LoaderCircle size={22} className="spin" aria-hidden="true" /><strong>Listing services…</strong></div>;
   }
   return (
-    <section className="agent-panel tools-panel" aria-label="Services">
+    <section className="panel tools-panel" aria-label="Services">
       <div className="table-toolbar">
         <label className="search-field">
           <Search size={16} aria-hidden="true" />
@@ -545,8 +545,8 @@ function ServiceActionDialog({ agent, service, action, returnFocus, onClose, onD
         {" "}It can take up to two minutes.
       </p>
       <form onSubmit={submit}>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
           <button className={action === "start" ? "primary-button" : "danger-button"} disabled={busy}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <Icon size={16} />} {ACTION_LABELS[action]}
@@ -596,8 +596,8 @@ function StartupDialog({ agent, service, returnFocus, onClose, onDone }: {
           ))}
         </fieldset>
         <p className="field-help">This changes how it starts from now on; it doesn’t start or stop it.</p>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
           <button className="primary-button" disabled={busy || chosen === service.startup}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <Cog size={16} />} Save

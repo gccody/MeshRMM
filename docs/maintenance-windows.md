@@ -47,9 +47,9 @@ In the website:
 
 - **Maintenance** in the selection bar on the device wall puts the ticked
   devices in maintenance, and ends it on those already in maintenance.
-- **Put in maintenance…** in a device's **⋯** menu on the wall, or **Put in
-  maintenance** on its page.
-- **Start maintenance** on the **Maintenance** page (under Companies) puts
+- **Put in maintenance…** in a device's **⋯** menu on the Devices page or
+  on its own page.
+- **Start maintenance** on the **Maintenance** page (under Configure) puts
   every device, chosen companies', devices with chosen tags or chosen
   devices in maintenance, now or later.
 - A [maintenance policy](#maintenance-policies) does it on a schedule, and an
@@ -61,8 +61,8 @@ automation it lets run.
 
 While a device is in maintenance:
 
-- its tile on the wall carries a **Maintenance** badge;
-- the wall's **Maintenance** filter, shown while any device is in
+- its row or tile on the Devices page carries a **Maintenance** badge;
+- the Devices page's **Maintenance** filter, shown while any device is in
   maintenance, lists them (`/?status=maintenance`);
 - its page shows a banner with the reason, who set it, when it ends and
   **End now**, which ends every window in force on it, and lists its

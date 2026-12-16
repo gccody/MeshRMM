@@ -71,13 +71,13 @@ export function RunScriptModal({ scripts: givenScripts, initialAgentId, initialS
   };
 
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy="run-script-title" onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy="run-script-title" onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id="run-script-title">Run a script</h2>
       {run ? (
         <>
           <RunResult run={run} deviceName={agent?.name ?? run.device_id} error={followError} />
-          <div className="connection-reason-actions">
+          <div className="dialog-actions">
             <button type="button" className="secondary-button" onClick={() => setStarted(null)} disabled={!isRunFinished(run)}>Run again</button>
             <button type="button" className="primary-button" onClick={onClose}>Done</button>
           </div>
@@ -97,8 +97,8 @@ export function RunScriptModal({ scripts: givenScripts, initialAgentId, initialS
               </select>
             </label>
             {script?.description && <small className="field-help">{script.description}</small>}
-            {!compatible && script && agent && <p role="alert" className="installer-error">{`${LANGUAGE_LABELS[script.language]} scripts don't run on ${PLATFORM_LABELS[agent.platform]}.`}</p>}
-            {loadError && <p role="alert" className="installer-error">{loadError}</p>}
+            {!compatible && script && agent && <p role="alert" className="dialog-error">{`${LANGUAGE_LABELS[script.language]} scripts don't run on ${PLATFORM_LABELS[agent.platform]}.`}</p>}
+            {loadError && <p role="alert" className="dialog-error">{loadError}</p>}
             <div className="device-select-field">
               <label htmlFor="run-device">Device</label>
               <DeviceSelect
@@ -121,8 +121,8 @@ export function RunScriptModal({ scripts: givenScripts, initialAgentId, initialS
                 </label>
               ))}
             </fieldset>
-            {startError && <p role="alert" className="installer-error">{startError}</p>}
-            <div className="connection-reason-actions">
+            {startError && <p role="alert" className="dialog-error">{startError}</p>}
+            <div className="dialog-actions">
               <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
               <button className="primary-button" disabled={!canRun}>{starting ? <LoaderCircle size={16} className="spin" /> : <Play size={16} />} Run script</button>
             </div>

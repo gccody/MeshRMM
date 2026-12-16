@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Link, Route, Routes } from "react-router";
 import { AccountPanel } from "../features/account/account-panel";
 import { DevicesPanel } from "../features/agents/devices-panel";
@@ -35,8 +36,44 @@ import { ToolsPage } from "../features/tools/tools-page";
 import { ToolboxPanel } from "../features/toolbox/toolbox-panel";
 import { UpdatesPage } from "../features/updates/updates-page";
 import { UsersPanel } from "../features/users/users-panel";
+import { VIEWS, VIEW_LIST, type View } from "../features/workspace/views";
 import { WorkspaceShell } from "../features/workspace/workspace-shell";
 import { NOT_FOUND_TITLE } from "./pages";
+
+// Each workspace page's content; features/workspace/views.ts says where it
+// lives, who may open it and where the sidebar lists it.
+const PAGE_CONTENT: Record<View, ReactNode> = {
+  devices: <DevicesPanel />,
+  device: <DevicePage />,
+  terminal: <TerminalPage />,
+  files: <FilesPage />,
+  tools: <ToolsPage />,
+  companies: <CompaniesPanel />,
+  company: <CompanyPage />,
+  "custom-fields": <CustomFieldsPage />,
+  "local-admin-passwords": <LocalAdminPoliciesPage />,
+  tags: <TagsPage />,
+  maintenance: <MaintenancePage />,
+  deployment: <DeploymentPage />,
+  software: <SoftwarePage />,
+  security: <SecurityPage />,
+  updates: <UpdatesPage />,
+  applications: <ApplicationsPage />,
+  toolbox: <ToolboxPanel />,
+  jobs: <JobsPage />,
+  job: <JobPage />,
+  policies: <PoliciesPage />,
+  alerts: <AlertsPage />,
+  "alert-rules": <RulesPage />,
+  "notification-channels": <ChannelsPage />,
+  reports: <ReportsPage />,
+  users: <UsersPanel />,
+  roles: <RolesPanel />,
+  authentication: <AuthenticationPanel />,
+  settings: <SettingsPanel />,
+  audit: <AuditPanel />,
+  account: <AccountPanel />,
+};
 
 // The whole website. The browser renders it under a BrowserRouter, and the
 // build prerenders each page under a StaticRouter.
@@ -46,36 +83,9 @@ export function App() {
       <div className="app-root">
         <Routes>
           <Route element={<WorkspaceShell />}>
-            <Route index element={<DevicesPanel />} />
-            <Route path="device" element={<DevicePage />} />
-            <Route path="terminal" element={<TerminalPage />} />
-            <Route path="files" element={<FilesPage />} />
-            <Route path="tools" element={<ToolsPage />} />
-            <Route path="companies" element={<CompaniesPanel />} />
-            <Route path="company" element={<CompanyPage />} />
-            <Route path="custom-fields" element={<CustomFieldsPage />} />
-            <Route path="local-admin-passwords" element={<LocalAdminPoliciesPage />} />
-            <Route path="tags" element={<TagsPage />} />
-            <Route path="maintenance" element={<MaintenancePage />} />
-            <Route path="deployment" element={<DeploymentPage />} />
-            <Route path="software" element={<SoftwarePage />} />
-            <Route path="security" element={<SecurityPage />} />
-            <Route path="updates" element={<UpdatesPage />} />
-            <Route path="applications" element={<ApplicationsPage />} />
-            <Route path="toolbox" element={<ToolboxPanel />} />
-            <Route path="jobs" element={<JobsPage />} />
-            <Route path="job" element={<JobPage />} />
-            <Route path="policies" element={<PoliciesPage />} />
-            <Route path="alerts" element={<AlertsPage />} />
-            <Route path="alert-rules" element={<RulesPage />} />
-            <Route path="notification-channels" element={<ChannelsPage />} />
-            <Route path="reports" element={<ReportsPage />} />
-            <Route path="users" element={<UsersPanel />} />
-            <Route path="roles" element={<RolesPanel />} />
-            <Route path="authentication" element={<AuthenticationPanel />} />
-            <Route path="settings" element={<SettingsPanel />} />
-            <Route path="audit" element={<AuditPanel />} />
-            <Route path="account" element={<AccountPanel />} />
+            {VIEW_LIST.map((view) => VIEWS[view].path === "/"
+              ? <Route key={view} index element={PAGE_CONTENT[view]} />
+              : <Route key={view} path={VIEWS[view].path.slice(1)} element={PAGE_CONTENT[view]} />)}
           </Route>
           <Route element={<PublicLayout />}>
             <Route path="login" element={<LoginPage />} />

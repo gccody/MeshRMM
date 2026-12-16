@@ -8,6 +8,7 @@ import { CopyField } from "../authentication/copy-field";
 import { INSTALLER_ASSETS, type WindowsPlatform, downloadEnrolledInstaller, linuxInstallCommand, macInstallCommand, windowsQuietCommand } from "../enrollment/installer";
 import { useWorkspace } from "../workspace/workspace-context";
 import { type CreatedDeploymentToken, DEFAULT_LIFETIME_DAYS, LIFETIME_CHOICES, MAX_NAME_LENGTH, newTokenProblem, parseLimit } from "./model";
+import "./deployment.css";
 
 const WINDOWS: readonly WindowsPlatform[] = ["windows-x64", "windows-arm64"];
 
@@ -51,13 +52,13 @@ export function NewDeploymentTokenDialog({ companies, initialCompanyId, returnFo
   };
 
   return (
-    <ModalDialog className="settings-modal api-token-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog api-token-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{created ? `“${created.token.name}” is ready` : "New deployment token"}</h2>
       {created ? <CreatedToken created={created} onClose={onClose} /> : (
         <form onSubmit={(event) => void submit(event)}>
           <p>One installer or command for every computer in a rollout: each one that runs it joins the company. Use it with Group Policy, Intune, Jamf or a script.</p>
-          <fieldset className="script-editor-fields" disabled={busy}>
+          <fieldset className="form-fields" disabled={busy}>
             <label htmlFor="deployment-token-name">Name
               <input id="deployment-token-name" required maxLength={MAX_NAME_LENGTH} placeholder="Acme laptops, spring rollout" value={name} onChange={(event) => setName(event.target.value)} />
             </label>
@@ -77,9 +78,9 @@ export function NewDeploymentTokenDialog({ companies, initialCompanyId, returnFo
             </label>
             <small className="field-help">Revoke it, or let it expire or run out, and it enrolls nothing more. Devices it enrolled stay.</small>
           </fieldset>
-          {touched && problem && <p role="alert" className="installer-error">{problem}</p>}
-          {error && <p role="alert" className="installer-error">{error}</p>}
-          <div className="connection-reason-actions">
+          {touched && problem && <p role="alert" className="dialog-error">{problem}</p>}
+          {error && <p role="alert" className="dialog-error">{error}</p>}
+          <div className="dialog-actions">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
             <button className="primary-button" disabled={busy}>{busy && <LoaderCircle size={16} className="spin" />} Make token</button>
           </div>
@@ -117,13 +118,13 @@ function CreatedToken({ created, onClose }: { created: CreatedDeploymentToken; o
           </button>
         ))}
       </div>
-      {error && <p role="alert" className="installer-error">{error}</p>}
+      {error && <p role="alert" className="dialog-error">{error}</p>}
       <CopyField label="Windows, unattended" value={windowsQuietCommand("windows-x64")} />
       <p className="field-help">Run it as SYSTEM or an administrator, as Group Policy startup scripts and Intune do (use the ARM64 installer&apos;s name on ARM64). It shows no window, exits with 0 once installed, and leaves an Agent that is already installed alone.</p>
       <CopyField label="macOS command" value={macInstallCommand(bootstrap.server, bootstrap, { sudo: false })} />
       <CopyField label="Linux command" value={linuxInstallCommand(bootstrap.server, bootstrap, { sudo: false })} />
       <p className="field-help">They run as root, as Jamf and most MDMs run scripts; put <code>sudo</code> before <code>/bin/sh</code> or <code>sh</code> to run one in a terminal.</p>
-      <div className="connection-reason-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
+      <div className="dialog-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
     </div>
   );
 }

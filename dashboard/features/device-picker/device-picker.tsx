@@ -6,6 +6,7 @@ import { LANGUAGE_LABELS, type ScriptLanguage, runsOn } from "../toolbox/model";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useTags } from "../agents/use-devices";
 import { DEVICE_ROW_HEIGHT, searchDevices } from "./model";
+import "./device-picker.css";
 
 // A searchable list of devices to tick, noting those offline or without the
 // script's interpreter. It draws only the rows on screen, so a fleet of a

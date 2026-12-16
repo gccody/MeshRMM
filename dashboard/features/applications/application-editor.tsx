@@ -72,12 +72,12 @@ export function ApplicationEditor({ application, files, returnFocus, onClose, on
   };
 
   return (
-    <ModalDialog className="settings-modal role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{application ? `Edit ${application.name}` : "Add an application"}</h2>
       <p>List how the application installs on each operating system. Devices install it from the first way listed for theirs that works.</p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={busy || !can("applications.manage")}>
+        <fieldset className="form-fields" disabled={busy || !can("applications.manage")}>
           <label htmlFor="application-name">Name<input id="application-name" required maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Firefox" /></label>
           <label htmlFor="application-description">Description<textarea id="application-description" rows={2} value={draft.description} onChange={(event) => update({ description: event.target.value })} placeholder="Optional" /></label>
           <label htmlFor="application-version">Pinned version
@@ -92,8 +92,8 @@ export function ApplicationEditor({ application, files, returnFocus, onClose, on
           {usesCustom && <p className="field-help">Custom installers run as SYSTEM on Windows and root on macOS and Linux, with the arguments and uninstall command exactly as written here.</p>}
           {!editsInstallers && can("applications.manage") && <p className="field-help">{INSTALLERS_NEED_SCRIPTS} You can still change package manager sources, and remove custom installers.</p>}
         </fieldset>
-        {(error || (problem && draft.name.trim())) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || (problem && draft.name.trim())) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null || !can("applications.manage")}>{busy && <LoaderCircle size={16} className="spin" />} {application ? "Save application" : "Add application"}</button>
         </div>
@@ -123,7 +123,7 @@ function SourceFields({ index, source, files, editsInstallers, removable, onChan
     <fieldset className="application-source">
       <legend>Way {index + 1}</legend>
       <fieldset className="application-source-fields" disabled={locked}>
-      <div className="script-editor-row">
+      <div className="form-row">
         <label htmlFor={id("source")}>Source
           <select id={id("source")} value={source.source} onChange={(event) => changeSource(event.target.value as PackageSource)}>
             {SOURCES.map((candidate) => <option key={candidate} value={candidate} disabled={candidate === "custom" && !editsInstallers && !custom}>{SOURCE_LABELS[candidate]}{candidate === "custom" ? (editsInstallers ? "" : " (needs scripts.run)") : ` (${PLATFORM_LABELS[SOURCE_PLATFORM[candidate]]})`}</option>)}
@@ -165,7 +165,7 @@ function SourceFields({ index, source, files, editsInstallers, removable, onChan
           <input id={id("uninstall")} value={source.uninstallCommand} onChange={(event) => onChange({ uninstallCommand: event.target.value })} placeholder="Optional" spellCheck={false} />
         </label>
         <small className="field-help">Runs in {source.platform === "windows" ? "cmd.exe" : "/bin/sh"} to uninstall. Without one, the library can&apos;t uninstall this way; on Windows, the device&apos;s Applications tab can still uninstall the program from its software list.</small>
-        <div className="script-editor-row">
+        <div className="form-row">
           <label htmlFor={id("detection")}>Installed when there is
             <select id={id("detection")} value={source.detection} onChange={(event) => onChange({ detection: event.target.value as DetectionKind })}>
               {(Object.keys(DETECTION_LABELS) as DetectionKind[]).filter((kind) => kind !== "registry" || source.platform === "windows").map((kind) => <option key={kind} value={kind}>{DETECTION_LABELS[kind]}</option>)}

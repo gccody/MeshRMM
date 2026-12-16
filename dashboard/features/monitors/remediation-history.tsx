@@ -13,6 +13,7 @@ import {
   attemptTone,
 } from "./model";
 import { fetchRemediations } from "./monitors-api";
+import "./monitors.css";
 
 // A monitor's output on its alert, and its self-healing attempts, each
 // behind a disclosure; the attempts load when it opens.

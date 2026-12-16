@@ -7,6 +7,7 @@ import type { Agent } from "../agents/types";
 import { useWorkspace } from "../workspace/workspace-context";
 import { MAX_NOTES_CHARS, type Notes, type RevisionText, charactersText, conflictText, editorName, notesLength, notesParts, notesProblem } from "./model";
 import { fetchNotes, fetchRevision, saveNotes } from "./notes-api";
+import "./notes.css";
 
 // Notes text: whitespace kept, web addresses as links, nothing as HTML.
 function NotesText({ text }: { text: string }) {
@@ -124,8 +125,8 @@ export function DeviceNotes({ agent }: { agent: Agent }) {
   const older = data?.history.slice(1) ?? [];
 
   return (
-    <section className="device-notes" aria-labelledby={titleId}>
-      <div className="device-alerts-heading">
+    <section className="device-section" aria-labelledby={titleId}>
+      <div className="section-heading">
         <h3 id={titleId}>Notes</h3>
         {data && canEdit && !editing && <button type="button" className="link-button" onClick={() => startEditing(data.body)}><Pencil size={14} aria-hidden="true" />{data.body ? "Edit" : "Add notes"}</button>}
       </div>
@@ -153,14 +154,14 @@ export function DeviceNotes({ agent }: { agent: Agent }) {
             <button type="button" className="secondary-button" disabled={saving} onClick={stopEditing}>Cancel</button>
             {!conflict && <button type="button" className="primary-button" disabled={saving || problem !== null || editing.text === data.body} onClick={() => void save(editing.base)}>{saving && <LoaderCircle size={16} className="spin" />}Save notes</button>}
           </div>
-          {(saveError || problem) && <p role="alert" className="installer-error">{saveError ?? problem}</p>}
+          {(saveError || problem) && <p role="alert" className="dialog-error">{saveError ?? problem}</p>}
         </div>
       ) : data.body ? (
         <NotesText text={data.body} />
       ) : (
         <p className="field-help">{canEdit ? "No notes yet. Add where the device is, who uses it, or anything the next person should know." : "No notes yet."}</p>
       )}
-      {data && data.updated_at !== null && <p className="notes-meta">{data.body ? "Edited by" : "Cleared by"} <Edited name={data.updated_by} at={data.updated_at} /></p>}
+      {data && data.updated_at !== null && <p className="meta-text">{data.body ? "Edited by" : "Cleared by"} <Edited name={data.updated_by} at={data.updated_at} /></p>}
       {older.length > 0 && (
         <details className="notes-history">
           <summary><History size={14} aria-hidden="true" />History ({older.length} earlier {older.length === 1 ? "version" : "versions"})</summary>

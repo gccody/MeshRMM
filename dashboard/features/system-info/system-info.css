@@ -1,0 +1,11 @@
+/* What a device reported: its software, adapters and the versions the
+   fleet runs. */
+.software-table td:last-child { white-space: nowrap; }
+.software-table td { padding-top: 7px; padding-bottom: 7px; }
+.software-name .badge { margin-left: 8px; }
+.adapter-table td { vertical-align: top; }
+.adapter-table td.mono div + div { margin-top: 2px; }
+.version-chips { margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; list-style: none; }
+.version-chips li { padding: 0 4px 0 8px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--text-muted); font-size: 12px; line-height: 22px; }
+.version-chips em { min-width: 18px; padding: 0 5px; border-radius: 999px; color: var(--text); background: var(--surface-3); font-style: normal; font-variant-numeric: tabular-nums; line-height: 16px; text-align: center; }
+.version-chips li.more { padding-right: 8px; border-style: dashed; }

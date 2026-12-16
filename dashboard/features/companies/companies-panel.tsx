@@ -8,7 +8,6 @@ import type { Company } from "../agents/types";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useCompanies, useDevices } from "../agents/use-devices";
-import { GroupingTabs } from "./area-tabs";
 import { CompanyDialog } from "./company-dialogs";
 
 type Counts = { total: number; online: number };
@@ -85,8 +84,7 @@ export function CompaniesPanel() {
         {companies.length > 0 && <label className="search-field"><Search size={16} aria-hidden="true" /><input type="search" aria-label="Search companies" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search companies" /></label>}
         {canManage && <button type="button" className="primary-button" onClick={(event) => open(null, event.currentTarget)} aria-haspopup="dialog"><Plus size={16} /> New company</button>}
       </HeaderActions>
-      <GroupingTabs current="companies" />
-      <section className="agent-panel">
+      <section className="panel">
         {companies.length === 0 ? (
           <div className="empty-state">
             <Building2 size={22} aria-hidden="true" />
@@ -111,8 +109,8 @@ export function CompaniesPanel() {
                   <td><Link to={devicesIn(company.id)}>{describe(countOf(company.id))}</Link></td>
                   <td className="row-actions">
                     {canManage && <>
-                      <button type="button" className="close-session-button" onClick={(event) => open(company, event.currentTarget)} aria-haspopup="dialog" aria-label={`Rename ${company.name}`} title="Rename company"><Pencil size={16} /></button>
-                      <button type="button" className="agent-delete-button" disabled={busyId === company.id} onClick={() => void remove(company)} aria-label={`Delete ${company.name}`} title="Delete company">{busyId === company.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
+                      <button type="button" className="row-button" onClick={(event) => open(company, event.currentTarget)} aria-haspopup="dialog" aria-label={`Rename ${company.name}`} title="Rename company"><Pencil size={16} /></button>
+                      <button type="button" className="row-button danger" disabled={busyId === company.id} onClick={() => void remove(company)} aria-label={`Delete ${company.name}`} title="Delete company">{busyId === company.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
                     </>}
                   </td>
                 </tr>

@@ -21,7 +21,7 @@ export function RunHistory({ deviceId, reloadKey }: { deviceId: string; reloadKe
   const runs = data?.filter((run) => run.action !== "scan" || run.status !== "succeeded") ?? null;
 
   return (
-    <section className="agent-panel">
+    <section className="panel">
       <div className="panel-heading"><h2>History</h2></div>
       {!runs ? (
         error ? <p className="table-message form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</p>

@@ -34,6 +34,7 @@ import {
   packageKey,
   platformsOf,
 } from "./model";
+import "./applications.css";
 
 type Tab = "library" | "outdated";
 
@@ -46,7 +47,7 @@ export function ApplicationsPage() {
   const tab: Tab = searchParams.get("tab") === "outdated" ? "outdated" : "library";
   return (
     <>
-      <nav className="toolbox-tabs area-tabs" aria-label="Applications">
+      <nav className="tabs" aria-label="Applications">
         <Link to="/applications" replace aria-current={tab === "library" ? "page" : undefined}><Library size={16} aria-hidden="true" />Library</Link>
         <Link to="/applications?tab=outdated" replace aria-current={tab === "outdated" ? "page" : undefined}><ArrowUpCircle size={16} aria-hidden="true" />Outdated</Link>
       </nav>
@@ -114,7 +115,7 @@ function LibraryTab() {
           <button onClick={() => setActionError(null)} aria-label="Dismiss"><X size={16} /></button>
         </div>
       )}
-      <section className="agent-panel">
+      <section className="panel">
         {!data ? (
           error
             ? <div className="empty-state"><CircleAlert size={22} aria-hidden="true" /><strong>{error}</strong><button type="button" className="secondary-button" onClick={reload}><RefreshCw size={16} /> Try again</button></div>
@@ -161,10 +162,10 @@ function LibraryTab() {
                       <td className="numeric">{application.installed}</td>
                       <td className="numeric">{application.outdated ? <Link to="/applications?tab=outdated">{application.outdated}</Link> : 0}</td>
                       <td className="row-actions">
-                        {canDeploy && <button type="button" className="close-session-button" onClick={(event) => deployOne(application, event.currentTarget)} aria-haspopup="dialog" aria-label={`Install ${application.name} on devices`} title="Install on devices"><Rocket size={16} /></button>}
+                        {canDeploy && <button type="button" className="row-button" onClick={(event) => deployOne(application, event.currentTarget)} aria-haspopup="dialog" aria-label={`Install ${application.name} on devices`} title="Install on devices"><Rocket size={16} /></button>}
                         {canManage && <>
-                          <button type="button" className="close-session-button" onClick={(event) => edit(application, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${application.name}`} title="Edit"><Pencil size={16} /></button>
-                          <button type="button" className="agent-delete-button" onClick={() => void remove(application)} aria-label={`Delete ${application.name}`} title="Delete"><Trash2 size={16} /></button>
+                          <button type="button" className="row-button" onClick={(event) => edit(application, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${application.name}`} title="Edit"><Pencil size={16} /></button>
+                          <button type="button" className="row-button danger" onClick={() => void remove(application)} aria-label={`Delete ${application.name}`} title="Delete"><Trash2 size={16} /></button>
                         </>}
                       </td>
                     </tr>
@@ -269,9 +270,9 @@ function OutdatedTab() {
         {canDeploy && totals && totals.packages > 0 && <button type="button" className="primary-button" onClick={(event) => updateAll(event.currentTarget)} aria-haspopup="dialog"><ArrowUpCircle size={16} /> Update all…</button>}
       </HeaderActions>
       {totals && (
-        <div className="update-tiles" role="group" aria-label="Outdated applications">
-          <div className={`update-tile${totals.packages ? " attention" : ""}`}><span>Outdated applications</span><strong>{totals.packages}</strong><small>{totals.packages ? "across the fleet" : "Everything is up to date"}</small></div>
-          <div className="update-tile"><span>Updates pending</span><strong>{totals.updates}</strong><small>{totals.updates === 1 ? "an application on a device" : "applications on devices"}</small></div>
+        <div className="stat-tiles" role="group" aria-label="Outdated applications">
+          <div className={`stat-tile${totals.packages ? " attention" : ""}`}><span>Outdated applications</span><strong>{totals.packages}</strong><small>{totals.packages ? "across the fleet" : "Everything is up to date"}</small></div>
+          <div className="stat-tile"><span>Updates pending</span><strong>{totals.updates}</strong><small>{totals.updates === 1 ? "an application on a device" : "applications on devices"}</small></div>
         </div>
       )}
       {canDeploy && chosenPackages.length > 0 && (
@@ -283,7 +284,7 @@ function OutdatedTab() {
           </div>
         </div>
       )}
-      <section className="agent-panel">
+      <section className="panel">
         <div className="table-toolbar">
           <label className="search-field software-search">
             <Search size={16} aria-hidden="true" />

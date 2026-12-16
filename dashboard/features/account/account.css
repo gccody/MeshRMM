@@ -1,0 +1,24 @@
+/* Your account: two-factor methods, the authenticator setup and recovery
+   codes, and passkeys. */
+.two-factor-notice { margin-bottom: 4px; }
+.two-factor-methods { display: grid; }
+.two-factor-method { padding: 16px 0; display: grid; gap: 10px; border-top: 1px solid var(--border); }
+.two-factor-method:first-child { padding-top: 0; border-top: 0; }
+.two-factor-method:last-child { padding-bottom: 0; }
+.two-factor-method h3 { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.two-factor-method h3 svg { color: var(--text-subtle); }
+.two-factor-method > .field-help { margin: 0; }
+.totp-setup { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
+/* A QR code needs its light quiet zone in either theme. */
+.qr-code { width: 200px; height: 200px; padding: 10px; border-radius: var(--radius); background: #fff; box-shadow: 0 0 0 1px var(--border); }
+.totp-steps { margin: 0 0 16px; padding-left: 20px; color: var(--text-muted); font-size: 13px; line-height: 1.6; }
+.totp-secret { padding: 2px 6px; border-radius: 5px; background: var(--surface-3); font-size: 12px; overflow-wrap: anywhere; }
+.recovery-codes ol { margin: 14px 0; padding: 14px 14px 14px 36px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 24px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--sunken); }
+.recovery-codes code { font-size: 13.5px; }
+.recovery-code-actions { margin-bottom: 14px; display: flex; gap: 8px; }
+.passkey-list li:first-child { padding-top: 10px; border-top: 1px solid var(--border); }
+.passkey-list .form-actions { flex-wrap: nowrap; }
+
+@media (max-width: 720px) {
+  .totp-setup, .recovery-codes ol { grid-template-columns: 1fr; }
+}

@@ -2,10 +2,11 @@ import { Search } from "lucide-react";
 import { useState } from "react";
 import type { Tag } from "../agents/types";
 import { type TagMatch, matchesTagName } from "./model";
+import "./tags.css";
 
 // A tag's name in its color.
 export function TagChip({ tag }: { tag: Pick<Tag, "name" | "color"> }) {
-  return <span className={`tag-chip tag-${tag.color}`} title={tag.name}><i aria-hidden="true" />{tag.name}</span>;
+  return <span className={`tag-chip tag-${tag.color}`} title={tag.name}><i aria-hidden="true" /><span>{tag.name}</span></span>;
 }
 
 // A device's tags, the first `limit` and how many more.

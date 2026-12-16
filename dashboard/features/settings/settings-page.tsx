@@ -2,7 +2,7 @@
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, jsonBody } from "../../lib/http";
-import { CategoryTabs } from "../workspace/category-tabs";
+import { CategoryPage } from "../workspace/category-tabs";
 import { useWorkspace } from "../workspace/workspace-context";
 import { AgentRolloutSection } from "./agent-rollout-section";
 import {
@@ -33,6 +33,7 @@ import {
   isConnectionNotificationMessageValid,
   isInstanceNameValid,
 } from "./general-settings";
+import "./settings.css";
 
 // A cleared number field holds NaN in the draft, which the input shows empty.
 const numberInputValue = (value: number) => (Number.isNaN(value) ? "" : value);
@@ -96,8 +97,7 @@ export function SettingsPanel() {
   };
 
   return (
-    <div className="settings-page">
-      <CategoryTabs label="Settings categories" idPrefix="settings" tabs={SETTINGS_TABS} selected={settingsTab} onSelect={setSettingsTab} />
+    <CategoryPage label="Settings categories" idPrefix="settings" tabs={SETTINGS_TABS} selected={settingsTab} onSelect={setSettingsTab}>
       {!settings ? (
         loadError
           ? <div className="management-panel account-status"><p role="alert">{loadError}</p><button type="button" className="secondary-button" onClick={() => { setLoadError(null); setLoadAttempt((attempt) => attempt + 1); }}><RefreshCw size={16} /> Try again</button></div>
@@ -219,7 +219,7 @@ export function SettingsPanel() {
         {/* Outside the form: it saves each change itself. */}
         <AgentRolloutSection hidden={settingsTab !== "agent-updates"} />
       </>}
-    </div>
+    </CategoryPage>
   );
 }
 
