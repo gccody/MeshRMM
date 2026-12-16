@@ -1,6 +1,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AuthenticationRequired, type AuthorizedFetch, errorMessage } from "../../lib/http";
+import { AuthenticationRequired, type AuthorizedFetch, errorMessage, expectJson, jsonBody } from "../../lib/http";
 import type { Agent } from "../agents/types";
 import { remoteViewerLink } from "./remote-link";
 import { type ViewerLaunchOutcome, browserLaunchEnv, openExternalLink, watchViewerLaunch } from "./viewer-launch";
@@ -24,14 +24,11 @@ export type ViewerLaunch = {
 
 type Handoff = { handoff_token: string; api_url: string };
 
-async function requestHandoff(authorizedFetch: AuthorizedFetch, agent: Agent, startInBackground: boolean, reason: string) {
-  const response = await authorizedFetch("/v1/remote/handoffs", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ device_id: agent.id, start_in_background: startInBackground, reason }),
-  });
-  if (!response.ok) throw new Error(await errorMessage(response, "The remote session could not be started."));
-  return (await response.json()) as Handoff;
+// A single-use handoff that starts a remote session on the device, for the
+// native viewer or the browser's.
+export async function requestHandoff(authorizedFetch: AuthorizedFetch, deviceId: string, startInBackground: boolean, reason: string) {
+  const response = await authorizedFetch("/v1/remote/handoffs", jsonBody({ device_id: deviceId, start_in_background: startInBackground, reason }));
+  return expectJson<Handoff>(response, "The remote session could not be started.");
 }
 
 // Closes a device's active remote session and says how that went.
@@ -86,7 +83,7 @@ export function useRemoteHandoff({ authorizedFetch, reportError }: Options) {
     setLaunch({ attempt, agentId: agent.id, agentName: agent.name, background: startInBackground, reason, phase: "opening" });
     reportError(null);
     try {
-      const handoff = await requestHandoff(authorizedFetch, agent, startInBackground, reason);
+      const handoff = await requestHandoff(authorizedFetch, agent.id, startInBackground, reason);
       if (attempt !== attempts.current) return;
       // Watch first: a viewer that is already running can take focus before
       // assign() returns.

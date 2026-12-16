@@ -4,7 +4,8 @@ What the viewer does during a session, and how each feature behaves. The
 Windows, macOS and Linux viewers offer the same features; where a control
 sits differs, and each section says where. The Linux viewer's controls sit
 where the macOS viewer's do: a toolbar over the video, whose gear menu holds
-the session's options. For how a session is set up, see
+the session's options. A browser can be a viewer too, with fewer features
+(see [in a browser](#in-a-browser)). For how a session is set up, see
 [architecture](architecture.md#how-a-session-is-set-up); for the video
 itself, see [video](video.md).
 
@@ -80,6 +81,58 @@ starts, with **Retry now**. Session choices described below survive a
 reconnect unless they say otherwise. Capture, encoder, decoder and
 presentation failures end only the session; the Agent goes back to waiting
 and stays available.
+
+## In a browser
+
+**Connect** on a device has two parts: **MeshRMM Remote app**, which opens
+the installed viewer, and **This browser**, which opens the session in a new
+tab at `/remote?id=<device>` (`&mode=background` for the background
+desktop), with nothing to install. The browser needs the website over HTTPS,
+WebRTC and WebCodecs video decoding: a current Chrome, Edge or Firefox
+(Safari is untested). The page says so when the browser lacks one of them.
+
+The page redeems the handoff itself and then works as a viewer: the same
+signaling, the same data channels and the same messages, so the Agent needs
+nothing new. It decodes the H.264 video with the browser's WebCodecs and
+draws it on a canvas. It has:
+
+- The display and quality menus. Displays are grouped by desktop session,
+  as in the [display menu](#sessions-and-displays).
+- **Ctrl+Alt+Del** for Windows devices.
+- **Type text**, in place of a shared clipboard: the device types what you
+  enter, up to 5,000 characters, into whatever has focus there, as **Type
+  clipboard** does (see [clipboard](#clipboard)). **Stop typing**, a new
+  text or a key you press stops it. **Paste clipboard** fills the box from
+  the browser's clipboard, where the browser allows it.
+- **Settings**, which has the [session options](#session-options) as the
+  company allows them, plus a choice to show the device's pointer in the
+  video. Otherwise the page shows it as the local pointer.
+- **Full screen**. In Chrome and Edge it also takes the keyboard, so that
+  Escape and the browser's own shortcuts reach the device; hold Escape to
+  leave.
+- **Disconnect**, which ends the session.
+
+Click the screen to give it the keyboard. Keys go by their place on the
+keyboard, as with the Linux viewer, and Command on a Mac is the Windows key.
+Outside full screen the browser keeps its own shortcuts, such as closing
+the tab. Leaving the tab, switching windows or hiding the page lets go of
+held keys and buttons. A hidden page also pauses the video.
+
+The page waits for the user's approval, reconnects and retries as the
+installed viewer does (see [starting and ending](#starting-and-ending)), and
+enforces **Disconnect when idle**. If the device is busy with another
+session, the page says so and offers **Close that session and connect**;
+closing another technician's session needs `sessions.close_any`. Leaving or
+reloading the page ends the session, and the browser asks first.
+
+The browser can't do these:
+
+- Audio, clipboard sync, file transfer, chat, recording, annotations, the
+  toolbox, credentials, power actions or the diagnostics overlay.
+- H.265 or 4:4:4. It decodes H.264 4:2:0 only.
+- Relay through the HTTPS port. It needs UDP to the device or to the
+  server's TURN relay, so on a network that blocks UDP the page fails to
+  connect and suggests the Remote app.
 
 ## Sessions and displays
 
@@ -204,7 +257,11 @@ only later copies.
 
 **Type clipboard** (clipboard icon) types the viewer's clipboard text as
 keystrokes, for places a paste can't reach. Windows and macOS devices take
-any character. A Linux device presses the keys of its session's keyboard
+any character. A Windows device types a key at a time, as fast as apps such
+as Windows 11 Notepad take keys without losing any: about 40 characters of
+prose a second, so 5,000 characters take about two minutes. Stopping it
+takes effect after the piece being typed, at most about 1.5 s of prose
+later. A Linux device presses the keys of its session's keyboard
 layout, AltGr and dead keys included; in an X11 session it binds a spare key
 to any character the layout lacks while typing it, and in a Wayland session
 it skips such characters (see [Platform parity](platform-parity.md#input)).
@@ -404,7 +461,9 @@ signed-in user; logout uses `WTSLogoffSession`.
   `~/Library/Logs/MeshRMM/remote.log` on macOS and
   `~/.local/state/meshrmm-remote/remote.log` on Linux (under
   `$XDG_STATE_HOME`), rotated at 10 MiB with three older files kept. Connection and video statistics are logged every 30
-  seconds, and ICE logs say whether the connection is `direct` or `turn`.
+  seconds, and ICE logs say whether the connection is `direct`, `turn`, or
+  `turn over https` when the network blocks UDP and the relay goes through
+  the server's HTTPS port. The overlay says so too.
 - The diagnostics overlay (F12) updates every two seconds.
 - Viewer preferences are in `MeshRMM/viewer-preferences.json` under
   Application Support (macOS) or `%APPDATA%` (Windows), and in
@@ -425,7 +484,7 @@ that fails rolls back.
 
 ## Limits
 
-- One viewer per device at a time, and no browser client.
+- One viewer per device at a time.
 - Video goes over a WebRTC data channel built for this, not an RTP track.
 - Ctrl+Alt+Del needs the installed Windows service; a console-mode Agent
   cannot send it.

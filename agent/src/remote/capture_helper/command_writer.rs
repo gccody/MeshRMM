@@ -22,7 +22,7 @@ const COMMAND_SLOTS: usize = 64;
 /// Bytes queued or being written: two clipboard copies and a control message.
 const COMMAND_BYTES: usize = 2 * MAX_CLIPBOARD_WIRE_BYTES + MAX_CONTROL_BYTES;
 /// How long the viewer's input waits for room before the helper counts as
-/// stuck. A helper takes milliseconds to type a piece of text.
+/// stuck. A helper types a piece of text in 1.5 s, or 4.2 s at most.
 const INPUT_ROOM_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct CommandWriter {

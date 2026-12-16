@@ -517,9 +517,20 @@ yet.
 | Keyboard, mouse and wheel | Yes (`SendInput`) | Yes (Quartz events) | Yes (uinput virtual devices) |
 | Input at the sign-in and lock screens | Yes | Yes | Yes |
 | Windows key | Windows | Command | Super |
-| Type clipboard | Yes, any character | Yes, any character | X11: Yes, any character. Wayland: Partly, the characters of the session's layout |
+| Type clipboard | Yes, any character, about 40 a second | Yes, any character | X11: Yes, any character. Wayland: Partly, the characters of the session's layout |
 | Send Ctrl+Alt+Del | Yes | No | No |
 
+- **Type clipboard on Windows** sends each character through `SendInput` as
+  `VK_PACKET` keys, one for each UTF-16 unit, and line breaks and tabs as
+  Enter and Tab, a key at a time: 15 ms after a letter or digit and 50 ms
+  after any other character (`agent/src/remote/input.rs`). Windows 11
+  Notepad, with its default spell check, inserts a typed character some
+  time after it reads the key, so keys sent faster come out wrong: line
+  breaks first, then one character repeated, and characters lost after the
+  ends of words. Windows PowerShell 5.1's PSReadLine in a classic console
+  window ignores `VK_PACKET` keys, so only line breaks and tabs reach it
+  there; cmd, Windows Terminal and PowerShell without PSReadLine take every
+  character.
 - **Type clipboard on Linux** presses keys through uinput, which sends key
   codes, not characters; the display server turns them into characters with
   the session's keyboard layout. The session's helper reads that layout (X11:

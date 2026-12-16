@@ -3665,6 +3665,7 @@ dependencies = [
  "meshrmm-protocol-types",
  "postcard",
  "serde",
+ "serde_json",
  "thiserror 2.0.20",
 ]
 
@@ -3778,6 +3779,7 @@ dependencies = [
  "meshrmm-log-file",
  "meshrmm-protocol-types",
  "meshrmm-self-update",
+ "meshrmm-signaling-client",
  "openidconnect",
  "openssl",
  "rcgen 0.14.10",
@@ -3811,6 +3813,7 @@ dependencies = [
  "uuid",
  "webauthn-rs",
  "webauthn-rs-proto",
+ "webrtc",
  "webrtc-util",
  "zeroize",
  "zip",
@@ -3842,6 +3845,7 @@ dependencies = [
  "anyhow",
  "futures-util",
  "getrandom 0.3.4",
+ "meshrmm-protocol-types",
  "rcgen 0.13.2",
  "rustls",
  "rustls-native-certs",

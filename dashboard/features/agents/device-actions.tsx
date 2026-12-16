@@ -18,6 +18,7 @@ import {
 import { usePopover } from "../../lib/use-popover";
 import { filesPagePath } from "../files/model";
 import { terminalPagePath } from "../terminal/model";
+import { ConnectOptions } from "../remote/connect-options";
 import { type Agent, hasBackgroundDesktop } from "./types";
 
 // What the signed-in user may do with a device.
@@ -102,8 +103,8 @@ export function TerminalLink({ agent, className }: { agent: Agent; className: st
   );
 }
 
-// Connects to the console, or to background mode, whichever the user may
-// open and the device has. With both allowed it asks which.
+// Connects to the console or the background desktop, whichever the user may
+// open and the device has, in the Remote app or in a browser tab.
 export function ConnectButton({ agent, allowed, stale, className, onRemote, onRemoteBackground }: {
   agent: Agent;
   allowed: DeviceActions;
@@ -117,24 +118,20 @@ export function ConnectButton({ agent, allowed, stale, className, onRemote, onRe
   // The handoff API checks the device itself, so a stale list only warns.
   const title = stale ? "Status may be out of date" : undefined;
 
-  if (!allowed.connect || !allowed.connectBackground) {
-    const background = !allowed.connect;
-    return (
-      <button type="button" className={className} title={title} onClick={() => (background ? onRemoteBackground : onRemote)(agent)} aria-label={background ? `Connect to ${agent.name} in background` : `Connect to ${agent.name}`}>
-        {background ? <Layers size={15} aria-hidden="true" /> : <Monitor size={15} aria-hidden="true" />}Connect
-      </button>
-    );
-  }
-
   return (
     <div className="popover-anchor" ref={container}>
       <button ref={trigger} type="button" className={className} title={title} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? menuId : undefined} aria-label={`Connect to ${agent.name}`}>
-        <Monitor size={15} aria-hidden="true" />Connect<ChevronDown size={14} aria-hidden="true" />
+        {allowed.connect ? <Monitor size={15} aria-hidden="true" /> : <Layers size={15} aria-hidden="true" />}Connect<ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && (
         <div id={menuId} className="popover menu" role="group" aria-label={`Connect to ${agent.name}`}>
-          <button type="button" onClick={() => { close(); onRemote(agent); }}><Monitor size={16} aria-hidden="true" />Console</button>
-          <button type="button" onClick={() => { close(); onRemoteBackground(agent); }}><Layers size={16} aria-hidden="true" />Background</button>
+          <ConnectOptions
+            agent={agent}
+            console={allowed.connect}
+            background={allowed.connectBackground}
+            onApp={(background) => (background ? onRemoteBackground : onRemote)(agent)}
+            onChoose={close}
+          />
         </div>
       )}
     </div>

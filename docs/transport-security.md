@@ -11,6 +11,9 @@ credential. Viewer session requests and Agent enrollment are HTTPS-only,
 redirects included. Plain WebSockets appear only in unit tests of network
 liveness, which don't use the authenticated connector.
 
+The browser viewer runs in the website, so its requests and signaling
+socket use the website's own HTTPS origin, under the browser's TLS settings.
+
 Every native HTTPS and WSS client offers **only TLS 1.3**: the Agent's and
 viewer's signaling WebSockets, the viewer's session API requests, the Agent's
 enrollment request, and both update checks and downloads. A server, or the
@@ -37,14 +40,18 @@ data. `server/tests/tls.rs` checks that a second connection resumes.
 
 Screen, audio, input, clipboard, files and chat use WebRTC data channels,
 which WebRTC encrypts with DTLS 1.2; the WebRTC stack has no DTLS 1.3. A TURN
-relay forwards the encrypted traffic and cannot read it.
+relay forwards the encrypted traffic and cannot read it. That holds for a
+peer that reaches the relay through the HTTPS port as well: its tunnel is a
+TLS 1.3 WebSocket that carries the same DTLS datagrams.
 
 The DTLS defaults allow only ECDHE with AES-128-GCM-SHA256 or
 ChaCha20-Poly1305-SHA256. A peer that offers only CBC suites cannot connect.
 webrtc 0.14 has no setting for this, so the policy is a small patch to the
 `dtls` crate, described with its upgrade notes in
 [the vendor note](../vendor/dtls/MESHRMM.md). Each completed handshake logs
-the negotiated cipher, and never keys, tokens or payloads.
+the negotiated cipher, and never keys, tokens or payloads. Current browsers
+offer the GCM suites, so a browser viewer connects under this policy, over
+DTLS 1.2.
 `crates/session-transport/tests/dtls_security.rs` runs real handshakes: GCM
 defaults, ChaCha20-only peers, peers that prefer CBC but support GCM, and
 refusal of CBC-only peers in both roles.
@@ -72,10 +79,14 @@ The certificates survive restarts and upgrades:
 | Windows viewer | `%APPDATA%\MeshRMM\viewer-identity` | The user's profile permissions |
 | macOS viewer | `~/Library/Application Support/MeshRMM/viewer-identity` | Owner-only directory, key file mode 0600 |
 | Linux viewer | `~/.config/meshrmm-remote/viewer-identity` (under `$XDG_CONFIG_HOME`) | Owner-only directory, key file mode 0600 |
+| Browser viewer | The website's IndexedDB, database `meshrmm-remote` | The browser profile; WebRTC never exposes the private key |
 
 Keys expire after five years. A corrupt or expired identity is not replaced
 silently. Keep identity files out of release artifacts and don't copy them
-between computers.
+between computers. A browser's ECDSA P-256 certificate is the exception: it
+lasts a year and is replaced a week before it expires, so a block on it
+lapses then. A browser that can't store it, for example with the site's
+storage blocked, uses a new certificate for each connection.
 
 Three optional commands work on the local identity, without contacting a
 server (`crates/session-transport/src/identity.rs`):
@@ -99,8 +110,14 @@ account's or a device's access on the server; do that in the website.
 - A handoff from the browser to the viewer works once, for 60 seconds. The
   viewer exchanges it for a session token, which only that session accepts.
   An Agent's token cannot end a session.
+- The browser viewer keeps its session token in the page's memory only. On
+  the signaling WebSocket it sends the token as a subprotocol, since a
+  browser can't set the `Authorization` header there, and the server answers
+  with `meshrmm.signal` alone. A proxy that logs WebSocket request headers
+  would log the token. It works only for that session.
 - TURN credentials are issued per session, signed with the server's instance
-  key, and stop working when the session ends.
+  key, and stop working when the session ends. A relay tunnel takes the
+  peer's session token, and the session's end closes it.
 - The website's sign-in is a server-side session behind an HttpOnly
   `__Host-` cookie, with same-origin checks on every change.
 

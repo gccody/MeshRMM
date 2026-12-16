@@ -135,6 +135,12 @@ pub trait ScreenInput: Send + Sync {
     fn poll_files(&self) -> Option<meshrmm_protocol::FileMessage>;
     fn files_ready(&self) -> Arc<tokio::sync::Notify>;
     fn apply(&self, input: RemoteInput) -> anyhow::Result<()>;
+    /// How long typing `text` takes once `apply` has returned with it: the
+    /// next piece of a text goes no sooner. Input that types its text before
+    /// `apply` returns takes none.
+    fn typing_time(&self, _text: &str) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
     fn annotate(&self, annotation: meshrmm_protocol::Annotation) -> anyhow::Result<()>;
     fn release_all(&self) -> anyhow::Result<()>;
     fn cursor_shape(&self) -> CursorShape;

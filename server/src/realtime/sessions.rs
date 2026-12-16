@@ -92,6 +92,13 @@ impl Role {
         }
     }
 
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Client => "client",
+            Self::Agent => "agent",
+        }
+    }
+
     fn other(self) -> Self {
         match self {
             Self::Client => Self::Agent,
@@ -895,6 +902,9 @@ mod tests {
         assert_eq!(Role::parse("client"), Some(Role::Client));
         assert_eq!(Role::parse("agent"), Some(Role::Agent));
         assert_eq!(Role::parse("viewer"), None);
+        for role in [Role::Client, Role::Agent] {
+            assert_eq!(Role::parse(role.as_str()), Some(role));
+        }
         assert_eq!(Role::Client.other(), Role::Agent);
         assert_eq!(Role::Agent.other(), Role::Client);
     }

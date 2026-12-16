@@ -17,7 +17,9 @@ use meshrmm_server::{
     config::Config,
     realtime::{Sessions, sessions::Timeouts},
 };
+use meshrmm_signaling_client::relay::SessionRelay;
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use turn::client::{Client, ClientConfig};
 use webrtc_util::Conn;
 
@@ -384,6 +386,79 @@ async fn signaling_relays_between_the_viewer_and_the_agent() {
             json!({ "type": "ice_complete" })
         );
         quiet(&mut control, Duration::from_millis(100)).await;
+
+        app.finish().await;
+    }
+}
+
+/// Opens a signaling socket as a browser does, with the token in a
+/// subprotocol, and returns it with the subprotocol the server chose.
+async fn browser_signal(
+    server: &Server,
+    session_id: &str,
+    protocols: &str,
+) -> Result<(Ws, Option<String>), u16> {
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+
+    let mut request = server
+        .ws_url(&format!(
+            "/v1/remote/sessions/{session_id}/signal?role=client"
+        ))
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", protocols.parse().unwrap());
+    match tokio_tungstenite::connect_async(request).await {
+        Ok((socket, response)) => {
+            let chosen = response
+                .headers()
+                .get("sec-websocket-protocol")
+                .map(|value| value.to_str().unwrap().to_owned());
+            Ok((socket, chosen))
+        }
+        Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+        Err(error) => panic!("could not connect: {error}"),
+    }
+}
+
+#[tokio::test]
+async fn browsers_signal_with_their_token_as_a_subprotocol() {
+    for app in apps().await {
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let live = start(&app, &mut admin, &agent, &mut control).await;
+
+        for wrong in [
+            format!("meshrmm.signal, meshrmm.token.{}", live.agent_token),
+            "meshrmm.signal, meshrmm.token.".to_owned(),
+            "meshrmm.signal".to_owned(),
+        ] {
+            assert_eq!(
+                browser_signal(&server, &live.id, &wrong).await.unwrap_err(),
+                401,
+                "{}: {wrong}",
+                app.name
+            );
+        }
+
+        let mut peer = live.agent(&server).await;
+        let (mut browser, chosen) = browser_signal(
+            &server,
+            &live.id,
+            &format!("meshrmm.signal, meshrmm.token.{}", live.client_token),
+        )
+        .await
+        .unwrap();
+        // Only the protocol is echoed, never the token.
+        assert_eq!(chosen.as_deref(), Some("meshrmm.signal"), "{}", app.name);
+        send_json(&mut browser, json!({ "type": "ready" })).await;
+        assert_eq!(receive_json(&mut peer).await, json!({ "type": "ready" }));
+        let offer = json!({ "type": "offer", "sdp": "v=0" });
+        send_json(&mut peer, offer.clone()).await;
+        assert_eq!(receive_json(&mut browser).await, offer);
 
         app.finish().await;
     }
@@ -974,6 +1049,356 @@ async fn sessions_relay_through_the_built_in_turn_server() {
         app.state.turn.stop().await;
         app.finish().await;
     }
+}
+
+async fn relay(server: &Server, session_id: &str, role: &str, token: &str) -> Result<Ws, u16> {
+    common::ws(
+        &server.ws_url(&format!(
+            "/v1/remote/sessions/{session_id}/relay?role={role}"
+        )),
+        &[("authorization", &format!("Bearer {token}"))],
+    )
+    .await
+}
+
+/// A TURN client's socket that is a relay tunnel: one datagram in each
+/// binary message, all of them to and from the TURN server.
+struct TunnelSocket {
+    sink: tokio::sync::Mutex<futures_util::stream::SplitSink<Ws, WsMessage>>,
+    stream: tokio::sync::Mutex<futures_util::stream::SplitStream<Ws>>,
+}
+
+/// Where the TURN client thinks its server is. The tunnel has only one end.
+const TUNNEL_SERVER: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 3478);
+
+fn not_a_stream() -> webrtc_util::Error {
+    webrtc_util::Error::Other("a tunnel only sends and receives datagrams".into())
+}
+
+#[async_trait::async_trait]
+impl Conn for TunnelSocket {
+    async fn connect(&self, _addr: SocketAddr) -> webrtc_util::Result<()> {
+        Err(not_a_stream())
+    }
+
+    async fn recv(&self, _buf: &mut [u8]) -> webrtc_util::Result<usize> {
+        Err(not_a_stream())
+    }
+
+    async fn recv_from(&self, buf: &mut [u8]) -> webrtc_util::Result<(usize, SocketAddr)> {
+        use futures_util::StreamExt;
+
+        let mut stream = self.stream.lock().await;
+        loop {
+            match stream.next().await {
+                Some(Ok(WsMessage::Binary(datagram))) => {
+                    let length = datagram.len().min(buf.len());
+                    buf[..length].copy_from_slice(&datagram[..length]);
+                    return Ok((length, TUNNEL_SERVER));
+                }
+                Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => {}
+                other => {
+                    return Err(webrtc_util::Error::Other(format!(
+                        "the tunnel ended: {other:?}"
+                    )));
+                }
+            }
+        }
+    }
+
+    async fn send(&self, _buf: &[u8]) -> webrtc_util::Result<usize> {
+        Err(not_a_stream())
+    }
+
+    async fn send_to(&self, buf: &[u8], _target: SocketAddr) -> webrtc_util::Result<usize> {
+        self.sink
+            .lock()
+            .await
+            .send(WsMessage::Binary(buf.to_vec().into()))
+            .await
+            .map_err(|error| webrtc_util::Error::Other(error.to_string()))?;
+        Ok(buf.len())
+    }
+
+    fn local_addr(&self) -> webrtc_util::Result<SocketAddr> {
+        Ok(SocketAddr::from(([127, 0, 0, 1], 1)))
+    }
+
+    fn remote_addr(&self) -> Option<SocketAddr> {
+        Some(TUNNEL_SERVER)
+    }
+
+    async fn close(&self) -> webrtc_util::Result<()> {
+        Ok(())
+    }
+
+    fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
+        self
+    }
+}
+
+/// A TURN client with a session's credentials, through a relay tunnel.
+async fn tunneled_turn_client(tunnel: Ws, username: &str, password: &str) -> Client {
+    use futures_util::StreamExt;
+
+    let (sink, stream) = tunnel.split();
+    let client = Client::new(ClientConfig {
+        stun_serv_addr: TUNNEL_SERVER.to_string(),
+        turn_serv_addr: TUNNEL_SERVER.to_string(),
+        username: username.to_owned(),
+        password: password.to_owned(),
+        realm: String::new(),
+        software: String::new(),
+        rto_in_ms: 0,
+        conn: Arc::new(TunnelSocket {
+            sink: tokio::sync::Mutex::new(sink),
+            stream: tokio::sync::Mutex::new(stream),
+        }),
+        vnet: None,
+    })
+    .await
+    .unwrap();
+    client.listen().await.unwrap();
+    client
+}
+
+#[tokio::test]
+async fn peers_reach_the_relay_through_the_https_port() {
+    for app in apps().await {
+        let address = app.state.turn.start(&turn_config()).await.unwrap().unwrap();
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let live = start(&app, &mut admin, &agent, &mut control).await;
+        let password = live.bootstrap["ice_servers"][1]["credential"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Each peer's tunnel takes its own token.
+        assert_eq!(
+            relay(&server, &live.id, "client", &live.agent_token)
+                .await
+                .err(),
+            Some(401),
+            "{}",
+            app.name
+        );
+        assert_eq!(
+            relay(&server, &live.id, "viewer", &live.client_token)
+                .await
+                .err(),
+            Some(400),
+            "{}",
+            app.name
+        );
+
+        // A tunneled viewer relays to a peer on UDP, and to a tunneled Agent,
+        // whose relay takes its datagrams inside the server.
+        let viewer_tunnel = relay(&server, &live.id, "client", &live.client_token)
+            .await
+            .unwrap();
+        let agent_tunnel = relay(&server, &live.id, "agent", &live.agent_token)
+            .await
+            .unwrap();
+        let viewer = tunneled_turn_client(viewer_tunnel, &live.id, &password).await;
+        let tunneled_agent = tunneled_turn_client(agent_tunnel, &live.id, &password).await;
+        let udp_peer = turn_client(address, &live.id, &password).await;
+        let viewer_relay = viewer.allocate().await.unwrap();
+        let agent_relay = tunneled_agent.allocate().await.unwrap();
+        let udp_relay = udp_peer.allocate().await.unwrap();
+        let relayed = viewer_relay.local_addr().unwrap();
+        assert!((42000..=42999).contains(&relayed.port()), "{relayed}");
+        assert!(
+            relays_between(&viewer_relay, &udp_relay).await,
+            "{}",
+            app.name
+        );
+        assert!(
+            relays_between(&viewer_relay, &agent_relay).await,
+            "{}",
+            app.name
+        );
+
+        // A tunnel without the session's TURN password opens no relay.
+        let stranger = tunneled_turn_client(
+            relay(&server, &live.id, "agent", &live.agent_token)
+                .await
+                .unwrap(),
+            &live.id,
+            "not-the-password",
+        )
+        .await;
+        assert!(stranger.allocate().await.is_err(), "{}", app.name);
+        stranger.close().await.unwrap();
+
+        // A peer's next tunnel replaces its last, and ending the session
+        // closes the rest.
+        let mut first = relay(&server, &live.id, "client", &live.client_token)
+            .await
+            .unwrap();
+        let mut second = relay(&server, &live.id, "client", &live.client_token)
+            .await
+            .unwrap();
+        assert_eq!(receive_close(&mut first).await, 4001, "{}", app.name);
+        assert_eq!(live.post(&mut admin, "end").await.status, 204);
+        assert_eq!(receive_json(&mut control).await, live.ended());
+        assert_eq!(receive_close(&mut second).await, 4001, "{}", app.name);
+        assert_eq!(
+            relay(&server, &live.id, "client", &live.client_token)
+                .await
+                .err(),
+            Some(410),
+            "{}",
+            app.name
+        );
+
+        for client in [viewer, tunneled_agent, udp_peer] {
+            client.close().await.unwrap();
+        }
+        app.state.turn.stop().await;
+        app.finish().await;
+    }
+}
+
+/// A WebRTC peer that has no address of its own to offer, so it connects
+/// only through `relay`'s TURN server.
+async fn relay_only_peer(relay: &SessionRelay) -> webrtc::peer_connection::RTCPeerConnection {
+    use webrtc::{
+        api::{APIBuilder, setting_engine::SettingEngine},
+        ice_transport::ice_server::RTCIceServer,
+        peer_connection::configuration::RTCConfiguration,
+    };
+
+    let mut settings = SettingEngine::default();
+    settings.set_ip_filter(Box::new(|_| false));
+    APIBuilder::new()
+        .with_setting_engine(settings)
+        .build()
+        .new_peer_connection(RTCConfiguration {
+            ice_servers: relay
+                .ice_servers()
+                .iter()
+                .map(|server| RTCIceServer {
+                    urls: server.urls.clone(),
+                    username: server.username.clone().unwrap_or_default(),
+                    credential: server.credential.clone().unwrap_or_default(),
+                })
+                .collect(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+}
+
+/// Offers from `offerer` and answers from `answerer`, each with every
+/// candidate it gathered.
+async fn negotiate(
+    offerer: &webrtc::peer_connection::RTCPeerConnection,
+    answerer: &webrtc::peer_connection::RTCPeerConnection,
+) {
+    let mut gathered = offerer.gathering_complete_promise().await;
+    offerer
+        .set_local_description(offerer.create_offer(None).await.unwrap())
+        .await
+        .unwrap();
+    gathered.recv().await;
+    answerer
+        .set_remote_description(offerer.local_description().await.unwrap())
+        .await
+        .unwrap();
+    let mut gathered = answerer.gathering_complete_promise().await;
+    answerer
+        .set_local_description(answerer.create_answer(None).await.unwrap())
+        .await
+        .unwrap();
+    gathered.recv().await;
+    offerer
+        .set_remote_description(answerer.local_description().await.unwrap())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn webrtc_peers_connect_through_their_relay_tunnels() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let app = apps().await.into_iter().next().unwrap();
+    app.state.turn.start(&turn_config()).await.unwrap().unwrap();
+    let server = app.serve().await;
+    let mut admin = set_up(&app).await;
+    let agent = app.enroll(&mut admin, "Desk").await;
+    let mut control = agent.connect(&server).await.unwrap();
+    let live = start(&app, &mut admin, &agent, &mut control).await;
+    let ice_servers: Vec<meshrmm_protocol_types::IceServer> =
+        serde_json::from_value(live.bootstrap["ice_servers"].clone()).unwrap();
+
+    // Both peers relay through the HTTPS port, as on networks that block
+    // UDP, and their relays pass the session's datagrams inside the server.
+    let viewer_relay = SessionRelay::tunnel(
+        ice_servers.clone(),
+        relay(&server, &live.id, "client", &live.client_token)
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let agent_relay = SessionRelay::tunnel(
+        ice_servers,
+        relay(&server, &live.id, "agent", &live.agent_token)
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(viewer_relay.tunneled() && agent_relay.tunneled());
+    let viewer = relay_only_peer(&viewer_relay).await;
+    let device = relay_only_peer(&agent_relay).await;
+
+    let (arrived, mut received) = tokio::sync::mpsc::unbounded_channel();
+    device.on_data_channel(Box::new(move |channel| {
+        let arrived = arrived.clone();
+        Box::pin(async move {
+            channel.on_message(Box::new(move |message| {
+                let _ = arrived.send(message.data.to_vec());
+                Box::pin(async {})
+            }));
+        })
+    }));
+    let channel = viewer.create_data_channel("control", None).await.unwrap();
+    let (opened, open) = tokio::sync::oneshot::channel();
+    let opened = std::sync::Mutex::new(Some(opened));
+    channel.on_open(Box::new(move || {
+        if let Some(opened) = opened.lock().unwrap().take() {
+            let _ = opened.send(());
+        }
+        Box::pin(async {})
+    }));
+    negotiate(&viewer, &device).await;
+    for peer in [&viewer, &device] {
+        let sdp = peer.local_description().await.unwrap().sdp;
+        assert!(sdp.contains("typ relay"), "{sdp}");
+        assert!(!sdp.contains("typ host"), "{sdp}");
+    }
+    tokio::time::timeout(Duration::from_secs(20), open)
+        .await
+        .expect("the data channel opens through the tunnels")
+        .unwrap();
+    channel
+        .send(&bytes::Bytes::from_static(b"hello through the tunnel"))
+        .await
+        .unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(10), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(message, b"hello through the tunnel");
+
+    viewer.close().await.unwrap();
+    device.close().await.unwrap();
+    app.state.turn.stop().await;
+    app.finish().await;
 }
 
 /// The session request queued for a stand-in Agent connection.

@@ -34,6 +34,7 @@ import { usePopover } from "../../lib/use-popover";
 import { DEFAULT_DEVICE_FILTERS, NO_COMPANY, serializeDeviceFilters } from "../agents/device-filters";
 import { companyName } from "../agents/model";
 import { type Agent, hasBackgroundDesktop } from "../agents/types";
+import { ConnectOptions } from "../remote/connect-options";
 import { useCompanies, useDevice, useDeviceReading, useTags } from "../agents/use-devices";
 import { DeviceApplications } from "../applications/device-applications";
 import { MoveDeviceDialog } from "../companies/company-dialogs";
@@ -246,8 +247,8 @@ function DeviceActionsBar({ agent }: { agent: Agent }) {
   );
 }
 
-// Connects to the console, or to background mode, whichever the user may
-// open and the device has; with both, it asks which.
+// Connects to the console or the background desktop, whichever the user may
+// open and the device has, in the Remote app or in a browser tab.
 function ConnectMenu({ agent, console, background, busy, onConnect }: {
   agent: Agent;
   console: boolean;
@@ -256,23 +257,14 @@ function ConnectMenu({ agent, console, background, busy, onConnect }: {
   onConnect: (background: boolean) => void;
 }) {
   const { open, setOpen, close, container, trigger } = usePopover();
-  if (!console || !background) {
-    return (
-      <button type="button" className="primary-button" disabled={busy} onClick={() => onConnect(!console)}>
-        {busy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : console ? <Monitor size={15} aria-hidden="true" /> : <Layers size={15} aria-hidden="true" />}
-        {console ? "Connect" : "Connect in background"}
-      </button>
-    );
-  }
   return (
     <div className="popover-anchor" ref={container}>
       <button ref={trigger} type="button" className="primary-button" disabled={busy} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? "device-connect-menu" : undefined}>
-        {busy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Monitor size={15} aria-hidden="true" />}Connect<ChevronDown size={14} aria-hidden="true" />
+        {busy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : console ? <Monitor size={15} aria-hidden="true" /> : <Layers size={15} aria-hidden="true" />}Connect<ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && (
         <div id="device-connect-menu" className="popover menu" role="group" aria-label={`Connect to ${agent.name}`}>
-          <button type="button" onClick={() => { close(); onConnect(false); }}><Monitor size={16} aria-hidden="true" />Console</button>
-          <button type="button" onClick={() => { close(); onConnect(true); }}><Layers size={16} aria-hidden="true" />Background</button>
+          <ConnectOptions agent={agent} console={console} background={background} onApp={onConnect} onChoose={close} />
         </div>
       )}
     </div>

@@ -1,0 +1,446 @@
+// What the browser viewer's page and connection share, without the browser
+// APIs: addresses, the server's session and signaling messages, when to
+// reconnect, and what to tell the technician. Imports carry the .ts
+// extension so node:test can load this module directly.
+import type { CursorShape, DesktopSession, Display, QualityPreset } from "./protocol.ts";
+import { ALL_DISPLAYS_ID } from "./protocol.ts";
+
+export const signalSocketUrl = (location: Pick<Location, "protocol" | "host">, sessionId: string) =>
+  `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/v1/remote/sessions/${encodeURIComponent(sessionId)}/signal?role=client`;
+
+// A browser can't set a WebSocket's Authorization header, so the session
+// token goes as a second subprotocol, which the server never echoes.
+export const signalProtocols = (token: string) => ["meshrmm.signal", `meshrmm.token.${token}`];
+
+export type TogglePolicy = { enabled: boolean; allow_override: boolean };
+// `minutes` null never disconnects.
+export type IdleDisconnectPolicy = { minutes: number | null; allow_override: boolean };
+
+// What redeeming a handoff or resuming a session gives the viewer.
+export type SessionBootstrap = {
+  session_id: string;
+  signaling_token: string;
+  expires_at_unix_ms: number;
+  ice_servers: { urls: string[]; username?: string; credential?: string }[];
+  start_in_background: boolean;
+  idle_policy: TogglePolicy;
+  idle_disconnect: IdleDisconnectPolicy;
+  clear_clipboard_policy: TogglePolicy;
+  display_border: boolean;
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function togglePolicy(value: unknown): TogglePolicy {
+  const policy = isRecord(value) ? value : {};
+  return { enabled: policy.enabled !== false, allow_override: policy.allow_override !== false };
+}
+
+function idleDisconnectPolicy(value: unknown): IdleDisconnectPolicy {
+  const policy = isRecord(value) ? value : {};
+  const minutes = typeof policy.minutes === "number" && Number.isInteger(policy.minutes) && policy.minutes > 0 ? policy.minutes : null;
+  return { minutes, allow_override: policy.allow_override !== false };
+}
+
+// The server's session bootstrap, or an error for anything else.
+export function parseBootstrap(value: unknown): SessionBootstrap {
+  if (!isRecord(value) || typeof value.session_id !== "string" || typeof value.signaling_token !== "string" || !Array.isArray(value.ice_servers)) {
+    throw new Error("The server's answer had no remote session in it.");
+  }
+  return {
+    session_id: value.session_id,
+    signaling_token: value.signaling_token,
+    expires_at_unix_ms: typeof value.expires_at_unix_ms === "number" ? value.expires_at_unix_ms : 0,
+    // RTCPeerConnection refuses a server without addresses, so there are none.
+    ice_servers: value.ice_servers
+      .filter(isRecord)
+      .map((server) => ({
+        urls: (Array.isArray(server.urls) ? server.urls : [server.urls]).filter((url): url is string => typeof url === "string" && url !== ""),
+        ...(typeof server.username === "string" ? { username: server.username } : {}),
+        ...(typeof server.credential === "string" ? { credential: server.credential } : {}),
+      }))
+      .filter((server) => server.urls.length > 0),
+    start_in_background: value.start_in_background === true,
+    idle_policy: togglePolicy(value.idle_policy),
+    idle_disconnect: idleDisconnectPolicy(value.idle_disconnect),
+    clear_clipboard_policy: togglePolicy(value.clear_clipboard_policy),
+    display_border: value.display_border !== false,
+  };
+}
+
+// The setting in force: the technician's choice where the company allows
+// one, else the company's.
+export const effective = (policy: TogglePolicy, choice: boolean | null) => (policy.allow_override && choice !== null ? choice : policy.enabled);
+
+// A message on the session's signaling socket, as the Agent and server send
+// them (crates/protocol-types/src/signaling.rs).
+export type Signal =
+  | { type: "offer"; sdp: string }
+  | { type: "ice_candidate"; candidate: string; sdp_mid?: string; sdp_mline_index?: number; username_fragment?: string }
+  | { type: "ice_complete" }
+  | { type: "awaiting_approval"; remaining_seconds: number }
+  | { type: "peer_left" }
+  | { type: "error"; message: string; code?: string };
+
+// A signaling message the browser acts on, or null for any other.
+export function parseSignal(text: string): Signal | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(value)) return null;
+  switch (value.type) {
+    case "offer":
+      return typeof value.sdp === "string" ? { type: "offer", sdp: value.sdp } : null;
+    case "ice_candidate":
+      if (typeof value.candidate !== "string") return null;
+      return {
+        type: "ice_candidate",
+        candidate: value.candidate,
+        ...(typeof value.sdp_mid === "string" ? { sdp_mid: value.sdp_mid } : {}),
+        ...(typeof value.sdp_mline_index === "number" ? { sdp_mline_index: value.sdp_mline_index } : {}),
+        ...(typeof value.username_fragment === "string" ? { username_fragment: value.username_fragment } : {}),
+      };
+    case "ice_complete":
+    case "peer_left":
+      return { type: value.type };
+    case "awaiting_approval":
+      return { type: "awaiting_approval", remaining_seconds: typeof value.remaining_seconds === "number" ? value.remaining_seconds : 0 };
+    case "error":
+      return {
+        type: "error",
+        message: typeof value.message === "string" ? value.message : "",
+        ...(typeof value.code === "string" ? { code: value.code } : {}),
+      };
+    default:
+      return null;
+  }
+}
+
+// What the browser sends on the signaling socket.
+export type OutgoingSignal =
+  | { type: "ready" }
+  | { type: "activity" }
+  | { type: "end_session" }
+  | { type: "answer"; sdp: string }
+  | { type: "ice_candidate"; candidate: string; sdp_mid?: string; sdp_mline_index?: number; username_fragment?: string }
+  | { type: "ice_complete" };
+
+// The browser's ICE candidate as a signal, leaving out what it doesn't
+// know.
+export function candidateSignal(candidate: { candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null; usernameFragment?: string | null }): OutgoingSignal {
+  return {
+    type: "ice_candidate",
+    candidate: candidate.candidate,
+    ...(candidate.sdpMid != null ? { sdp_mid: candidate.sdpMid } : {}),
+    ...(candidate.sdpMLineIndex != null ? { sdp_mline_index: candidate.sdpMLineIndex } : {}),
+    ...(candidate.usernameFragment != null ? { username_fragment: candidate.usernameFragment } : {}),
+  };
+}
+
+// The Agent's candidate for RTCPeerConnection.addIceCandidate, which needs
+// a media section: without one named, the session's only one, its data
+// channels'.
+export const candidateInit = (signal: Extract<Signal, { type: "ice_candidate" }>) => ({
+  candidate: signal.candidate,
+  sdpMid: signal.sdp_mid ?? null,
+  sdpMLineIndex: signal.sdp_mline_index ?? (signal.sdp_mid === undefined ? 0 : null),
+  usernameFragment: signal.username_fragment ?? null,
+});
+
+// The server closes the viewer's signaling socket with 4001 (or 1008)
+// when the session has ended, and with 4000 when another socket took its
+// place.
+export const SESSION_ENDED_CLOSE_CODES: readonly number[] = [4001, 1008];
+export const SUPERSEDED_CLOSE_CODE = 4000;
+
+// Why an attempt to connect failed.
+export type Failure =
+  // The Agent stopped the session, saying why.
+  | { kind: "agent"; message: string; code?: string }
+  | { kind: "agent_left" }
+  // The server ended the session, or no longer has it.
+  | { kind: "ended"; reason: string }
+  | { kind: "superseded" }
+  | { kind: "signaling_lost" }
+  | { kind: "peer_failed"; connected: boolean }
+  | { kind: "no_video"; offerReceived: boolean; connected: boolean }
+  | { kind: "control_closed" }
+  // The browser couldn't decode the video, again and again.
+  | { kind: "video_failed"; message: string }
+  // The browser can't decode the device's video at all.
+  | { kind: "unsupported"; message: string }
+  | { kind: "idle"; minutes: number };
+
+// Retrying a session that can't start ends at the third failed attempt or
+// after a minute, not counting the time the device's user took to accept.
+export const STARTUP_ATTEMPTS = 3;
+export const STARTUP_DEADLINE_MS = 60_000;
+
+export type Disposition = "retry" | "give_up" | "terminal";
+
+// What follows a failed attempt, as in the native viewer (remote/src/
+// reconnect.rs): once the video has shown, the viewer reconnects until the
+// session ends; before that, it tries a few times.
+export function disposition(failure: Failure, everPresented: boolean, startupFailures: number, startupElapsedMs: number): Disposition {
+  switch (failure.kind) {
+    case "ended":
+    case "superseded":
+    case "unsupported":
+    case "idle":
+      return "terminal";
+    case "agent":
+      if (failure.code === "identity_mismatch" || failure.code === "connection_declined") return "terminal";
+      if (!everPresented && (failure.code === "video_encoder_unavailable" || failure.code === "no_mutual_profile")) return "terminal";
+      break;
+    default:
+      break;
+  }
+  if (everPresented) return "retry";
+  return startupFailures >= STARTUP_ATTEMPTS || startupElapsedMs >= STARTUP_DEADLINE_MS ? "give_up" : "retry";
+}
+
+// Why the page is reconnecting, as far as it can tell, which it says as the
+// native viewer does (remote/src/reconnect.rs).
+export type ReconnectReason = "device_unavailable" | "server_lost" | "interrupted" | "video_restarting";
+
+export const RECONNECT_TITLES: Record<ReconnectReason, string> = {
+  device_unavailable: "The device is restarting or offline",
+  server_lost: "The connection to the server was lost",
+  interrupted: "The connection to the device was interrupted",
+  video_restarting: "Restarting the device’s display",
+};
+
+export function reconnectReason(failure: Failure): ReconnectReason {
+  switch (failure.kind) {
+    case "agent_left":
+      return "device_unavailable";
+    case "no_video":
+      // An answer without a connection is the network's doing, not the
+      // device's.
+      return failure.offerReceived && !failure.connected ? "interrupted" : "device_unavailable";
+    case "signaling_lost":
+      return "server_lost";
+    case "peer_failed":
+      return "interrupted";
+    default:
+      return "video_restarting";
+  }
+}
+
+// What a resume that failed, with the server's `status` or none at all,
+// says about why: the server answers 409 for a device that is offline.
+export function resumeFailureReason(status: number | null): ReconnectReason | null {
+  if (status === null) return "server_lost";
+  return status === 409 || status >= 500 ? "device_unavailable" : null;
+}
+
+const NETWORK_ADVICE =
+  "The browser reaches the device over UDP, directly or through this server’s relay, and a firewall may be blocking it. The MeshRMM Remote app can also relay over HTTPS.";
+
+// Why the session stopped, for the technician.
+export function failureText(failure: Failure): string {
+  switch (failure.kind) {
+    case "agent":
+      return signalErrorText(failure.message, failure.code);
+    case "agent_left":
+      return "The device left the session.";
+    case "ended":
+      return failure.reason.trim() ? `The session ended: ${failure.reason.trim()}.` : "The session has ended.";
+    case "superseded":
+      return "The session was opened somewhere else.";
+    case "signaling_lost":
+      return "The connection to the server was lost.";
+    case "peer_failed":
+      return failure.connected ? "The connection to the device was lost." : `The browser couldn’t connect to the device. ${NETWORK_ADVICE}`;
+    case "no_video":
+      if (!failure.offerReceived) return "The device didn’t answer. It may be busy, or its Agent may need an update.";
+      if (!failure.connected) return `The browser couldn’t connect to the device. ${NETWORK_ADVICE}`;
+      return "The device’s video didn’t start.";
+    case "control_closed":
+      return "The device closed the session’s controls.";
+    case "video_failed":
+    case "unsupported":
+      return failure.message;
+    case "idle":
+      return `The session was disconnected after ${idleLabel(failure.minutes)} of inactivity.`;
+  }
+}
+
+// What to tell the technician about the Agent's error.
+export function signalErrorText(message: string, code: string | undefined): string {
+  switch (code) {
+    case "connection_declined":
+      return "The person at the device declined the connection.";
+    case "no_mutual_profile":
+      return "The device can’t send video this browser can show. Use the MeshRMM Remote app instead.";
+    case "video_encoder_unavailable":
+      return "The device has no video encoder it can use.";
+    case "identity_mismatch":
+      return "The device refused this browser’s identity.";
+    case "capture_unavailable":
+      return "The device couldn’t capture its screen.";
+    default: {
+      const text = message.trim();
+      if (!text) return "The device ended the session.";
+      const sentence = text[0].toUpperCase() + text.slice(1);
+      return /[.!?…]$/u.test(sentence) ? sentence : `${sentence}.`;
+    }
+  }
+}
+
+// The delay before each reconnect: 1, 2, 4 and 8 seconds, then 15.
+export class Backoff {
+  #next = 1_000;
+
+  delay() {
+    const delay = this.#next;
+    this.#next = Math.min(this.#next * 2, 15_000);
+    return delay;
+  }
+
+  reset() {
+    this.#next = 1_000;
+  }
+}
+
+// An attempt that streamed this long resets the reconnect delay.
+export const STABLE_CONNECTION_MS = 20_000;
+
+// The idle times a technician may choose; the company's default is one.
+export const IDLE_DISCONNECT_MINUTES: readonly number[] = [5, 10, 15, 30, 60, 120, 240, 480];
+
+export function idleLabel(minutes: number | null): string {
+  if (minutes === null) return "Never";
+  if (minutes === 60) return "1 hour";
+  return minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} minutes`;
+}
+
+// Ends the session after the technician has been idle in it for the chosen
+// time; only the viewer enforces the company's policy. A port of the native
+// viewer's remote/src/idle_disconnect.rs.
+export class IdleDisconnect {
+  readonly policy: IdleDisconnectPolicy;
+  // This session's choice: undefined follows the policy, null never
+  // disconnects.
+  #choice: number | null | undefined = undefined;
+  #lastActivity: number;
+
+  constructor(policy: IdleDisconnectPolicy, now: number) {
+    this.policy = policy;
+    this.#lastActivity = now;
+  }
+
+  // The idle time in force, in minutes; null never disconnects.
+  get minutes(): number | null {
+    return this.policy.allow_override && this.#choice !== undefined ? this.#choice : this.policy.minutes;
+  }
+
+  // Chooses the idle time for the rest of this session, when the company
+  // allows it. Choosing counts as activity.
+  choose(minutes: number | null, now: number) {
+    if (!this.policy.allow_override) return;
+    this.#choice = minutes;
+    this.#lastActivity = now;
+  }
+
+  noteActivity(now: number) {
+    this.#lastActivity = now;
+  }
+
+  // The idle time that has run out by `now`, if one has.
+  expired(now: number): number | null {
+    const minutes = this.minutes;
+    return minutes !== null && now - this.#lastActivity >= minutes * 60_000 ? minutes : null;
+  }
+}
+
+// The most characters the device types for "Type text"; a null character
+// can't be typed.
+export const MAX_TYPED_TEXT_CHARS = 5_000;
+
+export function typedTextProblem(text: string): string | null {
+  if (text.includes("\0")) return "The text contains a null character, which can’t be typed.";
+  const characters = [...text].length;
+  return characters > MAX_TYPED_TEXT_CHARS ? `The text has ${characters} characters, and at most ${MAX_TYPED_TEXT_CHARS} can be typed.` : null;
+}
+
+export type ConnectionPath = "direct" | "relay";
+
+// The connection the browser uses, from its WebRTC statistics: the
+// selected candidate pair's candidate types. Firefox has no transport
+// report, so there the pair it marks selected counts.
+export function connectionPath(stats: Iterable<Record<string, unknown>>): ConnectionPath | null {
+  const reports = [...stats];
+  const byId = new Map(reports.map((report) => [report.id, report]));
+  const transport = reports.find((report) => report.type === "transport" && typeof report.selectedCandidatePairId === "string");
+  const pair = transport
+    ? byId.get(transport.selectedCandidatePairId)
+    : reports.find((report) => report.type === "candidate-pair" && (report.selected === true || (report.nominated === true && report.state === "succeeded")));
+  if (!pair) return null;
+  const local = byId.get(pair.localCandidateId);
+  const remote = byId.get(pair.remoteCandidateId);
+  if (!local || !remote) return null;
+  return local.candidateType === "relay" || remote.candidateType === "relay" ? "relay" : "direct";
+}
+
+export const QUALITY_LABELS: Record<QualityPreset, string> = {
+  BestQuality: "Best quality",
+  Balanced: "Balanced",
+  DataSaver: "Data saver",
+  UltraDataSaver: "Ultra data saver (grayscale)",
+};
+
+// The order the quality menu lists them in.
+export const QUALITY_ORDER: readonly QualityPreset[] = ["BestQuality", "Balanced", "DataSaver", "UltraDataSaver"];
+
+export function sessionLabel(session: DesktopSession): string {
+  if (session === "Console") return "Console";
+  if (session === "Background") return "Background";
+  if ("Rdp" in session) return `${session.Rdp.user} (remote desktop)`;
+  return `${session.Graphical.user} (${session.Graphical.kind})`;
+}
+
+const sameSession = (one: DesktopSession, two: DesktopSession) => JSON.stringify(one) === JSON.stringify(two);
+
+export type DisplayChoice = { id: number; label: string; group: string };
+
+// The displays to choose from: each desktop session's in turn, numbered
+// within it, with "All displays" for the one that shows every monitor.
+export function displayChoices(displays: readonly Display[]): DisplayChoice[] {
+  const sessions: DesktopSession[] = [];
+  for (const display of displays) if (!sessions.some((session) => sameSession(session, display.session))) sessions.push(display.session);
+  return sessions.flatMap((session) => {
+    let number = 0;
+    return displays
+      .filter((display) => sameSession(display.session, session))
+      .map((display) => ({
+        id: display.id,
+        label: display.id === ALL_DISPLAYS_ID ? "All displays" : `Display ${++number}${display.primary ? " (main)" : ""}`,
+        group: sessionLabel(session),
+      }));
+  });
+}
+
+// The CSS cursor that matches the device's, so the local pointer shows
+// what the device's would.
+export const CURSORS: Record<CursorShape, string> = {
+  Default: "default",
+  Text: "text",
+  Wait: "wait",
+  Crosshair: "crosshair",
+  UpArrow: "default",
+  ResizeNorthWestSouthEast: "nwse-resize",
+  ResizeNorthEastSouthWest: "nesw-resize",
+  ResizeWestEast: "ew-resize",
+  ResizeNorthSouth: "ns-resize",
+  Move: "move",
+  NotAllowed: "not-allowed",
+  Pointer: "pointer",
+  Progress: "progress",
+  Help: "help",
+  Pin: "default",
+  Person: "default",
+};

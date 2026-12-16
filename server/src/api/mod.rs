@@ -707,6 +707,7 @@ fn remote_routes() -> Router<AppState> {
         )
         .route("/remote/handoffs/redeem", post(remote::redeem))
         .route("/remote/sessions/{id}/signal", get(remote::signal))
+        .route("/remote/sessions/{id}/relay", get(remote::relay))
         .route("/remote/sessions/{id}/resume", post(remote::resume))
         .route("/remote/sessions/{id}/end", post(remote::end))
         .route(

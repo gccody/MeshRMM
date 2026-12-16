@@ -9,9 +9,9 @@ use meshrmm_protocol::{
 };
 use meshrmm_session_transport::identity::PeerIdentity;
 use meshrmm_signaling_client::SessionSignaling;
+use meshrmm_signaling_client::relay::SessionRelay;
 use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
-use url::Url;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::peer_connection::{RTCPeerConnection, peer_connection_state::RTCPeerConnectionState};
@@ -22,6 +22,7 @@ use super::platform::{ScreenInput, ScreenStreamer, StartedScreen};
 use super::sender_failure::failure_signal;
 use super::sender_progress::SenderProgress;
 use super::session_close::SessionClose;
+use super::signaling::SessionUrls;
 use super::video::LatestFrameSlot;
 
 mod audio;
@@ -177,7 +178,7 @@ const DISCONNECTED_GRACE_PERIOD: std::time::Duration = std::time::Duration::from
 // Session-scoped state is owned by the caller so it survives sender reconnects.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_sender(
-    signal_url: Url,
+    urls: &SessionUrls,
     signaling_token: &str,
     ice_servers: Vec<IceServer>,
     streamer: Arc<Mutex<Box<dyn ScreenStreamer>>>,
@@ -187,11 +188,17 @@ pub async fn run_sender(
     session_close: Arc<SessionClose>,
     progress: &SenderProgress,
 ) -> anyhow::Result<()> {
-    let mut signal = SessionSignaling::connect(signal_url, signaling_token.to_owned()).await?;
+    // Whether this network needs the relay tunnel is found out while
+    // signaling connects. The relay lives as long as the peer connection.
+    let (signal, relay) = tokio::join!(
+        SessionSignaling::connect(urls.signal.clone(), signaling_token.to_owned()),
+        SessionRelay::prepare(ice_servers, &urls.relay, signaling_token),
+    );
+    let mut signal = signal?;
     let mut failure_reported = false;
     let result = run_connected_sender(
         &mut signal,
-        ice_servers,
+        &relay,
         streamer,
         session_id,
         &mut failure_reported,
@@ -212,7 +219,7 @@ pub async fn run_sender(
 #[allow(clippy::too_many_arguments)]
 async fn run_connected_sender(
     signal: &mut SessionSignaling,
-    ice_servers: Vec<IceServer>,
+    relay: &SessionRelay,
     streamer: Arc<Mutex<Box<dyn ScreenStreamer>>>,
     session_id: RemoteSessionId,
     failure_reported: &mut bool,
@@ -236,7 +243,7 @@ async fn run_connected_sender(
     };
     let identity = PeerIdentity::load(&crate::installer::identity_directory()?)?;
     let peer = create_peer(
-        &ice_servers,
+        relay,
         outgoing_tx.clone(),
         state_tx,
         identity.certificate.clone(),

@@ -1,0 +1,45 @@
+/* The browser's remote viewer: a toolbar over the device's screen. */
+.remote-page { display: grid; gap: 10px; }
+.remote-loading { min-height: 240px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-subtle); }
+.remote-start { max-width: 560px; padding: 24px; display: grid; justify-items: start; gap: 10px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
+.remote-start > svg { color: var(--accent); }
+.remote-start h2 { font-size: 16px; }
+.remote-start p { margin: 0; color: var(--text-muted); }
+.remote-start .remote-offline { color: var(--warn-text); }
+
+.remote-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.remote-status { margin: 0; display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 13px; }
+.remote-status .badge { margin-left: 0; }
+.remote-hint { color: var(--text-subtle); font-size: 12.5px; }
+.remote-hint[data-hidden] { visibility: hidden; }
+.remote-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.app-root .remote-actions select { min-height: var(--control-h); max-width: 220px; font-size: 13px; }
+.remote-notice { align-items: center; justify-content: space-between; }
+
+/* The screen fills the rest of the window, and all of it in full screen.
+   It stays dark in either theme, like the terminal's. */
+.remote-stage { position: relative; height: calc(100vh - 200px); height: calc(100dvh - 200px); min-height: 360px; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--screen); }
+.remote-stage:fullscreen { height: 100%; border: 0; border-radius: 0; }
+/* The video keeps its shape; input maps to it the same way
+   (features/remote/input.ts). */
+.remote-screen { width: 100%; height: 100%; display: block; object-fit: contain; object-position: center; outline: none; touch-action: none; user-select: none; }
+.remote-stage:not([data-state=streaming]) .remote-screen { opacity: .35; }
+
+.remote-overlay { position: absolute; inset: 0; padding: 24px; display: grid; place-items: center; }
+.remote-overlay > div { max-width: 460px; padding: 20px 22px; display: grid; justify-items: center; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text-muted); background: var(--overlay); box-shadow: var(--shadow-lg); font-size: 13px; text-align: center; }
+.remote-overlay > div > svg { color: var(--accent); }
+.remote-overlay strong { color: var(--text); font-size: 14.5px; font-weight: 600; }
+.remote-overlay .remote-error { color: var(--danger-text); }
+.remote-overlay-actions { margin-top: 6px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+
+.remote-popover { width: min(380px, calc(100vw - 32px)); padding: 12px; display: grid; gap: 10px; }
+.remote-popover > label { display: grid; gap: 6px; color: var(--text-muted); font-size: 12.5px; font-weight: 560; }
+.remote-popover > label.remote-check { display: flex; align-items: flex-start; gap: 8px; color: var(--text); font-size: 13px; font-weight: 450; cursor: pointer; }
+.remote-popover > label.remote-check:has(input:disabled) { color: var(--text-subtle); cursor: not-allowed; }
+.remote-popover > label.remote-check input { margin-top: 2px; }
+.remote-popover .meta-text, .remote-popover .dialog-actions { margin: 0; }
+
+@media (max-width: 720px) {
+  .remote-actions .action-label { display: none; }
+  .remote-stage { height: calc(100dvh - 260px); }
+}

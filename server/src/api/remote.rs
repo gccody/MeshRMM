@@ -1,11 +1,12 @@
 //! Remote sessions. The viewer redeems the website's handoff for a session,
 //! signals through it, resumes and ends it, and uses its technician's
 //! toolbox and fills stored credentials with the session's token. The
-//! website can close a device's session.
+//! website can close a device's session. The website's own viewer redeems a
+//! handoff the same way, and signals like any other.
 use axum::{
     Json,
     extract::{Path, Query as QueryParameters, State, WebSocketUpgrade},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::Response,
 };
 use meshrmm_protocol_types::{
@@ -35,7 +36,7 @@ use crate::{
     secrets::token_hash,
     time::now_ms,
     toolbox::{self, DeliveryRow, RunRow, Source, ToolboxUser},
-    users,
+    turn, users,
 };
 
 fn invalid_handoff() -> ApiError {
@@ -152,14 +153,32 @@ pub async fn redeem(
     Ok(Json(bootstrap))
 }
 
+/// The subprotocol the website's viewer asks for on its signaling socket.
+/// A browser can't put a token in a WebSocket's `Authorization` header, so it
+/// offers a second subprotocol, this prefix and its session token, which
+/// the server never echoes.
+const SIGNAL_PROTOCOL: &str = "meshrmm.signal";
+const TOKEN_PROTOCOL_PREFIX: &str = "meshrmm.token.";
+
+/// The session token a browser offered as a subprotocol.
+fn subprotocol_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .find_map(|protocol| protocol.trim().strip_prefix(TOKEN_PROTOCOL_PREFIX))
+        .filter(|token| !token.is_empty())
+}
+
 /// The session's actor, for a viewer or Agent presenting its token.
 async fn session<'a>(
     state: &AppState,
     session_id: &str,
-    headers: &'a HeaderMap,
+    token: Option<&'a str>,
 ) -> Result<(SessionHandle, &'a str), ApiError> {
     let session_id = parse_id(session_id, "session")?;
-    let token = bearer_token(headers).ok_or_else(unauthenticated)?;
+    let token = token.ok_or_else(unauthenticated)?;
     let handle = state
         .sessions
         .get(state, &session_id)
@@ -174,7 +193,8 @@ pub struct SignalQuery {
 }
 
 /// `GET /v1/remote/sessions/{id}/signal?role=client|agent`: the viewer's or
-/// Agent's signaling socket.
+/// Agent's signaling socket. A browser authenticates with subprotocols; see
+/// [`SIGNAL_PROTOCOL`].
 pub async fn signal(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
@@ -184,7 +204,8 @@ pub async fn signal(
 ) -> Result<Response, ApiError> {
     let role =
         Role::parse(&query.role).ok_or_else(|| ApiError::bad_request("invalid peer role"))?;
-    let (handle, token) = session(&state, &session_id, &headers).await?;
+    let token = bearer_token(&headers).or_else(|| subprotocol_token(&headers));
+    let (handle, token) = session(&state, &session_id, token).await?;
     match handle.check(role, token).await {
         Ok(()) => {}
         Err(Refusal::Unauthorized) => return Err(unauthenticated()),
@@ -192,8 +213,44 @@ pub async fn signal(
     }
     let token = token.to_owned();
     Ok(upgrade
+        .protocols([SIGNAL_PROTOCOL])
         .max_message_size(MAX_SIGNAL_BYTES * 2)
         .on_upgrade(move |socket| sessions::serve_peer(socket, handle, role, token)))
+}
+
+/// `GET /v1/remote/sessions/{id}/relay?role=client|agent`: the viewer's or
+/// Agent's way to the TURN relay through this HTTPS port, when its network
+/// blocks UDP. See [`crate::turn`].
+pub async fn relay(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    QueryParameters(query): QueryParameters<SignalQuery>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let role =
+        Role::parse(&query.role).ok_or_else(|| ApiError::bad_request("invalid peer role"))?;
+    let (handle, token) = session(&state, &session_id, bearer_token(&headers)).await?;
+    match handle.check(role, token).await {
+        Ok(()) => {}
+        Err(Refusal::Unauthorized) => return Err(unauthenticated()),
+        Err(Refusal::Gone) => return Err(ended()),
+    }
+    let session_id = parse_id(&session_id, "session")?;
+    let tunnel = state
+        .turn
+        .open_tunnel(&session_id, role.as_str())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the TURN relay is not running",
+            )
+            .with_code("relay_unavailable")
+        })?;
+    Ok(upgrade
+        .max_message_size(turn::MAX_DATAGRAM)
+        .max_frame_size(turn::MAX_DATAGRAM)
+        .on_upgrade(move |socket| turn::serve_tunnel(socket, tunnel)))
 }
 
 /// `POST /v1/remote/sessions/{id}/resume`: the viewer reconnects to its
@@ -203,7 +260,7 @@ pub async fn resume(
     Path(session_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<SessionBootstrap>, ApiError> {
-    let (handle, token) = session(&state, &session_id, &headers).await?;
+    let (handle, token) = session(&state, &session_id, bearer_token(&headers)).await?;
     Ok(Json(handle.resume(token).await?))
 }
 
@@ -214,7 +271,7 @@ pub async fn end(
     Path(session_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    match session(&state, &session_id, &headers).await {
+    match session(&state, &session_id, bearer_token(&headers)).await {
         Ok((handle, token)) => handle.end(token).await?,
         Err(error) if error.status() == StatusCode::GONE => {}
         Err(error) => return Err(error),
@@ -279,7 +336,7 @@ async fn session_user(
     headers: &HeaderMap,
     ip: std::net::IpAddr,
 ) -> Result<(ToolboxUser, String), ApiError> {
-    let (handle, token) = session(state, session_id, headers).await?;
+    let (handle, token) = session(state, session_id, bearer_token(headers)).await?;
     let identity = handle.identity(token).await?;
     let mut database = &state.database;
     let user = users::by_id(&mut database, &identity.user_id)

@@ -444,7 +444,9 @@ pub(super) fn spawn_input_worker(
                         status.report(input.as_ref(), worker.typing(), &updates, &errors);
                     }
                 }
-                () = std::future::ready(()), if worker.typing() => worker.type_piece(),
+                () = tokio::time::sleep_until(worker.next_piece_at().into()), if worker.typing() => {
+                    worker.type_piece();
+                }
             }
         }
         // Pieces end with their keys released; this releases the viewer's own.

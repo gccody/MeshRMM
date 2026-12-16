@@ -8,7 +8,7 @@ use super::config::{Config, ExecutionMode};
 use super::platform::{PlatformScreenStreamer, ScreenStreamer};
 use super::sender_progress::SenderProgress;
 use super::session_close::SessionClose;
-use super::signaling::session_signal_url;
+use super::signaling::SessionUrls;
 
 pub async fn run(
     config: &Config,
@@ -18,12 +18,12 @@ pub async fn run(
     input: super::credential_fills::SessionInput,
 ) -> anyhow::Result<()> {
     let session_id = request.session_id.clone();
-    let signal_url = session_signal_url(config.server.as_str(), session_id.as_str(), "agent")?;
+    let urls = SessionUrls::new(config.server.as_str(), session_id.as_str(), "agent")?;
     tracing::info!(session_id = %session_id, "remote session requested");
     if let Some(approval) = super::connection_approval::ConnectionApproval::for_request(&request)
         && !super::connection_approval::obtain(
             &approval,
-            &signal_url,
+            &urls.signal,
             &request.signaling_token,
             mode,
         )
@@ -91,7 +91,7 @@ pub async fn run(
     let progress = SenderProgress::default();
     loop {
         match super::transport::run_sender(
-            signal_url.clone(),
+            &urls,
             request.signaling_token.as_str(),
             request.ice_servers.clone(),
             Arc::clone(&streamer),

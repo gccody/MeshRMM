@@ -9,7 +9,7 @@ server serves one company.
 browser ── https ──────►  │ website (embedded, prerendered)   /v1 API (axum)               │
 viewer  ── https/wss ──►  │ realtime: Agent coordinators · session actors · presence       │
 Agent   ── https/wss ──►  │ auth: passwords, TOTP, passkeys, OIDC, SCIM, roles, audit      │
-viewer/Agent ── udp ───►  │ STUN/TURN (3478 + relay port range)                            │
+viewer/Agent ── udp ───►  │ STUN/TURN (3478 + relay port range; or relay tunnels over wss) │
                           │ downloads: installers, update manifest, install scripts        │
                           │ TLS: ACME | certificate files | proxy       maintenance task   │
                           └─────────┬───────────────────────────┬──────────────────────────┘
@@ -18,10 +18,10 @@ viewer/Agent ── udp ───►  │ STUN/TURN (3478 + relay port range)   
 viewer ◄──────────── WebRTC data channels (DTLS), direct or through TURN ────────────► Agent
 ```
 
-The server is not in the video path. It keeps each Agent's control
-connection, and for each remote session forwards bounded JSON SDP and ICE
-messages between exactly one Agent and one viewer. Everything else in a
-session goes over the peers' WebRTC connection.
+The server is not in the video path unless a session needs its TURN relay.
+It keeps each Agent's control connection, and for each remote session
+forwards bounded JSON SDP and ICE messages between exactly one Agent and one
+viewer. Everything else in a session goes over the peers' WebRTC connection.
 
 ## Repository layout
 
@@ -52,7 +52,9 @@ One Cargo workspace. `cargo build` builds the Agent and the viewer
 1. **Handoff.** A signed-in user chooses **Connect**. The website asks the
    server for a handoff: a random token that works once, for 60 seconds. It
    opens `meshrmm://connect?handoff=…&server=…`, which starts the viewer. The
-   browser never holds a longer-lived credential.
+   browser never holds a longer-lived credential. With **This browser**, the
+   website's `/remote` page asks for the handoff and is the viewer itself
+   (see [remote sessions](remote-sessions.md#in-a-browser)).
 2. **Redeem.** The viewer redeems the handoff over HTTPS. The server creates
    the session record, with the company's policy and the user's name resolved
    at that moment, and returns a session token, the ICE servers and
@@ -62,11 +64,16 @@ One Cargo workspace. `cargo build` builds the Agent and the viewer
    control WebSocket the Agent already holds. An Agent accepts one session at
    a time; a second viewer gets a busy response.
 4. **Signaling.** Both peers connect to the session's signaling WebSocket and
-   exchange SDP and ICE candidates through the server.
+   exchange SDP and ICE candidates through the server. A browser can't set a
+   WebSocket's `Authorization` header, so the browser viewer sends its
+   session token as a second subprotocol, `meshrmm.token.<token>`, beside
+   `meshrmm.signal`, the one the server accepts.
 5. **WebRTC.** The peers connect directly when they can, and through the
-   server's TURN relay otherwise. Each checks the other's DTLS certificate
-   against the fingerprint signaling delivered. See
-   [transport security](transport-security.md).
+   server's TURN relay otherwise. A native peer whose network blocks UDP
+   reaches the relay through a WebSocket on the HTTPS port instead (see
+   [relay tunnels](#relay-tunnels)); a browser can't. Each checks the
+   other's DTLS certificate against the fingerprint signaling delivered.
+   See [transport security](transport-security.md).
 
 A session that has not seen its first viewer has at least 15 minutes to
 start, long enough for the computer's user to answer an approval prompt.
@@ -77,6 +84,37 @@ database, so this works across a server restart. When the viewer disconnects
 on purpose it posts to the session's `/end` endpoint, which is idempotent, so
 the Agent is free at once. TURN credentials work only while the session
 lasts.
+
+### Relay tunnels
+
+Before it creates its peer connection, each peer sends a STUN binding
+request to the TURN server over UDP, while its signaling socket connects. If
+no answer comes within 1.5 seconds, the network blocks UDP (or the server's
+UDP ports are closed), and the peer relays through the HTTPS port:
+
+1. It opens `/v1/remote/sessions/{id}/relay?role=client|agent`, a WebSocket
+   authenticated like its signaling socket, which carries one STUN, TURN or
+   ChannelData datagram in each binary message.
+2. It binds a UDP port on loopback that forwards to the WebSocket, and gives
+   its peer connection that port as its only TURN server, with the session's
+   TURN credentials. webrtc-rs's own TURN client then allocates through it
+   unchanged. The bridge answers the reflexive-address request WebRTC sends
+   every ICE server with an error at once: the tunnel has no reflexive
+   address to give.
+3. On the server, the tunnels are a second listener of the same TURN server,
+   with a made-up address in 240.0.0.0/4 for each tunnel, so a tunneled
+   peer's allocation is authenticated, relayed from the usual relay ports and
+   closed like any other.
+
+A peer has one tunnel at a time (a new one replaces it), and the session's
+end closes both. Neither the server nor the bridge queues without bound:
+past a short backlog, datagrams are dropped as a congested UDP path drops
+them, so congestion control slows the session down instead of building up
+delay. Relays pass datagrams to each other inside the server, so two
+tunneled peers connect even when the relay ports are closed to the internet.
+The code is `crates/signaling-client/src/relay.rs` and
+`server/src/turn/tunnel.rs`; `server/tests/remote_sessions.rs` connects two
+WebRTC peers that have only their tunnels.
 
 ### Channels
 
@@ -130,7 +168,8 @@ input.
   permission list and roles. `audit`, `mail`.
 - `api`: the `/v1` handlers, one file per area.
 - `realtime`: see below.
-- `turn`: the built-in STUN/TURN server and its per-session credentials.
+- `turn`: the built-in STUN/TURN server, its per-session credentials, and
+  the relay tunnels.
 - `downloads`: the release's Agent and viewer builds, the update manifest,
   and Developer ID signing of the macOS builds.
 - `secrets`: the instance key, which encrypts secrets in the database and
@@ -214,7 +253,9 @@ task.
 - **Session actor**, one per remote session
   (`/v1/remote/sessions/{id}/signal`): the signaling relay, the idle
   deadline, resume, end and expiry. Its record is persisted in
-  `remote_sessions`.
+  `remote_sessions`. A peer's relay tunnel
+  (`/v1/remote/sessions/{id}/relay`) is checked with the same token and
+  belongs to the TURN server, which closes it when the session ends.
 - **Presence**: a broadcast channel. Coordinators publish Agents going
   online, offline and updating; the enrollment, deletion, company, tag and
   notes handlers publish catalog changes, including companies and tags

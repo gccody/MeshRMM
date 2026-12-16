@@ -5,6 +5,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, bail};
@@ -30,6 +31,8 @@ pub struct WindowsInputController {
     pressed_keys: HashSet<(u16, bool)>,
     pressed_buttons: HashSet<PointerButton>,
     system_cursors: Vec<(usize, CursorShape)>,
+    /// When the next key of typed text may go.
+    next_key_at: Option<Instant>,
 }
 
 impl WindowsInputController {
@@ -52,6 +55,7 @@ impl WindowsInputController {
             pressed_keys: HashSet::new(),
             pressed_buttons: HashSet::new(),
             system_cursors: system_cursor_handles(),
+            next_key_at: None,
         }
     }
 
@@ -209,13 +213,7 @@ impl WindowsInputController {
                     "invalid text input"
                 );
                 self.release_all()?;
-                let inputs = text_inputs(&text);
-                // Send bounded batches locally without network round trips or
-                // artificial per-character delays.
-                for batch in inputs.chunks(128) {
-                    send(batch)?;
-                }
-                Ok(())
+                type_text(&text, &mut self.next_key_at, send)
             }
 
             RemoteInput::PointerMove { x, y, .. } => move_pointer(display, x, y),
@@ -491,32 +489,112 @@ pub(super) fn key_input(scan_code: u16, extended: bool, pressed: bool) -> INPUT 
     }
 }
 
-pub(super) fn text_inputs(text: &str) -> Vec<INPUT> {
-    let mut inputs = Vec::with_capacity(text.len() * 2);
-    // Treat CRLF as one Enter; do not append an Enter to the clipboard.
+/// How long a key of typed text waits after a letter or digit, or after the
+/// first half of a surrogate pair. Windows 11 Notepad, with spell check on as
+/// it is by default, inserts a typed character some time after it reads the
+/// key. Characters that arrive meanwhile come out as the last `VK_PACKET`
+/// character sent, and Enter and Tab, which it handles at once, overtake the
+/// characters still waiting: text typed without pauses comes out as its line
+/// breaks followed by one character repeated, and the halves of a surrogate
+/// pair sent together can come out unpaired. Notepad takes about 7 ms a
+/// character even with spell check off.
+pub(crate) const TYPED_KEY_INTERVAL: Duration = Duration::from_millis(15);
+
+/// How long a key of typed text waits after the end of a word: after a space,
+/// Tab, Enter, punctuation or a symbol. Notepad checks a word's spelling once
+/// it ends, and a key sent as soon as the character before it showed was then
+/// lost a fifth of the time, against one in a thousand within a word. Keys
+/// 15 ms apart throughout still lost a character here and there in some
+/// texts of 5,000.
+pub(crate) const WORD_END_INTERVAL: Duration = Duration::from_millis(50);
+
+/// One key of typed text: Enter, Tab, or a UTF-16 unit of a character as
+/// `VK_PACKET`, so that a character outside the Basic Multilingual Plane
+/// takes two keys.
+#[derive(Debug, PartialEq, Eq)]
+enum TypedKey {
+    Enter,
+    Tab,
+    Unit(u16),
+}
+
+/// The keys that type `text`, each with how long the key after it waits. CR,
+/// LF and CR LF each make one Enter, and no Enter is added after the text.
+fn typed_keys(text: &str) -> impl Iterator<Item = (TypedKey, Duration)> + '_ {
     let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' && chars.peek() == Some(&'\n') {
-            chars.next();
+    std::iter::from_fn(move || {
+        let ch = chars.next()?;
+        if ch == '\r' {
+            chars.next_if_eq(&'\n');
         }
-        let vk = match ch {
-            '\r' | '\n' => VK_RETURN,
-            '\t' => VK_TAB,
-            _ => VIRTUAL_KEY(0),
+        Some(ch)
+    })
+    .flat_map(|ch| {
+        let then = if ch.is_alphanumeric() {
+            TYPED_KEY_INTERVAL
+        } else {
+            WORD_END_INTERVAL
         };
         let mut units = [0; 2];
-        let codes: &[u16] = if vk.0 != 0 {
-            &[0]
-        } else {
-            ch.encode_utf16(&mut units)
+        let keys = match ch {
+            '\r' | '\n' => [Some((TypedKey::Enter, then)), None],
+            '\t' => [Some((TypedKey::Tab, then)), None],
+            _ => match *ch.encode_utf16(&mut units) {
+                [unit] => [Some((TypedKey::Unit(unit), then)), None],
+                [high, low] => [
+                    Some((TypedKey::Unit(high), TYPED_KEY_INTERVAL)),
+                    Some((TypedKey::Unit(low), then)),
+                ],
+                _ => unreachable!("a character is one or two UTF-16 units"),
+            },
         };
-        for &unit in codes {
-            for release in [false, true] {
-                inputs.push(text_key(vk, unit, release));
+        keys.into_iter().flatten()
+    })
+}
+
+/// How much longer than its wait a key of typed text counts as taking. The
+/// sleep before a key ends half a millisecond late on average, and sending it
+/// takes a little more. Pieces of a text counted short would reach a helper
+/// sooner than it types them and pile up there over a long text, and a stop
+/// would wait for them.
+const KEY_OVERRUN: Duration = Duration::from_millis(1);
+
+/// How long typing `text` takes, erring long: the waits after its keys, and a
+/// little more for each key.
+pub(crate) fn typing_time(text: &str) -> Duration {
+    typed_keys(text).map(|(_, then)| then + KEY_OVERRUN).sum()
+}
+
+/// A key's press and release.
+fn key_inputs(key: TypedKey) -> [INPUT; 2] {
+    let (vk, unit) = match key {
+        TypedKey::Enter => (VK_RETURN, 0),
+        TypedKey::Tab => (VK_TAB, 0),
+        TypedKey::Unit(unit) => (VIRTUAL_KEY(0), unit),
+    };
+    [false, true].map(|release| text_key(vk, unit, release))
+}
+
+/// Types `text` a key at a time, each key's wait counted from when the key
+/// before was sent, so that a sleep or a send that ends late brings no keys
+/// closer. `next_key_at` keeps when the next key may go across calls, so a
+/// text typed a piece at a time keeps its spacing between pieces.
+pub(super) fn type_text(
+    text: &str,
+    next_key_at: &mut Option<Instant>,
+    mut send: impl FnMut(&[INPUT]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    for (key, then) in typed_keys(text) {
+        if let Some(at) = *next_key_at {
+            let wait = at.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
             }
         }
+        send(&key_inputs(key))?;
+        *next_key_at = Some(Instant::now() + then);
     }
-    inputs
+    Ok(())
 }
 
 fn text_key(vk: VIRTUAL_KEY, unit: u16, release: bool) -> INPUT {
@@ -554,10 +632,24 @@ pub(super) fn send(inputs: &[INPUT]) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    fn inputs(text: &str) -> Vec<INPUT> {
+        typed_keys(text)
+            .flat_map(|(key, _)| key_inputs(key))
+            .collect()
+    }
+
+    fn keys(text: &str) -> Vec<TypedKey> {
+        typed_keys(text).map(|(key, _)| key).collect()
+    }
+
+    fn waits(text: &str) -> Vec<Duration> {
+        typed_keys(text).map(|(_, then)| then).collect()
+    }
+
     #[test]
     fn typed_text_emits_unicode_pairs_and_normalizes_line_endings() {
-        let inputs = text_inputs("Aé🔑\r\n\t");
-        let keys: Vec<_> = inputs
+        let all = inputs("Aé🔑\r\n\t");
+        let keys: Vec<_> = all
             .iter()
             .map(|input| unsafe { input.Anonymous.ki })
             .collect();
@@ -576,8 +668,84 @@ mod tests {
         assert!(keys[0].dwFlags.contains(KEYEVENTF_UNICODE));
         assert_eq!(keys[8].wVk, VK_RETURN);
         assert_eq!(keys[10].wVk, VK_TAB);
-        assert!(text_inputs("").is_empty());
-        assert_eq!(text_inputs("\r\n\n\r").len(), 6);
+        assert!(inputs("").is_empty());
+        assert_eq!(
+            self::keys("\r\n\n\rx"),
+            [
+                TypedKey::Enter,
+                TypedKey::Enter,
+                TypedKey::Enter,
+                TypedKey::Unit(u16::from(b'x'))
+            ]
+        );
+        // The halves of a surrogate pair are keys of their own, spaced apart.
+        assert_eq!(
+            self::keys("🔑"),
+            [TypedKey::Unit(0xd83d), TypedKey::Unit(0xdd11)]
+        );
+    }
+
+    #[test]
+    fn keys_wait_longer_after_the_end_of_a_word() {
+        let (key, word_end) = (TYPED_KEY_INTERVAL, WORD_END_INTERVAL);
+        assert_eq!(
+            waits("é9, x\r\n\t🔑ж"),
+            [
+                key, key, word_end, word_end, key, word_end, word_end, key, word_end, key
+            ]
+        );
+        assert_eq!(
+            typing_time("é9, x\r\n\t🔑ж"),
+            key * 5 + word_end * 5 + KEY_OVERRUN * 10
+        );
+        assert_eq!(typing_time(""), Duration::ZERO);
+    }
+
+    #[test]
+    fn typed_keys_keep_their_waits_across_pieces_and_slow_sends() {
+        let mut next_key_at = None;
+        // When each send started and ended.
+        let mut sent: Vec<(Instant, Instant)> = Vec::new();
+        for piece in ["ab ", "c\r\n"] {
+            type_text(piece, &mut next_key_at, |inputs| {
+                assert_eq!(inputs.len(), 2);
+                let started = Instant::now();
+                // The first send is slow, as on a busy desktop.
+                if sent.is_empty() {
+                    std::thread::sleep(TYPED_KEY_INTERVAL * 2);
+                }
+                sent.push((started, Instant::now()));
+                Ok(())
+            })
+            .unwrap();
+        }
+        // The space ends a word, so the key after it, the next piece's
+        // first, waits longer.
+        let expected = [
+            TYPED_KEY_INTERVAL,
+            TYPED_KEY_INTERVAL,
+            WORD_END_INTERVAL,
+            TYPED_KEY_INTERVAL,
+        ];
+        assert_eq!(sent.len(), expected.len() + 1);
+        for (index, (pair, wait)) in sent.windows(2).zip(expected).enumerate() {
+            assert!(
+                pair[1].0 >= pair[0].1 + wait,
+                "key {} went less than {wait:?} after the one before",
+                index + 1
+            );
+        }
+        // A send that fails stops the text there.
+        let mut attempts = 0;
+        assert!(
+            type_text("xyz", &mut next_key_at, |_| {
+                attempts += 1;
+                anyhow::ensure!(attempts < 2, "the desktop refused input");
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(attempts, 2);
     }
 
     #[test]

@@ -37,8 +37,13 @@ and upgrading it.
 Behind a reverse proxy the server listens on `127.0.0.1:8080` instead of 443,
 and the proxy takes 443. If something else already uses 443 on the machine,
 set `http.listen` to another port and forward port 443 of the public address
-to it: Let's Encrypt's challenge always arrives on port 443. TURN can't go through the proxy: its ports must reach
-the server directly.
+to it: Let's Encrypt's challenge always arrives on port 443. TURN's UDP
+ports can't go through the proxy: they must reach the server directly.
+
+The UDP ports make relayed sessions fast, but a session still connects
+without them: a peer that can't reach UDP 3478 relays through port 443
+instead (see [TURN](#turn)). The browser viewer can't, so without them it
+connects only when it can reach the device directly.
 
 With `ufw`, for example:
 
@@ -335,8 +340,11 @@ You can put the server's name behind Cloudflare's proxy (the orange cloud),
 with a Cloudflare origin certificate in `files` mode or with `proxy` mode
 behind a tunnel. Then:
 
-- TURN can't go through Cloudflare. Add a **DNS-only** record for the server,
-  such as `turn.rmm.example.com`, and set `turn.host` to it.
+- TURN's UDP ports can't go through Cloudflare. Add a **DNS-only** record
+  for the server, such as `turn.rmm.example.com`, and set `turn.host` to it.
+  Without one, the Agent and the Remote app relay through the HTTPS port,
+  which goes through Cloudflare but is slower, and the browser viewer
+  connects only directly.
 - Set the zone's minimum TLS version to 1.2 or 1.3 and keep TLS 1.3 on;
   Agents and viewers use only TLS 1.3.
 - Cloudflare limits request bodies (100 MB on the free plan), which caps
@@ -363,8 +371,18 @@ lasts. It needs:
   resolves to a private address, as with split-horizon DNS.
 - UDP 3478 and the relay ports open from the internet.
 
-TURN runs over UDP only. Networks that block outbound UDP can't relay, and
-sessions from them need a direct path. Set `turn.blocked_peers` to keep relays
+Peers relay over UDP. A peer on a network that blocks outbound UDP, or that
+can't reach UDP 3478 because it isn't open, relays through the HTTPS port
+instead: before each session it asks the TURN server for its address over
+UDP, and if no answer comes within 1.5 seconds it opens a WebSocket to
+`/v1/remote/sessions/{id}/relay` that carries its TURN traffic. The session
+then works wherever the website does, including through a reverse proxy or
+Cloudflare, with more delay when packets are lost, since TCP waits for each
+lost packet. The viewer's diagnostics say **TURN relay over HTTPS**, and the
+logs `the TURN server didn't answer over UDP`. Its relay is the same as any
+other: it holds a relay port, and its media stays encrypted end to end.
+
+Set `turn.blocked_peers` to keep relays
 away from address ranges that no Agent or viewer uses, such as the server's
 own internal network. Loopback, link-local, multicast and broadcast addresses
 are always refused. Set `turn.enabled = false` to turn TURN off.
@@ -797,11 +815,19 @@ handshake again.
 - **Sign-in or saving settings fails with 403.** The page's origin isn't
   `public_url`'s origin. Open the server by exactly that address, and make
   sure a reverse proxy passes `Host` and `Origin` through.
-- **Remote sessions connect only on the same network.** TURN isn't reachable:
-  check that UDP 3478 and the relay ports are open and forwarded, that
-  `check-config` prints the right relay address, and that `turn.host` isn't
-  behind an HTTP proxy. If the log says `every TURN relay port is in use`,
-  widen the relay ports (see [sizing the relay
+- **Remote sessions relay through the HTTPS port from every network.** The
+  viewer's diagnostics say **TURN relay over HTTPS** and its log says `the
+  TURN server didn't answer over UDP` even where UDP isn't blocked: UDP 3478
+  isn't reachable. Check that it and the relay ports are open and
+  forwarded, that `check-config` prints the right relay address, and that
+  `turn.host` isn't behind an HTTP proxy.
+- **The browser viewer can't connect, but the Remote app can.** A browser
+  can't relay through the HTTPS port, so it needs UDP: to the device, or to
+  UDP 3478 and the relay ports. Open those, or use the Remote app from
+  networks that block UDP.
+- **Remote sessions connect only on the same network.** No relay is
+  available: TURN is off, or the log says `every TURN relay port is in
+  use`; widen the relay ports then (see [sizing the relay
   ports](#sizing-the-relay-ports)).
 - **The website shows an error about missing downloads, or Agents don't
   update.** `check-config` reports what the downloads directory holds and

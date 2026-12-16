@@ -1,0 +1,440 @@
+[
+  {
+    "message": {
+      "DeviceState": {
+        "platform": "windows",
+        "safe_mode": false
+      }
+    },
+    "postcard": "2a0000"
+  },
+  {
+    "message": {
+      "DeviceState": {
+        "platform": "linux",
+        "safe_mode": true
+      }
+    },
+    "postcard": "2a0201"
+  },
+  {
+    "message": {
+      "DisplayConfiguration": {
+        "active_display_id": 1,
+        "displays": [
+          {
+            "height": 1080,
+            "id": 1,
+            "name": "\\\\.\\DISPLAY1",
+            "primary": false,
+            "session": "Console",
+            "width": 1920,
+            "x": -1920,
+            "y": 0
+          },
+          {
+            "height": 1640,
+            "id": 4294967294,
+            "name": "All monitors",
+            "primary": false,
+            "session": "Console",
+            "width": 4480,
+            "x": -1920,
+            "y": -200
+          },
+          {
+            "height": 720,
+            "id": 70000,
+            "name": "RDP",
+            "primary": true,
+            "session": {
+              "Rdp": {
+                "id": 3,
+                "user": "Zoë"
+              }
+            },
+            "width": 1280,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "height": 600,
+            "id": 2,
+            "name": "xrdp",
+            "primary": true,
+            "session": {
+              "Graphical": {
+                "id": "c2",
+                "kind": "xrdp :10",
+                "user": "ann"
+              }
+            },
+            "width": 800,
+            "x": 0,
+            "y": 0
+          }
+        ],
+        "format": {
+          "bitrate_bits_per_second": 6000000,
+          "codec": "H264",
+          "frames_per_second": 60,
+          "height": 1080,
+          "pixel_format": "Nv12",
+          "width": 1920
+        },
+        "stream_id": 7
+      }
+    },
+    "postcard": "080400010c5c5c2e5c444953504c415931ff1d00800fb8080000feffffff0f0c416c6c206d6f6e69746f7273ff1d8f038023e80c000203045a6fc3abf0a204035244500000800ad005010302633203616e6e0878726470203a31300204787264700000a006d804010107800fb8083c0000809bee02"
+  },
+  {
+    "message": {
+      "DisplayConfiguration": {
+        "active_display_id": 4294967293,
+        "displays": [
+          {
+            "height": 768,
+            "id": 4294967293,
+            "name": "Background",
+            "primary": true,
+            "session": "Background",
+            "width": 1024,
+            "x": 0,
+            "y": 0
+          }
+        ],
+        "format": {
+          "bitrate_bits_per_second": 1,
+          "codec": "H265",
+          "frames_per_second": 30,
+          "height": 768,
+          "pixel_format": "Ayuv",
+          "width": 1024
+        },
+        "stream_id": 300
+      }
+    },
+    "postcard": "080101fdffffff0f0a4261636b67726f756e6400008008800601fdffffff0fac02800880061e010101"
+  },
+  {
+    "message": {
+      "DisplayCatalog": {
+        "displays": []
+      }
+    },
+    "postcard": "2e00"
+  },
+  {
+    "message": {
+      "CursorShape": {
+        "shape": "Text"
+      }
+    },
+    "postcard": "0b01"
+  },
+  {
+    "message": {
+      "CursorShape": {
+        "shape": "Person"
+      }
+    },
+    "postcard": "0b0f"
+  },
+  {
+    "message": {
+      "MaintenanceState": {
+        "agent_input_blocked": true,
+        "blacked_out": false
+      }
+    },
+    "postcard": "150100"
+  },
+  {
+    "message": {
+      "MaintenanceError": {
+        "reason": "the screen can’t be blacked out"
+      }
+    },
+    "postcard": "17217468652073637265656e2063616ee280997420626520626c61636b6564206f7574"
+  },
+  {
+    "message": {
+      "Typing": {
+        "active": true
+      }
+    },
+    "postcard": "2d01"
+  },
+  {
+    "message": {
+      "Stop": {
+        "reason": "capture ended"
+      }
+    },
+    "postcard": "070d6361707475726520656e646564"
+  },
+  {
+    "message": {
+      "ViewerCapabilities": {
+        "chroma": "Yuv420",
+        "headless_resolution": {
+          "height": 1080,
+          "width": 1920
+        },
+        "profiles": [
+          {
+            "chroma": "Yuv420",
+            "codec": "H264"
+          }
+        ],
+        "quality": "Balanced"
+      }
+    },
+    "postcard": "0d0100000100800fb808"
+  },
+  {
+    "message": {
+      "SetAudio": {
+        "enabled": false,
+        "formats": []
+      }
+    },
+    "postcard": "270000"
+  },
+  {
+    "message": {
+      "SetAudio": {
+        "enabled": true,
+        "formats": [
+          "Opus",
+          "Pcm16"
+        ]
+      }
+    },
+    "postcard": "2701020100"
+  },
+  {
+    "message": {
+      "RequestKeyframe": {
+        "stream_id": 300
+      }
+    },
+    "postcard": "04ac02"
+  },
+  {
+    "message": {
+      "SelectDisplay": {
+        "display_id": 4294967294
+      }
+    },
+    "postcard": "09feffffff0f"
+  },
+  {
+    "message": {
+      "Input": {
+        "PointerMove": {
+          "display_id": 1,
+          "x": 65535,
+          "y": 0
+        }
+      }
+    },
+    "postcard": "0a0001ffff0300"
+  },
+  {
+    "message": {
+      "Input": {
+        "PointerButtonAt": {
+          "button": "Right",
+          "display_id": 1,
+          "pressed": true,
+          "x": 128,
+          "y": 32768
+        }
+      }
+    },
+    "postcard": "0a020180018080020101"
+  },
+  {
+    "message": {
+      "Input": {
+        "PointerButton": {
+          "button": "Forward",
+          "display_id": 70000,
+          "pressed": false
+        }
+      }
+    },
+    "postcard": "0a01f0a2040400"
+  },
+  {
+    "message": {
+      "Input": {
+        "WheelAt": {
+          "display_id": 1,
+          "horizontal": -120,
+          "vertical": 15,
+          "x": 10,
+          "y": 20
+        }
+      }
+    },
+    "postcard": "0a04010a14ef011e"
+  },
+  {
+    "message": {
+      "Input": {
+        "Wheel": {
+          "display_id": 1,
+          "horizontal": 0,
+          "vertical": -32768
+        }
+      }
+    },
+    "postcard": "0a030100ffff03"
+  },
+  {
+    "message": {
+      "Input": {
+        "Key": {
+          "display_id": 1,
+          "extended": true,
+          "pressed": true,
+          "scan_code": 29
+        }
+      }
+    },
+    "postcard": "0a05011d0101"
+  },
+  {
+    "message": {
+      "Input": {
+        "Key": {
+          "display_id": 1,
+          "extended": true,
+          "pressed": false,
+          "scan_code": 91
+        }
+      }
+    },
+    "postcard": "0a05015b0100"
+  },
+  {
+    "message": {
+      "Input": {
+        "TypeText": {
+          "display_id": 1,
+          "text": "héllo\n🔑"
+        }
+      }
+    },
+    "postcard": "0a06010b68c3a96c6c6f0af09f9491"
+  },
+  {
+    "message": "StopTyping",
+    "postcard": "2c"
+  },
+  {
+    "message": {
+      "SetQuality": {
+        "preset": "UltraDataSaver"
+      }
+    },
+    "postcard": "0e03"
+  },
+  {
+    "message": {
+      "SetQuality": {
+        "preset": "BestQuality"
+      }
+    },
+    "postcard": "0e02"
+  },
+  {
+    "message": "SendSecureAttention",
+    "postcard": "18"
+  },
+  {
+    "message": {
+      "SetVideoPaused": {
+        "paused": true
+      }
+    },
+    "postcard": "2f01"
+  },
+  {
+    "message": {
+      "SetPreventIdleLock": {
+        "enabled": true
+      }
+    },
+    "postcard": "1f01"
+  },
+  {
+    "message": {
+      "SetSessionCloseAction": {
+        "action": "no_action"
+      }
+    },
+    "postcard": "2100"
+  },
+  {
+    "message": {
+      "SetSessionCloseAction": {
+        "action": "logout"
+      }
+    },
+    "postcard": "2102"
+  },
+  {
+    "message": {
+      "SetClearClipboardOnClose": {
+        "enabled": false
+      }
+    },
+    "postcard": "2200"
+  },
+  {
+    "message": {
+      "SetDisplayBorder": {
+        "enabled": true
+      }
+    },
+    "postcard": "1d01"
+  },
+  {
+    "message": {
+      "SetWallpaperHidden": {
+        "hidden": false
+      }
+    },
+    "postcard": "1c00"
+  },
+  {
+    "message": {
+      "SetRecording": {
+        "enabled": false
+      }
+    },
+    "postcard": "2000"
+  },
+  {
+    "message": {
+      "SetCursorCapture": {
+        "enabled": true
+      }
+    },
+    "postcard": "1b01"
+  },
+  {
+    "message": {
+      "SetHeadlessResolution": {
+        "resolution": {
+          "height": 720,
+          "width": 1280
+        }
+      }
+    },
+    "postcard": "2b800ad005"
+  }
+]

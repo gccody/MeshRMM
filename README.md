@@ -2,10 +2,10 @@
 
 MeshRMM is a self-hosted remote monitoring and management tool with
 low-latency remote desktop. A company runs one server, installs the Agent on
-its computers, and its technicians connect to them with a native viewer. The
-server is a single Linux program that serves the website, the API, the Agents'
-and viewers' connections, STUN/TURN, and the Agent and viewer downloads.
-Nothing calls a hosted service.
+its computers, and its technicians connect to them with a native viewer or
+from the browser. The server is a single Linux program that serves the
+website, the API, the Agents' and viewers' connections, STUN/TURN, and the
+Agent and viewer downloads. Nothing calls a hosted service.
 
 MeshRMM is in heavy development and not production ready.
 
@@ -15,7 +15,11 @@ MeshRMM is in heavy development and not production ready.
 
 - Native viewers for Windows, macOS and Linux, opened from the website with
   a one-time link. Video goes peer to peer over WebRTC, and through the
-  server's built-in TURN relay only when no direct path exists.
+  server's built-in TURN relay only when no direct path exists, over the
+  HTTPS port when a network blocks UDP.
+- A browser viewer for when the native one isn't installed: the screen,
+  keyboard and mouse, Ctrl+Alt+Del, typed text and the session options in a
+  current Chrome, Edge or Firefox, over WebRTC and WebCodecs.
 - Hardware H.265 or H.264 at up to 60 FPS, in 4:2:0 or crisp-text 4:4:4, with
   software H.264 as the final fallback at both ends. Four quality presets
   from 1 to 12 Mbps, with the bitrate adapting to the network.
@@ -206,6 +210,8 @@ You need a Linux machine, a DNS name with an A record to it, and TCP 443,
 UDP 3478 and UDP 23000–24023 open from the internet. Those 1,024 relay ports
 serve 512 remote sessions at once; [Running a MeshRMM
 server](docs/self-hosting.md#sizing-the-relay-ports) says how to size them.
+Without the UDP ports, sessions that need the relay go through port 443,
+which is slower.
 
 1. Start the server. It gets its certificate from Let's Encrypt. It uses the
    host's network, so Docker needn't publish the relay ports one by one, and
@@ -230,7 +236,8 @@ server](docs/self-hosting.md#sizing-the-relay-ports) says how to size them.
    within 30 minutes.
 5. On each technician's computer, download the viewer from the website's
    **Remote app** menu and open it once to install it. **Connect** on a
-   device then opens the session.
+   device then opens the session. **This browser** under **Connect** opens
+   it in the browser instead, with fewer features.
 
 [Running a MeshRMM server](docs/self-hosting.md) covers the rest: installing
 from the tarball with systemd, the other TLS modes, PostgreSQL, TURN, signing

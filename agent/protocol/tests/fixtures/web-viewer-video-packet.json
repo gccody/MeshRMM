@@ -1,0 +1,14 @@
+{
+  "bytes": "5052564601010038000000070000000000000001000000010000011f71fb04cb0000011f71fb08380000011f71fb0c200002000300080000000000016742c01f",
+  "packet": {
+    "capture_timestamp_us": 1234567890123,
+    "encode_complete_timestamp_us": 1234567891000,
+    "frame_id": 4294967297,
+    "keyframe": true,
+    "packet_count": 3,
+    "packet_index": 2,
+    "payload": "000000016742c01f",
+    "send_timestamp_us": 1234567892000,
+    "stream_id": 7
+  }
+}
