@@ -65,20 +65,22 @@ test("the build carries no hosted-service code and stays small", async () => {
   assert.ok(bundle.length < 1_100_000, `the bundle is ${bundle.length} bytes`);
 });
 
-// xterm.js is loaded only when a terminal opens, and the remote tools'
-// panels only when their page does.
-test("the terminal and the remote tools are lazy chunks no page loads up front", async () => {
+// xterm.js is loaded only when a terminal opens, the remote tools' panels
+// only when their page does, and the browser viewer only when it connects.
+test("the terminal, the remote tools and the browser viewer are lazy chunks no page loads up front", async () => {
   const assets = await readdir(new URL("assets/", dist));
   const scripts = assets.filter((name) => name.endsWith(".js"));
   const lazy = scripts.filter((name) => !name.startsWith("index-")).sort();
-  assert.equal(lazy.length, 2, `only the terminal and the tools are split off: ${lazy}`);
-  const [terminal, tools] = lazy;
+  assert.equal(lazy.length, 3, `only the viewer, the terminal and the tools are split off: ${lazy}`);
+  const [viewer, terminal, tools] = lazy;
+  assert.ok(viewer.startsWith("remote-view-"), viewer);
   assert.ok(terminal.startsWith("terminal-view-"), terminal);
   assert.ok(tools.startsWith("tools-panels-"), tools);
   const chunk = await readFile(new URL(`assets/${terminal}`, dist), "utf8");
   assert.match(chunk, /xterm/);
   const entry = await readFile(new URL(`assets/${scripts.find((name) => name.startsWith("index-"))}`, dist), "utf8");
   assert.doesNotMatch(entry, /xterm-helper-textarea|WebglAddon/, "xterm stays out of the entry");
+  assert.doesNotMatch(entry, /setRemoteDescription|optimizeForLatency/, "the viewer stays out of the entry");
   for (const path of [...PAGES.map((entry) => entry.path), "/404"]) {
     const html = path === "/404" ? await readFile(new URL("404.html", dist), "utf8") : await page(path);
     for (const name of lazy) assert.ok(!html.includes(name), `${path} doesn't load ${name}`);

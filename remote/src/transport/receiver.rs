@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use meshrmm_protocol::{
-    CONTROL_CHANNEL_LABEL, ChromaMode, Codec, IceServer, SessionBootstrap, SessionMessage,
-    SessionState, SignalErrorCode, SignalMessage, VideoProfile,
+    CONTROL_CHANNEL_LABEL, ChromaMode, Codec, SessionBootstrap, SessionMessage, SessionState,
+    SignalErrorCode, SignalMessage, VideoProfile,
 };
 use meshrmm_session_transport::ServiceChannel;
 use meshrmm_session_transport::identity::PeerIdentity;
 use meshrmm_signaling_client::SessionSignaling;
+use meshrmm_signaling_client::relay::SessionRelay;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use webrtc::api::APIBuilder;
@@ -35,7 +36,7 @@ use super::{ActivePresenter, ReceiverLifecycle, ViewerResumeState};
 use crate::config::Config;
 use crate::debug::DebugInfo;
 use crate::launch_status::{self, LaunchStatus};
-use crate::signaling::session_signal_url;
+use crate::signaling::{session_relay_url, session_signal_url};
 
 const SESSION_ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 const NEGOTIATION_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
@@ -61,15 +62,28 @@ pub async fn run_receiver(
     let identity = PeerIdentity::load(&meshrmm_session_transport::identity::viewer_directory()?)?;
     let debug = DebugInfo::new(bootstrap.session_id.as_str());
     let url = session_signal_url(&config.server, bootstrap.session_id.as_str())?;
-    // Connecting can take a while on a bad network; Cancel must not wait for it.
-    let mut signaling = tokio::select! {
-        signaling = SessionSignaling::connect(url, bootstrap.signaling_token.clone()) => signaling?,
+    let relay_url = session_relay_url(&config.server, bootstrap.session_id.as_str())?;
+    // Connecting can take a while on a bad network; Cancel must not wait for
+    // it. Whether this network needs the relay tunnel is found out meanwhile,
+    // and the relay lives as long as the peer connection.
+    let (signaling, relay) = tokio::select! {
+        connected = async {
+            tokio::join!(
+                SessionSignaling::connect(url, bootstrap.signaling_token.clone()),
+                SessionRelay::prepare(
+                    bootstrap.ice_servers.clone(),
+                    &relay_url,
+                    &bootstrap.signaling_token,
+                ),
+            )
+        } => connected,
         () = crate::shutdown::wait() => return Ok(()),
     };
+    let mut signaling = signaling?;
     let (outgoing_tx, outgoing_rx) = mpsc::unbounded_channel::<SignalMessage>();
     let (state_tx, state_rx) = mpsc::unbounded_channel::<RTCPeerConnectionState>();
     let peer = create_peer(
-        &bootstrap.ice_servers,
+        &relay,
         outgoing_tx.clone(),
         state_tx,
         debug.clone(),
@@ -111,6 +125,7 @@ pub async fn run_receiver(
     launch_status::report(LaunchStatus::WaitingForRemoteComputer);
     let mut session = SignalingLoop {
         bootstrap: &bootstrap,
+        tunneled: relay.tunneled(),
         resume_state: &resume_state,
         identity: &identity,
         debug: &debug,
@@ -207,6 +222,8 @@ impl SignalingEvents {
 /// offer until the session ends.
 struct SignalingLoop<'a> {
     bootstrap: &'a SessionBootstrap,
+    /// Whether this viewer relays through the server's HTTPS port.
+    tunneled: bool,
     resume_state: &'a ViewerResumeState,
     identity: &'a PeerIdentity,
     debug: &'a DebugInfo,
@@ -403,7 +420,13 @@ impl SignalingLoop<'_> {
             .into());
         }
         self.check_video_arrived()?;
-        update_network_stats(self.peer, self.debug, self.statistics_log.due()).await;
+        update_network_stats(
+            self.peer,
+            self.debug,
+            self.tunneled,
+            self.statistics_log.due(),
+        )
+        .await;
         self.poll_presenter_end()
     }
 
@@ -572,8 +595,22 @@ fn video_timeout_kind(offer_received: bool, peer_connected: bool) -> FailureKind
     }
 }
 
+/// What the diagnostics overlay calls the way the session's media goes.
+fn connection_path(local_relay: bool, remote_relay: bool, tunneled: bool) -> &'static str {
+    match (local_relay, remote_relay) {
+        (true, _) if tunneled => "TURN relay over HTTPS",
+        (false, false) => "P2P / direct",
+        _ => "TURN relay",
+    }
+}
+
 /// Refreshes the diagnostics overlay, and logs the statistics when `log` is set.
-async fn update_network_stats(peer: &RTCPeerConnection, debug: &DebugInfo, log: bool) {
+async fn update_network_stats(
+    peer: &RTCPeerConnection,
+    debug: &DebugInfo,
+    tunneled: bool,
+    log: bool,
+) {
     let reports = peer.get_stats().await.reports;
     let mut candidates = HashMap::new();
     for report in reports.values() {
@@ -592,30 +629,35 @@ async fn update_network_stats(peer: &RTCPeerConnection, debug: &DebugInfo, log: 
                 "WebRTC data channel statistics"
             );
         }
-        if let StatsReportType::LocalCandidate(candidate)
-        | StatsReportType::RemoteCandidate(candidate) = report
-        {
-            let relay = candidate.candidate_type.to_string() == "relay";
-            let relay_protocol = if candidate.relay_protocol.is_empty() {
-                String::new()
-            } else {
-                format!(" via {}", candidate.relay_protocol)
-            };
-            candidates.insert(
-                candidate.id.clone(),
-                (
-                    format!(
-                        "{} {} {}:{}{}",
-                        candidate.candidate_type,
-                        candidate.network_type,
-                        candidate.ip,
-                        candidate.port,
-                        relay_protocol,
-                    ),
-                    relay,
+        let (candidate, local) = match report {
+            StatsReportType::LocalCandidate(candidate) => (candidate, true),
+            StatsReportType::RemoteCandidate(candidate) => (candidate, false),
+            _ => continue,
+        };
+        let relay = candidate.candidate_type.to_string() == "relay";
+        // WebRTC reaches a tunneled relay over UDP to the loopback bridge,
+        // which carries it over the server's HTTPS port.
+        let relay_protocol = if relay && local && tunneled {
+            " via HTTPS".to_owned()
+        } else if candidate.relay_protocol.is_empty() {
+            String::new()
+        } else {
+            format!(" via {}", candidate.relay_protocol)
+        };
+        candidates.insert(
+            candidate.id.clone(),
+            (
+                format!(
+                    "{} {} {}:{}{}",
+                    candidate.candidate_type,
+                    candidate.network_type,
+                    candidate.ip,
+                    candidate.port,
+                    relay_protocol,
                 ),
-            );
-        }
+                relay,
+            ),
+        );
     }
     for report in reports.into_values() {
         if let StatsReportType::CandidatePair(pair) = report
@@ -629,11 +671,7 @@ async fn update_network_stats(peer: &RTCPeerConnection, debug: &DebugInfo, log: 
                 .get(&pair.remote_candidate_id)
                 .cloned()
                 .unwrap_or_else(|| (pair.remote_candidate_id.clone(), false));
-            let path = if local.1 || remote.1 {
-                "TURN relay"
-            } else {
-                "P2P / direct"
-            };
+            let path = connection_path(local.1, remote.1, tunneled);
             debug.update_network(
                 pair.current_round_trip_time * 1_000.0,
                 pair.available_incoming_bitrate,
@@ -658,7 +696,7 @@ async fn update_network_stats(peer: &RTCPeerConnection, debug: &DebugInfo, log: 
 }
 
 async fn create_peer(
-    ice_servers: &[IceServer],
+    relay: &SessionRelay,
     outgoing: mpsc::UnboundedSender<SignalMessage>,
     state: mpsc::UnboundedSender<RTCPeerConnectionState>,
     debug: DebugInfo,
@@ -669,7 +707,8 @@ async fn create_peer(
             .build()
             .new_peer_connection(RTCConfiguration {
                 certificates: vec![certificate],
-                ice_servers: ice_servers
+                ice_servers: relay
+                    .ice_servers()
                     .iter()
                     .map(|server| RTCIceServer {
                         urls: server.urls.clone(),
@@ -681,6 +720,7 @@ async fn create_peer(
             })
             .await?,
     );
+    let tunneled = relay.tunneled();
     peer.sctp()
         .transport()
         .ice_transport()
@@ -688,11 +728,9 @@ async fn create_peer(
             let debug = debug.clone();
             Box::pin(async move {
                 let pair = pair.to_string();
-                let path = if pair.to_ascii_lowercase().contains("relay") {
-                    "TURN relay"
-                } else {
-                    "P2P / direct"
-                };
+                // A tunneled viewer has no other relay of its own.
+                let relayed = pair.to_ascii_lowercase().contains("relay");
+                let path = connection_path(relayed, relayed, tunneled);
                 debug.set_selected_pair(path, &pair);
                 tracing::info!(connection_path = path, candidate_pair = %pair, "ICE selected candidate pair");
             })

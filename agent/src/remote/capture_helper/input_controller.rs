@@ -254,6 +254,11 @@ impl ScreenInput for DesktopInputController {
         forward_input(&self.route, input)
     }
 
+    /// A helper types text after `apply` has queued it, one key at a time.
+    fn typing_time(&self, text: &str) -> Duration {
+        crate::remote::input::typing_time(text)
+    }
+
     fn annotate(&self, mut annotation: meshrmm_protocol::Annotation) -> anyhow::Result<()> {
         if let Some(display_id) = annotation.display_id() {
             let routes = self.display_routes.lock().unwrap();

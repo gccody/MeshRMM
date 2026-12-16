@@ -4,13 +4,17 @@
 //! A piece is one call to the platform's input, so no call comes near a
 //! session helper's timeout, and the worker takes the viewer's other input
 //! and its stop between pieces. Each piece is typed whole, its modifiers released at
-//! its end, so stopping between pieces leaves no key down.
+//! its end, so stopping between pieces leaves no key down. A session helper
+//! types a piece after the call has returned, so the next piece waits as long
+//! as the helper takes to type the last: the helper holds little more than a
+//! piece, and a stop takes effect about a piece later.
 //!
 //! While text is being typed, pointer input carries on between pieces. A key
 //! the technician presses stops the typing first: their own typing and the
 //! clipboard's would garble each other. Key releases stop nothing, for the
 //! keys held when "Type clipboard" was clicked.
 use std::sync::Arc;
+use std::time::Instant;
 
 use meshrmm_protocol::{DisplayId, RemoteInput};
 use tokio::sync::mpsc;
@@ -20,8 +24,9 @@ use crate::remote::platform::ScreenInput;
 
 /// The most characters in a piece. Linux types a US keyboard's character in
 /// at most three key events 4 ms apart, so such a piece takes at most 0.77 s;
-/// AltGr and dead keys take a few more. Windows and macOS do not pace their
-/// keys.
+/// AltGr and dead keys take a few more. Windows waits 15 ms after a letter or
+/// digit and 50 ms after the end of a word, so a piece of prose takes about
+/// 1.5 s, and one of symbols at most 4.2 s. macOS does not pace its keys.
 pub(crate) const TYPING_PIECE_CHARS: usize = 64;
 
 /// What the control channel hands the input worker, in order.
@@ -42,7 +47,7 @@ struct Typing {
 
 impl Typing {
     /// The next piece, or `None` when everything is typed.
-    fn next_piece(&mut self) -> Option<RemoteInput> {
+    fn next_piece(&mut self) -> Option<String> {
         let rest = &self.text[self.typed..];
         if rest.is_empty() {
             return None;
@@ -56,10 +61,7 @@ impl Typing {
             end -= 1;
         }
         self.typed += end;
-        Some(RemoteInput::TypeText {
-            display_id: self.display_id,
-            text: rest[..end].to_owned(),
-        })
+        Some(rest[..end].to_owned())
     }
 }
 
@@ -68,6 +70,8 @@ pub(super) struct InputWorker {
     input: Arc<dyn ScreenInput>,
     errors: mpsc::UnboundedSender<ControlCommand>,
     typing: Option<Typing>,
+    /// When the input will have typed the last piece it was given.
+    piece_typed_at: Instant,
 }
 
 impl InputWorker {
@@ -79,12 +83,18 @@ impl InputWorker {
             input,
             errors,
             typing: None,
+            piece_typed_at: Instant::now(),
         }
     }
 
     /// Whether text is left to type.
     pub(super) fn typing(&self) -> bool {
         self.typing.is_some()
+    }
+
+    /// When the next piece may be typed: once the input has typed the last.
+    pub(super) fn next_piece_at(&self) -> Instant {
+        self.piece_typed_at
     }
 
     pub(super) fn command(&mut self, command: InputCommand) {
@@ -119,12 +129,15 @@ impl InputWorker {
         let Some(typing) = self.typing.as_mut() else {
             return;
         };
+        let display_id = typing.display_id;
         let piece = typing.next_piece();
         if typing.typed == typing.text.len() {
             self.typing = None;
         }
-        if let Some(piece) = piece {
-            self.apply(piece);
+        if let Some(text) = piece {
+            let typing_time = self.input.typing_time(&text);
+            self.apply(RemoteInput::TypeText { display_id, text });
+            self.piece_typed_at = Instant::now() + typing_time;
         }
     }
 
@@ -158,6 +171,8 @@ mod tests {
         fail: std::sync::atomic::AtomicBool,
         /// Called with each input before it is recorded.
         on_apply: Option<OnApply>,
+        /// How long typing a piece takes after `apply` returns.
+        typing_time: std::time::Duration,
     }
 
     impl RecordedInput {
@@ -201,6 +216,9 @@ mod tests {
                 "the input device is gone"
             );
             Ok(())
+        }
+        fn typing_time(&self, _: &str) -> std::time::Duration {
+            self.typing_time
         }
         fn annotate(&self, _: meshrmm_protocol::Annotation) -> anyhow::Result<()> {
             Ok(())
@@ -397,8 +415,8 @@ mod tests {
         ));
     }
 
-    /// Whether the next input applied was a piece of text.
-    async fn next(applied: &mut mpsc::UnboundedReceiver<bool>) -> bool {
+    /// What the test was told of the next input applied.
+    async fn next<T>(applied: &mut mpsc::UnboundedReceiver<T>) -> T {
         tokio::time::timeout(std::time::Duration::from_secs(5), applied.recv())
             .await
             .unwrap()
@@ -446,6 +464,51 @@ mod tests {
         assert!(matches!(applied[1], RemoteInput::PointerMove { x: 9, .. }));
         assert_eq!(typed(&applied).concat(), "x".repeat(3 * TYPING_PIECE_CHARS));
         assert_eq!(applied.len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_piece_waits_until_the_input_has_typed_the_last_but_other_input_does_not() {
+        const PIECE_TIME: std::time::Duration = std::time::Duration::from_millis(150);
+        let (seen, mut applied) = mpsc::unbounded_channel();
+        let input = Arc::new(RecordedInput {
+            on_apply: Some(Box::new(move |input| {
+                let _ = seen.send((
+                    matches!(input, RemoteInput::TypeText { .. }),
+                    Instant::now(),
+                ));
+            })),
+            typing_time: PIECE_TIME,
+            ..Default::default()
+        });
+        let (errors, _errors) = mpsc::unbounded_channel();
+        let (commands, mut task) = super::super::service_workers::spawn_input_worker(
+            input.clone(),
+            Arc::new(webrtc::data_channel::RTCDataChannel::default()),
+            errors,
+        )
+        .unwrap();
+        commands
+            .try_send(type_text(&"x".repeat(3 * TYPING_PIECE_CHARS)))
+            .unwrap();
+        let (text, mut last) = next(&mut applied).await;
+        assert!(text);
+        commands.try_send(pointer(9)).unwrap();
+        let (text, _) = next(&mut applied).await;
+        assert!(!text, "the pointer waited for the next piece");
+        for _ in 0..2 {
+            let (text, at) = next(&mut applied).await;
+            assert!(text);
+            assert!(
+                at >= last + PIECE_TIME,
+                "a piece went before the last was typed"
+            );
+            last = at;
+        }
+        task.shutdown().await;
+        assert_eq!(
+            typed(&input.applied()).concat(),
+            "x".repeat(3 * TYPING_PIECE_CHARS)
+        );
     }
 
     #[test]

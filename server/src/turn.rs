@@ -3,20 +3,30 @@
 //! The peers of a remote session get two ICE servers: STUN, to learn their
 //! public address, and TURN, to relay through this server when they can't
 //! reach each other directly. Agents and viewers are webrtc-rs peers, which
-//! use TURN over UDP and IPv4 only, so that is all the server offers.
+//! use TURN over UDP and IPv4 only, so that is all the server offers. A peer
+//! whose network blocks UDP reaches the same TURN server through a
+//! [tunnel](tunnel) over the HTTPS port instead.
 //!
 //! A session's TURN username is its ID and its password an HMAC of the ID
 //! under a key derived from the instance key, so the credentials stay valid
 //! across a restart. They work only while the session is live: its actor
-//! registers it when it starts, and when the session ends its relays close
-//! and new ones are refused.
+//! registers it when it starts, and when the session ends its relays and
+//! tunnels close and new ones are refused.
+//!
+//! Relays pass datagrams to each other inside the server rather than through
+//! the network, so two peers that both relay connect even where the relay
+//! ports are closed to the internet or the network can't route the server's
+//! public address back to itself.
 use std::{
     any::Any,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     io::ErrorKind,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -26,7 +36,7 @@ use hmac::{Hmac, Mac};
 use ipnet::IpNet;
 use meshrmm_protocol_types::IceServer;
 use sha2::Sha256;
-use tokio::net::UdpSocket;
+use tokio::{net::UdpSocket, sync::mpsc};
 use turn::{
     auth::{AuthHandler, generate_auth_key},
     relay::RelayAddressGenerator,
@@ -41,6 +51,10 @@ use crate::{
     config::Config,
     secrets::{InstanceKey, hex, random_bytes},
 };
+
+mod tunnel;
+
+pub use tunnel::{MAX_DATAGRAM, Tunnel, serve_tunnel};
 
 const CREDENTIAL_KEY_LABEL: &[u8] = b"meshrmm turn credentials v1";
 
@@ -58,6 +72,7 @@ struct Running {
     server: Server,
     stun_url: String,
     turn_url: String,
+    tunnels: Arc<tunnel::Listener>,
 }
 
 impl fmt::Debug for Turn {
@@ -109,22 +124,26 @@ impl Turn {
         let IpAddr::V4(bind_ip) = address.ip() else {
             bail!("turn.listen must be an IPv4 address");
         };
-        let relays = Relays {
+        let relays = Arc::new(Relays::new(
             bind_ip,
             public_ip,
-            ports: (turn.relay_port_min, turn.relay_port_max),
-            peers: Arc::new(PeerFilter::new(
-                address.port(),
-                public_ip.is_loopback(),
-                &turn.blocked_peers,
-            )),
-            refusals: Refusals::default(),
-        };
+            (turn.relay_port_min, turn.relay_port_max),
+            PeerFilter::new(address.port(), public_ip.is_loopback(), &turn.blocked_peers),
+        ));
+        let tunnels = Arc::new(tunnel::Listener::default());
+        // The UDP socket and the tunnels are two listeners of one server,
+        // each with its own allocations, drawing on the same relay ports.
         let server = Server::new(ServerConfig {
-            conn_configs: vec![ConnConfig {
-                conn: Arc::new(socket),
-                relay_addr_generator: Box::new(relays),
-            }],
+            conn_configs: vec![
+                ConnConfig {
+                    conn: Arc::new(socket),
+                    relay_addr_generator: Box::new(RelayPorts(relays.clone())),
+                },
+                ConnConfig {
+                    conn: tunnels.clone(),
+                    relay_addr_generator: Box::new(RelayPorts(relays)),
+                },
+            ],
             realm: host.clone(),
             auth_handler: self.inner.credentials.clone(),
             channel_bind_timeout: Duration::ZERO,
@@ -137,6 +156,7 @@ impl Turn {
             server,
             stun_url: format!("stun:{host}:{port}"),
             turn_url: format!("turn:{host}:{port}?transport=udp"),
+            tunnels,
         };
         if let Err(running) = self.inner.running.set(running) {
             let _ = running.server.close().await;
@@ -194,11 +214,29 @@ impl Turn {
         self.inner.credentials.live().insert(session_id.to_owned());
     }
 
-    /// Closes the session's relays and refuses its credentials.
+    /// A tunnel to the relay for the live session's `role` peer, which
+    /// replaces the one that peer had. `None` if the TURN server isn't
+    /// running or the session isn't live.
+    pub fn open_tunnel(&self, session_id: &str, role: &'static str) -> Option<Tunnel> {
+        let running = self.inner.running.get()?;
+        // Registered before the check, so a session that ends in between
+        // closes it: `session_ended` refuses the credentials first.
+        let tunnel = running.tunnels.open(session_id, role);
+        self.inner
+            .credentials
+            .live()
+            .contains(session_id)
+            .then_some(tunnel)
+    }
+
+    /// Closes the session's relays and tunnels and refuses its credentials.
     pub async fn session_ended(&self, session_id: &str) {
         let ended = self.inner.credentials.live().remove(session_id);
+        let Some(running) = self.inner.running.get() else {
+            return;
+        };
+        running.tunnels.close_session(session_id);
         if ended
-            && let Some(running) = self.inner.running.get()
             && let Err(error) = running
                 .server
                 .delete_allocations_by_username(session_id.to_owned())
@@ -263,18 +301,35 @@ impl AuthHandler for Credentials {
     }
 }
 
-/// Opens relays on the configured ports.
+/// Opens relays on the configured ports, for both listeners, and passes
+/// datagrams between them.
 struct Relays {
     bind_ip: Ipv4Addr,
     public_ip: Ipv4Addr,
     /// First and last relay port.
     ports: (u16, u16),
-    peers: Arc<PeerFilter>,
+    peers: PeerFilter,
     refusals: Refusals,
+    /// The open relays, by port.
+    open: Mutex<HashMap<u16, OpenRelay>>,
+    next_relay: AtomicU64,
 }
 
+/// How a relay receives datagrams from the others.
+struct OpenRelay {
+    id: u64,
+    local: mpsc::Sender<(Vec<u8>, SocketAddr)>,
+}
+
+/// Datagrams from other relays waiting for a relay to read them. Past this,
+/// they are dropped, as a full socket buffer would.
+const LOCAL_BACKLOG: usize = 256;
+
+/// A listener's way to [`Relays`].
+struct RelayPorts(Arc<Relays>);
+
 #[async_trait]
-impl RelayAddressGenerator for Relays {
+impl RelayAddressGenerator for RelayPorts {
     fn validate(&self) -> Result<(), turn::Error> {
         Ok(())
     }
@@ -284,10 +339,32 @@ impl RelayAddressGenerator for Relays {
         use_ipv4: bool,
         requested_port: u16,
     ) -> Result<(Arc<dyn Conn + Send + Sync>, SocketAddr), turn::Error> {
+        Relays::allocate(&self.0, use_ipv4, requested_port).await
+    }
+}
+
+impl Relays {
+    fn new(bind_ip: Ipv4Addr, public_ip: Ipv4Addr, ports: (u16, u16), peers: PeerFilter) -> Self {
+        Self {
+            bind_ip,
+            public_ip,
+            ports,
+            peers,
+            refusals: Refusals::default(),
+            open: Mutex::default(),
+            next_relay: AtomicU64::new(0),
+        }
+    }
+
+    async fn allocate(
+        relays: &Arc<Self>,
+        use_ipv4: bool,
+        requested_port: u16,
+    ) -> Result<(Arc<dyn Conn + Send + Sync>, SocketAddr), turn::Error> {
         if !use_ipv4 {
             return Err(turn::Error::Other("relays are IPv4 only".into()));
         }
-        let (first, last) = self.ports;
+        let (first, last) = relays.ports;
         let count = u32::from(last - first) + 1;
         // Start at a random port so relay addresses aren't predictable, and
         // try every port so a busy range still finds a free one.
@@ -305,13 +382,11 @@ impl RelayAddressGenerator for Relays {
             }
         };
         for port in candidates {
-            match UdpSocket::bind((self.bind_ip, port)).await {
+            match UdpSocket::bind((relays.bind_ip, port)).await {
                 Ok(socket) => {
-                    let relay = Relay {
-                        socket,
-                        peers: self.peers.clone(),
-                    };
-                    return Ok((Arc::new(relay), SocketAddr::from((self.public_ip, port))));
+                    let relay = Relay::new(relays.clone(), socket, port);
+                    let address = relay.address;
+                    return Ok((Arc::new(relay), address));
                 }
                 Err(error) if error.kind() == ErrorKind::AddrInUse => {}
                 Err(error) => {
@@ -323,13 +398,11 @@ impl RelayAddressGenerator for Relays {
         }
         // A reserved port that was taken since is not the range running out.
         if requested_port == 0 {
-            self.exhausted(Instant::now());
+            relays.exhausted(Instant::now());
         }
         Err(turn::Error::ErrMaxRetriesExceeded)
     }
-}
 
-impl Relays {
     /// Says that a relay was refused for want of a free port, at most once
     /// every [`EXHAUSTED_LOG_INTERVAL`].
     fn exhausted(&self, now: Instant) {
@@ -342,6 +415,26 @@ impl Relays {
                 "every TURN relay port is in use, so remote session peers were refused a relay; each live session holds two, so widen turn.relay_port_min to turn.relay_port_max"
             );
         }
+    }
+
+    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<u16, OpenRelay>> {
+        // Nothing panics while holding the lock, so a poisoned one is whole.
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hands `datagram` from the relay at `from` to the relay at `to`, if
+    /// `to` is one of these relays. Returns whether it was.
+    fn deliver(&self, datagram: &[u8], from: SocketAddr, to: SocketAddr) -> bool {
+        if to.ip().to_canonical() != IpAddr::V4(self.public_ip) {
+            return false;
+        }
+        let open = self.open();
+        let Some(relay) = open.get(&to.port()) else {
+            return false;
+        };
+        // A relay that can't keep up loses datagrams, as its socket would.
+        let _ = relay.local.try_send((datagram.to_vec(), from));
+        true
     }
 }
 
@@ -422,10 +515,42 @@ impl PeerFilter {
     }
 }
 
-/// A relay's socket, which drops packets to and from peers it may not use.
+/// A relay's socket, which drops packets to and from peers it may not use,
+/// and takes datagrams from the server's other relays directly.
 struct Relay {
     socket: UdpSocket,
-    peers: Arc<PeerFilter>,
+    relays: Arc<Relays>,
+    id: u64,
+    /// The address peers reach it at.
+    address: SocketAddr,
+    local: tokio::sync::Mutex<mpsc::Receiver<(Vec<u8>, SocketAddr)>>,
+}
+
+impl Relay {
+    fn new(relays: Arc<Relays>, socket: UdpSocket, port: u16) -> Self {
+        let (sender, local) = mpsc::channel(LOCAL_BACKLOG);
+        let id = relays.next_relay.fetch_add(1, Ordering::Relaxed);
+        // The port's earlier relay, if any, left the map before its socket
+        // closed, and so before this one could bind.
+        relays.open().insert(port, OpenRelay { id, local: sender });
+        Self {
+            socket,
+            address: SocketAddr::from((relays.public_ip, port)),
+            relays,
+            id,
+            local: tokio::sync::Mutex::new(local),
+        }
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let mut open = self.relays.open();
+        let port = self.address.port();
+        if open.get(&port).is_some_and(|relay| relay.id == self.id) {
+            open.remove(&port);
+        }
+    }
 }
 
 fn unsupported() -> webrtc_util::Error {
@@ -443,10 +568,21 @@ impl Conn for Relay {
     }
 
     async fn recv_from(&self, buf: &mut [u8]) -> webrtc_util::Result<(usize, SocketAddr)> {
+        // Only the allocation's own task reads a relay.
+        let mut local = self.local.lock().await;
         loop {
-            let (length, from) = self.socket.recv_from(buf).await?;
-            if self.peers.allows(from) {
-                return Ok((length, from));
+            tokio::select! {
+                received = self.socket.recv_from(buf) => {
+                    let (length, from) = received?;
+                    if self.relays.peers.allows(from) {
+                        return Ok((length, from));
+                    }
+                }
+                Some((datagram, from)) = local.recv() => {
+                    let length = datagram.len().min(buf.len());
+                    buf[..length].copy_from_slice(&datagram[..length]);
+                    return Ok((length, from));
+                }
             }
         }
     }
@@ -456,10 +592,13 @@ impl Conn for Relay {
     }
 
     async fn send_to(&self, buf: &[u8], target: SocketAddr) -> webrtc_util::Result<usize> {
-        if !self.peers.allows(target) {
+        if !self.relays.peers.allows(target) {
             return Err(webrtc_util::Error::Other(format!(
                 "relaying to {target} is not allowed"
             )));
+        }
+        if self.relays.deliver(buf, self.address, target) {
+            return Ok(buf.len());
         }
         Ok(self.socket.send_to(buf, target).await?)
     }
@@ -569,14 +708,13 @@ mod tests {
             .collect()
     }
 
-    fn relays(ports: (u16, u16)) -> Relays {
-        Relays {
-            bind_ip: Ipv4Addr::LOCALHOST,
-            public_ip: Ipv4Addr::LOCALHOST,
+    fn relays(ports: (u16, u16)) -> Arc<Relays> {
+        Arc::new(Relays::new(
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST,
             ports,
-            peers: Arc::new(PeerFilter::new(3478, true, &[])),
-            refusals: Refusals::default(),
-        }
+            PeerFilter::new(3478, true, &[]),
+        ))
     }
 
     #[test]
@@ -622,7 +760,7 @@ mod tests {
         // A reserved port someone took since is not the range running out.
         let lines = logged(|| {
             runtime.block_on(async {
-                assert!(relays.allocate_conn(true, port).await.is_err());
+                assert!(Relays::allocate(&relays, true, port).await.is_err());
             })
         });
         assert!(lines.is_empty(), "{lines:#?}");
@@ -630,7 +768,7 @@ mod tests {
         let lines = logged(|| {
             runtime.block_on(async {
                 for _ in 0..3 {
-                    assert!(relays.allocate_conn(true, 0).await.is_err());
+                    assert!(Relays::allocate(&relays, true, 0).await.is_err());
                 }
             })
         });
@@ -644,8 +782,49 @@ mod tests {
 
         // Once the port is free again, a relay opens on it.
         drop(held);
-        let (_, address) = runtime.block_on(relays.allocate_conn(true, 0)).unwrap();
+        let (_, address) = runtime
+            .block_on(Relays::allocate(&relays, true, 0))
+            .unwrap();
         assert_eq!(address, SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    }
+
+    #[tokio::test]
+    async fn relays_pass_datagrams_to_each_other_inside_the_server() {
+        // Nothing sent to this public address over the network comes back,
+        // so only a datagram passed inside the server arrives.
+        let public_ip = Ipv4Addr::new(192, 0, 2, 1);
+        let relays = Arc::new(Relays::new(
+            Ipv4Addr::LOCALHOST,
+            public_ip,
+            (45000, 45999),
+            PeerFilter::new(3478, false, &[]),
+        ));
+        let (one, one_address) = Relays::allocate(&relays, true, 0).await.unwrap();
+        let (two, two_address) = Relays::allocate(&relays, true, 0).await.unwrap();
+        assert_eq!(one_address.ip(), public_ip);
+        assert_eq!(two_address.ip(), public_ip);
+
+        let mut buffer = [0; 64];
+        for (sender, receiver, from, to, text) in [
+            (&one, &two, one_address, two_address, b"hello"),
+            (&two, &one, two_address, one_address, b"again"),
+        ] {
+            assert_eq!(sender.send_to(text, to).await.unwrap(), text.len());
+            let (length, source) =
+                tokio::time::timeout(Duration::from_secs(5), receiver.recv_from(&mut buffer))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(&buffer[..length], text);
+            assert_eq!(source, from);
+        }
+
+        // A closed relay leaves the map, so its port's next relay gets its
+        // datagrams.
+        let port = two_address.port();
+        drop(two);
+        assert!(!relays.open().contains_key(&port));
+        assert!(relays.open().contains_key(&one_address.port()));
     }
 
     #[test]

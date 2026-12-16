@@ -93,6 +93,16 @@ pub fn session_signal_url(server: &str, session_id: &str) -> anyhow::Result<Url>
     )
 }
 
+/// The viewer's tunnel to the TURN relay, for networks that block UDP.
+pub fn session_relay_url(server: &str, session_id: &str) -> anyhow::Result<Url> {
+    endpoint_url(
+        server,
+        &["v1", "remote", "sessions", session_id, "relay"],
+        &[("role", "client")],
+        true,
+    )
+}
+
 /// End via a separate authenticated request even if the signaling socket died.
 /// The server acknowledges only after releasing the device lease.
 pub async fn end_session(config: &Config, bootstrap: &SessionBootstrap) -> anyhow::Result<()> {

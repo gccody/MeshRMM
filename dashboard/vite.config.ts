@@ -34,5 +34,14 @@ export default defineConfig({
   build: {
     // The server embeds the build; a source map would only add size.
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        // Everything a page needs up front stays in the one entry script, so
+        // every page hydrates without waiting on another chunk. Left to
+        // itself, Rolldown can move modules the entry shares with the lazy
+        // chunks, React among them, into a chunk of their own.
+        codeSplitting: { groups: [{ name: "index", tags: ["$initial"] }] },
+      },
+    },
   },
 });

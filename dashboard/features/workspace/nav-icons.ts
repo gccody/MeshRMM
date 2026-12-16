@@ -32,6 +32,7 @@ export const VIEW_ICONS: Record<View, LucideIcon> = {
   terminal: Monitor,
   files: Monitor,
   tools: Monitor,
+  remote: Monitor,
   alerts: Bell,
   "alert-rules": Bell,
   "notification-channels": Bell,

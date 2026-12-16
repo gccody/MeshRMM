@@ -33,6 +33,7 @@ import { SoftwarePage } from "../features/system-info/software-page";
 import { TerminalPage } from "../features/terminal/terminal-page";
 import { FilesPage } from "../features/files/files-page";
 import { ToolsPage } from "../features/tools/tools-page";
+import { RemotePage } from "../features/remote/remote-page";
 import { ToolboxPanel } from "../features/toolbox/toolbox-panel";
 import { UpdatesPage } from "../features/updates/updates-page";
 import { UsersPanel } from "../features/users/users-panel";
@@ -48,6 +49,7 @@ const PAGE_CONTENT: Record<View, ReactNode> = {
   terminal: <TerminalPage />,
   files: <FilesPage />,
   tools: <ToolsPage />,
+  remote: <RemotePage />,
   companies: <CompaniesPanel />,
   company: <CompanyPage />,
   "custom-fields": <CustomFieldsPage />,

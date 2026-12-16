@@ -6,7 +6,7 @@
 // Imports carry the .ts extension so node:test can load this module directly.
 import { type Account, type Permission, canAny } from "../auth/types.ts";
 
-export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools";
+export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools" | "remote";
 
 // The sidebar's sections, top to bottom.
 export type NavSection = "main" | "manage" | "automate" | "configure" | "admin";
@@ -62,6 +62,7 @@ export const VIEWS: Record<View, ViewSpec> = {
   terminal: { path: "/terminal", title: "Terminal", access: ["terminal.connect", "terminal.connect_system"], parent: "devices" },
   files: { path: "/files", title: "Files", access: ["files.browse"], parent: "devices" },
   tools: { path: "/tools", title: "Remote tools", access: ["tools.processes.view", "tools.services.view", "tools.registry.view"], parent: "devices" },
+  remote: { path: "/remote", title: "Remote session", access: ["sessions.connect", "sessions.connect_background"], parent: "devices" },
 };
 
 export const VIEW_LIST = Object.keys(VIEWS) as View[];

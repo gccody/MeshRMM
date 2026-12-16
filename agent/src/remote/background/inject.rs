@@ -2,9 +2,10 @@
 //! background desktop is Session 0's input desktop. Windows then does what it
 //! does for a local user: activation, double-clicks, menu loops, scrollbar and
 //! caption tracking, wheel routing, and the cursor position apps read.
-use crate::remote::input::{key_input, mouse_button_input, mouse_input, send, text_inputs};
+use crate::remote::input::{key_input, mouse_button_input, mouse_input, send, type_text};
 use meshrmm_protocol::PointerButton;
 use std::collections::HashSet;
+use std::time::Instant;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -14,6 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub(super) struct Injector {
     keys: HashSet<(u16, bool)>,
     buttons: HashSet<PointerButton>,
+    /// When the next key of typed text may go.
+    next_key_at: Option<Instant>,
 }
 
 impl Injector {
@@ -72,10 +75,7 @@ impl Injector {
         );
         // Held modifiers would turn typed characters into shortcuts.
         self.release()?;
-        for batch in text_inputs(text).chunks(128) {
-            inject(batch)?;
-        }
-        Ok(())
+        type_text(text, &mut self.next_key_at, inject)
     }
 
     pub(super) fn release(&mut self) -> anyhow::Result<()> {

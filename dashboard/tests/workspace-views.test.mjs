@@ -73,6 +73,15 @@ test("the terminal page opens to either terminal permission and sits under Devic
   assert.equal(homeView(account(["terminal.connect"])), "account");
 });
 
+test("the browser viewer opens to either connect permission and sits under Devices", () => {
+  assert.equal(viewForPath("/remote"), "remote");
+  assert.equal(canView(account(["devices.view", "sessions.connect"]), "remote"), true);
+  assert.equal(canView(account(["devices.view", "sessions.connect_background"]), "remote"), true);
+  assert.equal(canView(account(["devices.view", "terminal.connect"]), "remote"), false);
+  assert.equal(navViewFor("remote"), "devices");
+  assert.equal(homeView(account(["sessions.connect"])), "account");
+});
+
 test("users land on Devices, or their first page without it", () => {
   assert.equal(homeView(account(["devices.view"])), "devices");
   assert.equal(homeView(account(["users.manage", "audit.view"])), "users");

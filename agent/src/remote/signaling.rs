@@ -8,13 +8,29 @@ pub fn agent_connection_url(server: &str, device_id: &str) -> anyhow::Result<Url
     endpoint_url(server, &["v1", "agents", device_id, "connect"], &[], true)
 }
 
-pub fn session_signal_url(server: &str, session_id: &str, role: &str) -> anyhow::Result<Url> {
-    endpoint_url(
-        server,
-        &["v1", "remote", "sessions", session_id, "signal"],
-        &[("role", role)],
-        true,
-    )
+/// A session peer's sockets: its signaling, and its tunnel to the TURN
+/// relay for networks that block UDP.
+#[derive(Debug, Clone)]
+pub struct SessionUrls {
+    pub signal: Url,
+    pub relay: Url,
+}
+
+impl SessionUrls {
+    pub fn new(server: &str, session_id: &str, role: &str) -> anyhow::Result<Self> {
+        let url = |socket| {
+            endpoint_url(
+                server,
+                &["v1", "remote", "sessions", session_id, socket],
+                &[("role", role)],
+                true,
+            )
+        };
+        Ok(Self {
+            signal: url("signal")?,
+            relay: url("relay")?,
+        })
+    }
 }
 
 /// When the control connection tries again. A failed attempt backs off to
