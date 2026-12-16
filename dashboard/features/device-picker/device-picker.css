@@ -1,0 +1,11 @@
+/* Choosing devices for a job, a deployment or a window: a search, then a
+   windowed list of checkboxes. */
+.device-picker { display: grid; gap: 8px; }
+.device-picker-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.device-picker-tools .search-field { display: inline-flex; flex: 1 1 200px; width: auto; }
+.picker-list { max-height: 260px; padding-right: 4px; overflow-y: auto; }
+/* Windowed rows keep to DEVICE_ROW_HEIGHT (features/device-picker/model.ts): 54px and a 6px gap. */
+.device-picker-rows { display: block; }
+.dialog .device-picker-rows label { height: 54px; margin: 0 0 6px; overflow: hidden; }
+.device-picker-rows label > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-picker-rows label strong { overflow: hidden; text-overflow: ellipsis; }

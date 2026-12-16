@@ -13,6 +13,7 @@ import {
   runTone,
 } from "./model";
 import { fetchRun } from "./toolbox-api";
+import "./toolbox.css";
 
 const POLL_INTERVAL_MS = 1500;
 

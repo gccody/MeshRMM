@@ -1,0 +1,34 @@
+/* Terminals: choosing a shell, then a tab per session over its screen. */
+.terminal-page { display: grid; gap: 12px; }
+.terminal-start { max-width: 560px; padding: 24px; display: grid; justify-items: start; gap: 10px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
+.terminal-start > svg { color: var(--accent); }
+.terminal-start h2 { font-size: 16px; }
+.terminal-start p { margin: 0; color: var(--text-muted); }
+.terminal-start .terminal-offline { color: var(--warn-text); }
+.terminal-picker { width: 100%; display: grid; gap: 14px; }
+.terminal-picker > label { display: grid; gap: 6px; color: var(--text-muted); font-size: 12.5px; font-weight: 560; }
+.terminal-picker > .primary-button { justify-self: start; }
+.terminal-popover { width: min(420px, calc(100vw - 32px)); padding: 14px; }
+.terminal-tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--border); }
+.terminal-tab { position: relative; display: inline-flex; align-items: center; }
+.terminal-tab[data-active=true]::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--accent); }
+.terminal-tab [role=tab] { height: 36px; padding: 0 4px 0 11px; display: inline-flex; align-items: center; gap: 8px; border: 0; color: var(--text-muted); background: transparent; cursor: pointer; font-size: 13px; font-weight: 540; }
+.terminal-tab [role=tab]:hover, .terminal-tab [role=tab][aria-selected=true] { color: var(--text); }
+.terminal-tab em { color: var(--text-subtle); font-size: 12px; font-style: normal; }
+.terminal-tab-close { width: 24px; height: 24px; margin-right: 6px; display: inline-grid; place-items: center; border: 0; border-radius: var(--radius-sm); color: var(--text-subtle); background: transparent; cursor: pointer; }
+.terminal-tab-close:hover { color: var(--text); background: var(--hover-strong); }
+.terminal-panel { height: calc(100vh - 250px); height: calc(100dvh - 250px); min-height: 320px; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; }
+.terminal-panel[hidden] { display: none; }
+.terminal-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.terminal-status { min-width: 0; margin: 0; display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 13px; overflow-wrap: anywhere; }
+.terminal-status.failed, .terminal-status.disconnected { color: var(--danger-text); }
+.terminal-notice { margin: 0; color: var(--text-subtle); font-size: 12.5px; }
+.terminal-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 8px; }
+/* xterm's fit measures this box's content height and subtracts the padding of
+   .xterm itself, so the padding goes there and this box keeps none. The
+   screen stays dark in either theme, like the shell it shows. */
+.terminal-screen { box-sizing: content-box; min-height: 0; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--screen); }
+.terminal-screen .xterm { box-sizing: border-box; height: 100%; padding: 8px 0 8px 10px; }
+/* xterm's style elements, made inert; see features/terminal/terminal-view.tsx. */
+meshrmm-style { display: none; }
+.terminal-loading { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-subtle); }

@@ -32,7 +32,7 @@ export function FieldFilterMenu({ fields, filter, onChange }: {
   const label = fieldFilterLabel(filter, fields);
   return (
     <div className="popover-anchor" ref={container}>
-      <button ref={trigger} type="button" className="company-filter" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? "field-filter-menu" : undefined} aria-label={`Custom field: ${label}`}>
+      <button ref={trigger} type="button" className={`company-filter${filter ? " active" : ""}`} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? "field-filter-menu" : undefined} aria-label={`Custom field: ${label}`}>
         <ListFilter size={15} aria-hidden="true" /><span>{label}</span><ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && <FieldFilterForm fields={fields} filter={filter} onChange={(next) => { onChange(next); setOpen(false); }} />}
@@ -139,7 +139,7 @@ export function SetFieldDialog({ agents, fields, returnFocus, onClose }: {
 
   const count = `${agents.length} ${agents.length === 1 ? "device" : "devices"}`;
   return (
-    <ModalDialog className="settings-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>Set a field on {count}</h2>
       {shown.length === 0 ? (
@@ -147,7 +147,7 @@ export function SetFieldDialog({ agents, fields, returnFocus, onClose }: {
       ) : done !== null ? (
         <>
           <p role="status">{clearing ? "Cleared" : "Set"} “{field?.label}” on {done} {done === 1 ? "device" : "devices"}.</p>
-          <div className="connection-reason-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
+          <div className="dialog-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
         </>
       ) : (
         <form className="form-stack" onSubmit={(event) => void submit(event)}>
@@ -163,8 +163,8 @@ export function SetFieldDialog({ agents, fields, returnFocus, onClose }: {
               <small className="field-help">{clearing ? `Saving clears the field on the ${count}${field.applies_to === "both" ? ", which then show their company’s value" : ""}.` : `Replaces each device’s own value.`}</small>
             </div>
           )}
-          {(problem || error) && <p role="alert" className="installer-error">{problem ?? error}</p>}
-          <div className="connection-reason-actions">
+          {(problem || error) && <p role="alert" className="dialog-error">{problem ?? error}</p>}
+          <div className="dialog-actions">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
             <button className="primary-button" disabled={busy || !field || problem !== null}>{busy && <LoaderCircle size={16} className="spin" />}{clearing ? "Clear field" : "Set field"}</button>
           </div>

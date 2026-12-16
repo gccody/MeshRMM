@@ -49,7 +49,7 @@ export function InstallDialog({ deviceId, deviceName, chosen, pendingCount, retu
   };
 
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{all ? "Install every pending update" : count === 1 ? "Install 1 update" : `Install ${count} updates`}</h2>
       <p>{deviceName} downloads and installs {all ? `its ${count === 1 ? "pending update" : `${count} pending updates`}` : count === 1 ? "it" : "them"} in the background, then looks for updates again. The Updates tab follows its progress.</p>
@@ -60,12 +60,12 @@ export function InstallDialog({ deviceId, deviceName, chosen, pendingCount, retu
         </ul>
       )}
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <RebootFields name="install-reboot" reboot={reboot} delay={delay} onReboot={setReboot} onDelay={setDelay} />
           {needsRestart && reboot === "never" && <p className="field-help">Some of these updates need a restart to finish. The device shows a restart as pending until it gets one.</p>}
         </fieldset>
-        {(error || problem) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || problem) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />} Install

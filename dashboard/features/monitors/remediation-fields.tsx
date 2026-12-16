@@ -30,7 +30,7 @@ export function RemediationFields({ form, choices, scripts, scriptsError, canRun
       </label>
       {form.enabled && (
         <>
-          <div className="script-editor-row">
+          <div className="form-row">
             <label htmlFor="remediation-action">Action
               <select id="remediation-action" value={action} onChange={(event) => onChange({ action: event.target.value as RemediationKind })}>
                 {choices.map((choice) => <option key={choice} value={choice}>{REMEDIATION_LABELS[choice]}</option>)}
@@ -44,7 +44,7 @@ export function RemediationFields({ form, choices, scripts, scriptsError, canRun
             </label>
           </div>
           {action === "script" && (
-            <div className="script-editor-row">
+            <div className="form-row">
               <ScriptChoice id="remediation-script" label="Script" value={form.scriptId} scripts={scripts} error={scriptsError} onChange={(scriptId) => onChange({ scriptId })} />
               <RunAsChoice id="remediation-run-as" value={form.runAs} onChange={(runAs) => onChange({ runAs })} />
             </div>

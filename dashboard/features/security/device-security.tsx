@@ -19,6 +19,7 @@ import {
   recoveryKeyState,
 } from "./model";
 import { fetchPosture, requestCheck, revealRecoveryKey } from "./security-api";
+import "./security.css";
 
 // How often a requested check looks for the device's answer, and for how
 // long. A posture that didn't change isn't stored again, so the wait ends
@@ -161,14 +162,14 @@ function PostureView({ agent, posture }: { agent: Agent; posture: DevicePosture 
         </Card>
       </div>
 
-      <section className="agent-panel">
+      <section className="panel">
         <div className="panel-header"><div><h2>Antivirus</h2></div></div>
         {posture.antivirus === null ? <p className="table-message field-help">The antivirus couldn’t be checked.</p>
           : posture.antivirus.length === 0 ? <p className="table-message"><span className="badge badge-warn">None installed</span></p>
           : <AntivirusTable products={posture.antivirus} />}
       </section>
 
-      <section className="agent-panel">
+      <section className="panel">
         <div className="panel-header"><div><h2>Disk encryption</h2></div></div>
         {posture.encryption === null ? <p className="table-message field-help">Disk encryption couldn’t be checked.</p>
           : posture.encryption.length === 0 ? <p className="table-message field-help">No fixed volumes were reported.</p>
@@ -253,7 +254,7 @@ function RecoveryKeys({ agent, keys }: { agent: Agent; keys: RecoveryKeyInfo[] }
   const { can } = useWorkspace();
   const canReveal = can("recovery_keys.reveal");
   return (
-    <section className="agent-panel">
+    <section className="panel">
       <div className="panel-header">
         <div>
           <h2>Recovery keys</h2>

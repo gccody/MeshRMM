@@ -61,7 +61,7 @@ export function EnrollmentModal({
     setCopied(true);
   };
   return (
-    <ModalDialog className="settings-modal enrollment-modal" labelledBy="agent-title" onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog enrollment-modal" labelledBy="agent-title" onClose={onClose} returnFocus={returnFocus}>
       <button className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id="agent-title">Add a device</h2>
       <p>{INTRODUCTIONS[platform]}</p>
@@ -73,7 +73,7 @@ export function EnrollmentModal({
             {companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
           </select></label>
         )}
-        {error && <div className="installer-error" role="alert">{error}</div>}
+        {error && <div className="dialog-error" role="alert">{error}</div>}
         {usesCommand && command && (
           <div className="installer-command">
             <code>{command}</code>

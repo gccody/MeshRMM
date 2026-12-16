@@ -3,10 +3,11 @@ import { type FormEvent, type ReactNode, useCallback, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
 import { useResource } from "../../lib/use-resource";
 import { TokenAdministration } from "../api-tokens/token-administration";
-import { CategoryTabs } from "../workspace/category-tabs";
+import { CategoryPage } from "../workspace/category-tabs";
 import { useWorkspace } from "../workspace/workspace-context";
 import { ScimSettingsSection } from "./scim-settings";
 import { SsoSettingsSection } from "./sso-settings";
+import "./authentication.css";
 
 // GET /v1/settings/authentication
 type AuthenticationSettings = {
@@ -58,16 +59,13 @@ export function AuthenticationPanel() {
     <div id={`authentication-${id}`} role="tabpanel" aria-labelledby={`authentication-tab-${id}`} hidden={selected !== id} className="category-panel">{content}</div>
   );
   return (
-    <div className="settings-page">
-      <CategoryTabs label="Authentication categories" idPrefix="authentication" tabs={categories} selected={selected} onSelect={setSelected} />
-      <div>
-        {panel("policy", <SignInPolicy />)}
-        {panel("sso", <SsoSettingsSection />)}
-        {panel("scim", <ScimSettingsSection />)}
-        {panel("email", <EmailSettings />)}
-        {panel("api-tokens", <TokenAdministration />)}
-      </div>
-    </div>
+    <CategoryPage label="Authentication categories" idPrefix="authentication" tabs={categories} selected={selected} onSelect={setSelected}>
+      {panel("policy", <SignInPolicy />)}
+      {panel("sso", <SsoSettingsSection />)}
+      {panel("scim", <ScimSettingsSection />)}
+      {panel("email", <EmailSettings />)}
+      {panel("api-tokens", <TokenAdministration />)}
+    </CategoryPage>
   );
 }
 

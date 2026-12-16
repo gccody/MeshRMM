@@ -1,0 +1,123 @@
+/* The file browser: places on the left; a path bar, toolbar and listing on
+   the right; transfers underneath. The registry editor (features/tools)
+   borrows the path bar. */
+.files-page { display: grid; gap: 12px; }
+.files-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); align-items: start; gap: 16px; }
+.file-places { position: sticky; top: calc(var(--topbar-h) + 12px); display: grid; gap: 1px; }
+.file-places h3 { margin: 12px 10px 4px; color: var(--text-subtle); font-size: 11.5px; font-weight: 620; }
+.file-places button { min-height: 32px; padding: 5px 10px; display: flex; align-items: center; gap: 9px; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); background: transparent; cursor: pointer; font-size: 13px; font-weight: 520; text-align: left; }
+.file-places button span { min-width: 0; display: grid; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-places button small { color: var(--text-subtle); font-size: 11.5px; font-weight: 400; }
+.file-places button:hover { color: var(--text); background: var(--hover); }
+.file-places button[aria-current=page] { color: var(--text); background: var(--hover-strong); box-shadow: inset 2px 0 0 var(--accent); }
+.file-places svg { flex: 0 0 auto; color: var(--text-subtle); }
+.file-places .field-help { margin: 6px 10px; }
+.files-main { min-width: 0; display: grid; gap: 10px; }
+
+.file-pathbar { display: flex; align-items: center; gap: 8px; }
+.file-crumbs { min-width: 0; height: var(--field-h); flex: 1; display: flex; align-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--field); }
+.file-crumbs ol { min-width: 0; margin: 0; padding: 0 4px; display: flex; flex: 1; align-items: center; overflow-x: auto; list-style: none; scrollbar-width: none; }
+.file-crumbs li { display: flex; flex: 0 0 auto; align-items: center; }
+.file-crumbs li + li::before { content: "›"; padding: 0 2px; color: var(--text-subtle); }
+.file-crumbs li button { height: 26px; max-width: 260px; padding: 0 7px; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); background: transparent; cursor: pointer; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.file-crumbs li button:hover { color: var(--text); background: var(--hover-strong); }
+.file-crumbs li button[aria-current=page] { color: var(--text); font-weight: 600; }
+.file-crumbs-edit { width: 34px; height: 100%; flex: 0 0 auto; display: grid; place-items: center; border: 0; border-left: 1px solid var(--border); border-radius: 0 var(--radius) var(--radius) 0; color: var(--text-subtle); background: transparent; cursor: text; }
+.file-crumbs-edit:hover { color: var(--text); }
+.file-path-form { min-width: 0; flex: 1; display: flex; gap: 8px; }
+.app-root .file-path-form input { min-width: 0; flex: 1; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); font: 13px var(--font-mono); }
+
+.file-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.file-toolbar-group { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.file-toolbar .secondary-button[aria-pressed=true] { border-color: var(--accent-border); background: var(--accent-soft); }
+.file-toolbar-end { margin-left: auto; display: inline-flex; gap: 6px; }
+.file-filter { width: 200px; }
+
+/* The listing scrolls in its own box, its header row pinned. */
+.file-list { position: relative; max-height: max(320px, calc(100vh - 330px)); max-height: max(320px, calc(100dvh - 330px)); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.file-list.drop-target, .file-empty:hover { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.file-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.file-table thead th { position: sticky; top: 0; z-index: 2; height: 34px; padding: 0 10px; color: var(--text-subtle); background: var(--surface-2); box-shadow: inset 0 -1px 0 var(--border); font-size: 12px; font-weight: 560; text-align: left; white-space: nowrap; }
+.file-table td { height: 36px; padding: 0 10px; overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.file-check-column { width: 38px; }
+.file-size-column { width: 96px; text-align: right; }
+.file-table th.file-size-column { text-align: right; }
+.file-modified-column { width: 170px; }
+.file-type-column { width: 150px; }
+.file-menu-column { width: 46px; }
+.file-table td.file-menu-column { overflow: visible; }
+.file-row { cursor: default; }
+.file-row:hover { background: var(--hover); }
+.file-row.selected { background: var(--accent-soft); }
+.file-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.file-row.dimmed td { opacity: .62; }
+.file-row.drop-target { box-shadow: inset 0 0 0 2px var(--accent); }
+.file-row td.file-size-column { font-variant-numeric: tabular-nums; }
+.file-entry-name { max-width: 100%; display: inline-flex; align-items: center; gap: 9px; color: var(--text); vertical-align: middle; }
+.file-entry-name > span { overflow: hidden; text-overflow: ellipsis; }
+.file-entry-name svg { flex: 0 0 auto; color: var(--text-subtle); }
+.file-entry-name.directory svg { color: var(--accent); }
+.file-spacer td { height: 0; padding: 0; }
+.file-loading-row { color: var(--text-subtle); }
+.file-row-menu { right: 0; }
+.file-status { margin: 0; color: var(--text-subtle); font-size: 12.5px; }
+.file-problem-actions { margin-top: 6px; display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.file-notice { padding: 8px 12px; display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text-muted); background: var(--surface); font-size: 13px; overflow-wrap: anywhere; }
+.file-notice button { margin-left: auto; padding: 4px; display: grid; border: 0; border-radius: var(--radius-sm); color: inherit; background: none; cursor: pointer; }
+
+/* Where to start: the device's drives and folders. */
+.file-start { display: grid; gap: 10px; }
+.file-start h2 { margin: 6px 0 0; color: var(--text-muted); font-size: 13px; font-weight: 620; }
+.file-roots { margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; list-style: none; }
+.file-roots button { width: 100%; padding: 12px; display: flex; align-items: flex-start; gap: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text); background: var(--surface); cursor: pointer; text-align: left; }
+.file-roots button:hover { border-color: var(--border-strong); background: var(--surface-2); }
+.file-roots button > svg { flex: 0 0 auto; color: var(--accent); }
+.file-roots button > span { min-width: 0; flex: 1; display: grid; gap: 6px; }
+.file-roots strong { overflow: hidden; font-size: 13.5px; text-overflow: ellipsis; white-space: nowrap; }
+.file-roots small { overflow: hidden; color: var(--text-subtle); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Transfers, each with its progress and state. */
+.file-transfers { padding: 10px 14px; display: grid; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.file-transfers header { display: flex; align-items: center; gap: 12px; }
+.file-transfers h2 { margin: 0; font-size: 13.5px; }
+.file-transfers header span { color: var(--text-subtle); font-size: 12.5px; }
+.file-transfers header .link-button { margin-left: auto; font-size: 12.5px; }
+.file-transfers ul { max-height: 260px; margin: 0; padding: 0; display: grid; gap: 2px; overflow-y: auto; list-style: none; }
+.file-transfer { padding: 7px 4px; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 10px; border-top: 1px solid var(--border); }
+.file-transfer:first-child { border-top: 0; }
+.file-transfer-icon { display: grid; color: var(--text-subtle); }
+.file-transfer.done .file-transfer-icon { color: var(--ok); }
+.file-transfer.failed .file-transfer-icon, .file-transfer.failed .file-transfer-status { color: var(--danger-text); }
+.file-transfer.paused .file-transfer-icon, .file-transfer.paused .file-transfer-status, .file-transfer.conflict .file-transfer-status { color: var(--warn-text); }
+.file-transfer-body { min-width: 0; display: grid; gap: 4px; }
+.file-transfer-body > p { min-width: 0; margin: 0; display: flex; align-items: baseline; gap: 8px; }
+.file-transfer-body strong { overflow: hidden; font-size: 13px; font-weight: 540; text-overflow: ellipsis; white-space: nowrap; }
+.file-transfer-body small { flex: 0 0 auto; color: var(--text-subtle); font-size: 12px; }
+.file-transfer progress { width: 100%; height: 5px; border: 0; border-radius: 3px; background: var(--surface-3); appearance: none; }
+.file-transfer progress::-webkit-progress-bar { border-radius: 3px; background: var(--surface-3); }
+.file-transfer progress::-webkit-progress-value { border-radius: 3px; background: var(--accent); }
+.file-transfer progress::-moz-progress-bar { border-radius: 3px; background: var(--accent); }
+.file-transfer-status { flex-wrap: wrap; color: var(--text-muted); font-size: 12.5px; }
+.file-digest-button { padding: 0; display: inline-flex; align-items: center; gap: 5px; border: 0; color: var(--text-subtle); background: none; cursor: pointer; font-size: 12px; }
+.file-digest-button:hover { color: var(--text); }
+.file-digest-button code { font: 11.5px var(--font-mono); }
+.file-transfer-actions { display: inline-flex; align-items: center; gap: 6px; }
+.file-transfer-actions .secondary-button { min-height: 26px; padding-inline: 9px; font-size: 12px; }
+.file-failures { margin: 10px 0 0; padding: 10px 12px; display: grid; gap: 6px; border: 1px solid var(--danger-border); border-radius: var(--radius); color: var(--danger-text); background: var(--danger-soft); font-size: 13px; list-style: none; }
+.file-failures strong { display: block; color: var(--text); font: 12px var(--font-mono); overflow-wrap: anywhere; }
+
+/* Deleting: what goes, and how. */
+.file-delete-list { margin: 0 0 10px; padding-left: 18px; color: var(--text-muted); font-size: 13px; }
+.file-delete-list li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-delete-choice { margin-top: 4px; }
+.file-delete-choice span { display: grid; gap: 2px; color: var(--text-muted); font-size: 12.5px; }
+.file-delete-choice strong { color: var(--text); font-weight: 600; }
+.file-delete-warning { padding: 10px 12px; border: 1px solid var(--warn-border); border-radius: var(--radius); color: var(--warn-text); background: var(--warn-soft); font-size: 13px; }
+
+@media (max-width: 900px) {
+  .files-layout { grid-template-columns: minmax(0, 1fr); }
+  .file-places { position: static; display: flex; flex-wrap: wrap; gap: 4px; }
+  .file-places h3 { display: none; }
+  .file-modified-column, .file-type-column { display: none; }
+  .file-toolbar-end { margin-left: 0; }
+}

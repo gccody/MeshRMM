@@ -1,8 +1,10 @@
-import { LoaderCircle, LogIn, LogOut, Menu, MonitorDown, RefreshCw, UserRound, X } from "lucide-react";
-import { type ReactNode, useCallback, useMemo, useReducer, useState } from "react";
+import { ChevronDown, ChevronRight, LoaderCircle, LogIn, LogOut, Menu, Monitor, MonitorDown, Moon, PanelLeftClose, PanelLeftOpen, RefreshCw, Sun, UserRound, X } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { Link, Navigate, Outlet, useLocation } from "react-router";
 import { AuthenticationRequired, apiFetch, errorMessage } from "../../lib/http";
+import { THEME_PREFERENCES, type ThemePreference, applyTheme, parseNames, parseTheme } from "../../lib/preferences";
 import { usePopover } from "../../lib/use-popover";
+import { usePreference } from "../../lib/use-preference";
 import type { DeviceStore } from "../agents/device-store";
 import { useAgentInventory } from "../agents/use-agent-inventory";
 import { useDeviceCounts } from "../agents/use-devices";
@@ -23,7 +25,9 @@ import { ViewerDownloadLinks } from "../session/viewer-download-links";
 import type { GeneralSettings } from "../settings/general-settings";
 import { useSettingsDraft } from "../settings/use-settings-draft";
 import { type ActionErrorSource, actionErrorsReducer } from "./action-errors";
-import { VIEW_COPY, VIEW_PATHS, type View, canView, homeView, navViewFor, viewForPath } from "./views";
+import { DeviceSearch } from "./device-search";
+import { VIEW_ICONS } from "./nav-icons";
+import { NAV_SECTIONS, type NavSection, VIEWS, VIEW_PATHS, type View, canView, groupViews, homeView, navViewFor, tabLabel, viewForPath } from "./views";
 import { type Workspace, WorkspaceContext } from "./workspace-context";
 
 // The topbar status while the inventory on screen is out of date.
@@ -34,11 +38,13 @@ const CONNECTION_STATUS: Record<InventoryConnection, string> = {
   offline: "Offline",
 };
 
-// Day-to-day pages, then administration, which the bar sets apart.
-const NAV_GROUPS: View[][] = [
-  ["devices", "companies", "software", "security", "updates", "applications", "toolbox", "jobs", "alerts", "reports"],
-  ["users", "roles", "authentication", "settings", "audit"],
-];
+const THEME_LABELS: Record<ThemePreference, { label: string; icon: typeof Sun }> = {
+  system: { label: "System", icon: Monitor },
+  light: { label: "Light", icon: Sun },
+  dark: { label: "Dark", icon: Moon },
+};
+
+const parseSidebar = (value: string | null) => (value === "collapsed" ? "collapsed" : "expanded");
 
 // The frame around every workspace page. The layout route renders it, so it
 // stays mounted while the user moves between pages: the live inventory, the
@@ -51,7 +57,7 @@ export function WorkspaceShell() {
   const view = viewForPath(location.pathname) ?? "devices";
   // A page such as a device's names itself.
   const [pageTitle, setPageTitle] = useState<string | null>(null);
-  const title = pageTitle ?? VIEW_COPY[view].title;
+  const title = pageTitle ?? VIEWS[view].title;
   useDocumentTitle(title);
 
   if (instance?.setup_required) return <Navigate to="/setup" replace />;
@@ -85,6 +91,7 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
   const location = useLocation();
   const [devicesSearch, setDevicesSearch] = useState("");
   const [isNavOpen, setIsNavOpen] = useState(false);
+  const [sidebar, setSidebar] = usePreference("sidebar", parseSidebar);
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [actionErrors, dispatchActionError] = useReducer(actionErrorsReducer, {});
@@ -205,25 +212,7 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
   const status = inventoryStatus === "live" ? "Live"
     : inventoryStatus === "stale" ? CONNECTION_STATUS[connection]
     : "Signed in";
-  const navigation = (
-    <nav className={`primary-nav${isNavOpen ? " nav-open" : ""}`} id="primary-nav" aria-label="Primary navigation">
-      {NAV_GROUPS.map((group) => {
-        const visible = group.filter((candidate) => canView(account, candidate));
-        if (!visible.length) return null;
-        return (
-          <div key={group[0]} className="nav-group">
-            {visible.map((candidate) => (
-              <NavItem key={candidate} view={candidate} current={navViewFor(view)} disabled={enrolling} search={candidate === "devices" ? devicesSearch : ""}>
-                {VIEW_COPY[candidate].title}
-                {candidate === "devices" && hasData ? <DeviceCount devices={devices} /> : null}
-                {candidate === "alerts" ? <AlertCount feed={alerts} /> : null}
-              </NavItem>
-            ))}
-          </div>
-        );
-      })}
-    </nav>
-  );
+  const collapsed = sidebar === "collapsed";
 
   return (
     <WorkspaceContext.Provider value={workspace}>
@@ -231,62 +220,148 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
         instanceName={instanceName}
         status={status}
         statusState={inventoryStatus === "stale" ? "stale" : inventoryStatus === "live" ? "live" : ""}
-        navigation={navigation}
+        navigation={<Navigation account={account} current={navViewFor(view)} disabled={enrolling} devicesSearch={devicesSearch} devices={hasData ? devices : null} alerts={alerts} collapsed={collapsed} />}
+        collapsed={collapsed}
+        onCollapse={(next) => setSidebar(next ? "collapsed" : "expanded")}
         navOpen={isNavOpen}
         onNav={setIsNavOpen}
+        search={can("devices.view") && !enrolling ? <DeviceSearch store={devices} /> : null}
         tools={<>
           {can("sessions.connect") && <RemoteAppMenu />}
           <AccountMenu account={account} active={view === "account"} onSignOut={() => { resetInventory(); void signOut(); }} />
         </>}
       >
-        <PageHeading title={title} slot={setHeaderSlot} />
+        <PageHeading title={title} view={view} slot={setHeaderSlot} />
+        {canView(account, view) && <SectionTabs account={account} view={view} />}
         {canView(account, view) ? <Outlet /> : <NoAccessPanel />}
       </Frame>
     </WorkspaceContext.Provider>
   );
 }
 
+// The sidebar's sections and entries, those the user may open. A section
+// folds away with its heading, unless it holds the page that's open.
+function Navigation({ account, current, disabled, devicesSearch, devices, alerts, collapsed }: {
+  account: Account;
+  current: View;
+  disabled: boolean;
+  devicesSearch: string;
+  devices: DeviceStore | null;
+  alerts: AlertFeed;
+  collapsed: boolean;
+}) {
+  const [folded, setFolded] = usePreference("nav-folded", (value) => parseNames(value).join(","));
+  const foldedSections = new Set(parseNames(folded));
+  const toggle = (section: NavSection) => {
+    const next = new Set(foldedSections);
+    if (next.has(section)) next.delete(section);
+    else next.add(section);
+    setFolded([...next].join(","));
+  };
+  return (
+    <nav className="sidebar-nav" id="primary-nav" aria-label="Primary navigation">
+      {NAV_SECTIONS.map(({ id, label, views }) => {
+        const visible = views.filter((candidate) => canView(account, candidate));
+        if (!visible.length) return null;
+        const holdsCurrent = visible.includes(current);
+        const open = !label || collapsed || holdsCurrent || !foldedSections.has(id);
+        return (
+          <div key={id} className="nav-section">
+            {label && (
+              <button type="button" className="nav-section-label" aria-expanded={open} disabled={holdsCurrent} onClick={() => toggle(id)}>
+                <span>{label}</span>{open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+              </button>
+            )}
+            {open && (
+              <ul>
+                {visible.map((candidate) => (
+                  <li key={candidate}>
+                    <NavItem view={candidate} current={current} disabled={disabled} collapsed={collapsed} search={candidate === "devices" ? devicesSearch : ""}>
+                      {candidate === "devices" && devices ? <DeviceCount devices={devices} /> : null}
+                      {candidate === "alerts" ? <AlertCount feed={alerts} /> : null}
+                    </NavItem>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
 // The navigation's counts follow the store and the feed themselves, so a
 // device or alert event re-renders them, not the workspace.
 function DeviceCount({ devices }: { devices: DeviceStore }) {
-  return <em>{useDeviceCounts(devices).total}</em>;
+  return <em className="nav-count">{useDeviceCounts(devices).total}</em>;
 }
 
 function AlertCount({ feed }: { feed: AlertFeed }) {
   const counts = useAlertCounts(feed);
   if (!counts || counts.open <= 0) return null;
-  return <em className={`alert-count ${topSeverity(counts) ?? ""}`} aria-label={`${counts.open} open`}>{counts.open}</em>;
+  return <em className={`nav-count alert-count ${topSeverity(counts) ?? ""}`} aria-label={`${counts.open} open`}>{counts.open}</em>;
 }
 
-function Frame({ instanceName, status, statusState = "", navigation, navOpen = false, onNav, tools, children }: {
+function Frame({ instanceName, status, statusState = "", navigation, collapsed = false, onCollapse, navOpen = false, onNav, search, tools, children }: {
   instanceName: string | undefined;
   status: string;
   statusState?: "" | "live" | "stale";
   navigation?: ReactNode;
+  collapsed?: boolean;
+  onCollapse?: (collapsed: boolean) => void;
   navOpen?: boolean;
   onNav?: (open: boolean) => void;
+  search?: ReactNode;
   tools?: ReactNode;
   children: ReactNode;
 }) {
+  const name = instanceName ?? "MeshRMM";
+  // Escape closes the small-screen menu.
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") onNav?.(false); };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [navOpen, onNav]);
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        {navigation && (
-          <button className="nav-toggle" onClick={() => onNav?.(!navOpen)} aria-label={navOpen ? "Close navigation" : "Open navigation"} aria-expanded={navOpen} aria-controls="primary-nav">
-            {navOpen ? <X size={20} /> : <Menu size={20} />}
-          </button>
-        )}
-        <Link to="/" className="brand" aria-label={`${instanceName ?? "MeshRMM"} home`}>
-          <BrandMark />
-          <span>{instanceName ?? "MeshRMM"}</span>
-        </Link>
-        {navigation}
-        <div className="topbar-tools">
-          <span className={`connection-status ${statusState}`} role="status"><i aria-hidden="true" />{status}</span>
-          {tools}
+    <div className={`app-shell${collapsed ? " sidebar-collapsed" : ""}${navOpen ? " nav-open" : ""}`}>
+      <aside className="sidebar" aria-label="Sidebar">
+        <div className="sidebar-brand">
+          <Link to="/" className="brand" aria-label={`${name} home`} title={name}>
+            <BrandMark />
+            <span>{name}</span>
+          </Link>
+          {navigation && <button type="button" className="icon-button ghost nav-close" onClick={() => onNav?.(false)} aria-label="Close navigation"><X size={18} /></button>}
         </div>
-      </header>
-      <main className="page-wrap">{children}</main>
+        {navigation ?? <div className="sidebar-nav" aria-hidden="true"><span className="nav-skeleton" /><span className="nav-skeleton" /><span className="nav-skeleton" /></div>}
+        {navigation && (
+          <div className="sidebar-footer">
+            <button type="button" className="sidebar-collapse" onClick={() => onCollapse?.(!collapsed)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+              {collapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}<span>Collapse</span>
+            </button>
+          </div>
+        )}
+      </aside>
+      {navigation && navOpen && <div className="nav-scrim" aria-hidden="true" onClick={() => onNav?.(false)} />}
+      <div className="app-main">
+        <header className="topbar">
+          {navigation && (
+            <button className="icon-button ghost nav-toggle" onClick={() => onNav?.(!navOpen)} aria-label={navOpen ? "Close navigation" : "Open navigation"} aria-expanded={navOpen} aria-controls="primary-nav">
+              <Menu size={19} />
+            </button>
+          )}
+          <Link to="/" className="brand topbar-brand" aria-label={`${name} home`}>
+            <BrandMark />
+          </Link>
+          {search}
+          <div className="topbar-tools">
+            <span className={`connection-status ${statusState}`} role="status" title={status}><i aria-hidden="true" /><span>{status}</span></span>
+            {tools}
+          </div>
+        </header>
+        <main className="page-wrap" id="main">{children}</main>
+      </div>
     </div>
   );
 }
@@ -303,12 +378,31 @@ export function BrandMark() {
   );
 }
 
-function PageHeading({ title, slot }: { title: string; slot?: (element: HTMLElement | null) => void }) {
+// The page's title and its own controls (HeaderActions), with a way back to
+// the page it opened from.
+function PageHeading({ title, view, slot }: { title: string; view?: View; slot?: (element: HTMLElement | null) => void }) {
+  const parent = view ? VIEWS[view].parent : undefined;
   return (
     <section className="page-heading">
-      <h1>{title}</h1>
+      <div className="page-title">
+        {parent && <Link className="page-parent" to={VIEW_PATHS[parent]}>{VIEWS[parent].title}<ChevronRight size={13} aria-hidden="true" /></Link>}
+        <h1>{title}</h1>
+      </div>
       {slot && <div className="heading-actions" ref={slot} />}
     </section>
+  );
+}
+
+// The pages shown with this one, as tabs under the heading.
+function SectionTabs({ account, view }: { account: Account; view: View }) {
+  const tabs = groupViews(view).filter((candidate) => canView(account, candidate));
+  if (tabs.length < 2) return null;
+  return (
+    <nav className="tabs section-tabs" aria-label={VIEWS[tabs[0]].title}>
+      {tabs.map((candidate) => (
+        <Link key={candidate} to={VIEW_PATHS[candidate]} aria-current={candidate === view ? "page" : undefined}>{tabLabel(candidate)}</Link>
+      ))}
+    </nav>
   );
 }
 
@@ -319,7 +413,7 @@ function RemoteAppMenu() {
   return (
     <div className="popover-anchor" ref={container}>
       <button ref={trigger} type="button" className="tool-button" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? "remote-app-panel" : undefined} title="Get MeshRMM Remote">
-        <MonitorDown size={17} aria-hidden="true" /><span className="tool-label">Remote app</span>
+        <MonitorDown size={16} aria-hidden="true" /><span className="tool-label">Remote app</span>
       </button>
       {open && (
         <section id="remote-app-panel" className="popover remote-app-panel" aria-labelledby="remote-app-title">
@@ -334,6 +428,11 @@ function RemoteAppMenu() {
 
 function AccountMenu({ account, active, onSignOut }: { account: Account; active: boolean; onSignOut: () => void }) {
   const { open, setOpen, container, trigger } = usePopover();
+  const [theme, setTheme] = usePreference("theme", parseTheme);
+  const chooseTheme = (next: ThemePreference) => {
+    setTheme(next);
+    applyTheme(next);
+  };
   return (
     <div className="popover-anchor" ref={container}>
       <button ref={trigger} type="button" className={`avatar-button${active ? " active" : ""}`} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? "account-menu" : undefined} aria-label={`Account: ${account.user.display_name}`}>
@@ -343,6 +442,12 @@ function AccountMenu({ account, active, onSignOut }: { account: Account; active:
         <div id="account-menu" className="popover menu account-menu">
           <div className="account-menu-identity"><strong>{account.user.display_name}</strong><span>{account.user.email}</span></div>
           <Link to={VIEW_PATHS.account} onClick={() => setOpen(false)} aria-current={active ? "page" : undefined}><UserRound size={16} aria-hidden="true" />Your account</Link>
+          <div className="menu-theme" role="group" aria-label="Theme">
+            {THEME_PREFERENCES.map((option) => {
+              const { label, icon: Icon } = THEME_LABELS[option];
+              return <button key={option} type="button" aria-pressed={theme === option} onClick={() => chooseTheme(option)} title={`${label} theme`}><Icon size={14} aria-hidden="true" />{label}</button>;
+            })}
+          </div>
           <button type="button" onClick={onSignOut}><LogOut size={16} aria-hidden="true" />Sign out</button>
         </div>
       )}
@@ -403,19 +508,23 @@ function initials(name: string) {
 }
 
 // Navigation entries are links so they can open in a new tab. Unavailable
-// entries stay disabled buttons.
-function NavItem({ view, search = "", current, disabled, children }: {
+// entries stay disabled buttons. Collapsed to icons, the title names them.
+function NavItem({ view, search = "", current, disabled, collapsed, children }: {
   view: View;
+  collapsed: boolean;
   // Carries the Devices filters so returning to Devices restores them.
   search?: string;
   current: View;
   disabled: boolean;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
-  const className = `nav-item ${view === current ? "active" : ""}`;
+  const Icon = VIEW_ICONS[view];
+  const className = `nav-item${view === current ? " active" : ""}`;
   const ariaCurrent = view === current ? "page" : undefined;
+  const title = collapsed ? VIEWS[view].title : undefined;
+  const content = <><Icon size={17} aria-hidden="true" /><span className="nav-label">{VIEWS[view].title}</span>{children}</>;
   if (disabled) {
-    return <button type="button" className={className} aria-current={ariaCurrent} disabled>{children}</button>;
+    return <button type="button" className={className} aria-current={ariaCurrent} title={title} disabled>{content}</button>;
   }
-  return <Link to={`${VIEW_PATHS[view]}${search}`} className={className} aria-current={ariaCurrent}>{children}</Link>;
+  return <Link to={`${VIEW_PATHS[view]}${search}`} className={className} aria-current={ariaCurrent} title={title}>{content}</Link>;
 }

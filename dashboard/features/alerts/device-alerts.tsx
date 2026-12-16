@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { AlertTable } from "./alert-table";
 import { DEFAULT_ALERT_FILTERS, alertFilterParams } from "./model";
 import { useLiveAlerts } from "./use-live-alerts";
+import "./alerts.css";
 
 const SHOWN = 20;
 
@@ -18,13 +19,13 @@ export function DeviceAlerts({ deviceId }: { deviceId: string }) {
 
   const unresolved = data?.alerts.filter((alert) => alert.state !== "resolved").length ?? 0;
   return (
-    <section className="device-alerts" aria-labelledby="device-alerts-title">
-      <div className="device-alerts-heading">
+    <section className="device-section device-alerts" aria-labelledby="device-alerts-title">
+      <div className="section-heading">
         <h3 id="device-alerts-title">Alerts{unresolved > 0 && <span className="badge badge-warn">{unresolved} unresolved</span>}</h3>
         <Link to={`/alerts?${query}`} className="back-link">See all</Link>
       </div>
       {actionError && <p className="form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{actionError}</p>}
-      <div className="agent-panel">
+      <div className="panel">
         {!data ? (
           error
             ? <p className="table-message form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</p>

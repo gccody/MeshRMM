@@ -21,7 +21,7 @@ function ActionDialog({ id, title, children, onClose, returnFocus, busy }: {
   busy: boolean;
 }) {
   return (
-    <ModalDialog className="settings-modal file-dialog" labelledBy={id} onClose={busy ? () => {} : onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog file-dialog" labelledBy={id} onClose={busy ? () => {} : onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close" disabled={busy}><X size={19} /></button>
       <h2 id={id}>{title}</h2>
       {children}
@@ -73,12 +73,12 @@ function NameDialog({ platform, title, label, initial, selectLength, submitLabel
   return (
     <ActionDialog id={`${id}-title`} title={title} onClose={onClose} returnFocus={returnFocus} busy={busy}>
       <form onSubmit={submit}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <label htmlFor={`${id}-name`}>{label}<input ref={input} id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} aria-invalid={Boolean(problem && name)} spellCheck={false} autoComplete="off" /></label>
           {problem && name && <small className="field-help">{problem}</small>}
         </fieldset>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
           <button className="primary-button" disabled={busy || Boolean(problem) || name === initial && initial !== ""}>
             {busy ? <LoaderCircle size={16} className="spin" /> : icon} {submitLabel}
@@ -155,13 +155,13 @@ export function MoveDialog({ entries: chosen, folder, suggestions, onMove, onClo
     <ActionDialog id={`${id}-title`} title={`Move ${describe(entries)}`} onClose={onClose} returnFocus={returnFocus} busy={busy}>
       <p>Into another folder on the device. Nothing there is replaced; an entry whose name is taken stays where it is.</p>
       <form onSubmit={submit}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <label htmlFor={`${id}-to`}>Destination folder<input id={`${id}-to`} value={destination} onChange={(event) => setDestination(event.target.value)} list={`${id}-places`} spellCheck={false} autoComplete="off" placeholder={platform === "windows" ? "C:\\Users\\Public" : "/home"} /></label>
           <datalist id={`${id}-places`}>{suggestions.map((path) => <option key={path} value={path} />)}</datalist>
         </fieldset>
-        {error && <p role="alert" className="installer-error">{error}</p>}
+        {error && <p role="alert" className="dialog-error">{error}</p>}
         <Failures failures={failures} />
-        <div className="connection-reason-actions">
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>{failures.length ? "Close" : "Cancel"}</button>
           <button className="primary-button" disabled={busy || !destination.trim() || destination.trim() === folder}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <MoveRight size={16} />} Move
@@ -221,10 +221,10 @@ export function DeleteDialog({ entries: chosen, account, platform, onDelete, onC
         ) : (
           <p className="file-delete-warning">{accountLabel("system", platform)} has no {bin}, so this deletes {entries.length === 1 ? "it" : "them"} permanently. To use the {bin}, browse as the signed-in user.</p>
         )}
-        {error && <p role="alert" className="installer-error">{error}</p>}
+        {error && <p role="alert" className="dialog-error">{error}</p>}
         <Failures failures={failures} />
         {unavailable && trash && <p className="field-help">Some entries can’t go to the {bin}; choose Delete permanently to delete them.</p>}
-        <div className="connection-reason-actions">
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>{failures.length ? "Close" : "Cancel"}</button>
           <button className="danger-button" disabled={busy}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />} {trash && canTrash ? `Move to ${bin}` : "Delete permanently"}

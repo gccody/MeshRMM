@@ -1,4 +1,4 @@
-import { ArrowLeft, Building2, LoaderCircle } from "lucide-react";
+import { Building2, LoaderCircle } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { DEFAULT_DEVICE_FILTERS, serializeDeviceFilters } from "../agents/device-filters";
@@ -7,6 +7,7 @@ import { CredentialsSection } from "../credentials/credentials-section";
 import { FieldValues } from "../custom-fields/field-values";
 import type { FieldOwner } from "../custom-fields/fields-api";
 import { useWorkspace } from "../workspace/workspace-context";
+import "./companies.css";
 
 // `/company?id=…`: one company, its devices, its custom fields, which its
 // devices without their own values show, and the credentials its devices
@@ -41,16 +42,17 @@ export function CompanyPage() {
     );
   }
   return (
-    <section className="agent-panel company-page">
-      <Link to="/companies" className="back-link"><ArrowLeft size={15} aria-hidden="true" />Companies</Link>
-      <p className="field-help">
+    <div className="company-page">
+      <p className="company-facts">
         <Link to={`/${serializeDeviceFilters({ ...DEFAULT_DEVICE_FILTERS, company: company.id })}`}>
           {devices.length === 0 ? "No devices" : `${devices.length} ${devices.length === 1 ? "device" : "devices"}`}
         </Link>
-        {devices.length > 0 && ` · ${online} online`}
+        {devices.length > 0 && <span><i className="led online" aria-hidden="true" />{online} online</span>}
       </p>
-      <FieldValues key={company.id} owner={owner} canEdit={can("companies.manage")} />
-      <CredentialsSection key={`credentials-${company.id}`} owner={owner} />
-    </section>
+      <div className="card-grid">
+        <FieldValues key={company.id} owner={owner} canEdit={can("companies.manage")} />
+        <CredentialsSection key={`credentials-${company.id}`} owner={owner} />
+      </div>
+    </div>
   );
 }

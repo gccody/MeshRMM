@@ -1,0 +1,165 @@
+/* Buttons, fields and the small controls every page shares. One height
+   (--control-h) for everything that sits in a row, so toolbars line up. */
+
+/* ── Buttons ─────────────────────────────────────────── */
+.primary-button, .secondary-button, .danger-button {
+  min-height: var(--control-h); padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid transparent; border-radius: var(--radius); cursor: pointer;
+  font-size: 13px; font-weight: 560; line-height: 1.2; text-decoration: none; white-space: nowrap;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+.primary-button { color: var(--on-accent); background: var(--accent); box-shadow: var(--shadow-sm); }
+.primary-button:hover { background: var(--accent-hover); }
+.secondary-button { color: var(--text); background: var(--surface); border-color: var(--border-strong); box-shadow: var(--shadow-sm); }
+.secondary-button:hover { background: var(--surface-2); }
+.danger-button { color: var(--danger-text); background: var(--surface); border-color: var(--danger-border); }
+.danger-button:hover { background: var(--danger-soft); }
+.primary-button:disabled, .secondary-button:disabled, .danger-button:disabled, .icon-button:disabled, .row-button:disabled,
+.primary-button[aria-disabled=true], .secondary-button[aria-disabled=true] { cursor: not-allowed; opacity: .5; }
+.primary-button > svg, .secondary-button > svg, .danger-button > svg { flex: none; }
+
+.icon-button {
+  width: var(--control-h); height: var(--control-h); flex: 0 0 auto; display: inline-grid; place-items: center; padding: 0;
+  border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--text-muted); background: var(--surface); cursor: pointer;
+}
+.icon-button:hover { color: var(--text); background: var(--surface-2); }
+.icon-button.ghost { border-color: transparent; background: transparent; }
+.icon-button.ghost:hover, .icon-button.ghost[aria-expanded=true] { color: var(--text); background: var(--hover-strong); }
+
+/* Quiet icon buttons in a table row. */
+.row-button { width: 28px; height: 28px; display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-subtle); background: transparent; cursor: pointer; }
+.row-button:hover { color: var(--text); background: var(--hover-strong); }
+.row-button.danger:hover { color: var(--danger-text); background: var(--danger-soft); }
+
+.link-button { padding: 0; border: 0; background: none; color: var(--accent-text); cursor: pointer; font-weight: 560; text-decoration: none; }
+.link-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.link-button:disabled { cursor: not-allowed; opacity: .5; }
+
+/* An accented action that stays lighter than the page's primary button. */
+.remote-button { min-height: 28px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--accent-border); border-radius: var(--radius-sm); color: var(--accent-text); background: var(--accent-soft); cursor: pointer; font-size: 12.5px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.remote-button:hover { border-color: var(--accent); }
+.remote-button:disabled { cursor: not-allowed; opacity: .5; }
+
+.tool-button { height: var(--control-h); padding: 0 10px; display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text-muted); background: transparent; cursor: pointer; font-size: 13px; font-weight: 520; white-space: nowrap; }
+.tool-button:hover, .tool-button[aria-expanded=true] { color: var(--text); background: var(--hover-strong); }
+
+/* Buttons that share one border: a choice of views, states or ranges. */
+.segmented { height: var(--control-h); padding: 2px; display: inline-flex; gap: 2px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.segmented button { padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; flex: none; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; cursor: pointer; font-size: 12.5px; font-weight: 540; white-space: nowrap; }
+.segmented button:hover { color: var(--text); }
+.segmented button[aria-pressed=true] { color: var(--text); background: var(--surface); box-shadow: var(--shadow-sm), 0 0 0 1px var(--border); }
+.segmented span { color: var(--text-subtle); font-variant-numeric: tabular-nums; }
+.segmented.icons button { width: 30px; padding: 0; justify-content: center; }
+
+/* ── Fields ──────────────────────────────────────────── */
+.app-root input:not([type=checkbox]):not([type=radio]):not([type=search]):not([type=file]):not([type=range]), .app-root select, .app-root textarea {
+  min-height: var(--field-h); padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); outline: 0;
+  color: var(--text); background: var(--field); font-size: 13.5px; font-weight: 400;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+.app-root textarea { padding: 8px 10px; resize: vertical; line-height: 1.5; }
+.app-root select { cursor: pointer; padding-right: 28px; }
+.app-root input::placeholder, .app-root textarea::placeholder { color: var(--text-subtle); }
+.app-root input:not([type=search]):focus, .app-root select:focus, .app-root textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.app-root input[type=search]:focus-visible { outline: none; }
+.app-root input[readonly] { color: var(--text-muted); background: var(--sunken); }
+.app-root input[aria-invalid=true], .app-root textarea[aria-invalid=true], .app-root select[aria-invalid=true] { border-color: var(--danger); }
+.app-root input[type=checkbox], .app-root input[type=radio] { width: 15px; height: 15px; flex: 0 0 15px; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
+.app-root input:disabled, .app-root select:disabled, .app-root textarea:disabled { opacity: .55; cursor: not-allowed; }
+.app-root input[type=search]::-webkit-search-cancel-button { cursor: pointer; }
+
+/* A search box: an icon and a borderless input in one frame. */
+.search-field, .menu-search {
+  height: var(--control-h); width: 240px; max-width: 100%; padding: 0 9px; display: inline-flex; align-items: center; gap: 7px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--text-subtle); background: var(--field);
+}
+.search-field:focus-within, .menu-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.search-field input, .menu-search input { width: 100%; min-width: 0; height: 100%; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 13px; }
+.search-field input::placeholder, .menu-search input::placeholder { color: var(--text-subtle); }
+.software-search { width: min(340px, 100%); }
+
+/* A button that opens a menu of choices, like a select. */
+.company-filter, .device-select-trigger {
+  height: var(--control-h); max-width: 240px; padding: 0 9px; display: inline-flex; align-items: center; gap: 7px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius); color: var(--text); background: var(--surface); cursor: pointer;
+  font-size: 13px; font-weight: 500; text-align: left; box-shadow: var(--shadow-sm);
+}
+.company-filter:hover, .company-filter[aria-expanded=true] { background: var(--surface-2); }
+.company-filter.active { border-color: var(--accent-border); color: var(--accent-text); background: var(--accent-soft); }
+.company-filter svg, .device-select-trigger svg { flex: none; color: var(--text-subtle); }
+.company-filter.active svg { color: currentColor; }
+.company-filter span, .device-select-trigger span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-select-field { display: grid; gap: 6px; }
+.device-select-trigger { width: 100%; min-height: var(--field-h); justify-content: space-between; background: var(--field); box-shadow: none; font-weight: 400; }
+.device-select-trigger:focus-visible, .device-select-trigger[aria-expanded=true] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+
+/* An on/off switch over a checkbox. */
+.switch { position: relative; width: 34px; height: 20px; flex: none; display: inline-block; cursor: pointer; }
+.switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--border-strong); transition: background .15s ease; pointer-events: none; }
+.switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-sm); transition: transform .15s ease; }
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::after { transform: translateX(14px); }
+.switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch input:disabled + span { opacity: .5; }
+
+/* ── Forms ───────────────────────────────────────────── */
+.form-stack { display: grid; gap: 14px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.form-narrow { max-width: 480px; }
+.form-stack label, .dialog label, .form-stack-field { display: grid; gap: 6px; color: var(--text-muted); font-size: 12.5px; font-weight: 560; }
+.field-help { color: var(--text-subtle); font-size: 12.5px; font-weight: 400; line-height: 1.45; }
+.form-stack .field-help, .dialog form > .field-help { margin-top: -8px; }
+.field-problem { color: var(--danger-text); }
+.form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.input-with-unit { display: flex !important; align-items: center; gap: 8px; color: var(--text-muted); font-weight: 400; }
+.input-with-unit input { flex: 1 1 auto; min-width: 0; }
+/* In a row of filters, wide enough for its placeholder. */
+.toolbar-filters .input-with-unit input { width: 132px; }
+.app-root .input-with-unit select { flex: 0 0 auto; width: auto; }
+
+.form-error, .form-notice, .dialog-error {
+  margin: 0; padding: 9px 12px; display: flex; align-items: flex-start; gap: 8px;
+  border: 1px solid; border-radius: var(--radius); font-size: 13px; font-weight: 450; line-height: 1.45;
+}
+.form-error, .dialog-error { border-color: var(--danger-border); color: var(--danger-text); background: var(--danger-soft); }
+.form-notice { border-color: var(--ok-border); color: var(--ok-text); background: var(--ok-soft); }
+.form-error svg, .form-notice svg { flex-shrink: 0; margin-top: 2px; }
+
+/* A checkbox or radio with its label and an explanation. */
+.form-stack label.checkbox-row, .dialog label.checkbox-row, label.checkbox-row { display: flex; align-items: flex-start; gap: 10px; color: var(--text); font-size: 13.5px; font-weight: 400; cursor: pointer; }
+.checkbox-row strong, .choice-list strong, .run-as-choice strong, .toolbox-share strong { display: block; color: var(--text); font-size: 13px; font-weight: 580; }
+.checkbox-row span, .choice-list span, .run-as-choice span, .toolbox-share span { color: var(--text-muted); font-size: 12.5px; font-weight: 400; line-height: 1.45; }
+
+/* Choices as bordered cards: the checked one lights up. */
+/* A dialog's fields in a column, and pairs of them side by side. */
+.form-fields { margin: 0; padding: 0; min-width: 0; display: grid; gap: 14px; border: 0; }
+.form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.choice-list, .run-as-choice, .remediation-fields, .category-choice, .weekday-choice, .tag-colors, .file-delete-choice, .agent-rollout-mode, .field-options { margin: 0; padding: 0; border: 0; min-width: 0; }
+.choice-list, .remediation-fields, .file-delete-choice { display: grid; gap: 6px; }
+.run-as-choice { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.choice-list legend, .run-as-choice legend, .remediation-fields legend, .category-choice legend, .weekday-choice legend, .tag-colors legend, .agent-rollout-mode legend {
+  margin-bottom: 6px; padding: 0; color: var(--text-muted); font-size: 12.5px; font-weight: 560;
+}
+.choice-list label, .run-as-choice label, label.toolbox-share, .file-delete-choice label {
+  display: flex !important; align-items: flex-start; gap: 10px; padding: 9px 11px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); cursor: pointer; font-weight: 400;
+}
+.choice-list label:hover, .run-as-choice label:hover, .file-delete-choice label:hover { border-color: var(--border-strong); }
+.choice-list label:has(input:checked), .run-as-choice label:has(input:checked), .file-delete-choice label:has(input:checked) { border-color: var(--accent-border); background: var(--accent-soft); }
+.choice-list code { font-family: var(--font-mono); font-size: 12px; font-weight: 500; }
+.file-delete-choice span { display: grid; gap: 2px; color: var(--text-muted); font-size: 12.5px; }
+.file-delete-choice strong { color: var(--text); font-weight: 600; }
+.category-choice { display: grid; gap: 6px; }
+.category-choice > div, .weekday-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.category-choice label, .weekday-choice label {
+  display: inline-flex !important; align-items: center; gap: 6px; padding: 5px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); cursor: pointer; font-size: 12.5px; font-weight: 500;
+}
+.category-choice label:has(input:checked), .weekday-choice label:has(input:checked) { border-color: var(--accent-border); background: var(--accent-soft); }
+.category-choice .link-button { font-size: 12.5px; }
+.permission-group + .permission-group { margin-top: 10px; }
+
+@media (max-width: 720px) {
+  .run-as-choice, .form-row { grid-template-columns: 1fr; }
+  .search-field { width: auto; flex: 1 1 160px; }
+}

@@ -8,6 +8,7 @@ import { useResource } from "../../lib/use-resource";
 import { useWorkspace } from "../workspace/workspace-context";
 import { fetchDeviceStatus, revealPassword, rotatePassword } from "./local-admin-api";
 import { type DeviceStatus, OUTCOME_LABELS, REASON_LABELS, type Revealed, accountName, stateText } from "./model";
+import "./local-admin-passwords.css";
 
 // How long a revealed password stays on screen.
 const SHOWN_MS = 60_000;
@@ -33,12 +34,12 @@ function RevealedPasswords({ revealed, onHide }: { revealed: Revealed; onHide: (
           <CircleAlert size={14} aria-hidden="true" /> The device hasn’t confirmed its new password, so it has one of these. Try the current one first.
         </p>
       )}
-      <dl className="custom-field-list">
+      <dl className="detail-list">
         {revealed.passwords.map((password) => (
-          <div key={password.rotation_id} className="custom-field-row">
-            <dt>{password.state === "current" ? "Password" : "Unconfirmed new password"}{password.account && <span className="notes-meta"> for {password.account}</span>}</dt>
+          <div key={password.rotation_id} className="detail-row">
+            <dt>{password.state === "current" ? "Password" : "Unconfirmed new password"}{password.account && <span className="meta-text"> for {password.account}</span>}</dt>
             <dd>
-              <div className="custom-field-value">
+              <div className="detail-value">
                 <code className="laps-password" translate="no" spellCheck={false}>{password.password}</code>
                 <button type="button" className="link-button" onClick={() => copy(password.rotation_id, password.password)}>
                   <Copy size={14} aria-hidden="true" />{copied === password.rotation_id ? "Copied" : "Copy"}
@@ -111,8 +112,8 @@ export function LocalAdminSection({ deviceId }: { deviceId: string }) {
   const canRotate = status?.managed && status.pending?.state !== "sent";
   const hasSomething = status && (status.has_password || status.pending !== null);
   return (
-    <section className="device-notes custom-fields" aria-labelledby={titleId}>
-      <div className="device-alerts-heading">
+    <section className="device-section" aria-labelledby={titleId}>
+      <div className="section-heading">
         <h3 id={titleId}>Local admin password</h3>
         {status && <button type="button" className="link-button" onClick={reload}>Refresh</button>}
         {status && canReveal && hasSomething && !revealed && (
@@ -126,7 +127,7 @@ export function LocalAdminSection({ deviceId }: { deviceId: string }) {
           </button>
         )}
       </div>
-      {actionError && <p role="alert" className="installer-error">{actionError}</p>}
+      {actionError && <p role="alert" className="dialog-error">{actionError}</p>}
       {!status ? (
         error
           ? <p className="form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</p>
@@ -135,17 +136,17 @@ export function LocalAdminSection({ deviceId }: { deviceId: string }) {
         <>
           {state && <p className="field-help" role="status">{state}</p>}
           {(status.managed || status.has_password) && (
-            <dl className="custom-field-list">
-              {account && <div className="custom-field-row"><dt>Account</dt><dd>{account}</dd></div>}
+            <dl className="detail-list">
+              {account && <div className="detail-row"><dt>Account</dt><dd>{account}</dd></div>}
               {status.policy && (
-                <div className="custom-field-row">
+                <div className="detail-row">
                   <dt>Policy</dt>
                   <dd>{can("local_admin_passwords.manage") ? <Link to="/local-admin-passwords">{status.policy.name}</Link> : status.policy.name}</dd>
                 </div>
               )}
-              {status.set_at !== null && <div className="custom-field-row"><dt>Last rotated</dt><dd><When at={status.set_at} now={now} /></dd></div>}
+              {status.set_at !== null && <div className="detail-row"><dt>Last rotated</dt><dd><When at={status.set_at} now={now} /></dd></div>}
               {status.managed && status.next_rotation_at !== null && (
-                <div className="custom-field-row"><dt>Next rotation</dt><dd>{status.next_rotation_at <= now ? "When the device next connects" : <When at={status.next_rotation_at} now={now} />}</dd></div>
+                <div className="detail-row"><dt>Next rotation</dt><dd>{status.next_rotation_at <= now ? "When the device next connects" : <When at={status.next_rotation_at} now={now} />}</dd></div>
               )}
             </dl>
           )}

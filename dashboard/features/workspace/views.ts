@@ -1,120 +1,86 @@
-// The workspace's pages. The shell derives the current one from the
-// pathname, since it stays mounted while the pages beneath it change.
+// The workspace's pages, in one registry: each page's path, title, who may
+// open it, and how it sits among the others. The shell, the routes and the
+// prerendered pages all read it, so a new page is one entry here, its
+// content in src/app.tsx and, if the sidebar lists it, its place in
+// NAV_SECTIONS.
 // Imports carry the .ts extension so node:test can load this module directly.
 import { type Account, type Permission, canAny } from "../auth/types.ts";
 
 export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools";
 
-export const VIEW_PATHS: Record<View, string> = {
-  devices: "/",
-  device: "/device",
-  companies: "/companies",
-  company: "/company",
-  "custom-fields": "/custom-fields",
-  "local-admin-passwords": "/local-admin-passwords",
-  tags: "/tags",
-  maintenance: "/maintenance",
-  deployment: "/deployment",
-  software: "/software",
-  security: "/security",
-  updates: "/updates",
-  applications: "/applications",
-  toolbox: "/toolbox",
-  alerts: "/alerts",
-  "alert-rules": "/alert-rules",
-  "notification-channels": "/notification-channels",
-  reports: "/reports",
-  users: "/users",
-  roles: "/roles",
-  authentication: "/authentication",
-  settings: "/settings",
-  audit: "/audit",
-  // After the audit log, so its readers (who see jobs too) still land on it.
-  jobs: "/jobs",
-  job: "/job",
-  policies: "/policies",
-  account: "/account",
-  // Last, so nobody lands on it: it needs a device.
-  terminal: "/terminal",
-  files: "/files",
-  tools: "/tools",
-};
+// The sidebar's sections, top to bottom.
+export type NavSection = "main" | "manage" | "automate" | "configure" | "admin";
 
-// Each page's title, which its navigation entry shows too.
-export const VIEW_COPY: Record<View, { title: string }> = {
-  devices: { title: "Devices" },
-  device: { title: "Device" },
-  companies: { title: "Companies" },
-  company: { title: "Company" },
-  "custom-fields": { title: "Custom fields" },
-  "local-admin-passwords": { title: "Local admin passwords" },
-  tags: { title: "Tags" },
-  maintenance: { title: "Maintenance" },
-  deployment: { title: "Deployment tokens" },
-  software: { title: "Software" },
-  security: { title: "Security" },
-  updates: { title: "Updates" },
-  applications: { title: "Applications" },
-  toolbox: { title: "Toolbox" },
-  alerts: { title: "Alerts" },
-  "alert-rules": { title: "Alert rules" },
-  "notification-channels": { title: "Notification channels" },
-  reports: { title: "Reports" },
-  users: { title: "Users" },
-  roles: { title: "Roles" },
-  authentication: { title: "Authentication" },
-  settings: { title: "Settings" },
-  audit: { title: "Audit log" },
-  account: { title: "Your account" },
-  jobs: { title: "Jobs" },
-  job: { title: "Job" },
-  policies: { title: "Policies" },
-  terminal: { title: "Terminal" },
-  files: { title: "Files" },
-  tools: { title: "Remote tools" },
+type ViewSpec = {
+  path: string;
+  // The page's heading, window title and sidebar entry.
+  title: string;
+  // A user sees the page when they hold any of these; none is open to all.
+  access: readonly Permission[];
+  // The page it opens from, whose sidebar entry it lights up.
+  parent?: View;
+  // Pages shown together, as tabs under their heading: each names the first.
+  group?: View;
+  // The page's tab in its group, when it differs from its title.
+  tab?: string;
 };
 
 // Jobs show to those who start them, policies' managers and auditors.
 const JOB_ACCESS: readonly Permission[] = ["scripts.run", "files.deliver", "updates.view", "updates.install", "applications.view", "applications.deploy", "automation.manage", "audit.view"];
 
-// A user sees a page when they hold any of these permissions; an empty list
-// is open to everyone.
-const VIEW_ACCESS: Record<View, readonly Permission[]> = {
-  devices: ["devices.view"],
-  device: ["devices.view"],
-  companies: ["devices.view"],
-  company: ["devices.view"],
-  "custom-fields": ["custom_fields.manage"],
-  "local-admin-passwords": ["local_admin_passwords.manage", "local_admin_passwords.reveal"],
-  tags: ["devices.view"],
-  maintenance: ["devices.view"],
-  deployment: ["devices.enroll"],
-  software: ["devices.view"],
-  security: ["devices.view"],
-  updates: ["updates.view"],
-  applications: ["applications.view"],
-  toolbox: ["scripts.run", "scripts.manage_shared", "files.deliver", "files.manage_shared"],
-  alerts: ["alerts.view"],
-  "alert-rules": ["alerts.view"],
-  "notification-channels": ["alerts.manage"],
-  reports: ["reports.view"],
-  users: ["users.manage"],
-  roles: ["roles.manage"],
-  authentication: ["authentication.manage", "api_tokens.manage"],
-  settings: ["settings.manage"],
-  audit: ["audit.view"],
-  account: [],
-  jobs: JOB_ACCESS,
-  job: JOB_ACCESS,
-  policies: ["automation.manage"],
-  terminal: ["terminal.connect", "terminal.connect_system"],
-  files: ["files.browse"],
-  tools: ["tools.processes.view", "tools.services.view", "tools.registry.view"],
+// In the order a user lands on them: their home is the first they may see.
+export const VIEWS: Record<View, ViewSpec> = {
+  devices: { path: "/", title: "Devices", access: ["devices.view"] },
+  device: { path: "/device", title: "Device", access: ["devices.view"], parent: "devices" },
+  companies: { path: "/companies", title: "Companies", access: ["devices.view"] },
+  company: { path: "/company", title: "Company", access: ["devices.view"], parent: "companies" },
+  "custom-fields": { path: "/custom-fields", title: "Custom fields", access: ["custom_fields.manage"] },
+  "local-admin-passwords": { path: "/local-admin-passwords", title: "Local admin passwords", access: ["local_admin_passwords.manage", "local_admin_passwords.reveal"] },
+  tags: { path: "/tags", title: "Tags", access: ["devices.view"] },
+  maintenance: { path: "/maintenance", title: "Maintenance", access: ["devices.view"] },
+  deployment: { path: "/deployment", title: "Deployment tokens", access: ["devices.enroll"] },
+  software: { path: "/software", title: "Software", access: ["devices.view"] },
+  security: { path: "/security", title: "Security", access: ["devices.view"] },
+  updates: { path: "/updates", title: "Updates", access: ["updates.view"] },
+  applications: { path: "/applications", title: "Applications", access: ["applications.view"] },
+  toolbox: { path: "/toolbox", title: "Toolbox", access: ["scripts.run", "scripts.manage_shared", "files.deliver", "files.manage_shared"] },
+  alerts: { path: "/alerts", title: "Alerts", access: ["alerts.view"], group: "alerts" },
+  "alert-rules": { path: "/alert-rules", title: "Alert rules", access: ["alerts.view"], group: "alerts", tab: "Rules" },
+  "notification-channels": { path: "/notification-channels", title: "Notification channels", access: ["alerts.manage"], group: "alerts", tab: "Channels" },
+  reports: { path: "/reports", title: "Reports", access: ["reports.view"] },
+  users: { path: "/users", title: "Users", access: ["users.manage"] },
+  roles: { path: "/roles", title: "Roles", access: ["roles.manage"] },
+  authentication: { path: "/authentication", title: "Authentication", access: ["authentication.manage", "api_tokens.manage"] },
+  settings: { path: "/settings", title: "Settings", access: ["settings.manage"] },
+  audit: { path: "/audit", title: "Audit log", access: ["audit.view"] },
+  // After the audit log, so its readers (who see jobs too) still land on it.
+  jobs: { path: "/jobs", title: "Jobs", access: JOB_ACCESS },
+  job: { path: "/job", title: "Job", access: JOB_ACCESS, parent: "jobs" },
+  policies: { path: "/policies", title: "Policies", access: ["automation.manage"] },
+  account: { path: "/account", title: "Your account", access: [] },
+  // Last, so nobody lands on them: they need a device.
+  terminal: { path: "/terminal", title: "Terminal", access: ["terminal.connect", "terminal.connect_system"], parent: "devices" },
+  files: { path: "/files", title: "Files", access: ["files.browse"], parent: "devices" },
+  tools: { path: "/tools", title: "Remote tools", access: ["tools.processes.view", "tools.services.view", "tools.registry.view"], parent: "devices" },
 };
+
+export const VIEW_LIST = Object.keys(VIEWS) as View[];
+
+export const VIEW_PATHS = Object.fromEntries(VIEW_LIST.map((view) => [view, VIEWS[view].path])) as Record<View, string>;
+
+// The sidebar, top to bottom: its sections and the pages each lists. A page
+// that isn't listed opens from its parent or as a tab of its group.
+export const NAV_SECTIONS: readonly { id: NavSection; label: string | null; views: readonly View[] }[] = [
+  { id: "main", label: null, views: ["devices", "alerts", "companies"] },
+  { id: "manage", label: "Manage", views: ["updates", "applications", "software", "security", "local-admin-passwords"] },
+  { id: "automate", label: "Automation", views: ["toolbox", "jobs", "policies", "reports"] },
+  { id: "configure", label: "Configure", views: ["tags", "maintenance", "custom-fields", "deployment"] },
+  { id: "admin", label: "Administration", views: ["users", "roles", "authentication", "settings", "audit"] },
+];
 
 export function canView(account: Pick<Account, "permissions" | "is_administrator"> | null, view: View) {
   if (!account) return false;
-  const required = VIEW_ACCESS[view];
+  const required = VIEWS[view].access;
   // Only administrators manage single sign-on, directory sync and email, on
   // the Authentication page.
   if (view === "authentication" && account.is_administrator) return true;
@@ -123,25 +89,24 @@ export function canView(account: Pick<Account, "permissions" | "is_administrator
 
 // Where a user lands: Devices if they may see it, else their first page.
 export function homeView(account: Pick<Account, "permissions" | "is_administrator"> | null): View {
-  const views = Object.keys(VIEW_PATHS) as View[];
-  return views.find((view) => canView(account, view)) ?? "account";
+  return VIEW_LIST.find((view) => canView(account, view)) ?? "account";
 }
 
-// The navigation entry a page sits under: a device, its terminals, files and tools under
-// Devices, a company, custom fields, tags, maintenance and deployment tokens under Companies, the alert rules and channels under Alerts,
-// and a job and the policies under Jobs.
+// The sidebar entry a page lights up: its own, its group's, or its parent's.
 export function navViewFor(view: View): View {
-  if (view === "device" || view === "terminal" || view === "files" || view === "tools") return "devices";
-  if (view === "company" || view === "custom-fields" || view === "local-admin-passwords" || view === "tags" || view === "maintenance" || view === "deployment") return "companies";
-  if (view === "job" || view === "policies") return "jobs";
-  if (view === "alert-rules" || view === "notification-channels") return "alerts";
-  return view;
+  const spec = VIEWS[view];
+  return spec.parent ?? spec.group ?? view;
 }
+
+// The pages shown as tabs with this one, in order, or none.
+export function groupViews(view: View): View[] {
+  const group = VIEWS[view].group;
+  return group ? VIEW_LIST.filter((candidate) => VIEWS[candidate].group === group) : [];
+}
+
+export const tabLabel = (view: View) => VIEWS[view].tab ?? VIEWS[view].title;
 
 export function viewForPath(pathname: string | null | undefined): View | null {
   const path = (pathname ?? "/").replace(/\/+$/, "") || "/";
-  for (const [view, viewPath] of Object.entries(VIEW_PATHS) as [View, string][]) {
-    if (viewPath === path) return view;
-  }
-  return null;
+  return VIEW_LIST.find((view) => VIEWS[view].path === path) ?? null;
 }

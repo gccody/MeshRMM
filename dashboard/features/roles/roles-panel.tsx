@@ -77,7 +77,7 @@ export function RolesPanel() {
       <HeaderActions>
         <button type="button" className="primary-button" onClick={(event) => { opener.current = event.currentTarget; setDialog({ role: null }); }} aria-haspopup="dialog"><Plus size={16} /> New role</button>
       </HeaderActions>
-      <section className="agent-panel">
+      <section className="panel">
         <table className="data-table" aria-label="Roles">
           <thead><tr><th scope="col">Role</th><th scope="col">Permissions</th><th scope="col">Companies</th><th scope="col">Members</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>
@@ -91,7 +91,7 @@ export function RolesPanel() {
                   <td>{role.member_count}</td>
                   <td className="row-actions">
                     <button type="button" className="secondary-button" onClick={(event) => { opener.current = event.currentTarget; setDialog({ role }); }} aria-haspopup="dialog" aria-label={`${administrator ? "View" : "Edit"} ${role.name}`}>{administrator ? "View" : "Edit"}</button>
-                    {!role.builtin && <button type="button" className="agent-delete-button" disabled={busyId === role.id} onClick={() => void remove(role)} aria-label={`Delete ${role.name}`} title="Delete role">{busyId === role.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>}
+                    {!role.builtin && <button type="button" className="row-button danger" disabled={busyId === role.id} onClick={() => void remove(role)} aria-label={`Delete ${role.name}`} title="Delete role">{busyId === role.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>}
                   </td>
                 </tr>
               );
@@ -192,12 +192,12 @@ function RoleEditor({ role, permissions, companies, returnFocus, onClose, onSave
   };
 
   return (
-    <ModalDialog className="settings-modal role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{role ? role.name : "New role"}</h2>
       {administrator && <p>Administrators can do everything in every company, including what later releases add. This role can&apos;t be changed.</p>}
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={administrator || busy}>
+        <fieldset className="form-fields" disabled={administrator || busy}>
           <label htmlFor="role-name">Name<input id="role-name" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></label>
           <label htmlFor="role-description">Description (optional)<input id="role-description" maxLength={500} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
           <fieldset className="choice-list permission-group">
@@ -236,8 +236,8 @@ function RoleEditor({ role, permissions, companies, returnFocus, onClose, onSave
             </fieldset>
           ))}
         </fieldset>
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>{administrator ? "Close" : "Cancel"}</button>
           {!administrator && <button className="primary-button" disabled={busy}>{busy && <LoaderCircle size={16} className="spin" />} {role ? "Save role" : "Create role"}</button>}
         </div>

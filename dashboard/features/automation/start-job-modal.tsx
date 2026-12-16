@@ -118,12 +118,12 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
   const fileFolders = groupByFolder(toolbox?.files ?? []);
 
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{kind === "script" ? "Run a script on devices" : "Send a file to devices"}</h2>
       <p>Each device runs it in the background. The job&apos;s page follows every device and shows each one&apos;s result.</p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={starting}>
+        <fieldset className="form-fields" disabled={starting}>
           {kinds.length > 1 && !itemId && (
             <div className="segmented" role="group" aria-label="What to send">
               <button type="button" aria-pressed={kind === "script"} onClick={() => setKind("script")}>Run a script</button>
@@ -176,7 +176,7 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
               </fieldset>
             </>
           )}
-          {loadError && <p role="alert" className="installer-error">{loadError}</p>}
+          {loadError && <p role="alert" className="dialog-error">{loadError}</p>}
 
           <fieldset className="choice-list">
             <legend>Devices</legend>
@@ -219,8 +219,8 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
           )}
           <p className="job-preview" role="status">{previewText(preview, language, offline, Number(waitHours) || DEFAULT_WAIT_HOURS)}</p>
         </fieldset>
-        {(startError || (problem && item)) && <p role="alert" className="installer-error">{startError ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(startError || (problem && item)) && <p role="alert" className="dialog-error">{startError ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={starting || problem !== null || preview.devices === 0}>
             {starting ? <LoaderCircle size={16} className="spin" /> : kind === "script" ? <Play size={16} /> : <Send size={16} />}

@@ -1,0 +1,18 @@
+/* Wake-on-LAN: each wake's state, the devices that relayed it, and the
+   device page's last wake. */
+.wake-list { margin: 0; padding: 0; display: grid; gap: 8px; list-style: none; }
+.wake-item { padding: 9px 12px; display: grid; gap: 4px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px; }
+.wake-item > strong { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.wake-item > p { margin: 0; color: var(--text-muted); }
+.wake-item > small { color: var(--text-subtle); font-family: var(--font-mono); font-size: 12px; }
+.wake-success > strong svg { color: var(--ok); }
+.wake-pending > strong svg { color: var(--accent); }
+.wake-problem { border-color: var(--danger-border); background: var(--danger-soft); }
+.wake-problem > strong svg { color: var(--danger); }
+.wake-relays { margin: 2px 0 0; padding: 0; display: grid; gap: 2px; list-style: none; }
+.wake-relays li { display: grid; grid-template-columns: minmax(0, 12em) minmax(0, 1fr); gap: 10px; color: var(--text-muted); }
+.wake-relays li span:first-child { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.wake-relays li.wake-relay-failed span:last-child { color: var(--danger-text); }
+.wake-meta { color: var(--text-subtle); font-size: 12.5px; }
+.device-wake { display: grid; justify-items: start; gap: 10px; }
+.device-wake .wake-list { width: min(100%, 640px); }

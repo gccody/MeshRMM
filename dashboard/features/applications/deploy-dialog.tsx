@@ -110,12 +110,12 @@ export function DeployDialog({ title, intro, request, platforms, deviceIds, outd
   ].filter(Boolean);
 
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{title}</h2>
       <p>{intro} The job&apos;s page follows every device and shows how each application went.</p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <fieldset className="choice-list">
             <legend>Devices</legend>
             {outdated && <label><input type="radio" name="deploy-target" checked={target === "outdated"} onChange={() => setTarget("outdated")} /><span><strong>Where it is outdated</strong>The devices where {outdated.label} as the job starts.</span></label>}
@@ -157,8 +157,8 @@ export function DeployDialog({ title, intro, request, platforms, deviceIds, outd
           )}
           <p className="job-preview" role="status">{notes.join(" ")}</p>
         </fieldset>
-        {(error || (problem && (covered.length > 0 || target === "outdated"))) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || (problem && (covered.length > 0 || target === "outdated"))) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null || (target !== "outdated" && covered.length === skipped)}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <Rocket size={16} />} Start job

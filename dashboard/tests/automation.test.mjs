@@ -214,7 +214,7 @@ test("jobs and policies have pages under Jobs", () => {
   assert.equal(canView({ permissions: ["automation.manage"], is_administrator: false }, "policies"), true);
   assert.equal(canView({ permissions: ["audit.view"], is_administrator: false }, "job"), true);
   assert.equal(navViewFor("job"), "jobs");
-  assert.equal(navViewFor("policies"), "jobs");
+  assert.equal(navViewFor("policies"), "policies");
   assert.equal(homeView({ permissions: ["audit.view"], is_administrator: false }), "audit");
   assert.equal(homeView({ permissions: ["automation.manage"], is_administrator: false }), "jobs");
 });

@@ -96,7 +96,7 @@ export function StartMaintenanceDialog({ agents, returnFocus, onClose, onDone }:
   );
 
   return (
-    <ModalDialog className="settings-modal role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{title}</h2>
       <p>While a device is in maintenance it raises no alerts and sends no notifications, and self-healing waits. Its open alerts stay as they are until it ends, when the device is judged again. People can still connect to it, open terminals and run jobs on it.</p>
@@ -107,7 +107,7 @@ export function StartMaintenanceDialog({ agents, returnFocus, onClose, onDone }:
         </div>
       )}
       <form onSubmit={submit}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <label htmlFor="maintenance-reason">Reason
             <input id="maintenance-reason" required maxLength={MAX_REASON_CHARS} value={draft.reason} onChange={(event) => update({ reason: event.target.value })} placeholder="Replacing the disk" />
           </label>
@@ -165,8 +165,8 @@ export function StartMaintenanceDialog({ agents, returnFocus, onClose, onDone }:
           </fieldset>
           <small className="field-help">A policy&apos;s run that falls in the window is skipped, not saved for later, and its job shows the device as skipped for maintenance. Run now and jobs people start always run.</small>
         </fieldset>
-        {(error || (problem && draft.reason.trim())) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || (problem && draft.reason.trim())) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null}>{busy && <LoaderCircle size={16} className="spin" />} {draft.later ? "Schedule maintenance" : "Start maintenance"}</button>
         </div>

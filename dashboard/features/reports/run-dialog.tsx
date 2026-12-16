@@ -53,12 +53,12 @@ export function RunDialog({ templates, template, returnFocus, onClose, onQueued 
   };
 
   return (
-    <ModalDialog className="settings-modal role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>Run a report</h2>
       <p>The server makes it in the background; it shows in the list when it&apos;s ready, and is kept for {templates.retention_days} days.</p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <label htmlFor="report-template">Report
             <select id="report-template" value={draft.template} onChange={(event) => update({ template: event.target.value as TemplateId })}>
               {templates.templates.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.title}</option>)}
@@ -74,7 +74,7 @@ export function RunDialog({ templates, template, returnFocus, onClose, onQueued 
             </label>
           )}
           {chosen?.uses_period && draft.period === "custom" && (
-            <div className="script-editor-row">
+            <div className="form-row">
               <label htmlFor="report-from">First day<input id="report-from" type="date" required value={draft.from} onChange={(event) => update({ from: event.target.value })} /></label>
               <label htmlFor="report-to">Last day<input id="report-to" type="date" required value={draft.to} onChange={(event) => update({ to: event.target.value })} /></label>
             </div>
@@ -90,8 +90,8 @@ export function RunDialog({ templates, template, returnFocus, onClose, onQueued 
             </label>
           )}
         </fieldset>
-        {(error || problem) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || problem) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null}>{busy && <LoaderCircle size={16} className="spin" />} Run report</button>
         </div>

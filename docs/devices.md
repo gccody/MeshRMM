@@ -48,8 +48,8 @@ environment variables are needed on the device.
 
 The single-use installer suits one computer at a time. To roll the Agent
 out to many through Group Policy, Intune, Jamf or a script, make a
-**deployment token** on **Companies → Deployment tokens** (`/deployment`,
-also linked from **Add device**). A deployment token is a reusable
+**deployment token** on **Deployment tokens** (`/deployment`, under
+Configure, also linked from **Add device**). A deployment token is a reusable
 enrollment authorization for one company: every computer that redeems it
 becomes a device in that company, as one enrolled with a single-use
 installer for the company does (the token's creator is recorded as who
@@ -155,7 +155,7 @@ nine colors (gray, red, orange, amber, green, teal, blue, purple, pink); each
 color has a shade for a dark and a light page. A device can have up to 50
 tags.
 
-The **Tags** page (`/tags`, a tab beside **Companies**) lists them with how
+The **Tags** page (`/tags`, under Configure) lists them with how
 many devices have each (linking to the wall filtered by it) and how many automation policies and alert rules
 target it. Users with `tags.manage` create, rename, recolor and delete tags
 there. Deleting a tag takes it off its devices; policies and rules that
@@ -210,9 +210,19 @@ field's value, and **Set field** sets one on the devices ticked.
 
 ## The device list
 
-The **Devices** page is a wall of tiles: each device's name, whether it is
-online, its [screen thumbnail](screen-thumbnails.md), and CPU and memory
-gauges. It doesn't poll. The website opens a WebSocket to `/v1/events`,
+The **Devices** page lists the fleet as a table: each device's name and
+whether it is online, then the columns its **Columns** menu chooses: the
+company, operating system, CPU and memory use, tags and IP address at
+first, and the model, serial number and enrollment date on request.
+Columns the window has no room for drop out, the least useful first, and
+the company and operating system then show under the name. A column's
+heading sorts by it, one way and then the other, and the sort is kept in
+the page's address (`?sort=name`, `?sort=-enrolled`). The **wall** view
+shows each device as a tile instead, with its
+[screen thumbnail](screen-thumbnails.md) and CPU and memory gauges. Either
+draws only the devices in view and a few either side, so a fleet of
+thousands scrolls as easily as a few; the browser remembers the view and
+the columns. The page doesn't poll. The website opens a WebSocket to `/v1/events`,
 authenticated by the sign-in cookie, and gets a snapshot followed by
 revision-numbered changes: Agents going online and offline, updating,
 being enrolled, deleted, moved to another company, tagged or having their
@@ -227,20 +237,20 @@ it can't read, or a change it fails to apply, replaces the socket after
 the reconnect wait instead. The server closes a user's
 socket when they sign out, are disabled, or lose `devices.view`.
 
-A tile names its device's company and shows its tags. The company menu
-beside the search box shows one company's devices, or those in none; the
+The company menu beside the search box shows one company's devices, or those in none; the
 tags menu shows the devices with any, or all, of the tags ticked. Like the
 search and the online filter, both are kept in the page's address
 (`?company=<id>` or `?company=none`, and `?tags=<id>,<id>` with
 `&tag_match=all` for all of them). The search also matches tag names.
 
-Clicking a tile opens the device's resource usage. Hovering over an online
-device shows **Connect**, which opens a remote session on the console or in
-[background mode](background-mode.md), and **Scripts**, which runs a
-[script](toolbox.md) on it. Ticking devices' checkboxes opens a selection
-bar that runs a script or sends a file on all of them as a
-[job](automation.md), tags them, or wakes the offline ones. An offline device's menu
-has **Wake device** (see [below](#waking-offline-devices)). A device's menu has **Close active session**,
+A device's name or tile opens its page. **Connect**, in an online device's
+row or on its tile when the pointer is over it, opens a remote session on
+the console or in [background mode](background-mode.md); its **⋯** menu
+runs a [script](toolbox.md) on it and opens its terminal or files. Ticking
+devices' checkboxes opens a selection bar that runs a script or sends a
+file on all of them as a [job](automation.md), tags them, or wakes the
+offline ones. An offline device's menu has **Wake device** (see
+[below](#waking-offline-devices)). A device's menu has **Close active session**,
 which for users with `sessions.close_any` disconnects the device's viewer and
 clears a stale session reservation. The Agent stays online and can take a new
 connection at once. It is safe to repeat and is recorded in the audit log.
@@ -255,12 +265,13 @@ An online Agent reports, over the control connection it already keeps open:
 - the capacity and free space of its local fixed volumes.
 
 It reports every 5 seconds while a website tab shows the device's readings
-(a tile on the device wall, or the device's page), and once a minute
+(its row in the Devices table while the CPU or memory column shows, its
+tile on the wall, or its own page), and once a minute
 otherwise. Loads and rates are averages since the Agent's previous reading,
 so a reading a minute still accounts for the whole minute. The server tells
 each Agent its interval when it connects (until then the Agent reports once
 a minute) and whenever that changes: at once when a tab starts watching the
-device, and 25 seconds after the last tab stops, so scrolling the wall or
+device, and 25 seconds after the last tab stops, so scrolling the list or
 reloading a page does not switch Agents back and forth
 (`server/src/realtime/metrics/interval.rs`). Each Agent starts its first
 reading after a change at a random point of the new interval, so devices
@@ -270,21 +281,22 @@ connection; the server keeps the device's list and shows it with every
 reading. A device shown for the first time shows a reading up to a minute
 old until the next arrives, within 5 seconds.
 
-A device's tile or name opens its own page. Its **Usage** tab shows the latest reading, every volume's free
-space, and charts of the last 15 minutes live, or the last hour, 24 hours or
-7 days. The live chart has a point a minute from before the page opened,
+A device's name or tile opens its own page. Its **Overview** shows the
+latest reading and every volume's free space, and its **Performance** tab
+charts the last 15 minutes live, or the last hour, 24 hours or 7 days. The live chart has a point a minute from before the page opened,
 while nobody watched the device, and one every 5 seconds since; it draws a
 line through both, and breaks it where readings stop for longer than three
 times their spacing before, as when the device went offline.
 
 The event socket sends a tab live readings only of the devices it shows.
 The tab sends `{"type":"watch","devices":[...]}` with the devices whose
-reading something on the page shows: the tiles the device wall draws
-(those in view and a row either side), or the device a device page is
-about. Pages that show no reading, such as a terminal or the file browser,
+reading something on the page shows: the rows the Devices table draws
+while its CPU or memory column shows (those in view and a few either
+side), the tiles the wall draws (those in view and a row either side), or
+the device a device page is about. Pages that show no reading, such as a terminal or the file browser,
 watch none, and so does a hidden tab, which asks again for what it shows
 when it is shown (a device page then reloads its live chart for the
-points it missed). Changes, as when the wall scrolls, are sent at most
+points it missed). Changes, as when the list scrolls, are sent at most
 every 250 ms, and a reconnected socket is sent the set again. The server
 sends the latest reading of each device a socket starts watching at once,
 then every 5 seconds the readings its devices took since. It takes the

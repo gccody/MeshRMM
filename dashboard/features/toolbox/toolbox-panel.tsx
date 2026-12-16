@@ -45,6 +45,7 @@ import {
 import { toolboxAccess } from "./access";
 import { type ToolboxDialog, ToolboxDialogs } from "./toolbox-dialogs";
 import { deleteFile, deleteScript, downloadFile, fetchRuns, fetchToolbox } from "./toolbox-api";
+import "./toolbox.css";
 
 type Tab = "scripts" | "files" | "runs";
 
@@ -138,7 +139,7 @@ export function ToolboxPanel() {
           <button onClick={() => setActionError(null)} aria-label="Dismiss"><X size={16} /></button>
         </div>
       )}
-      <section className="agent-panel toolbox-panel">
+      <section className="panel toolbox-panel">
         <HeaderActions>
           {tab === "scripts" && <>
             {access.runScripts && <button className="secondary-button" onClick={(event) => open({ kind: "run" }, event)} disabled={!scripts.length}><SquareTerminal size={16} /> Run on devices</button>}
@@ -255,7 +256,7 @@ function ToolboxTabs({ tabs, selected, onSelect, counts }: {
     document.getElementById(`toolbox-tab-${next}`)?.focus();
   };
   return (
-    <div className="toolbox-tabs" role="tablist" aria-label="Toolbox">
+    <div className="tabs" role="tablist" aria-label="Toolbox">
       {tabs.map(({ id, label, icon: Icon }, index) => (
         <button
           key={id}
@@ -288,8 +289,8 @@ function ScriptRow({ script, canRun, busy, open, onDelete }: { script: ToolboxSc
       <SharingBadge item={script} />
       <div className="row-actions">
         {canRun && <button className="remote-button" onClick={(event) => open({ kind: "run", scriptId: script.id }, event)}><Play size={15} /> Run</button>}
-        <button className="close-session-button" onClick={(event) => open({ kind: "script", script }, event)} aria-label={`${script.can_edit ? "Edit" : "View"} ${script.name}`} title={script.can_edit ? "Edit" : "View"}>{script.can_edit ? <Pencil size={16} /> : <Eye size={16} />}</button>
-        {script.can_edit && <button className="agent-delete-button" onClick={onDelete} disabled={busy} aria-label={`Delete ${script.name}`} title="Delete">{busy ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>}
+        <button className="row-button" onClick={(event) => open({ kind: "script", script }, event)} aria-label={`${script.can_edit ? "Edit" : "View"} ${script.name}`} title={script.can_edit ? "Edit" : "View"}>{script.can_edit ? <Pencil size={16} /> : <Eye size={16} />}</button>
+        {script.can_edit && <button className="row-button danger" onClick={onDelete} disabled={busy} aria-label={`Delete ${script.name}`} title="Delete">{busy ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>}
       </div>
     </li>
   );
@@ -306,9 +307,9 @@ function FileRow({ file, canSend, busy, open, onDownload, onDelete }: { file: To
       <SharingBadge item={file} />
       <div className="row-actions">
         {canSend && <button className="remote-button" onClick={(event) => open({ kind: "send", fileId: file.id }, event)}><Send size={15} /> Send</button>}
-        <button className="close-session-button" onClick={onDownload} disabled={busy} aria-label={`Download ${file.name}`} title="Download">{busy ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />}</button>
-        <button className="close-session-button" onClick={(event) => open({ kind: "file", file }, event)} aria-label={`${file.can_edit ? "Edit" : "View"} ${file.name}`} title={file.can_edit ? "Edit" : "Details"}>{file.can_edit ? <Pencil size={16} /> : <Eye size={16} />}</button>
-        {file.can_edit && <button className="agent-delete-button" onClick={onDelete} disabled={busy} aria-label={`Delete ${file.name}`} title="Delete"><Trash2 size={16} /></button>}
+        <button className="row-button" onClick={onDownload} disabled={busy} aria-label={`Download ${file.name}`} title="Download">{busy ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />}</button>
+        <button className="row-button" onClick={(event) => open({ kind: "file", file }, event)} aria-label={`${file.can_edit ? "Edit" : "View"} ${file.name}`} title={file.can_edit ? "Edit" : "Details"}>{file.can_edit ? <Pencil size={16} /> : <Eye size={16} />}</button>
+        {file.can_edit && <button className="row-button danger" onClick={onDelete} disabled={busy} aria-label={`Delete ${file.name}`} title="Delete"><Trash2 size={16} /></button>}
       </div>
     </li>
   );

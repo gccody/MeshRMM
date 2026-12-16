@@ -11,7 +11,6 @@ import { fetchToolbox } from "../toolbox/toolbox-api";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useCompanies, useDeviceNames, useTags } from "../agents/use-devices";
-import { AutomationAreaTabs } from "./area-tabs";
 import { deletePolicy, fetchPolicies, runPolicy, savePolicy } from "./automation-api";
 import { JobProgressBar } from "./job-progress";
 import { type Policy, SAVE_PERMISSION, countsSummary, describePolicyAction, describeSchedule, describeTarget, isJobFinished, policyDraft, policyInput } from "./model";
@@ -116,14 +115,13 @@ export function PoliciesPage() {
         <button type="button" className="icon-button" onClick={reload} aria-label="Refresh" title="Refresh"><RefreshCw size={16} /></button>
         {data && canSaveAny && <button type="button" className="primary-button" onClick={(event) => open(null, event.currentTarget)} aria-haspopup="dialog"><Plus size={16} /> New policy</button>}
       </HeaderActions>
-      <AutomationAreaTabs current="policies" />
       {actionError && (
         <div className="error-banner" role="alert">
           <CircleAlert size={17} aria-hidden="true" /><span>{actionError}</span>
           <button onClick={() => setActionError(null)} aria-label="Dismiss"><X size={16} /></button>
         </div>
       )}
-      <section className="agent-panel">
+      <section className="panel">
         {!data ? (
           error
             ? <div className="empty-state"><CircleAlert size={22} aria-hidden="true" /><strong>{error}</strong><button type="button" className="secondary-button" onClick={reload}><RefreshCw size={16} /> Try again</button></div>
@@ -180,10 +178,10 @@ export function PoliciesPage() {
                     </td>
                     <td className="row-actions">
                       {canSave(policy) && <>
-                        <button type="button" className="close-session-button" disabled={busy} onClick={() => void run(policy)} aria-label={`Run ${policy.name} now`} title="Run now">{busy ? <LoaderCircle size={16} className="spin" /> : <Play size={16} />}</button>
-                        <button type="button" className="close-session-button" onClick={(event) => open(policy, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${policy.name}`} title="Edit policy"><Pencil size={16} /></button>
+                        <button type="button" className="row-button" disabled={busy} onClick={() => void run(policy)} aria-label={`Run ${policy.name} now`} title="Run now">{busy ? <LoaderCircle size={16} className="spin" /> : <Play size={16} />}</button>
+                        <button type="button" className="row-button" onClick={(event) => open(policy, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${policy.name}`} title="Edit policy"><Pencil size={16} /></button>
                       </>}
-                      <button type="button" className="agent-delete-button" disabled={busy} onClick={() => remove(policy)} aria-label={`Delete ${policy.name}`} title="Delete policy"><Trash2 size={16} /></button>
+                      <button type="button" className="row-button danger" disabled={busy} onClick={() => remove(policy)} aria-label={`Delete ${policy.name}`} title="Delete policy"><Trash2 size={16} /></button>
                     </td>
                   </tr>
                 );

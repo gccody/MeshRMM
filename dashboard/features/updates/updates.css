@@ -1,0 +1,13 @@
+/* Updates: a device's and the fleet's, and choosing what to install. */
+.data-table td.update-title { max-width: 520px; }
+.install-history td:nth-child(3) { color: var(--text-muted); }
+.install-chosen { margin: 0 0 14px; padding: 10px 12px 10px 30px; border-radius: var(--radius); color: var(--text-muted); background: var(--sunken); font-size: 13px; }
+.install-chosen li + li { margin-top: 3px; }
+.install-chosen li.more { margin-left: -18px; color: var(--text-subtle); list-style: none; }
+.fleet-updates td:nth-child(2) { max-width: 280px; }
+.dialog .action-choice { width: fit-content; max-width: 100%; height: auto; flex-wrap: wrap; }
+.dialog .action-choice button { min-height: 26px; }
+
+@media (max-width: 720px) {
+  .data-table td.update-title { max-width: none; }
+}

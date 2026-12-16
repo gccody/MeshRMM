@@ -85,21 +85,21 @@ export function ScriptEditor({ script, folders, initialFolder = "", sharing, onC
 
   const title = !script ? "New script" : readOnly ? script.name : "Edit script";
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy="script-editor-title" onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy="script-editor-title" onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id="script-editor-title">{title}</h2>
       <p>{readOnly
         ? "You can run this script, but only its owner can change it, or someone who manages shared scripts while it is shared."
         : "Scripts run on devices from this website, or from the toolbox in a remote session."}</p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={readOnly || loading || saving}>
-          <div className="script-editor-row">
+        <fieldset className="form-fields" disabled={readOnly || loading || saving}>
+          <div className="form-row">
             <label htmlFor="script-name">Name<input id="script-name" value={draft.name} maxLength={200} onChange={(event) => update({ name: event.target.value })} required /></label>
             <label htmlFor="script-folder">Folder<input id="script-folder" value={draft.folder} list={folderList} placeholder="Top level" onChange={(event) => update({ folder: event.target.value })} /></label>
             <datalist id={folderList}>{folders.map((folder) => <option key={folder} value={folder} />)}</datalist>
           </div>
           <label htmlFor="script-description">Description (optional)<input id="script-description" value={draft.description} onChange={(event) => update({ description: event.target.value })} /></label>
-          <div className="script-editor-row">
+          <div className="form-row">
             <label htmlFor="script-language">Interpreter
               <select id="script-language" value={draft.language} onChange={(event) => update({ language: event.target.value as ScriptDraft["language"] })}>
                 {(["powershell", "cmd", "shell"] as const).map((language) => <option key={language} value={language}>{LANGUAGE_LABELS[language]}</option>)}
@@ -115,9 +115,9 @@ export function ScriptEditor({ script, folders, initialFolder = "", sharing, onC
             <span><strong>Share with the whole company</strong>Everyone in the company can see and run it. Otherwise only you can.</span>
           </label>
         </fieldset>
-        {touched && problem && !readOnly && <p role="alert" className="installer-error">{problem}</p>}
-        {error && <p role="alert" className="installer-error">{error}</p>}
-        <div className="connection-reason-actions">
+        {touched && problem && !readOnly && <p role="alert" className="dialog-error">{problem}</p>}
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>{readOnly ? "Close" : "Cancel"}</button>
           {!readOnly && <button className="primary-button" disabled={loading || saving}>{saving && <LoaderCircle size={16} className="spin" />} Save script</button>}
         </div>

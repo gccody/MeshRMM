@@ -7,6 +7,7 @@ import { useResource } from "../../lib/use-resource";
 import { useWorkspace } from "../workspace/workspace-context";
 import { type FieldOwner, fetchValues, revealValue, saveValue } from "./fields-api";
 import { type Draft, type FieldDefinition, type FieldValue, authorText, displayValue, draftOf, draftValue, isWebAddress } from "./model";
+import "./custom-fields.css";
 
 // The input a field's type takes, for a draft of its value.
 export function FieldInput({ field, draft, onChange, disabled, id }: {
@@ -68,7 +69,7 @@ function Changed({ entry }: { entry: FieldValue }) {
   if (entry.updated_at === null) return null;
   const by = authorText(entry.updated_by);
   return (
-    <span className="notes-meta">
+    <span className="meta-text">
       {by ? `Changed by ${by} ` : "Changed "}
       <time dateTime={new Date(entry.updated_at).toISOString()} title={formatDateTime(entry.updated_at)}>{formatRelative(entry.updated_at)}</time>
     </span>
@@ -142,7 +143,7 @@ function FieldRow({ owner, entry, canEdit, canReveal, onSaved }: {
   // What clearing takes away: the device's own value, or the company's.
   const ownValue = entry.set && (owner.kind === "company" || entry.source === "device");
   return (
-    <div className="custom-field-row">
+    <div className="detail-row">
       <dt>
         <label htmlFor={draft !== null ? inputId : undefined}>{field.label}</label>
         {field.description && <small>{field.description}</small>}
@@ -155,11 +156,11 @@ function FieldRow({ owner, entry, canEdit, canReveal, onSaved }: {
               <button type="button" className="secondary-button" disabled={busy} onClick={() => { setDraft(null); setError(null); }}>Cancel</button>
               <button className="primary-button" disabled={busy || problem !== null}>{busy && <LoaderCircle size={16} className="spin" />}Save</button>
             </div>
-            {(problem || error) && <p role="alert" className="installer-error">{problem ?? error}</p>}
+            {(problem || error) && <p role="alert" className="dialog-error">{problem ?? error}</p>}
           </form>
         ) : (
           <>
-            <div className="custom-field-value">
+            <div className="detail-value">
               <Shown entry={entry} revealed={revealed} />
               {field.type === "secret" && entry.set && canReveal && (
                 <button type="button" className="link-button" onClick={() => void reveal()} aria-label={revealed === null ? `Reveal ${field.label}` : `Hide ${field.label}`}>
@@ -177,13 +178,13 @@ function FieldRow({ owner, entry, canEdit, canReveal, onSaved }: {
                 </button>
               )}
             </div>
-            <div className="custom-field-meta">
+            <div className="detail-meta">
               {entry.source === "company" && entry.inherited_from && (
-                <span className="notes-meta">From the company <Link to={`/company?id=${encodeURIComponent(entry.inherited_from.id)}`}>{entry.inherited_from.name}</Link></span>
+                <span className="meta-text">From the company <Link to={`/company?id=${encodeURIComponent(entry.inherited_from.id)}`}>{entry.inherited_from.name}</Link></span>
               )}
               <Changed entry={entry} />
             </div>
-            {error && <p role="alert" className="installer-error">{error}</p>}
+            {error && <p role="alert" className="dialog-error">{error}</p>}
           </>
         )}
       </dd>
@@ -204,8 +205,8 @@ export function FieldValues({ owner, canEdit }: { owner: FieldOwner; canEdit: bo
 
   if (data && data.length === 0 && !canManage) return null;
   return (
-    <section className="device-notes custom-fields" aria-labelledby={titleId}>
-      <div className="device-alerts-heading">
+    <section className="device-section" aria-labelledby={titleId}>
+      <div className="section-heading">
         <h3 id={titleId}>Fields</h3>
         {data && <button type="button" className="link-button" onClick={reload}>Refresh</button>}
       </div>
@@ -216,7 +217,7 @@ export function FieldValues({ owner, canEdit }: { owner: FieldOwner; canEdit: bo
       ) : data.length === 0 ? (
         <p className="field-help">No custom fields yet. <Link to="/custom-fields">Define some</Link> for what you track about each {owner.kind}.</p>
       ) : (
-        <dl className="custom-field-list">
+        <dl className="detail-list">
           {data.map((entry) => (
             <FieldRow key={entry.field.id} owner={owner} entry={entry} canEdit={canEdit} canReveal={can("custom_fields.reveal")} onSaved={replace} />
           ))}

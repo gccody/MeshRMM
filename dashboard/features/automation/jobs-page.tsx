@@ -5,7 +5,6 @@ import { formatDateTime } from "../../lib/format";
 import { useResource } from "../../lib/use-resource";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
-import { AutomationAreaTabs } from "./area-tabs";
 import { fetchJobs } from "./automation-api";
 import { JobProgressBar } from "./job-progress";
 import { JOB_KIND_LABELS, type Job, applyJobUpdate, countsSummary, isJobFinished, jobStarter } from "./model";
@@ -32,14 +31,13 @@ export function JobsPage() {
       <HeaderActions>
         <button type="button" className="icon-button" onClick={reload} aria-label="Refresh" title="Refresh"><RefreshCw size={16} /></button>
       </HeaderActions>
-      <AutomationAreaTabs current="jobs" />
       {policyId && (
         <div className="filter-notice" role="status">
           <span>Showing the jobs of {policyName ? `the policy “${policyName}”` : "one policy"}.</span>
           <button type="button" className="link-button" onClick={() => setSearchParams(new URLSearchParams(), { replace: true })}><X size={14} aria-hidden="true" /> Show all jobs</button>
         </div>
       )}
-      <section className="agent-panel">
+      <section className="panel">
         {!jobs ? (
           error
             ? <div className="empty-state"><CircleAlert size={22} aria-hidden="true" /><strong>{error}</strong><button type="button" className="secondary-button" onClick={reload}><RefreshCw size={16} /> Try again</button></div>

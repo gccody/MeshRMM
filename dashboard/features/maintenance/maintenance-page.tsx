@@ -5,7 +5,6 @@ import { AuthenticationRequired, errorText } from "../../lib/http";
 import { formatDateTime } from "../../lib/format";
 import { useResource } from "../../lib/use-resource";
 import { useDevices } from "../agents/use-devices";
-import { GroupingTabs } from "../companies/area-tabs";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { MAINTENANCE_FORMAT } from "./device-maintenance";
@@ -71,8 +70,7 @@ export function MaintenancePage() {
         </div>
         {canChange && <button ref={opener} type="button" className="primary-button" onClick={() => setStarting(true)} aria-haspopup="dialog"><Plus size={16} /> Start maintenance</button>}
       </HeaderActions>
-      <GroupingTabs current="maintenance" />
-      <section className="agent-panel">
+      <section className="panel">
         {!data ? (
           <div className="empty-state"><LoaderCircle size={22} className="spin" aria-hidden="true" /><strong>Loading maintenance windows…</strong></div>
         ) : data.windows.length === 0 ? (

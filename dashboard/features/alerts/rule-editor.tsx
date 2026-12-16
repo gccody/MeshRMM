@@ -97,13 +97,13 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
   const accessReason = scriptsRunReason(form.condition);
 
   return (
-    <ModalDialog className="settings-modal role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{rule ? `Edit ${rule.name}` : "New alert rule"}</h2>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <label htmlFor="rule-name">Name<input id="rule-name" required maxLength={120} value={form.name} onChange={(event) => update({ name: event.target.value })} placeholder="Servers offline" /></label>
-          <div className="script-editor-row">
+          <div className="form-row">
             <label htmlFor="rule-condition">Condition
               <select id="rule-condition" value={form.condition} disabled={rule !== null} onChange={(event) => setForm((current) => withCondition(current, event.target.value as Condition))}>
                 {CONDITIONS.map((condition) => {
@@ -125,7 +125,7 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
             </p>
           )}
           {(usesThreshold(form.condition) || usesDuration(form.condition)) && (
-            <div className="script-editor-row">
+            <div className="form-row">
               {usesThreshold(form.condition) && (
                 <label htmlFor="rule-threshold">{thresholdLabel}
                   <span className="input-with-unit">
@@ -150,7 +150,7 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
             </div>
           )}
           {usesDays(form.condition) && (
-            <div className="script-editor-row">
+            <div className="form-row">
               {form.condition === "updates_pending" && (
                 <label htmlFor="rule-update-category">Updates
                   <select id="rule-update-category" value={form.updateCategory} onChange={(event) => update({ updateCategory: event.target.value as UpdateCategoryChoice })}>
@@ -231,8 +231,8 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
             <span><strong>Turned on</strong>A rule that&apos;s off raises nothing, and its unresolved alerts resolve.</span>
           </label>
         </fieldset>
-        {(error || (problem && form.name.trim())) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || (problem && form.name.trim())) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null}>{busy && <LoaderCircle size={16} className="spin" />} {rule ? "Save rule" : "Create rule"}</button>
         </div>

@@ -1,15 +1,29 @@
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { tabForKey } from "../settings/general-settings";
 
-// A page's categories as a tab list beside the chosen one: a column on wide
-// screens, a row on narrow ones.
-export function CategoryTabs<Id extends string>({ label, idPrefix, tabs, selected, onSelect }: {
+type CategoryProps<Id extends string> = {
   label: string;
   idPrefix: string;
   tabs: readonly { id: Id; label: string }[];
   selected: Id;
   onSelect: (id: Id) => void;
-}) {
+};
+
+// A page of categories, such as Settings: the categories as tabs beside the
+// chosen one's panel, in a column on wide screens and a row on narrow ones.
+// Everything in `children` goes in the panel's column, however many
+// elements it is, so a category saved on its own can sit outside a page's
+// form. Each panel is a role="tabpanel" with the id `${idPrefix}-${id}`.
+export function CategoryPage<Id extends string>({ children, ...tabs }: CategoryProps<Id> & { children: ReactNode }) {
+  return (
+    <div className="settings-page">
+      <CategoryTabs {...tabs} />
+      <div className="settings-content">{children}</div>
+    </div>
+  );
+}
+
+function CategoryTabs<Id extends string>({ label, idPrefix, tabs, selected, onSelect }: CategoryProps<Id>) {
   const onKeyDown = (index: number) => (event: KeyboardEvent<HTMLButtonElement>) => {
     const target = tabForKey(index, tabs.length, event.key);
     if (target === null) return;

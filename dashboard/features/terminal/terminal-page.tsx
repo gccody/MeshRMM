@@ -24,6 +24,7 @@ import {
 } from "./model";
 import type { TerminalControls } from "./terminal-view";
 import { MaintenanceNotice } from "../maintenance/device-maintenance";
+import "./terminal.css";
 
 // xterm.js is large, so it loads only when a terminal opens.
 const TerminalView = lazy(() => import("./terminal-view"));

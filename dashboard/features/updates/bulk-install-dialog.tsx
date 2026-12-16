@@ -69,12 +69,12 @@ export function BulkInstallDialog({ devices, returnFocus, onClose }: {
   ].filter(Boolean);
 
   return (
-    <ModalDialog className="settings-modal toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>Install updates on {devices.length === 1 ? devices[0].device_name : `${devices.length} devices`}</h2>
       <p>Each device looks for updates, installs those of the chosen kinds that are pending then, and looks again. The job&apos;s page follows every device.</p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <CategoryChoice categories={categories} onToggle={toggle} />
           <RebootFields name="bulk-reboot" reboot={reboot} delay={delay} onReboot={setReboot} onDelay={setDelay} />
           <fieldset className="choice-list">
@@ -92,8 +92,8 @@ export function BulkInstallDialog({ devices, returnFocus, onClose }: {
           )}
           <p className="job-preview" role="status">{describeSelection({ categories })}. {notes.join(" ")}</p>
         </fieldset>
-        {(error || problem) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || problem) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null || devices.length === 0}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />} Install updates

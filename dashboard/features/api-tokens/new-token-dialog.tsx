@@ -63,7 +63,7 @@ export function NewTokenDialog({ policy, permissions, returnFocus, onCreated, on
   };
 
   return (
-    <ModalDialog className="settings-modal api-token-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog api-token-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{created ? `“${created.name}” is ready` : "New API token"}</h2>
       {created ? (
@@ -71,12 +71,12 @@ export function NewTokenDialog({ policy, permissions, returnFocus, onCreated, on
           <p className="form-notice" role="status"><CircleAlert size={15} aria-hidden="true" /> Copy the token now and keep it somewhere safe, such as your script&apos;s secret store. It won&apos;t be shown again.</p>
           <CopyField label="API token" value={created.secret} />
           <p className="field-help">Send it as <code>Authorization: Bearer &lt;token&gt;</code>. It acts as you, so treat it like your password.</p>
-          <div className="connection-reason-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
+          <div className="dialog-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
         </div>
       ) : (
         <form onSubmit={(event) => void submit(event)}>
           <p>Scripts and integrations use a token to call the MeshRMM API as you. It can never do more than you can.</p>
-          <fieldset className="script-editor-fields" disabled={busy}>
+          <fieldset className="form-fields" disabled={busy}>
             <label htmlFor="api-token-name">Name
               <input id="api-token-name" required maxLength={80} placeholder="PSA ticket sync" value={name} onChange={(event) => setName(event.target.value)} />
             </label>
@@ -109,9 +109,9 @@ export function NewTokenDialog({ policy, permissions, returnFocus, onCreated, on
               </fieldset>
             ))}
           </fieldset>
-          {touched && problem && <p role="alert" className="installer-error">{problem}</p>}
-          {error && <p role="alert" className="installer-error">{error}</p>}
-          <div className="connection-reason-actions">
+          {touched && problem && <p role="alert" className="dialog-error">{problem}</p>}
+          {error && <p role="alert" className="dialog-error">{error}</p>}
+          <div className="dialog-actions">
             <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
             <button className="primary-button" disabled={busy}>{busy && <LoaderCircle size={16} className="spin" />} Make token</button>
           </div>

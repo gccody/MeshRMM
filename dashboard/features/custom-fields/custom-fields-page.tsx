@@ -3,7 +3,6 @@ import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } 
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useResource } from "../../lib/use-resource";
-import { GroupingTabs } from "../companies/area-tabs";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { createDefinition, deleteDefinition, fetchDefinitions, reorderDefinitions, updateDefinition } from "./fields-api";
@@ -83,7 +82,7 @@ function FieldDialog({ field, returnFocus, onClose, onSaved }: {
   const narrowing = field !== null && field.applies_to !== appliesTo && appliesTo !== "both";
   const removed = field && hasOptions(field.type) ? field.options.filter((option) => !options.options.includes(option)) : [];
   return (
-    <ModalDialog className="settings-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{field ? `Edit ${field.label}` : "New custom field"}</h2>
       <form className="form-stack" onSubmit={(event) => void submit(event)}>
@@ -128,8 +127,8 @@ function FieldDialog({ field, returnFocus, onClose, onSaved }: {
             </label>
           ))}
         </fieldset>
-        {(error || (problem && label)) && <p role="alert" className="installer-error">{error ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || (problem && label)) && <p role="alert" className="dialog-error">{error ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null}>{busy && <LoaderCircle size={16} className="spin" />}{field ? "Save" : "Create field"}</button>
         </div>
@@ -200,8 +199,7 @@ export function CustomFieldsPage() {
       <HeaderActions>
         {canManage && <button type="button" className="primary-button" onClick={(event) => open(null, event.currentTarget)} aria-haspopup="dialog"><Plus size={16} /> New field</button>}
       </HeaderActions>
-      <GroupingTabs current="custom-fields" />
-      <section className="agent-panel">
+      <section className="panel">
         {!data ? (
           error
             ? <p className="form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</p>
@@ -227,10 +225,10 @@ export function CustomFieldsPage() {
                   <td>{ACCESS_LABEL[field.script_access]}</td>
                   <td className="row-actions">
                     {canManage && <>
-                      <button type="button" className="close-session-button" disabled={busyId !== null || index === 0} onClick={() => void move(index, -1)} aria-label={`Move ${field.label} up`} title="Move up"><ArrowUp size={16} /></button>
-                      <button type="button" className="close-session-button" disabled={busyId !== null || index === data.length - 1} onClick={() => void move(index, 1)} aria-label={`Move ${field.label} down`} title="Move down"><ArrowDown size={16} /></button>
-                      <button type="button" className="close-session-button" onClick={(event) => open(field, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${field.label}`} title="Edit field"><Pencil size={16} /></button>
-                      <button type="button" className="agent-delete-button" disabled={busyId === field.id} onClick={() => void remove(field)} aria-label={`Delete ${field.label}`} title="Delete field">{busyId === field.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
+                      <button type="button" className="row-button" disabled={busyId !== null || index === 0} onClick={() => void move(index, -1)} aria-label={`Move ${field.label} up`} title="Move up"><ArrowUp size={16} /></button>
+                      <button type="button" className="row-button" disabled={busyId !== null || index === data.length - 1} onClick={() => void move(index, 1)} aria-label={`Move ${field.label} down`} title="Move down"><ArrowDown size={16} /></button>
+                      <button type="button" className="row-button" onClick={(event) => open(field, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${field.label}`} title="Edit field"><Pencil size={16} /></button>
+                      <button type="button" className="row-button danger" disabled={busyId === field.id} onClick={() => void remove(field)} aria-label={`Delete ${field.label}`} title="Delete field">{busyId === field.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
                     </>}
                   </td>
                 </tr>

@@ -1,4 +1,5 @@
 import { type JobCounts, type JobKind, OUTCOMES, type Outcome, outcomeLabel, outcomeTone, progressLabel, progressSegments } from "./model";
+import "./automation.css";
 
 // How far a job got: a bar of its devices' results, colored by outcome.
 // Drawn in SVG, since the website's pages carry no inline styles.

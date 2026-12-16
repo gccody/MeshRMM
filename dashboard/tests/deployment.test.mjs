@@ -88,7 +88,7 @@ test("mass deployment runs the Windows installer quietly and the Unix commands a
 
 test("the deployment tokens page opens to devices.enroll and sits under Companies", () => {
   assert.equal(viewForPath("/deployment"), "deployment");
-  assert.equal(navViewFor("deployment"), "companies");
+  assert.equal(navViewFor("deployment"), "deployment");
   const account = (permissions) => ({ permissions, is_administrator: false });
   assert.equal(canView(account(["devices.enroll"]), "deployment"), true);
   assert.equal(canView(account(["devices.view"]), "deployment"), false);

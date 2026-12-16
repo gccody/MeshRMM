@@ -90,7 +90,7 @@ export function MonitorFields({ condition, form, scripts, scriptsError, onChange
       )}
       {condition === "process" && (
         <>
-          <div className="script-editor-row">
+          <div className="form-row">
             <label htmlFor="monitor-name">Process<input id="monitor-name" required maxLength={256} value={form.name} onChange={(event) => onChange({ name: event.target.value })} placeholder="sqlservr.exe or postgres" /></label>
             <label htmlFor="monitor-alert-when">Alert when
               <select id="monitor-alert-when" value={form.alertWhen} onChange={(event) => onChange({ alertWhen: event.target.value as ProcessAlert })}>
@@ -99,7 +99,7 @@ export function MonitorFields({ condition, form, scripts, scriptsError, onChange
             </label>
           </div>
           {load && (
-            <div className="script-editor-row">
+            <div className="form-row">
               {form.alertWhen === "cpu_above" ? (
                 <label htmlFor="monitor-percent">Above
                   <span className="input-with-unit"><input id="monitor-percent" type="number" inputMode="numeric" min={1} max={99} required value={form.percent} onChange={(event) => onChange({ percent: event.target.value })} /><span aria-hidden="true">% CPU</span></span>
@@ -119,12 +119,12 @@ export function MonitorFields({ condition, form, scripts, scriptsError, onChange
       )}
       {condition === "event_log" && (
         <>
-          <div className="script-editor-row">
+          <div className="form-row">
             <label htmlFor="monitor-log">Windows log<input id="monitor-log" maxLength={256} value={form.log} onChange={(event) => onChange({ log: event.target.value })} placeholder="System" /></label>
             <label htmlFor="monitor-source">Source<input id="monitor-source" maxLength={256} value={form.source} onChange={(event) => onChange({ source: event.target.value })} placeholder="Any source" /></label>
           </div>
           <p className="field-help">Windows reads the named log, and matches the source against the event’s provider. Linux reads the journal and matches the source against the unit, syslog identifier or command; a Mac reads the unified log and matches its subsystem or process. Leave the log empty to skip Windows devices.</p>
-          <div className="script-editor-row">
+          <div className="form-row">
             <label htmlFor="monitor-event-ids">Event IDs<input id="monitor-event-ids" value={form.eventIds} onChange={(event) => onChange({ eventIds: event.target.value })} placeholder="Any, or 7, 11, 51" /></label>
             <label htmlFor="monitor-message">Message contains<input id="monitor-message" maxLength={256} value={form.message} onChange={(event) => onChange({ message: event.target.value })} placeholder="Any message" /></label>
           </div>
@@ -138,7 +138,7 @@ export function MonitorFields({ condition, form, scripts, scriptsError, onChange
         </>
       )}
       {(condition === "ping" || condition === "tcp_port" || condition === "certificate") && (
-        <div className="script-editor-row">
+        <div className="form-row">
           <label htmlFor="monitor-host">Host<input id="monitor-host" required maxLength={253} value={form.host} onChange={(event) => onChange({ host: event.target.value })} placeholder="192.168.1.1 or mail.example.com" /></label>
           {condition !== "ping" && <label htmlFor="monitor-port">Port<input id="monitor-port" type="number" inputMode="numeric" min={1} max={65535} required value={form.port} onChange={(event) => onChange({ port: event.target.value })} /></label>}
         </div>
@@ -151,7 +151,7 @@ export function MonitorFields({ condition, form, scripts, scriptsError, onChange
       {condition === "http" && (
         <>
           <label htmlFor="monitor-url">Address<input id="monitor-url" type="url" required maxLength={2048} value={form.url} onChange={(event) => onChange({ url: event.target.value })} placeholder="https://intranet.example.com/health" /></label>
-          <div className="script-editor-row">
+          <div className="form-row">
             <label htmlFor="monitor-status">Expected status<input id="monitor-status" type="number" inputMode="numeric" min={100} max={599} required value={form.status} onChange={(event) => onChange({ status: event.target.value })} /></label>
             <label htmlFor="monitor-keyword">Page contains<input id="monitor-keyword" maxLength={256} value={form.keyword} onChange={(event) => onChange({ keyword: event.target.value })} placeholder="Optional, matching case" /></label>
           </div>
@@ -162,12 +162,12 @@ export function MonitorFields({ condition, form, scripts, scriptsError, onChange
         </>
       )}
       {condition === "script_check" && (
-        <div className="script-editor-row">
+        <div className="form-row">
           <ScriptChoice id="monitor-script" label="Script" value={form.scriptId} scripts={scripts} error={scriptsError} onChange={(scriptId) => onChange({ scriptId })} />
           <RunAsChoice id="monitor-run-as" value={form.runAs} onChange={(runAs) => onChange({ runAs })} />
         </div>
       )}
-      <div className="script-editor-row">
+      <div className="form-row">
         <label htmlFor="monitor-interval">Check every
           <select id="monitor-interval" value={form.interval} onChange={(event) => onChange({ interval: Number(event.target.value) })}>
             {intervals.map((seconds) => <option key={seconds} value={seconds}>{formatSeconds(seconds)}</option>)}

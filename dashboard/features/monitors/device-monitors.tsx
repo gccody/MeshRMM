@@ -45,7 +45,7 @@ export function DeviceMonitors({ agent }: { agent: Agent }) {
   const runnable = data?.filter((monitor) => !monitor.problem) ?? [];
   return (
     <section className="device-alerts" aria-labelledby="device-monitors-title">
-      <div className="device-alerts-heading">
+      <div className="section-heading">
         <h3 id="device-monitors-title">Monitors</h3>
         {canCheck && runnable.length > 0 && (
           <button type="button" className="secondary-button" disabled={busy !== null || !agent.connected} onClick={() => void check([])} title={agent.connected ? "Run every monitor now" : "The device is offline"}>
@@ -54,7 +54,7 @@ export function DeviceMonitors({ agent }: { agent: Agent }) {
         )}
       </div>
       {actionError && <p className="form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{actionError}</p>}
-      <div className="agent-panel">
+      <div className="panel">
         {!data ? (
           error
             ? <p className="table-message form-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</p>

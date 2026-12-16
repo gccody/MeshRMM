@@ -1,0 +1,26 @@
+/* Sign-in methods: single sign-on, its group mappings, and SCIM. */
+.sso-form { margin-top: 0; }
+.group-mappings { min-width: 0; margin: 0; padding: 12px; display: grid; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.group-mappings legend { padding: 0 4px; color: var(--text-muted); font-size: 12.5px; font-weight: 560; }
+.group-mappings .field-help { margin: 0; }
+.group-mapping { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px; align-items: center; gap: 8px; }
+.form-stack .error-banner.sso-discovery-error { margin: 0; align-items: flex-start; }
+.sso-discovery-error svg { flex-shrink: 0; margin-top: 2px; }
+.sso-discovery-error strong { display: block; }
+.scim-settings { gap: 20px; }
+.scim-notes { margin: 0; padding-left: 18px; display: grid; gap: 4px; color: var(--text-muted); }
+.scim-block { padding-top: 16px; display: grid; gap: 12px; border-top: 1px solid var(--border); }
+.scim-block h3 { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.scim-block h3 svg { color: var(--text-subtle); }
+.scim-block .session-list li:first-child { padding-top: 10px; border-top: 1px solid var(--border); }
+.scim-groups { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); border-collapse: separate; border-spacing: 0; }
+.scim-groups th, .scim-groups td { padding: 8px 12px; }
+.app-root .scim-group-role { min-height: var(--control-h); }
+
+@media (max-width: 720px) {
+  .group-mapping { grid-template-columns: minmax(0, 1fr) 32px; }
+  .group-mapping select { grid-column: 1; }
+}
+
+/* Sending a test email, set apart from the settings it tests. */
+.smtp-test { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border); }

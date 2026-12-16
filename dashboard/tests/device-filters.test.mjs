@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   DEFAULT_DEVICE_FILTERS,
+  DEFAULT_DEVICE_SORT,
   NO_COMPANY,
   MAX_DEVICE_QUERY_LENGTH,
   MAX_FILTER_TAGS,
   filterAgents,
   parseDeviceFilters,
+  parseDeviceSort,
   serializeDeviceFilters,
 } from "../features/agents/device-filters.ts";
 
@@ -119,4 +121,20 @@ test("search matches tag names", () => {
   ];
   const found = filterAgents(agents, { ...DEFAULT_DEVICE_FILTERS, query: "SERVERS" }, tags).map((agent) => agent.id);
   assert.deepEqual(found, ["a"]);
+});
+
+test("keeps a column sort in the URL, either way, and leaves the default out", () => {
+  assert.deepEqual(parseDeviceSort("name"), { key: "name", descending: false });
+  assert.deepEqual(parseDeviceSort("-enrolled"), { key: "enrolled", descending: true });
+  for (const value of [null, undefined, "", "-", "colour", "--name", "Name"]) {
+    assert.deepEqual(parseDeviceSort(value), DEFAULT_DEVICE_SORT, String(value));
+  }
+  const sorted = { ...DEFAULT_DEVICE_FILTERS, status: "online", sort: { key: "ip", descending: true } };
+  const search = serializeDeviceFilters(sorted);
+  assert.equal(search, "?status=online&sort=-ip");
+  assert.deepEqual(parseDeviceFilters(new URLSearchParams(search)), sorted);
+  // The list's own order isn't written, and reads back as no sort at all.
+  assert.equal(serializeDeviceFilters({ ...DEFAULT_DEVICE_FILTERS, sort: DEFAULT_DEVICE_SORT }), "");
+  assert.equal(parseDeviceFilters(new URLSearchParams("sort=status")).sort, undefined);
+  assert.deepEqual(parseDeviceFilters(new URLSearchParams("sort=-status")).sort, { key: "status", descending: true });
 });

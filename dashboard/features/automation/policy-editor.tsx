@@ -102,12 +102,12 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
   };
 
   return (
-    <ModalDialog className="settings-modal role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog role-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{policy ? `Edit ${policy.name}` : "New policy"}</h2>
       <p>{ACTION_INTROS[draft.action]} It runs with your access: saving makes you its owner{policy && !policy.owned_by_you ? ` in place of ${policy.owner}` : ""}.</p>
       <form onSubmit={(event) => void submit(event)}>
-        <fieldset className="script-editor-fields" disabled={busy}>
+        <fieldset className="form-fields" disabled={busy}>
           <label htmlFor="policy-name">Name<input id="policy-name" required maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Nightly cleanup" /></label>
           {actions.length > 1 && (
             <div className="segmented action-choice" role="group" aria-label="What the policy does">
@@ -199,7 +199,7 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
             </fieldset>
           )}
           {usesZone && (
-            <div className="script-editor-row">
+            <div className="form-row">
               {draft.trigger === "once"
                 ? <label htmlFor="policy-run-at">On<input id="policy-run-at" type="datetime-local" required value={draft.runAt} onChange={(event) => update({ runAt: event.target.value.slice(0, 16) })} /></label>
                 : <label htmlFor="policy-time">At<input id="policy-time" type="time" required value={draft.time} onChange={(event) => update({ time: event.target.value.slice(0, 5) })} /></label>}
@@ -270,8 +270,8 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
             <span><strong>Turned on</strong>A policy that&apos;s off doesn&apos;t run; turning it on again starts its schedule over.</span>
           </label>
         </fieldset>
-        {(error || (problem && draft.name.trim()) || missingPermission) && <p role="alert" className="installer-error">{error ?? missingPermission ?? problem}</p>}
-        <div className="connection-reason-actions">
+        {(error || (problem && draft.name.trim()) || missingPermission) && <p role="alert" className="dialog-error">{error ?? missingPermission ?? problem}</p>}
+        <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>
           <button className="primary-button" disabled={busy || problem !== null || missingPermission !== null}>{busy && <LoaderCircle size={16} className="spin" />} {policy ? "Save policy" : "Create policy"}</button>
         </div>

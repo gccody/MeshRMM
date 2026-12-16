@@ -571,8 +571,8 @@ Then, in the website:
   notify. Email channels need email set up. See [alerts](alerts.md).
 - **Devices → Add device** downloads a Windows installer or shows the macOS
   or Linux install command, each for one computer within 30 minutes. For a
-  rollout through Group Policy, an MDM or a script, **Companies →
-  Deployment tokens** makes one installer and one command that enroll any
+  rollout through Group Policy, an MDM or a script, **Deployment tokens**
+  (under Configure) makes one installer and one command that enroll any
   number of computers into a company until the token expires, is revoked or
   runs out. A leaked one enrolls computers the attacker controls into that
   company until then; see [deployment tokens](devices.md#deployment-tokens).

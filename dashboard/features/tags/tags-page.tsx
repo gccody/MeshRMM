@@ -9,7 +9,6 @@ import { useWorkspace } from "../workspace/workspace-context";
 import { useDevices, useTags } from "../agents/use-devices";
 import { type TagSummary, matchesTagName } from "./model";
 import { TagChip } from "./tag-chip";
-import { GroupingTabs } from "../companies/area-tabs";
 import { TagDialog } from "./tag-dialogs";
 import { deleteTag, fetchTags } from "./tags-api";
 
@@ -113,8 +112,7 @@ export function TagsPage() {
         {tags.length > 0 && <label className="search-field"><Search size={16} aria-hidden="true" /><input type="search" aria-label="Search tags" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search tags" /></label>}
         {canManage && <button type="button" className="primary-button" onClick={(event) => open(null, event.currentTarget)} aria-haspopup="dialog"><Plus size={16} /> New tag</button>}
       </HeaderActions>
-      <GroupingTabs current="tags" />
-      <section className="agent-panel">
+      <section className="panel">
         {tags.length === 0 ? (
           <div className="empty-state">
             <Tags size={22} aria-hidden="true" />
@@ -140,8 +138,8 @@ export function TagsPage() {
                   <td>{summaries.has(tag.id) ? targetedBy(summaries.get(tag.id)) ?? "Nothing" : "–"}</td>
                   <td className="row-actions">
                     {canManage && <>
-                      <button type="button" className="close-session-button" onClick={(event) => open(tag, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${tag.name}`} title="Rename or recolor"><Pencil size={16} /></button>
-                      <button type="button" className="agent-delete-button" disabled={busyId === tag.id} onClick={() => void remove(tag)} aria-label={`Delete ${tag.name}`} title="Delete tag">{busyId === tag.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
+                      <button type="button" className="row-button" onClick={(event) => open(tag, event.currentTarget)} aria-haspopup="dialog" aria-label={`Edit ${tag.name}`} title="Rename or recolor"><Pencil size={16} /></button>
+                      <button type="button" className="row-button danger" disabled={busyId === tag.id} onClick={() => void remove(tag)} aria-label={`Delete ${tag.name}`} title="Delete tag">{busyId === tag.id ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}</button>
                     </>}
                   </td>
                 </tr>

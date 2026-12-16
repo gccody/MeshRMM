@@ -43,7 +43,7 @@ export function ApplicationPolicyFields({ install, applicationIds, packages, mod
         <fieldset className="choice-list picker-list">
           <legend>{install ? "Install" : mode === "only" ? "Applications to update" : "Applications to leave out"}</legend>
           {!data && !error && <p className="field-help"><LoaderCircle size={14} className="spin" aria-hidden="true" /> Loading the library…</p>}
-          {error && <p className="installer-error" role="alert">{error}</p>}
+          {error && <p className="dialog-error" role="alert">{error}</p>}
           {data && !data.length && <p className="field-help">The library has no applications yet. Add them on the Applications page.</p>}
           {missing.map((id) => (
             <label key={id}>

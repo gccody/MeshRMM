@@ -8,6 +8,7 @@ import { useWorkspace } from "../workspace/workspace-context";
 import { useDeviceLookup } from "../agents/use-devices";
 import { NOT_ONLINE_HINT, type Wake, type WakeState, isSettling, relayText, replaceWakes, wakeHeadline, wakeState, wakeTitle, wakeTone } from "./model";
 import { fetchWakes, wakeDevice, wakeDevices } from "./wake-api";
+import "./wake.css";
 
 // Relays report within a second or two; a wake still sending is read again
 // this often.
@@ -94,12 +95,12 @@ export function WakeDialog({ agents, returnFocus, onClose }: {
   const single = agents.length === 1;
 
   return (
-    <ModalDialog className="settings-modal toolbox-modal wake-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
+    <ModalDialog className="dialog toolbox-modal wake-modal" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{wakeTitle(names)}</h2>
       <p>Online devices on the same network broadcast a Wake-on-LAN packet for {single ? "it" : "each one"}. This watches for {single ? "it" : "them"} to come online for up to 10 minutes; closing it doesn&apos;t stop anything.</p>
       {!wakes && !error && <p className="page-status" role="status"><LoaderCircle size={16} className="spin" aria-hidden="true" /> Asking devices on {single ? `${names[0]}’s` : "their"} network…</p>}
-      {error && <p role="alert" className="installer-error">{error}</p>}
+      {error && <p role="alert" className="dialog-error">{error}</p>}
       {wakes && (
         <ul className="wake-list" aria-live="polite">
           {wakes.map((wake) => (
@@ -108,7 +109,7 @@ export function WakeDialog({ agents, returnFocus, onClose }: {
         </ul>
       )}
       {skipped > 0 && <p className="field-help">{skipped} of the chosen devices {skipped === 1 ? "was" : "were"} online already or no longer enrolled.</p>}
-      <div className="connection-reason-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
+      <div className="dialog-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
     </ModalDialog>
   );
 }

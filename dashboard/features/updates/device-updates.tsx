@@ -177,7 +177,7 @@ function UpdatesBody({ agent, data, canInstall, onScanning, onInstalling }: {
           </div>
         )
       ) : (
-        <section className="agent-panel">
+        <section className="panel">
           <div className="table-toolbar">
             <div className="outcome-chips" role="group" aria-label="Show updates">
               <button type="button" className="outcome-chip" aria-pressed={category === null} onClick={() => setCategory(null)}>All<em>{updates.length}</em></button>

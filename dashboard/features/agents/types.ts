@@ -76,7 +76,7 @@ export type Company = {
   name: string;
 };
 
-/** The colors a tag can have; globals.css has a light and a dark shade of each. */
+/** The colors a tag can have; src/styles/surfaces.css has a light and a dark shade of each. */
 export const TAG_COLORS = ["gray", "red", "orange", "amber", "green", "teal", "blue", "purple", "pink"] as const;
 export type TagColor = (typeof TAG_COLORS)[number];
 

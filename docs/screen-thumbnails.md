@@ -1,8 +1,9 @@
 # Screen thumbnails
 
-The Devices page shows a small image of each device's main display. Choosing
-it opens a larger preview. An offline device keeps the last image it sent,
-shown in grayscale.
+The Devices page's wall view shows a small image of each device's main
+display. Choosing it opens a larger preview, as does **View screen** in a
+device's **⋯** menu in the table view. An offline device keeps the last
+image it sent, shown in grayscale.
 
 An online device refreshes its image on demand:
 

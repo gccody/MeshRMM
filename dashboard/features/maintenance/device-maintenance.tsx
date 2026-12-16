@@ -1,5 +1,5 @@
 import { CalendarClock, LoaderCircle, Wrench } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { formatDateTime, timeFormat } from "../../lib/format";
 import { useNow } from "../../lib/use-now";
@@ -7,8 +7,8 @@ import { useResource } from "../../lib/use-resource";
 import type { Agent, CurrentMaintenance } from "../agents/types";
 import { useWorkspace } from "../workspace/workspace-context";
 import { endMaintenance, endWindow, fetchDeviceWindows } from "./maintenance-api";
-import { StartMaintenanceDialog } from "./maintenance-dialog";
 import { holdsBack, maintenanceLine, untilText, windowSetBy } from "./model";
+import "./maintenance.css";
 
 const time = timeFormat({ hour: "numeric", minute: "2-digit" });
 export const MAINTENANCE_FORMAT = { time, dateTime: formatDateTime };
@@ -26,16 +26,14 @@ export function MaintenanceNotice({ current }: { current: CurrentMaintenance }) 
 }
 
 // The device page's maintenance: a banner while it is in maintenance, with
-// who set it, why, until when and a way to end it; its windows to come; and
-// a button to put it in maintenance.
+// who set it, why, until when and a way to end it; and its windows to come.
+// The page's own menu puts it in maintenance.
 export function DeviceMaintenance({ agent }: { agent: Agent }) {
   const { authorizedFetch, can } = useWorkspace();
   const canChange = can("devices.maintenance");
   const now = useNow(30_000);
-  const [starting, setStarting] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const opener = useRef<HTMLButtonElement>(null);
   // Presence tells of every change; the windows are read again for it.
   const changeKey = JSON.stringify(agent.maintenance ?? null);
   const load = useCallback(() => {
@@ -59,7 +57,7 @@ export function DeviceMaintenance({ agent }: { agent: Agent }) {
     }
   };
 
-  if (!current && !upcoming.length && !canChange) return null;
+  if (!current && !upcoming.length && !error) return null;
   return (
     <div className="device-maintenance">
       {current && (
@@ -91,13 +89,7 @@ export function DeviceMaintenance({ agent }: { agent: Agent }) {
           ))}
         </ul>
       )}
-      {error && <p role="alert" className="installer-error">{error}</p>}
-      {canChange && !current && (
-        <button ref={opener} type="button" className="secondary-button" onClick={() => setStarting(true)} aria-haspopup="dialog">
-          <Wrench size={15} aria-hidden="true" />Put in maintenance
-        </button>
-      )}
-      {starting && <StartMaintenanceDialog agents={[agent]} returnFocus={opener} onClose={() => setStarting(false)} onDone={reload} />}
+      {error && <p role="alert" className="dialog-error">{error}</p>}
     </div>
   );
 }
