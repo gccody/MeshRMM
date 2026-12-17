@@ -30,12 +30,13 @@ use anyhow::{Context, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use meshrmm_authenticode::{Statement, ToBeSigned, timestamp};
 use openssl::{
+    asn1::Asn1Time,
     hash::MessageDigest,
     nid::Nid,
     pkcs7::Pkcs7,
     pkcs12::Pkcs12,
     pkey::{PKey, Private},
-    x509::{X509, X509NameRef},
+    x509::{X509, X509NameRef, X509Ref},
 };
 use reqwest::{StatusCode, header};
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,15 @@ const TRUSTED_SIGNING_SCOPE: &str = "https://codesigning.azure.net/.default";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// How often to ask a service that failed, or asked to be asked again.
 const ATTEMPTS: u32 = 4;
+/// How long after a failed signing the server signs again: a minute, then
+/// twice as long each time, up to an hour.
+const RETRY: Backoff = Backoff {
+    first: Duration::from_secs(60),
+    longest: Duration::from_secs(60 * 60),
+};
+/// How many days before a certificate file's certificate expires the server
+/// starts warning about it.
+const EXPIRY_WARNING_DAYS: u32 = 30;
 
 /// A release build to sign, one the release key signed.
 #[derive(Debug)]
@@ -114,6 +124,22 @@ pub struct Signer {
     signer: String,
     sources: BTreeMap<String, Source>,
     state: RwLock<State>,
+    retry: Backoff,
+}
+
+/// How long to wait before trying again after failures.
+#[derive(Debug, Clone, Copy)]
+struct Backoff {
+    first: Duration,
+    longest: Duration,
+}
+
+impl Backoff {
+    /// The wait after `failures` failures in a row.
+    fn after(self, failures: u32) -> Duration {
+        let doublings = failures.saturating_sub(1).min(31);
+        self.first.saturating_mul(1 << doublings).min(self.longest)
+    }
 }
 
 impl Signer {
@@ -126,6 +152,13 @@ impl Signer {
         sources: BTreeMap<String, Source>,
     ) -> anyhow::Result<Self> {
         let signer = signer_identity(&config)?;
+        // Signing reads the file again and reports what's wrong with it; this only warns, when
+        // the server starts, about a certificate that expires soon.
+        if config.certificate.is_some()
+            && let Ok((_, certificates)) = load_certificate_file(&config)
+        {
+            let _ = warn_if_expiring(&certificates[0]);
+        }
         let signer = Self {
             config,
             dir,
@@ -133,6 +166,7 @@ impl Signer {
             signer,
             sources,
             state: RwLock::new(State::Signing),
+            retry: RETRY,
         };
         if let Some(builds) = signer.signed_already() {
             *signer.state.write().expect("lock poisoned") = State::Signed(Arc::new(builds));
@@ -193,40 +227,50 @@ impl Signer {
                     .to_owned(),
             ),
             State::Failed(_) => Err(
-                "The server could not sign the Windows builds with your code signing certificate. Its log says why."
+                "The server could not sign the Windows builds with your code signing certificate yet, and keeps trying. Its log says why."
                     .to_owned(),
             ),
         }
     }
 
-    /// Signs every build, then serves them. Takes as long as the key and
-    /// the time-stamping service take.
+    /// Signs every build, then serves them. After a failure it logs why
+    /// and tries again, later each time (see [`RETRY`]), until it succeeds;
+    /// meanwhile the downloads answer that it couldn't.
     pub async fn sign(&self) {
-        tracing::info!(
-            builds = self.sources.len(),
-            origin = %self.origin,
-            "signing the Windows builds with your code signing certificate"
-        );
-        let state = match self.sign_all().await {
-            Ok(builds) => {
-                tracing::info!("signed the Windows builds with your code signing certificate");
-                State::Signed(Arc::new(builds))
-            }
-            Err(error) => {
-                let error = format!("{error:#}");
-                tracing::error!(
-                    %error,
-                    "could not sign the Windows builds with your code signing certificate; Windows installers and viewer downloads stay unavailable until a restart signs them"
-                );
-                State::Failed(error)
-            }
-        };
-        *self.state.write().expect("lock poisoned") = state;
+        let mut failures = 0;
+        loop {
+            tracing::info!(
+                builds = self.sources.len(),
+                origin = %self.origin,
+                "signing the Windows builds with your code signing certificate"
+            );
+            let error = match self.sign_all().await {
+                Ok(builds) => {
+                    tracing::info!("signed the Windows builds with your code signing certificate");
+                    *self.state.write().expect("lock poisoned") = State::Signed(Arc::new(builds));
+                    return;
+                }
+                Err(error) => format!("{error:#}"),
+            };
+            failures += 1;
+            let wait = self.retry.after(failures);
+            tracing::error!(
+                %error,
+                retry_in_seconds = wait.as_secs(),
+                "could not sign the Windows builds with your code signing certificate; Windows installers and viewer downloads stay unavailable until signing them succeeds, which the server tries again"
+            );
+            *self.state.write().expect("lock poisoned") = State::Failed(error);
+            tokio::time::sleep(wait).await;
+        }
     }
 
     async fn sign_all(&self) -> anyhow::Result<BTreeMap<String, SignedBuild>> {
         let http = http_client()?;
-        let key = Key::load(&self.config, &http)?;
+        let key = Key::load(&self.config, &http).await?;
+        if let Key::File { certificates, .. } = &key {
+            let own = X509::from_der(&certificates[0])?;
+            warn_if_expiring(&own)?;
+        }
         let work = self.dir.join(WORK);
         let prepared = work.clone();
         blocking(move || {
@@ -319,6 +363,9 @@ impl Signer {
             },
         );
         let (signature, certificates) = key.sign(&to_be_signed).await?;
+        // Trusted Signing signs with whichever certificate it holds that day.
+        let signer = signing_certificate(&certificates, &signature, to_be_signed.message())?;
+        check_validity(&signer)?;
         let token = time_stamp(http, &self.config.timestamp_url, &signature).await?;
         let signed_data = to_be_signed
             .finish(&certificates, &signature, Some(&token.der))
@@ -382,7 +429,15 @@ enum Key {
 }
 
 impl Key {
-    fn load(config: &WindowsSigningConfig, http: &reqwest::Client) -> anyhow::Result<Self> {
+    /// Reads the key's files, away from the async threads, since opening a
+    /// PKCS #12 file or an encrypted key takes a while.
+    async fn load(config: &WindowsSigningConfig, http: &reqwest::Client) -> anyhow::Result<Self> {
+        let config = config.clone();
+        let http = http.clone();
+        blocking(move || Self::read(&config, http)).await
+    }
+
+    fn read(config: &WindowsSigningConfig, http: reqwest::Client) -> anyhow::Result<Self> {
         if config.certificate.is_some() {
             let (key, certificates) = load_certificate_file(config)?;
             let certificates = certificates
@@ -402,7 +457,7 @@ impl Key {
         Ok(Self::TrustedSigning(Box::new(TrustedSigning {
             config: trusted,
             client_secret,
-            http: http.clone(),
+            http,
         })))
     }
 
@@ -455,12 +510,26 @@ pub fn load_certificate_file(
             None => contents,
         };
         let key = match &password {
-            Some(password) => PKey::private_key_from_pem_passphrase(&key_pem, password.as_bytes()),
-            None => PKey::private_key_from_pem(&key_pem),
-        }
-        .context(
-            "could not read the PEM private key; check certificate_password_file if it is encrypted, or set private_key to its file",
-        )?;
+            Some(password) => PKey::private_key_from_pem_passphrase(&key_pem, password.as_bytes())
+                .context(
+                    "could not read the PEM private key; check certificate_password_file, or set private_key to its file",
+                )?,
+            None => {
+                // Without a callback, OpenSSL would ask for the password on the console and wait.
+                let mut asked = false;
+                PKey::private_key_from_pem_callback(&key_pem, |_| {
+                    asked = true;
+                    Ok(0)
+                })
+                .with_context(|| {
+                    if asked {
+                        "the PEM private key is encrypted; put its password in a file and set downloads.windows_signing.certificate_password_file to it"
+                    } else {
+                        "could not read the PEM private key; set private_key to its file if it's in one of its own"
+                    }
+                })?
+            }
+        };
         (key, certificates)
     } else {
         if config.private_key.is_some() {
@@ -786,48 +855,35 @@ fn remove_dir_if_present(path: &Path) -> anyhow::Result<()> {
 /// both. With Trusted Signing this makes one signature.
 pub async fn check(config: &WindowsSigningConfig) -> anyhow::Result<String> {
     let http = http_client()?;
-    let key = Key::load(config, &http)?;
+    let key = Key::load(config, &http).await?;
     let to_be_signed = ToBeSigned::new(&[0; 32], &Statement::default());
     let (signature, certificates) = key.sign(&to_be_signed).await?;
     to_be_signed
         .finish(&certificates, &signature, None)
         .context("the key's signature or certificates are not usable")?;
+    let signer = signing_certificate(&certificates, &signature, to_be_signed.message())?;
+    check_validity(&signer)?;
     let description = match &key {
-        Key::File { certificates, .. } => {
-            let signer = X509::from_der(&certificates[0])?;
-            let expires = signer.not_after().to_string();
-            if signer.not_after() < openssl::asn1::Asn1Time::days_from_now(0)?.as_ref() {
-                bail!("the code signing certificate expired on {expires}");
-            }
-            format!(
-                "certificate \"{}\" issued by \"{}\", which expires on {expires}",
+        Key::File { .. } => {
+            let mut description = format!(
+                "certificate \"{}\" issued by \"{}\", which expires on {}",
                 common_name(signer.subject_name()),
                 common_name(signer.issuer_name()),
-            )
+                signer.not_after()
+            );
+            if let Some(days) = days_left_if_expiring(&signer)? {
+                description.push_str(&format!(
+                    " (in {days} days: renew it and replace the file soon)"
+                ));
+            }
+            description
         }
-        Key::TrustedSigning(service) => {
-            let signer = certificates
-                .iter()
-                .filter_map(|der| X509::from_der(der).ok())
-                .find(|certificate| {
-                    certificate.public_key().is_ok_and(|key| {
-                        openssl::sign::Verifier::new(MessageDigest::sha256(), &key)
-                            .and_then(|mut verifier| {
-                                verifier.verify_oneshot(&signature, to_be_signed.message())
-                            })
-                            .unwrap_or(false)
-                    })
-                });
-            format!(
-                "Trusted Signing certificate profile {}/{}, now as \"{}\"",
-                service.config.account,
-                service.config.certificate_profile,
-                signer.map_or_else(
-                    || "an unnamed signer".to_owned(),
-                    |signer| { common_name(signer.subject_name()) }
-                )
-            )
-        }
+        Key::TrustedSigning(service) => format!(
+            "Trusted Signing certificate profile {}/{}, now as \"{}\"",
+            service.config.account,
+            service.config.certificate_profile,
+            common_name(signer.subject_name())
+        ),
     };
     let token = time_stamp(&http, &config.timestamp_url, &signature).await?;
     Ok(format!(
@@ -841,6 +897,72 @@ fn common_name(name: &X509NameRef) -> String {
         .chain(name.entries_by_nid(Nid::ORGANIZATIONNAME))
         .find_map(|entry| entry.data().to_string().ok())
         .unwrap_or_else(|| "an unnamed signer".to_owned())
+}
+
+/// The certificate among `certificates` whose key made `signature` of
+/// `message`.
+fn signing_certificate(
+    certificates: &[Vec<u8>],
+    signature: &[u8],
+    message: &[u8],
+) -> anyhow::Result<X509> {
+    certificates
+        .iter()
+        .filter_map(|der| X509::from_der(der).ok())
+        .find(|certificate| {
+            certificate.public_key().is_ok_and(|key| {
+                openssl::sign::Verifier::new(MessageDigest::sha256(), &key)
+                    .and_then(|mut verifier| verifier.verify_oneshot(signature, message))
+                    .unwrap_or(false)
+            })
+        })
+        .context("none of the key's certificates is the one it signs with")
+}
+
+/// Fails unless `certificate` is valid now: Windows refuses a signature
+/// made outside its certificate's validity, timestamp or not.
+fn check_validity(certificate: &X509Ref) -> anyhow::Result<()> {
+    let now = Asn1Time::days_from_now(0)?;
+    let name = common_name(certificate.subject_name());
+    if certificate.not_before() > now.as_ref() {
+        bail!(
+            "the code signing certificate \"{name}\" isn't valid until {}",
+            certificate.not_before()
+        );
+    }
+    if certificate.not_after() < now.as_ref() {
+        bail!(
+            "the code signing certificate \"{name}\" expired on {}; renew it and replace the file",
+            certificate.not_after()
+        );
+    }
+    Ok(())
+}
+
+/// How many days `certificate` has left, if it expires within
+/// [`EXPIRY_WARNING_DAYS`].
+fn days_left_if_expiring(certificate: &X509Ref) -> anyhow::Result<Option<i32>> {
+    let soon = Asn1Time::days_from_now(EXPIRY_WARNING_DAYS)?;
+    if certificate.not_after() > soon.as_ref() {
+        return Ok(None);
+    }
+    let left = Asn1Time::days_from_now(0)?.diff(certificate.not_after())?;
+    Ok(Some(left.days))
+}
+
+/// Logs a warning when the certificate file's `certificate` expires soon.
+/// Signatures made before then stay valid, since they're timestamped, but
+/// the next release can't be signed with it.
+fn warn_if_expiring(certificate: &X509Ref) -> anyhow::Result<()> {
+    if let Some(days) = days_left_if_expiring(certificate)? {
+        tracing::warn!(
+            certificate = common_name(certificate.subject_name()),
+            expires = %certificate.not_after(),
+            days,
+            "your code signing certificate expires soon; renew it and replace the file, and the server signs again with the new one"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -995,9 +1117,235 @@ mod tests {
         )
         .unwrap();
         loaded("both.pem", None).unwrap();
+        // Without its password file, an encrypted key is an error that says so, rather than
+        // OpenSSL asking for the password on the console.
+        let error = load_certificate_file(&WindowsSigningConfig {
+            certificate_password_file: None,
+            ..config("both.pem", None)
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("the PEM private key is encrypted"),
+            "{error}"
+        );
         fs::write(&password, "wrong").unwrap();
         assert!(loaded("both.pem", None).is_err());
         assert!(loaded("aes.pfx", None).is_err());
+    }
+
+    /// A certificate for `name` valid from `not_before` to `not_after`, in
+    /// days from now.
+    fn certificate_valid(name: &str, not_before: i64, not_after: i64) -> X509 {
+        use openssl::rsa::Rsa;
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut subject = openssl::x509::X509NameBuilder::new().unwrap();
+        subject.append_entry_by_text("CN", name).unwrap();
+        let subject = subject.build();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let day = |days: i64| Asn1Time::from_unix(now + days * 86_400).unwrap();
+        let mut certificate = X509::builder().unwrap();
+        certificate.set_version(2).unwrap();
+        certificate.set_subject_name(&subject).unwrap();
+        certificate.set_issuer_name(&subject).unwrap();
+        certificate.set_pubkey(&key).unwrap();
+        certificate.set_not_before(&day(not_before)).unwrap();
+        certificate.set_not_after(&day(not_after)).unwrap();
+        certificate.sign(&key, MessageDigest::sha256()).unwrap();
+        certificate.build()
+    }
+
+    #[test]
+    fn signs_only_while_the_certificate_is_valid() {
+        check_validity(&certificate_valid("Contoso Ltd", -1, 365)).unwrap();
+        let error = check_validity(&certificate_valid("Contoso Ltd", -365, -1))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("\"Contoso Ltd\" expired on"), "{error}");
+        let error = check_validity(&certificate_valid("Contoso Ltd", 1, 365))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("\"Contoso Ltd\" isn't valid until"),
+            "{error}"
+        );
+
+        // And warns when it expires soon.
+        assert_eq!(
+            days_left_if_expiring(&certificate_valid("Contoso Ltd", -1, 365)).unwrap(),
+            None
+        );
+        let days = days_left_if_expiring(&certificate_valid("Contoso Ltd", -1, 10))
+            .unwrap()
+            .unwrap();
+        assert!((9..=10).contains(&days), "{days}");
+    }
+
+    #[test]
+    fn waits_longer_after_each_failure_up_to_an_hour() {
+        let waits: Vec<u64> = (1..=8)
+            .map(|failures| RETRY.after(failures).as_secs())
+            .collect();
+        assert_eq!(waits, [60, 120, 240, 480, 960, 1920, 3600, 3600]);
+        assert_eq!(RETRY.after(u32::MAX), Duration::from_secs(3600));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn keeps_trying_to_sign_until_it_signs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // A time-stamping service that refuses the first two requests.
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&requests);
+        let tsa = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |body: axum::body::Bytes| {
+                let counted = Arc::clone(&counted);
+                async move {
+                    if counted.fetch_add(1, Ordering::SeqCst) < 2 {
+                        return (StatusCode::BAD_REQUEST, b"not now".to_vec());
+                    }
+                    (
+                        StatusCode::OK,
+                        meshrmm_authenticode::testing::timestamp_response(&body),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, tsa).await.unwrap() });
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut signer = signer_of_an_agent(
+            directory.path(),
+            &code_signing_pem("Contoso Ltd", None),
+            &format!("http://{address}/"),
+        );
+        signer.retry = Backoff {
+            first: Duration::from_millis(300),
+            longest: Duration::from_millis(600),
+        };
+        let signer = Arc::new(signer);
+        let signing = tokio::spawn({
+            let signer = Arc::clone(&signer);
+            async move { signer.sign().await }
+        });
+
+        // It fails, says so, and tries again.
+        let mut failed = None;
+        for _ in 0..100 {
+            if let SigningStatus::Failed(error) = signer.status() {
+                failed = Some(error);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let failed = failed.expect("signing never failed");
+        assert!(failed.contains("answered 400 Bad Request"), "{failed}");
+        let unavailable = signer.signed_build("agent-windows-x64").unwrap_err();
+        assert!(unavailable.contains("keeps trying"), "{unavailable}");
+        tokio::time::timeout(Duration::from_secs(30), signing)
+            .await
+            .expect("signing never succeeded")
+            .unwrap();
+        assert_eq!(signer.status(), SigningStatus::Signed);
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        signer.signed_build("agent-windows-x64").unwrap();
+    }
+
+    #[tokio::test]
+    async fn signs_nothing_outside_the_certificate_s_validity() {
+        for (validity, expected) in [
+            (((2020, 1, 1), (2021, 1, 1)), "expired on"),
+            (((2099, 1, 1), (2100, 1, 1)), "isn't valid until"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            // Nothing gets as far as the time-stamping service.
+            let signer = signer_of_an_agent(
+                directory.path(),
+                &code_signing_pem("Contoso Ltd", Some(validity)),
+                "http://127.0.0.1:9/",
+            );
+            let error = format!("{:#}", signer.sign_all().await.unwrap_err());
+            assert!(error.contains(expected), "{error}");
+            let error = format!("{:#}", check(&signer.config).await.unwrap_err());
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    /// A signer of an Agent build in `directory` with the certificate and
+    /// key `pem`, dated by the time-stamping service at `tsa`.
+    fn signer_of_an_agent(directory: &Path, pem: &str, tsa: &str) -> Signer {
+        let certificate = directory.join("code-signing.pem");
+        fs::write(&certificate, pem).unwrap();
+        let build = meshrmm_authenticode::testing::pe(b"agent");
+        let release = directory.join("agent.exe");
+        fs::write(&release, &build).unwrap();
+        let config = WindowsSigningConfig {
+            certificate: Some(certificate),
+            certificate_password_file: None,
+            private_key: None,
+            trusted_signing: None,
+            timestamp_url: Url::parse(tsa).unwrap(),
+        };
+        let sources = [(
+            "agent-windows-x64".to_owned(),
+            Source {
+                sha256: sha256_file(&release).unwrap(),
+                path: release,
+                file: "agent.exe".to_owned(),
+                authenticode_sha256: meshrmm_authenticode::hex(
+                    &meshrmm_authenticode::image_digest(&build).unwrap(),
+                ),
+                program_name: "MeshRMM Agent",
+                enrollment_slot: true,
+            },
+        )]
+        .into();
+        Signer::load(
+            config,
+            directory.join(DIR),
+            "https://rmm.example.com".to_owned(),
+            sources,
+        )
+        .unwrap()
+    }
+
+    /// A date as (year, month, day).
+    type Day = (i32, u8, u8);
+
+    /// A code signing certificate for `subject` with its private key, issued
+    /// by a throwaway CA, as PEM: the certificate, the CA's, then the key.
+    /// It's valid from the first day of `validity` to the second, or as
+    /// rcgen makes it by default.
+    fn code_signing_pem(subject: &str, validity: Option<(Day, Day)>) -> String {
+        use rcgen::{
+            BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+            KeyPair, KeyUsagePurpose,
+        };
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "MeshRMM test code signing CA");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        let ca_key = KeyPair::generate().unwrap();
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(ca_params, ca_key);
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name.push(DnType::CommonName, subject);
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::CodeSigning];
+        if let Some(((from_year, from_month, from_day), (to_year, to_month, to_day))) = validity {
+            params.not_before = rcgen::date_time_ymd(from_year, from_month, from_day);
+            params.not_after = rcgen::date_time_ymd(to_year, to_month, to_day);
+        }
+        let key = KeyPair::generate().unwrap();
+        let certificate = params.signed_by(&key, &issuer).unwrap();
+        format!("{}{}{}", certificate.pem(), ca.pem(), key.serialize_pem())
     }
 
     #[test]

@@ -690,18 +690,27 @@ for Trusted Signing `MESHRMM_DOWNLOADS__WINDOWS_SIGNING__TRUSTED_SIGNING__ENDPOI
 `..._CLIENT_SECRET_FILE`. The files must be readable by UID 65532.
 
 Run `meshrmm-server check-config`. It signs a test value with the
-certificate, checks that the certificate is for code signing and when it
-expires, and gets a timestamp for it, checked as the server checks every
-timestamp.
+certificate, checks that the certificate is for code signing and valid now,
+says when it expires, and gets a timestamp for it, checked as the server
+checks every timestamp.
 
 The first time the server starts a release, it signs the Agent and viewer
 builds in the background, which takes a few seconds (longer with Trusted
 Signing), and logs when it's done. Until then the Windows installers and
-viewer answer "still signing", and signed Agents wait for their update. Later
-starts reuse the signed builds in `<data_dir>/authenticode` until the release,
-the certificate file, the Trusted Signing profile or `public_url` changes. The
-server needs outbound HTTP access to the time-stamping service, and HTTPS to
-Microsoft Entra and the Trusted Signing endpoint if it uses them.
+viewer answer "still signing", and signed Agents wait for their update. If
+signing fails, the server logs why and tries again after a minute, then
+twice as long each time, up to an hour, and meanwhile the downloads say so.
+Later starts reuse the signed builds in `<data_dir>/authenticode` until the
+release, the certificate file, the Trusted Signing profile or `public_url`
+changes. The server needs outbound HTTP access to the time-stamping service,
+and HTTPS to Microsoft Entra and the Trusted Signing endpoint if it uses
+them.
+
+The server signs only while the certificate is valid. From 30 days before a
+certificate file's certificate expires, it logs a warning when it starts and
+when it signs: renew it and replace the file, and the server signs its builds
+again with the new one. Builds signed before it expired stay valid, since their
+signatures are timestamped, but a new release can't be signed until then.
 
 Your certificate vouches only for MeshRMM's own builds: the server signs a
 build only if the MeshRMM release key signed it, and checks again just before
