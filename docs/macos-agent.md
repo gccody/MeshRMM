@@ -1,7 +1,10 @@
 # macOS Agent
 
 The Agent runs on macOS 12.3 or newer. It is still being ported: it covers
-most of what the Windows Agent does, and this page says where it differs.
+most of what the Windows Agent does, and this page says where it differs. It
+was last tested end to end on macOS 27.2 on Apple silicon, with an ad-hoc
+signed Agent; [what doesn't work yet](#what-doesnt-work-yet) lists what failed
+there.
 
 ## What works
 
@@ -24,11 +27,15 @@ most of what the Windows Agent does, and this page says where it differs.
   the shared display.
 - **[Maintenance controls](maintenance-controls.md).** Blocking the user's
   keyboard and mouse uses an event tap that lets only the technician's tagged
-  input through. The blackout shows the company's message on every screen
-  while the capture leaves it out. Prevent idle lock and Hide wallpaper work
-  too.
+  input through. macOS still moves the pointer on screen when the user moves
+  the mouse, but apps get none of their movement, clicks or keys. The
+  blackout shows the company's message on every screen while the capture
+  leaves it out. Prevent idle lock and Hide wallpaper work too.
 - **Session close actions.** Locking the screen, logging out and clearing the
   clipboard apply to the sign-in the technician saw.
+- **The lock screen.** A session shows it, and follows the user to their
+  desktop when they unlock. macOS turns the display off a few seconds after
+  the screen locks; a session turns it back on.
 - **Restart.** The viewer offers only **Restart…**: Apple silicon Macs enter
   Safe Mode only from the power button at startup. Macs have no Ctrl+Alt+Del,
   so the viewer leaves that button out.
@@ -36,15 +43,35 @@ most of what the Windows Agent does, and this page says where it differs.
   again as the restart nears, besides `shutdown`'s terminal warning
   ([patch management](patch-management.md#installing)).
 - **[Screen thumbnails](screen-thumbnails.md)** and
-  **[resource monitoring](devices.md#resource-monitoring)**.
+  **[resource monitoring](devices.md#resource-monitoring)**. While the
+  display is off, the thumbnail keeps its last image.
 - **[Toolbox](toolbox.md).** Shell (zsh) scripts run as the console user or
   as root, and files go to the user's Documents transfer folder.
 
 There is no background mode or credential autofill on a Mac. A Mac without
 a display gets a virtual one for the session
-([video](video.md#computers-without-a-monitor)).
-[Credential passthrough](credential-passthrough.md#macos) fills the login
-window, the lock screen and authorization dialogs.
+([video](video.md#computers-without-a-monitor)); that hasn't run on a Mac
+yet, as a laptop with its lid open always has a display.
+[Credential passthrough](credential-passthrough.md#macos) fills
+authorization dialogs, and is meant to fill the login window and the lock
+screen too.
+
+## What doesn't work yet
+
+Seen on macOS 27.2 with an ad-hoc signed Agent:
+
+- **The login window.** WindowServer refuses the session helper the Agent
+  starts there ("This program is not permitted to connect to or launch
+  Window Server before login"), and launchd restarts it every few seconds.
+  Until someone signs in, the Mac has no thumbnail, sessions can't show the
+  login window, and credential passthrough can't fill it. Whether an Agent
+  signed with a Developer ID fares better hasn't been tried.
+- **A server on the Mac's local network, between a sign-out and the next
+  sign-in.** macOS's Local Network privacy dropped the coordinator's
+  connections to the server's local address while nobody was signed in, so
+  the Mac showed offline until a user signed in again. It applies only to
+  addresses on the Mac's own networks, so a server the Mac reaches over the
+  internet shouldn't be affected; that hasn't been tried.
 
 ## Install
 
@@ -55,9 +82,21 @@ signature, and runs `sudo meshrmm-agent --install <authorization>`. That
 enrolls the Mac with the hex-encoded installer authorization and installs the
 app bundle in `/Library/Application Support/MeshRMM`.
 
-`sudo meshrmm-agent --uninstall` removes everything. The configuration and
-the WebRTC identity live in `/Library/Application Support/MeshRMM/Agent`,
-which only root can read.
+The configuration and the WebRTC identity live in
+`/Library/Application Support/MeshRMM/Agent`, which only root can read.
+
+Deleting the device on the website uninstalls the Agent
+([removal](devices.md#removal)). To uninstall it on the Mac itself, which
+doesn't tell the server, run:
+
+```sh
+sudo "/Library/Application Support/MeshRMM/MeshRMM Agent.app/Contents/MacOS/meshrmm-agent" --uninstall
+```
+
+Either way the Agent removes its launchd jobs, app bundle, configuration and
+logs, the privacy permissions macOS gave it, and what its session helpers
+left in each user's home: their log and their preferences. Files sent to the
+Mac stay where they were delivered.
 
 To install on many Macs, make a
 [deployment token](devices.md#deployment-tokens). Its command is the same,
@@ -79,23 +118,48 @@ or controlled.
 - A launchd daemon runs the **root coordinator**, which keeps the signaling
   connection and the WebRTC session.
 - Capture and input need a graphical session, so a launchd agent runs a
-  **session helper** in each one, the login window's included. Helpers
+  **session helper** in each one, the login window's included (though not on
+  macOS 27; see [what doesn't work yet](#what-doesnt-work-yet)). Helpers
   connect to the coordinator's socket at `/var/run/com.meshrmm.agent.sock`,
-  which admits only processes running the Agent's own executable.
+  which admits only processes running the Agent's own executable. A user's
+  helper logs to `~/Library/Logs/MeshRMM/agent-session-helper.log`.
 
 A session follows the console: when another user takes it, capture moves to
 that user's helper.
 
 ## Privacy permissions
 
-macOS lets only the user grant the Screen & System Audio Recording,
-Accessibility and Input Monitoring permissions the helpers need. The first
-helper asks for them.
+Only the Mac's user can give the session helper the two permissions it
+needs, in **System Settings > Privacy & Security**:
+
+- **Screen & System Audio Recording**, to show the screen and play its sound.
+- **Accessibility**, called **Device Control and Data Access** from macOS 27,
+  for the technician's input, blocking the user's keyboard and mouse, and
+  credential passthrough. It also lets the helper watch local input, so the
+  Agent doesn't need Input Monitoring.
+
+A signed-in user's helper asks for them one at a time, since two prompts
+shown together cover each other:
+
+1. macOS asks to let **MeshRMM Agent** record the screen. Its **Open System
+   Settings** button may open another pane: go to **Privacy & Security >
+   Screen & System Audio Recording**, switch on **MeshRMM Agent**, and choose
+   **Quit & Reopen**.
+2. The reopened helper asks to control the Mac ("MeshRMM Agent would like to
+   control this Mac and access your data" on macOS 27). **Open System
+   Settings** goes to Accessibility; switch on **MeshRMM Agent** there. That
+   takes effect at once.
+
+macOS asks for each only once; a permission the user denied has to be
+switched on in System Settings. If the user chooses **Later** rather than
+**Quit & Reopen**, the helper can't see the screen and doesn't ask for
+control until it restarts, as it does at the next sign-in.
 
 macOS ties those permissions to the app's code signature. An Agent signed
 with a Developer ID keeps them across updates. An ad-hoc signed Agent does
-not, so after each update the Agent resets them and the Mac's user grants
-them again. Operators avoid this by having their server
+not: each update resets them before the new build starts, whose helper asks
+again, as does the previous build if the update rolls back. Operators avoid
+this by having their server
 [sign the macOS builds](self-hosting.md#sign-the-macos-builds).
 
 ## Updates

@@ -122,7 +122,86 @@ pub(super) fn interfaces() -> anyhow::Result<BTreeMap<String, Interface>> {
     }
     // SAFETY: the list came from getifaddrs and is freed once.
     unsafe { libc::freeifaddrs(list) };
+    #[cfg(target_os = "macos")]
+    mark_links_down(&mut interfaces);
     Ok(interfaces)
+}
+
+/// Marks as down each interface whose media status says it has no link.
+/// macOS, unlike Linux, keeps `IFF_RUNNING` on an Ethernet port with no
+/// cable, Wi-Fi that hasn't joined a network, or a bridge with no active
+/// member; `ifconfig` shows these as `status: inactive`.
+#[cfg(target_os = "macos")]
+fn mark_links_down(interfaces: &mut BTreeMap<String, Interface>) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    // SAFETY: socket has no preconditions.
+    let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+    if socket < 0 {
+        return;
+    }
+    // SAFETY: the descriptor was just opened and nothing else owns it.
+    let socket = unsafe { OwnedFd::from_raw_fd(socket) };
+    for (name, interface) in interfaces.iter_mut() {
+        if interface.up && link_active(&socket, name) == Some(false) {
+            interface.up = false;
+        }
+    }
+}
+
+/// `struct ifmediareq` from `<net/if.h>`, which packs it to 4 bytes.
+#[cfg(target_os = "macos")]
+#[repr(C, packed(4))]
+struct MediaRequest {
+    name: [libc::c_char; libc::IFNAMSIZ],
+    current: libc::c_int,
+    mask: libc::c_int,
+    status: libc::c_int,
+    active: libc::c_int,
+    count: libc::c_int,
+    list: *mut libc::c_int,
+}
+
+// SIOCGIFMEDIA encodes the size of the request.
+#[cfg(target_os = "macos")]
+const _: () = assert!(std::mem::size_of::<MediaRequest>() == 44);
+
+/// Whether the interface `name` has a link, from its media status: `None`
+/// when it has no media to report, as for loopback and tunnels.
+#[cfg(target_os = "macos")]
+fn link_active(socket: &std::os::fd::OwnedFd, name: &str) -> Option<bool> {
+    use std::os::fd::AsRawFd;
+
+    if name.len() >= libc::IFNAMSIZ {
+        return None;
+    }
+    let mut request = MediaRequest {
+        name: [0; libc::IFNAMSIZ],
+        current: 0,
+        mask: 0,
+        status: 0,
+        active: 0,
+        count: 0,
+        list: std::ptr::null_mut(),
+    };
+    for (slot, byte) in request.name.iter_mut().zip(name.bytes()) {
+        *slot = byte as libc::c_char;
+    }
+    // SAFETY: the request is a valid ifmediareq for the named interface,
+    // with no list for the kernel to fill.
+    if unsafe { libc::ioctl(socket.as_raw_fd(), libc::SIOCGIFMEDIA, &mut request) } != 0 {
+        return None;
+    }
+    media_link(request.status)
+}
+
+/// The link state a media status reports, if it reports one.
+#[cfg(target_os = "macos")]
+fn media_link(status: libc::c_int) -> Option<bool> {
+    /// `IFM_AVALID` and `IFM_ACTIVE` from `<net/if_media.h>`.
+    const VALID: libc::c_int = 0x1;
+    const ACTIVE: libc::c_int = 0x2;
+    (status & VALID != 0).then_some(status & ACTIVE != 0)
 }
 
 /// The IPv4 addresses of the interfaces that are up, without loopback ones.
@@ -453,5 +532,41 @@ mod tests {
         let interfaces = interfaces().unwrap();
         assert!(interfaces.values().any(|interface| interface.loopback));
         assert!(!hostname().unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_media_status_reports_a_link_only_when_valid() {
+        assert_eq!(media_link(0x3), Some(true));
+        assert_eq!(media_link(0x1), Some(false));
+        assert_eq!(media_link(0x2), None);
+        assert_eq!(media_link(0), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn interfaces_are_up_when_ifconfig_shows_a_link() {
+        let mut compared = 0;
+        for (name, interface) in interfaces().unwrap() {
+            let output = std::process::Command::new("/sbin/ifconfig")
+                .arg(&name)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            let running = text
+                .lines()
+                .next()
+                .is_some_and(|flags| flags.contains("<UP") && flags.contains("RUNNING"));
+            match text
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("status: "))
+            {
+                Some("active") if running => assert!(interface.up, "{name} has a link"),
+                Some("inactive") => assert!(!interface.up, "{name} has no link"),
+                _ => continue,
+            }
+            compared += 1;
+        }
+        assert!(compared > 0, "no interface showed a link status");
     }
 }

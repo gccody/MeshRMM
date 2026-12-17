@@ -21,7 +21,6 @@ use crate::remote::credential_prompts::{self, Field, PromptKind};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
-    fn AXIsProcessTrusted() -> bool;
     fn AXUIElementCreateApplication(pid: libc::pid_t) -> Option<NonNull<CFType>>;
     fn AXUIElementCopyAttributeValue(
         element: &CFType,
@@ -92,10 +91,10 @@ impl Prompts {
 
 /// The one prompt that shows, with the fields that take the credential.
 fn find() -> anyhow::Result<Prompt> {
-    // SAFETY: AXIsProcessTrusted has no preconditions.
     ensure!(
-        unsafe { AXIsProcessTrusted() },
-        "Allow the MeshRMM Agent in System Settings > Privacy & Security > Accessibility"
+        super::control_allowed(),
+        "Allow the MeshRMM Agent under {} in System Settings > Privacy & Security",
+        super::ACCESSIBILITY_SETTING
     );
     let mut found = Vec::new();
     let mut refusal = None;
@@ -309,6 +308,21 @@ fn set_value(prompt: &Prompt, field: &Element, text: &str) -> anyhow::Result<()>
             && usable(&field.element),
         "The prompt changed; try again"
     );
+    // A field shows a value set while it isn't focused, but macOS 27's
+    // authorization dialog then submits what the field held before, and
+    // the password is refused. Focused first, the field takes the value as
+    // if typed.
+    // SAFETY: the element is an AXUIElement and the value a boolean.
+    let error = unsafe {
+        AXUIElementSetAttributeValue(
+            &field.element,
+            &CFString::from_static_str("AXFocused"),
+            CFBoolean::new(true),
+        )
+    };
+    if error != 0 {
+        tracing::debug!(error, "could not focus a prompt's field before filling it");
+    }
     let value = CFString::from_str(text);
     // SAFETY: the element is an AXUIElement and the value a string.
     let error = unsafe {

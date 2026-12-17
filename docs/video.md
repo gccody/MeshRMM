@@ -247,8 +247,10 @@ with an error that says so.
   applied to the same display.
 - It lasts until the remote session ends or the session helper exits: macOS
   removes a virtual display once nothing holds it.
-- This has been built and linted, but not run on a Mac. Whether the login
-  window's helper may add a display is not known.
+- This has been built and linted, but not run on a Mac without a display:
+  the Mac it was tested on is a laptop, which has its built-in display
+  whenever it's awake. On macOS 27 the login window's helper doesn't run at
+  all ([macOS Agent](macos-agent.md#what-doesnt-work-yet)).
 
 ### Linux
 

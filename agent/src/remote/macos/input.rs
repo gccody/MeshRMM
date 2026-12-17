@@ -16,7 +16,7 @@ use objc2_core_foundation::{
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
     CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType, CGMouseButton,
-    CGPreflightPostEventAccess, CGScrollEventUnit,
+    CGScrollEventUnit,
 };
 
 use super::keymap::{self, Modifier};
@@ -63,9 +63,11 @@ unsafe impl Send for InputController {}
 
 impl InputController {
     pub(crate) fn new() -> anyhow::Result<Self> {
-        if !CGPreflightPostEventAccess() {
+        let allowed = super::control_allowed();
+        if !allowed {
             tracing::warn!(
-                "the MeshRMM Agent cannot control this Mac until it is allowed under Accessibility in System Settings"
+                "the MeshRMM Agent cannot control this Mac until it is allowed under {} in System Settings",
+                super::ACCESSIBILITY_SETTING
             );
         }
         // A private source keeps the local keyboard's modifiers out of remote
@@ -73,11 +75,14 @@ impl InputController {
         let source = CGEventSource::new(CGEventSourceStateID::Private)
             .context("Quartz could not create an event source")?;
         let tap_state = Arc::new(TapState::default());
-        let tap = InputTap::start(Arc::clone(&tap_state))
-            .inspect_err(
-                |error| tracing::warn!(%error, "could not follow who controls the pointer"),
-            )
-            .ok();
+        // Until the user allows control, macOS refuses a tap that can block,
+        // and one that only listens needs Input Monitoring, which the Agent
+        // doesn't ask for. The tap starts once control is allowed.
+        let tap = if allowed {
+            InputTap::start_following(&tap_state)
+        } else {
+            None
+        };
         Ok(Self {
             source,
             iso: keymap::keyboard_is_iso(),
@@ -96,6 +101,7 @@ impl InputController {
     }
 
     pub(crate) fn set_active_display(&mut self, display: Display) -> anyhow::Result<()> {
+        self.start_tap_if_allowed();
         if self
             .active_display
             .as_ref()
@@ -222,14 +228,26 @@ impl InputController {
     /// input still passes.
     pub(crate) fn set_blocked(&mut self, blocked: bool) -> anyhow::Result<()> {
         if blocked {
+            self.start_tap_if_allowed();
             anyhow::ensure!(
                 self.tap.as_ref().is_some_and(|tap| tap.blocks),
-                "blocking local input needs the Accessibility permission for the MeshRMM Agent"
+                "blocking local input needs the MeshRMM Agent to be allowed under {} in System Settings",
+                super::ACCESSIBILITY_SETTING
             );
             self.release_all()?;
         }
         self.tap_state.block.store(blocked, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Starts a tap that can block once the user has allowed control after
+    /// the helper started, replacing one that only listens.
+    fn start_tap_if_allowed(&mut self) {
+        if self.tap.as_ref().is_some_and(|tap| tap.blocks) || !super::control_allowed() {
+            return;
+        }
+        self.tap = None;
+        self.tap = InputTap::start_following(&self.tap_state);
     }
 
     pub(crate) fn release_all(&mut self) -> anyhow::Result<()> {
@@ -527,7 +545,8 @@ struct TapState {
 /// An event tap that follows who last used the keyboard or pointer and can
 /// block the local user's input. Blocking needs an active tap, which needs
 /// the Accessibility permission; without one the tap only listens, which
-/// needs Input Monitoring.
+/// needs Input Monitoring. Without a tap, a pointer the user moved shows local
+/// use.
 struct InputTap {
     state: Arc<TapState>,
     blocks: bool,
@@ -536,6 +555,14 @@ struct InputTap {
 }
 
 impl InputTap {
+    fn start_following(state: &Arc<TapState>) -> Option<Self> {
+        Self::start(Arc::clone(state))
+            .inspect_err(
+                |error| tracing::warn!(%error, "could not follow who controls the pointer"),
+            )
+            .ok()
+    }
+
     fn start(state: Arc<TapState>) -> anyhow::Result<Self> {
         let (started, result) = std::sync::mpsc::channel();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -586,7 +613,8 @@ impl InputTap {
                     // SAFETY: no tap took the reference.
                     drop(unsafe { Arc::from_raw(raw) });
                     let _ = started.send(Err(anyhow::anyhow!(
-                        "macOS refused an input event tap; allow the MeshRMM Agent under Accessibility and Input Monitoring in System Settings"
+                        "macOS refused an input event tap; allow the MeshRMM Agent under {} in System Settings",
+                        super::ACCESSIBILITY_SETTING
                     )));
                     return;
                 };
@@ -616,7 +644,8 @@ impl InputTap {
         let blocks = result.recv().context("the input tap thread stopped")??;
         if !blocks {
             tracing::warn!(
-                "the MeshRMM Agent cannot block local input until it is allowed under Accessibility in System Settings"
+                "the MeshRMM Agent cannot block local input until it is allowed under {} in System Settings",
+                super::ACCESSIBILITY_SETTING
             );
         }
         Ok(Self {

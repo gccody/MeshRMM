@@ -355,6 +355,12 @@ fn install(staged: &Path, updates: &Path) -> anyhow::Result<()> {
         restart();
         return Err(error).context("could not install the Agent update");
     }
+    // Before the new build starts: macOS keeps the previous build's permissions on record and
+    // doesn't ask the user about an app while it holds one for another build of it, so the new
+    // helpers would wait for permissions nobody is asked for. A rolled-back build asks again.
+    if let Err(error) = super::installer::forget_lost_permissions(staged, Path::new(APP)) {
+        tracing::warn!(error = ?error, "the Agent's privacy permissions may be out of date");
+    }
     restart();
     let failure = if !stays_running() {
         "did not stay running"
@@ -369,11 +375,6 @@ fn install(staged: &Path, updates: &Path) -> anyhow::Result<()> {
                 release_version = CURRENT_VERSION,
                 "Agent update installed: the updated Agent connected to the server"
             );
-            // Only for a build that is kept: the previous one, now where the staged one was,
-            // keeps its permissions if the update is rolled back.
-            if let Err(error) = super::installer::forget_lost_permissions(staged, Path::new(APP)) {
-                tracing::warn!(error = ?error, "the Agent's privacy permissions may be out of date");
-            }
             return Ok(());
         }
         "did not connect to the server in time"

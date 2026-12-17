@@ -498,9 +498,9 @@ for them. They work, with two drawbacks:
   the website. The technician allows it in **System Settings → Privacy &
   Security → Open Anyway**. The Agent installs from Terminal, which macOS
   doesn't block.
-- macOS ties the Agent's Screen Recording, Accessibility and Input Monitoring
-  permissions to its signature, so the Mac's user has to grant them again
-  after every Agent update.
+- macOS ties the Agent's Screen Recording and Accessibility permissions to
+  its signature, so the Mac's user has to grant them again after every Agent
+  update.
 
 To avoid both, have the server sign them with your company's Developer ID. You
 need an Apple Developer Program membership. Set this up before you enroll

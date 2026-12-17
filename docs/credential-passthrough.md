@@ -138,6 +138,11 @@ permission it already has, and wipes its copies. A text field beside the
 password in the same window, as in an authorization dialog or the login
 window's **Other…**, gets the username; otherwise choose the account first.
 
+On macOS 27 this has filled an authorization dialog. It can't fill the login
+window there, whose helper doesn't run
+([macOS Agent](macos-agent.md#what-doesnt-work-yet)), and the lock screen
+hasn't been tried.
+
 ### Linux
 
 - **Login screens:** GDM's, and SDDM's and LightDM's (`sddm-greeter`,

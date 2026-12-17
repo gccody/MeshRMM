@@ -352,7 +352,7 @@ async fn uninstall(socket: &SignalingConnection) -> anyhow::Result<ControlFlow<b
 /// session of an installed macOS Agent.
 #[cfg(target_os = "macos")]
 pub fn run_session_helper() -> anyhow::Result<()> {
-    crate::logging::initialize_helper("agent-session-helper.log")?;
+    crate::logging::initialize_helper(crate::logging::HELPER_LOG_FILE)?;
     helper::host::run(&helper::socket_path())
 }
 
@@ -360,7 +360,7 @@ pub fn run_session_helper() -> anyhow::Result<()> {
 /// starts in each graphical session, as the session's user.
 #[cfg(target_os = "linux")]
 pub fn run_session_helper() -> anyhow::Result<()> {
-    crate::logging::initialize_helper("agent-session-helper.log")?;
+    crate::logging::initialize_helper(crate::logging::HELPER_LOG_FILE)?;
     linux::sessions::run_helper()
 }
 
