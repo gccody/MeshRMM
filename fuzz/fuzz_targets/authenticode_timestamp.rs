@@ -6,11 +6,13 @@
 //!
 //! The fuzzer edits an answer (some bytes written over it, its end cut or
 //! extended) or makes up an answer of its own, and checks it at a clock up to
-//! a day and a half either side of the time stamped. The answers are a
-//! stand-in authority's, with a P-256 key that a test root issued, or with a
-//! P-384 key that an intermediate issued, and DigiCert's and Microsoft's
-//! answers to a request, with RSA keys their roots vouch for. Whatever the
-//! check accepts must answer the request, must hold the TSTInfo the authority
+//! a day and a half either side of the time stamped: at that time, anywhere
+//! within a day and a half, or within nine hours of either day's limit. The
+//! answers are a stand-in authority's, with a P-256 key that a test root
+//! issued, with a P-384 key that an intermediate issued, or with a P-256 key
+//! at the end of four intermediates, and DigiCert's and Microsoft's answers
+//! to a request, with RSA keys their roots vouch for. Whatever the check
+//! accepts must answer the request, must hold the TSTInfo the authority
 //! signed, and must name its authority and root: nothing but the authority's
 //! key can sign another TSTInfo, and nothing but the root's can vouch for
 //! another authority, so an edit may only have touched what no signature
@@ -46,6 +48,7 @@ struct Input {
 enum Authority {
     P256,
     P384,
+    FourIntermediates,
     DigiCert,
     Microsoft,
 }
@@ -62,13 +65,19 @@ enum Answer {
     Own(Vec<u8>),
 }
 
-/// A clock `from_edge` seconds from a day after the time stamped, or before
-/// it if `earlier`.
+/// Where the clock is.
 #[derive(Arbitrary, Debug)]
-struct Clock {
-    earlier: bool,
-    from_edge: i16,
+enum Clock {
+    /// `from_edge` seconds from a day after the time stamped, or before it
+    /// if `earlier`: within nine hours of the limit.
+    NearTheLimit { earlier: bool, from_edge: i16 },
+    /// `seconds`, taken modulo a day and a half, from the time stamped.
+    Anywhere { seconds: i32 },
 }
+
+/// A day and a half, in seconds: as far as the fuzzer's clock goes either
+/// way.
+const DAY_AND_A_HALF: i64 = 36 * 60 * 60;
 
 /// An authority's answer, what it answers, when it stamped, and the token
 /// and TSTInfo it holds.
@@ -107,10 +116,15 @@ static ANSWERS: LazyLock<Vec<Answered>> = LazyLock::new(|| {
             ..Stamp::default()
         }),
         stand_in(Stamp {
-            time,
+            time: time.clone(),
             chain: Chain::Intermediate,
             named: Named::Both,
             algorithm: Algorithm::P384Sha384,
+            ..Stamp::default()
+        }),
+        stand_in(Stamp {
+            time,
+            chain: Chain::Intermediates(4),
             ..Stamp::default()
         }),
         (
@@ -154,10 +168,13 @@ fn at(seconds: u64, offset: i64) -> SystemTime {
 
 fuzz_target!(|input: Input| {
     let answered = &ANSWERS[input.authority as usize];
-    let offset = input.clock.map_or(0, |clock| {
-        let day = MAX_CLOCK_DIFFERENCE.as_secs() as i64;
-        let from = day + i64::from(clock.from_edge);
-        if clock.earlier { -from } else { from }
+    let offset = input.clock.map_or(0, |clock| match clock {
+        Clock::NearTheLimit { earlier, from_edge } => {
+            let day = MAX_CLOCK_DIFFERENCE.as_secs() as i64;
+            let from = day + i64::from(from_edge);
+            if earlier { -from } else { from }
+        }
+        Clock::Anywhere { seconds } => i64::from(seconds) % DAY_AND_A_HALF,
     });
     let now = at(answered.stamped, offset);
     let within_a_day = offset.unsigned_abs() <= MAX_CLOCK_DIFFERENCE.as_secs();
