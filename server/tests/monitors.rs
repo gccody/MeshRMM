@@ -2397,6 +2397,21 @@ async fn a_message_of_results_is_kept_and_judged_together() {
 /// monitors' results.
 const GREETING_STATEMENTS: u64 = 4;
 
+/// The fewest statements and writes, each, that greeting `device` ran in a
+/// few tries. The first connection's end and the engines go on in the
+/// background, reading the database as they do, and a count can take in
+/// some of their reads; the greeting's own are the same every time.
+async fn greeting_cost(app: &App, device: &str) -> (u64, u64) {
+    let mut fewest = (u64::MAX, u64::MAX);
+    for _ in 0..5 {
+        let before = app.db().counts();
+        monitors::greeting(&app.state, device).await.unwrap();
+        let cost = app.db().counts() - before;
+        fewest = (fewest.0.min(cost.statements), fewest.1.min(cost.writes));
+    }
+    fewest
+}
+
 #[tokio::test]
 async fn a_reconnecting_agent_is_told_what_the_server_holds() {
     for app in apps().await {
@@ -2446,27 +2461,23 @@ async fn a_reconnecting_agent_is_told_what_the_server_holds() {
         // only once it has finished greeting.
         greeted(&mut socket).await;
         monitors::greeting(&app.state, &device).await.unwrap();
-        let before = app.db().counts();
-        monitors::greeting(&app.state, &device).await.unwrap();
-        let cost = app.db().counts() - before;
         assert_eq!(
-            (cost.statements, cost.writes),
+            greeting_cost(&app, &device).await,
             (GREETING_STATEMENTS, 0),
-            "{name}: {cost:?}"
+            "{name}"
         );
         for id in &ids {
             let deleted = admin.delete(&format!("/v1/alert-rules/{id}")).await;
             assert_eq!(deleted.status, StatusCode::NO_CONTENT);
         }
         monitors::greeting(&app.state, &device).await.unwrap();
-        let before = app.db().counts();
         assert!(
             monitors::greeting(&app.state, &device)
                 .await
                 .unwrap()
                 .is_none()
         );
-        assert_eq!((app.db().counts() - before).statements, 0, "{name}");
+        assert_eq!(greeting_cost(&app, &device).await, (0, 0), "{name}");
         drop(socket);
         app.finish().await;
     }
