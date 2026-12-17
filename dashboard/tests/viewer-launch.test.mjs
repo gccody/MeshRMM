@@ -189,4 +189,14 @@ test("a viewer download the server can't serve yet shows the server's reason", a
   // A 503 without the server's message.
   ({ fetcher } = server(unavailable, () => new Response("busy", { status: 503 })));
   assert.match(await viewerDownloadProblem(href, fetcher), /isn't available yet/);
+
+  // Any other answer that isn't the build: the server's message, or its status.
+  const missing = () => Response.json({ error: "no such download" }, { status: 404 });
+  ({ requests, fetcher } = server(missing, missing));
+  assert.equal(await viewerDownloadProblem(href, fetcher), "no such download");
+  assert.deepEqual(requests, [[href, "HEAD"], [href, "GET"]]);
+  ({ fetcher } = server(missing, () => new Response("<html>Bad gateway</html>", { status: 502 })));
+  assert.equal(await viewerDownloadProblem(href, fetcher), "This download isn't available: the server answered 502.");
+  ({ fetcher } = server(missing, build));
+  assert.equal(await viewerDownloadProblem(href, fetcher), null);
 });
