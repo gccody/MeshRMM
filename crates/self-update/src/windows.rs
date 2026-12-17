@@ -16,7 +16,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
     WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
-    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTHelperGetProvCertFromChain,
+    WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
 };
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::{
@@ -110,21 +111,23 @@ fn from_file_time(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
-/// The Authenticode signature of this program's executable, checked, or `None` when it isn't
-/// signed. A build a company's MeshRMM server signed takes only updates signed the same way.
-pub fn own_signature() -> anyhow::Result<Option<meshrmm_authenticode::Signature>> {
+/// Who signed this program's executable, as its signature says, or `None` when it isn't signed.
+/// It reads only the headers and the signature (see `meshrmm_authenticode::read_signer`). A
+/// signature it can't read is an error, which callers log and treat as no signature.
+pub fn own_signer() -> anyhow::Result<Option<meshrmm_authenticode::Signer>> {
     let path = std::env::current_exe().context("could not locate this program's executable")?;
     let mut file =
         File::open(&path).with_context(|| format!("could not read {}", path.display()))?;
-    meshrmm_authenticode::verify_file(&mut file)
-        .with_context(|| format!("the code signature of {} is not valid", path.display()))
+    meshrmm_authenticode::read_signer(&mut file)
+        .with_context(|| format!("could not read the code signature of {}", path.display()))
 }
 
 /// Checks that Windows trusts the Authenticode signature of `file`, open at `path`, as it would
 /// before running it: that the signature is intact and its certificate chains to a root this
 /// computer trusts for code signing. Revocation isn't checked, so a computer that can't reach the
-/// certificate authority still updates, as it still runs what it has.
-pub fn verify_trust(path: &Path, file: &File) -> anyhow::Result<()> {
+/// certificate authority still updates, as it still runs what it has. Returns the subject of the
+/// certificate Windows found the file signed with, as it encodes the Name.
+pub fn verify_trust(path: &Path, file: &File) -> anyhow::Result<Vec<u8>> {
     let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut file_info = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -149,6 +152,8 @@ pub fn verify_trust(path: &Path, file: &File) -> anyhow::Result<()> {
     // No interactive user: the check never shows anything.
     let no_window = HWND(INVALID_HANDLE_VALUE.0);
     let status = unsafe { WinVerifyTrust(no_window, &mut action, (&raw mut data).cast()) };
+    // Read while the state data is open: closing it frees the certificates.
+    let subject = (status == 0).then(|| unsafe { signer_subject(data.hWVTStateData) });
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe { WinVerifyTrust(no_window, &mut action, (&raw mut data).cast()) };
     if status != 0 {
@@ -160,7 +165,41 @@ pub fn verify_trust(path: &Path, file: &File) -> anyhow::Result<()> {
             status.message().trim()
         );
     }
-    Ok(())
+    subject
+        .flatten()
+        .with_context(|| format!("Windows names no signer of {}", path.display()))
+}
+
+/// The subject of the signer's certificate in the state data of a WinVerifyTrust that trusted a
+/// file: the first certificate of the first signer's chain.
+///
+/// # Safety
+///
+/// `state` must be the open state data of a WinVerifyTrust that succeeded.
+unsafe fn signer_subject(state: HANDLE) -> Option<Vec<u8>> {
+    unsafe {
+        let provider = WTHelperProvDataFromStateData(state);
+        if provider.is_null() {
+            return None;
+        }
+        let signer = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
+        if signer.is_null() {
+            return None;
+        }
+        let certificate = WTHelperGetProvCertFromChain(signer, 0);
+        if certificate.is_null() || (*certificate).pCert.is_null() {
+            return None;
+        }
+        let info = (*(*certificate).pCert).pCertInfo;
+        if info.is_null() {
+            return None;
+        }
+        let subject = &(*info).Subject;
+        if subject.pbData.is_null() {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(subject.pbData, subject.cbData as usize).to_vec())
+    }
 }
 
 /// Builds a windowless `cmd.exe` that waits about two seconds for `helper` to exit, then deletes it

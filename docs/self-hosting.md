@@ -704,17 +704,36 @@ What signing changes:
   enrollment, byte for byte the build the server signed.
 - **Your signed Agent works only with your server.** The server's address,
   from `public_url`, is part of what the certificate signs. A signed
-  installer enrolls only with that server, and a signed Agent runs only with
-  it, so nobody can take your signed Agent and point it at their own server.
-  When `public_url` changes, the server signs its builds for the new address,
-  but Agents installed before keep the old one: keep the old address working
-  until you have reinstalled them from the new one.
-- **Signed stays signed.** A signed Agent or viewer updates only to the build
+  installer enrolls only with that server, and a signed Agent refuses to
+  start with a configuration that names another, so nobody can point your
+  signed Agent at their own server by changing its configuration. That's a
+  check the Agent makes, not something the signature enforces: someone who
+  can change the executable can get around it.
+- **Changing `public_url` means enrolling the Windows devices again.** The
+  server then signs its builds for the new address, but Agents installed
+  before stay bound to the old one, and stay on their version, since they
+  take only builds signed for it. Keep the old address working, and move
+  each device: delete it on the website while it's online, which uninstalls
+  its Agent (or [uninstall it on the computer](devices.md#removal)), then
+  enroll it again from the new address.
+- **Signed stays signed.** A signed Agent or viewer updates only to a build
   its server signed, and only if Windows trusts its signature, so every
   computer must trust your certificate. Revocation isn't checked, so a
   computer that can't reach the certificate authority still updates. With
-  signing turned off, signed Agents stay on their version until it's turned
-  on again or you reinstall them.
+  signing turned off, signed Agents and viewers stay on their version until
+  it's turned on again or you reinstall them. An unsigned Agent moves to
+  your signed build at its next update.
+- **A viewer keeps its signer.** Technicians open the viewer from whichever
+  MeshRMM server they use, so the viewer takes an update only if it's signed
+  with a certificate for the same subject as its own (the name the
+  certificate is issued to, such as `CN=Contoso Ltd, O=Contoso Ltd`), and an
+  unsigned viewer takes only MeshRMM's own unsigned build. No server can make
+  it another publisher's. A new certificate for the same subject is fine,
+  but when your company is renamed or you move to a certificate issued to
+  another name, viewers stay on their version and log why: download the
+  viewer again from the website. So do viewers installed before you turned
+  signing on, to become signed. Agents don't check the subject: their server
+  controls them anyway.
 
 The release's own signature still covers every signed build: the release key
 signs what Authenticode signs, which signing doesn't change, so an Agent

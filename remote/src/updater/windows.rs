@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use meshrmm_self_update::windows::{PreviousProcess, current_process_created};
-use meshrmm_self_update::{CLIENT_WINDOWS_X64, CURRENT_VERSION, UpdateManifest};
+use meshrmm_self_update::{CLIENT_WINDOWS_X64, CURRENT_VERSION, UpdateManifest, WindowsApp};
 
 use super::download;
 use crate::config::Config;
@@ -52,11 +52,20 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
     let Some(release) = manifest.newer_release(CLIENT_WINDOWS_X64, CURRENT_VERSION)? else {
         return Ok(false);
     };
-    // A viewer signed with a company's certificate takes only a build a server signed, so it
-    // stays signed; an unsigned one takes that build too when the server offers it. The viewer
-    // connects to whichever server a technician opens it for, so it isn't bound to one.
-    let signed = meshrmm_self_update::windows::own_signature()?.is_some();
-    let release = release.windows_download(signed, None)?;
+    // The viewer connects to whichever server a technician opens it for, so it keeps the signer
+    // it has: a signed viewer takes only a build signed for its own certificate's subject, and an
+    // unsigned one only the release's own build.
+    let own = meshrmm_self_update::windows::own_signer().unwrap_or_else(|error| {
+        tracing::warn!(
+            error = format!("{error:#}"),
+            "the viewer can't read its own code signature, so it updates as an unsigned viewer"
+        );
+        None
+    });
+    let app = WindowsApp::Viewer {
+        signer: own.as_ref().map(|signer| signer.subject.as_slice()),
+    };
+    let release = release.windows_download(&app)?;
 
     tracing::info!(
         current_version = CURRENT_VERSION,
@@ -72,8 +81,7 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
     if !executable.starts_with(b"MZ") {
         bail!("downloaded client update is not a Windows executable");
     }
-    let signature =
-        release.verify_windows_build(&mut std::io::Cursor::new(&executable), signed, None)?;
+    let signature = release.verify_windows_build(&mut std::io::Cursor::new(&executable), &app)?;
     launch_status::report(LaunchStatus::InstallingUpdate {
         version: release.version.clone(),
     });
@@ -90,7 +98,7 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
     let helper_directory = helpers_directory().join(format!("{HELPER_DIRECTORY_PREFIX}{suffix}"));
     let scheduled = write_new_file(&staged, &executable)
         .and_then(|()| match signature {
-            Some(_) => trusted(&staged),
+            Some(_) => trusted(&staged).and_then(|subject| app.check_trusted_signer(&subject)),
             None => Ok(()),
         })
         .and_then(|()| start_helper(config, &current, &staged, &helper_directory));
@@ -292,8 +300,9 @@ fn install_update(
     Ok(())
 }
 
-/// Checks that Windows trusts the signature of the staged update at `path`.
-fn trusted(path: &Path) -> anyhow::Result<()> {
+/// Checks that Windows trusts the signature of the staged update at `path`, and returns the
+/// subject of the certificate it found the update signed with.
+fn trusted(path: &Path) -> anyhow::Result<Vec<u8>> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("failed to read staged client update {}", path.display()))?;
     meshrmm_self_update::windows::verify_trust(path, &file)

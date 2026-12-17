@@ -752,18 +752,23 @@ async fn the_server_signs_windows_builds_with_the_company_certificate() {
                 sha256: sha256(&signed),
             })
         );
-        // A signed app downloads it, and takes it for its server's.
-        let chosen = release
-            .windows_download(true, Some(common::ORIGIN))
-            .unwrap();
+        // A signed app downloads it, and takes it for its server's: an Agent signed for this
+        // server, or a viewer signed by the same certificate.
+        let app = if program_has_slot {
+            meshrmm_self_update::WindowsApp::Agent {
+                origin: common::ORIGIN,
+                signed: true,
+            }
+        } else {
+            meshrmm_self_update::WindowsApp::Viewer {
+                signer: Some(&signature.signer.subject),
+            }
+        };
+        let chosen = release.windows_download(&app).unwrap();
         assert_eq!(chosen.sha256, sha256(&signed));
         chosen.verify(&signed).unwrap();
         chosen
-            .verify_windows_build(
-                &mut std::io::Cursor::new(&signed),
-                true,
-                Some(common::ORIGIN),
-            )
+            .verify_windows_build(&mut std::io::Cursor::new(&signed), &app)
             .unwrap()
             .unwrap();
         let (status, _, body) = get(&router, &format!("/downloads/authenticode/{file}")).await;

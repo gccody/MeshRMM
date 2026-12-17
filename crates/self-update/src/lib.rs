@@ -80,6 +80,54 @@ pub struct Build {
     pub sha256: String,
 }
 
+/// A Windows app choosing and checking its update (see
+/// [`Release::windows_download`] and [`Release::verify_windows_build`]).
+#[derive(Clone, Copy, Debug)]
+pub enum WindowsApp<'a> {
+    /// An Agent of the server at `origin`. It's `signed` when its own
+    /// signature names a MeshRMM server, which it has checked is `origin`;
+    /// a signature it can't read counts as none. Its server controls it
+    /// anyway, so it takes any certificate that server signs with, as long
+    /// as Windows trusts it.
+    Agent { origin: &'a str, signed: bool },
+    /// A viewer, and the subject of the certificate it's signed with (the
+    /// encoded Name), if it's signed with one it can read. It works with
+    /// whichever server a technician opens it for, so a signed viewer takes
+    /// only a build signed for the same subject, and an unsigned one only
+    /// the release's own build: no server can make it another publisher's.
+    Viewer { signer: Option<&'a [u8]> },
+}
+
+impl WindowsApp<'_> {
+    fn is_signed(&self) -> bool {
+        match self {
+            Self::Agent { signed, .. } => *signed,
+            Self::Viewer { signer } => signer.is_some(),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Agent { .. } => "Agent",
+            Self::Viewer { .. } => "viewer",
+        }
+    }
+
+    /// Checks the subject of the certificate Windows found an update signed
+    /// with, once it trusts the signature (see `windows::verify_trust`): a
+    /// signed viewer takes only its own subject's. Windows may pick another
+    /// certificate than [`Release::verify_windows_build`] read when the
+    /// signature is ambiguous, so this checks the one it shows.
+    pub fn check_trusted_signer(&self, subject: &[u8]) -> anyhow::Result<()> {
+        match self {
+            Self::Viewer { signer: Some(own) } if *own != subject => bail!(
+                "Windows finds the update signed by another certificate subject than this viewer's"
+            ),
+            _ => Ok(()),
+        }
+    }
+}
+
 impl UpdateManifest {
     pub fn parse(contents: &[u8]) -> anyhow::Result<Self> {
         let manifest: Self = serde_json::from_slice(contents).context("invalid update manifest")?;
@@ -210,19 +258,21 @@ impl Release {
         verify_signature(key, target, &self.version, digest, signature)
     }
 
-    /// For a release of a Windows target: the build to download, as a
+    /// For a release of a Windows target: the build `app` downloads, as a
     /// release whose `url` and `sha256` are that build's.
     ///
-    /// An app signed with its company's certificate (`signed`) takes only
-    /// the build its server signed with it, so that it stays signed; until
-    /// the server has signed the release, that's an error. An unsigned app
-    /// takes that build too when the server offers one, so it becomes
-    /// signed, but for an app bound to the server at `origin` only one
-    /// offered from there, which the server signed for it. Otherwise it takes
-    /// the release's own build.
-    pub fn windows_download(&self, signed: bool, origin: Option<&str>) -> anyhow::Result<Release> {
-        let company_build = self.authenticode.as_ref().filter(|build| {
-            signed || origin.is_none_or(|origin| origin_of(&build.url).as_deref() == Some(origin))
+    /// A signed app takes only the build its server signed with the
+    /// company's certificate, so that it stays signed; until the server has
+    /// signed the release, that's an error. An unsigned Agent takes that
+    /// build too once its own server offers it, so it becomes signed, but an
+    /// unsigned viewer, which any server can update, takes only the release's
+    /// own build.
+    pub fn windows_download(&self, app: &WindowsApp) -> anyhow::Result<Release> {
+        let company_build = self.authenticode.as_ref().filter(|build| match app {
+            WindowsApp::Agent { origin, signed } => {
+                *signed || origin_of(&build.url).as_deref() == Some(*origin)
+            }
+            WindowsApp::Viewer { signer } => signer.is_some(),
         });
         match company_build {
             Some(build) => Ok(Release {
@@ -231,9 +281,10 @@ impl Release {
                 authenticode: None,
                 ..self.clone()
             }),
-            None if signed => bail!(
-                "the server offers version {} only unsigned; it may still be signing it with the company's certificate",
-                self.version
+            None if app.is_signed() => bail!(
+                "the server offers version {} only unsigned, and this {} takes only a build signed with its company's certificate, as it is; the server may still be signing it, or may not sign its builds",
+                self.version,
+                app.name()
             ),
             None => Ok(Release {
                 authenticode: None,
@@ -242,18 +293,16 @@ impl Release {
         }
     }
 
-    /// Checks a downloaded build of this Windows release, once its SHA-256
-    /// has matched, for an app that is itself signed with its company's
-    /// certificate when `signed`, and bound to the server at `origin` if
-    /// given: that its Authenticode digest is the one the release key
-    /// signed, that it is signed if the app is, and that its signature, if
-    /// it has one, is intact and names `origin`. Returns that signature, which
-    /// Windows must then also trust (see `windows::verify_trust`).
+    /// Checks a downloaded build of this Windows release for `app`, once its
+    /// SHA-256 has matched: that its Authenticode digest is the one the
+    /// release key signed, and that it is signed as `app` takes it (see
+    /// [`WindowsApp`]). Returns its signature, if it has one, which Windows
+    /// must then also trust (see `windows::verify_trust` and
+    /// [`WindowsApp::check_trusted_signer`]).
     pub fn verify_windows_build(
         &self,
         file: &mut (impl Read + Seek),
-        signed: bool,
-        origin: Option<&str>,
+        app: &WindowsApp,
     ) -> anyhow::Result<Option<meshrmm_authenticode::Signature>> {
         let expected = self
             .authenticode_sha256
@@ -269,27 +318,41 @@ impl Release {
         if !meshrmm_authenticode::hex(&digest).eq_ignore_ascii_case(expected) {
             bail!("the update's Authenticode digest is not the release's");
         }
-        match &signature {
-            None if signed => {
-                bail!("the update is not signed with the company's certificate, as this build is")
+        let Some(signature) = signature else {
+            if app.is_signed() {
+                bail!(
+                    "the update is not signed with the company's certificate, as this {} is",
+                    app.name()
+                );
             }
-            Some(signature) => {
-                if let Some(origin) = origin
-                    && signature.signer.origin.as_deref() != Some(origin)
-                {
+            return Ok(None);
+        };
+        let signer = &signature.signer;
+        match app {
+            WindowsApp::Agent { origin, .. } => {
+                if signer.origin.as_deref() != Some(*origin) {
                     bail!(
-                        "the update is signed for {}, not for this build's server {origin}",
-                        signature
-                            .signer
-                            .origin
-                            .as_deref()
-                            .unwrap_or("no MeshRMM server")
+                        "the update is signed for {}, not for this Agent's server {origin}",
+                        signer.origin.as_deref().unwrap_or("no MeshRMM server")
                     );
                 }
             }
-            None => {}
+            WindowsApp::Viewer { signer: None } => bail!(
+                "the update is signed by {}, and this viewer, which isn't signed, takes only the release's own build",
+                signer.name
+            ),
+            WindowsApp::Viewer {
+                signer: Some(subject),
+            } => {
+                if signer.subject != *subject {
+                    bail!(
+                        "the update is signed by {}, not by the company this viewer is signed by; reinstall the viewer to move it to another signer",
+                        signer.name
+                    );
+                }
+            }
         }
-        Ok(signature)
+        Ok(Some(signature))
     }
 
     pub fn verify(&self, contents: &[u8]) -> anyhow::Result<()> {
@@ -671,8 +734,8 @@ mod tests {
             ..windows_release()
         };
         let release_build = windows_release();
-        let url = |signed: bool, origin: Option<&str>, release: &Release| {
-            release.windows_download(signed, origin).map(|chosen| {
+        let url = |app: WindowsApp, release: &Release| {
+            release.windows_download(&app).map(|chosen| {
                 // The digest the release key signed stays, to check the download.
                 assert_eq!(chosen.authenticode_sha256.as_deref(), Some(WINDOWS_DIGEST));
                 assert_eq!(chosen.authenticode, None);
@@ -681,40 +744,63 @@ mod tests {
         };
         let company_choice = (company.url.clone(), company.sha256.clone());
         let release_choice = (release_build.url.clone(), release_build.sha256.clone());
+        let agent = |signed| WindowsApp::Agent {
+            origin: ORIGIN,
+            signed,
+        };
+        let subject = b"a subject".as_slice();
 
         // A signed app takes only the signed build.
-        assert_eq!(url(true, Some(ORIGIN), &offered).unwrap(), company_choice);
-        assert_eq!(url(true, None, &offered).unwrap(), company_choice);
-        let still_signing = url(true, Some(ORIGIN), &release_build).unwrap_err();
-        assert!(still_signing.to_string().contains("still be signing"));
-        // An unsigned one moves to it, if it's offered from its own server.
-        assert_eq!(url(false, Some(ORIGIN), &offered).unwrap(), company_choice);
-        assert_eq!(url(false, None, &offered).unwrap(), company_choice);
+        for signed in [
+            agent(true),
+            WindowsApp::Viewer {
+                signer: Some(subject),
+            },
+        ] {
+            assert_eq!(url(signed, &offered).unwrap(), company_choice);
+            let unsigned_only = url(signed, &release_build).unwrap_err().to_string();
+            assert!(unsigned_only.contains("only unsigned"), "{unsigned_only}");
+            assert!(
+                unsigned_only.contains("still be signing"),
+                "{unsigned_only}"
+            );
+        }
+        // An unsigned Agent moves to it, if it's offered from its own server.
+        assert_eq!(url(agent(false), &offered).unwrap(), company_choice);
+        let elsewhere = WindowsApp::Agent {
+            origin: "https://other.example.com",
+            signed: false,
+        };
+        assert_eq!(url(elsewhere, &offered).unwrap(), release_choice);
+        assert_eq!(url(agent(false), &release_build).unwrap(), release_choice);
+        // An unsigned viewer never does: any server it's opened for could have signed it.
+        let unsigned_viewer = WindowsApp::Viewer { signer: None };
+        assert_eq!(url(unsigned_viewer, &offered).unwrap(), release_choice);
         assert_eq!(
-            url(false, Some("https://other.example.com"), &offered).unwrap(),
-            release_choice
-        );
-        assert_eq!(
-            url(false, Some(ORIGIN), &release_build).unwrap(),
+            url(unsigned_viewer, &release_build).unwrap(),
             release_choice
         );
     }
 
     #[test]
-    fn checks_a_downloaded_windows_build() {
+    fn checks_a_downloaded_windows_build_for_an_agent() {
         let release = windows_release();
         let signer = testing::TestSigner::new("Contoso Ltd");
-        let check = |file: &[u8], signed: bool, origin: Option<&str>| {
-            release.verify_windows_build(&mut std::io::Cursor::new(file), signed, origin)
+        let check = |file: &[u8], signed: bool, origin: &str| {
+            release.verify_windows_build(
+                &mut std::io::Cursor::new(file),
+                &WindowsApp::Agent { origin, signed },
+            )
         };
 
-        // The release's own build, for an unsigned app.
-        assert_eq!(check(&windows_build(), false, Some(ORIGIN)).unwrap(), None);
-        assert!(check(&windows_build(), true, Some(ORIGIN)).is_err());
+        // The release's own build, for an unsigned Agent.
+        assert_eq!(check(&windows_build(), false, ORIGIN).unwrap(), None);
+        let error = check(&windows_build(), true, ORIGIN).unwrap_err();
+        assert!(error.to_string().contains("not signed"), "{error}");
 
         // The company's, which the release signature covers too.
         let signed = company_signed(&signer, Some(ORIGIN));
-        let signature = check(&signed, true, Some(ORIGIN)).unwrap().unwrap();
+        let signature = check(&signed, true, ORIGIN).unwrap().unwrap();
         assert_eq!(
             (
                 signature.signer.origin.as_deref(),
@@ -722,24 +808,31 @@ mod tests {
             ),
             (Some(ORIGIN), "Contoso Ltd")
         );
-        check(&signed, false, Some(ORIGIN)).unwrap().unwrap();
-        check(&signed, true, None).unwrap().unwrap();
+        check(&signed, false, ORIGIN).unwrap().unwrap();
+        // Whichever certificate the server signs with: it controls its Agents anyway.
+        let renamed = testing::TestSigner::new("Contoso Group");
+        check(&company_signed(&renamed, Some(ORIGIN)), true, ORIGIN)
+            .unwrap()
+            .unwrap();
         // But not one signed for another server, or for none.
-        let error = check(
-            &company_signed(&signer, Some("https://other.example.com")),
-            true,
-            Some(ORIGIN),
-        )
-        .unwrap_err();
-        assert!(
-            error.to_string().contains("https://other.example.com"),
-            "{error}"
-        );
-        assert!(check(&company_signed(&signer, None), true, Some(ORIGIN)).is_err());
+        for signed in [true, false] {
+            let error = check(
+                &company_signed(&signer, Some("https://other.example.com")),
+                signed,
+                ORIGIN,
+            )
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("https://other.example.com"),
+                "{error}"
+            );
+            let error = check(&company_signed(&signer, None), signed, ORIGIN).unwrap_err();
+            assert!(error.to_string().contains("no MeshRMM server"), "{error}");
+        }
 
         // Another build, signed or not.
         let other = testing::pe(b"other");
-        assert!(check(&other, false, None).is_err());
+        assert!(check(&other, false, ORIGIN).is_err());
         let other_signed = signer.sign(
             &other,
             &Statement {
@@ -748,13 +841,78 @@ mod tests {
                 enrollment_slot: false,
             },
         );
-        assert!(check(&other_signed, true, Some(ORIGIN)).is_err());
+        assert!(check(&other_signed, true, ORIGIN).is_err());
         // A signed build changed after signing.
         let mut tampered = signed.clone();
         tampered[0x200] ^= 1;
-        assert!(check(&tampered, true, Some(ORIGIN)).is_err());
+        assert!(check(&tampered, true, ORIGIN).is_err());
         // Something that isn't an executable at all.
-        assert!(check(b"agent", false, None).is_err());
+        assert!(check(b"agent", false, ORIGIN).is_err());
+    }
+
+    #[test]
+    fn a_viewer_keeps_its_signer() {
+        let release = windows_release();
+        let company = testing::TestSigner::new("Contoso Ltd");
+        let other = testing::TestSigner::new("Evil Corp");
+        let signed = company_signed(&company, Some(ORIGIN));
+        let subject = &signed_by(&signed).subject;
+        let check = |file: &[u8], signer: Option<&[u8]>| {
+            release.verify_windows_build(
+                &mut std::io::Cursor::new(file),
+                &WindowsApp::Viewer { signer },
+            )
+        };
+
+        // A signed viewer takes a build signed for its subject, from any server.
+        check(&signed, Some(subject)).unwrap().unwrap();
+        check(
+            &company_signed(&company, Some("https://other.example.com")),
+            Some(subject),
+        )
+        .unwrap()
+        .unwrap();
+        // Not an unsigned one, or another publisher's, even for its own server.
+        let error = check(&windows_build(), Some(subject)).unwrap_err();
+        assert!(error.to_string().contains("not signed"), "{error}");
+        let error = check(&company_signed(&other, Some(ORIGIN)), Some(subject)).unwrap_err();
+        assert!(error.to_string().contains("Evil Corp"), "{error}");
+        assert!(error.to_string().contains("reinstall"), "{error}");
+        // Nor its own company's under a new name: the subject is what's pinned.
+        let renamed = company_signed(&testing::TestSigner::new("Contoso Group"), Some(ORIGIN));
+        assert!(check(&renamed, Some(subject)).is_err());
+
+        // An unsigned viewer takes only the release's own build: a server re-signing it would
+        // make it another publisher's.
+        assert_eq!(check(&windows_build(), None).unwrap(), None);
+        for resigned in [signed, company_signed(&other, None)] {
+            let error = check(&resigned, None).unwrap_err();
+            assert!(error.to_string().contains("isn't signed"), "{error}");
+        }
+
+        // After Windows trusts the signature, the certificate it shows must be the viewer's too.
+        let viewer = WindowsApp::Viewer {
+            signer: Some(subject),
+        };
+        viewer.check_trusted_signer(subject).unwrap();
+        assert!(viewer.check_trusted_signer(b"another subject").is_err());
+        // An Agent and an unsigned viewer take any subject Windows trusts.
+        for app in [
+            WindowsApp::Agent {
+                origin: ORIGIN,
+                signed: true,
+            },
+            WindowsApp::Viewer { signer: None },
+        ] {
+            app.check_trusted_signer(b"another subject").unwrap();
+        }
+    }
+
+    /// Who signed `file`.
+    fn signed_by(file: &[u8]) -> meshrmm_authenticode::Signer {
+        meshrmm_authenticode::read_signer(&mut std::io::Cursor::new(file))
+            .unwrap()
+            .unwrap()
     }
 
     #[test]

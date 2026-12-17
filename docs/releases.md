@@ -68,8 +68,9 @@ Signing, and time-stamps each signature. Two attributes of the signature are
 MeshRMM's own:
 
 - the server's origin, which the certificate signs: a signed installer
-  enrolls only with that server, and a signed Agent runs only with it, so a
-  company's signed Agent can't be pointed at another server;
+  enrolls only with that server, and a signed Agent refuses a configuration
+  that names another, so a company's signed Agent can't be pointed at
+  another server by changing its configuration;
 - in the Agent, an empty 2048-byte enrollment slot outside what the
   certificate signs. The website writes each installer's enrollment there
   instead of appending it, so the installer people download keeps a valid
@@ -105,11 +106,16 @@ multiple of 8 bytes, as Authenticode signs it. Adding a signature doesn't
 change that digest, so the release signature covers a company's signed build
 as well as the release's, however often the company's certificate changes. A
 Windows Agent or viewer checks that its update has the digest the release key
-signed. One signed with its company's certificate takes only the build its
-server signed, checks that the signature is intact and names its server (the
-Agent's own; the viewer connects to any), and that Windows trusts it
-(`WinVerifyTrust`, without revocation checks), so it stays signed. An unsigned
-one takes the signed build too, once its own server offers it.
+signed, and that Windows trusts the signature of a signed update
+(`WinVerifyTrust`, without revocation checks). An Agent is signed when its
+signature names a MeshRMM server; one that is takes only the build its server
+signed, signed for its server, so it stays signed, and an unsigned one takes
+that build too, once its own server offers it. The viewer connects to any
+server, so it keeps its signer instead: a signed viewer takes only a build
+signed with a certificate for its own certificate's subject, as both MeshRMM
+and Windows read the signature, and an unsigned one only the release's
+unsigned build. A signature the Agent or viewer can't read counts as none, so
+that it doesn't stop the app or its updates.
 `scripts/release-artifacts.mjs` computes the digest as `crates/authenticode`
 does.
 

@@ -7,10 +7,10 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
-use meshrmm_self_update::CURRENT_VERSION;
 use meshrmm_self_update::windows::{
     PreviousProcess, current_process_created, helper_cleanup_command,
 };
+use meshrmm_self_update::{CURRENT_VERSION, WindowsApp};
 use tracing_subscriber::EnvFilter;
 use windows::Win32::Foundation::ERROR_SERVICE_ALREADY_RUNNING;
 use windows_service::service::{Service, ServiceAccess, ServiceState};
@@ -109,10 +109,13 @@ pub fn check_and_stage(config: &Config) -> anyhow::Result<Option<StagedUpdate>> 
     };
     // An Agent signed with its company's certificate takes only the build its server signed, so
     // it stays signed; an unsigned one takes that build too once its own server offers it.
-    let signed = meshrmm_self_update::windows::own_signature()?.is_some();
     let origin = meshrmm_self_update::origin_of(&config.server)
         .context("the Agent's server URL has no origin")?;
-    let release = release.windows_download(signed, Some(&origin))?;
+    let app = WindowsApp::Agent {
+        origin: &origin,
+        signed: crate::remote::config::own_origin().is_some(),
+    };
+    let release = release.windows_download(&app)?;
 
     let update_directory = prepare_update_directory(config_directory)
         .context("failed to prepare a private Agent update directory")?;
@@ -147,8 +150,7 @@ pub fn check_and_stage(config: &Config) -> anyhow::Result<Option<StagedUpdate>> 
         .into_reader();
     let build = Build {
         release: &release,
-        signed,
-        origin: &origin,
+        app,
     };
     let verified = stage_executable(body, &staged, &build, || {
         // Only a complete download uses an attempt, so one cut short is retried on the backoff.
@@ -630,12 +632,10 @@ fn http_agent() -> ureq::Agent {
 /// Downloads the Agent update from `body` into `staged`, a new file in the private update
 /// directory, and checks that it is the release and a Windows executable; see
 /// [`crate::update_download`]. `complete` runs once the whole of it has arrived.
-/// The build of a release an Agent downloads (see `Release::windows_download`), for an Agent
-/// that is `signed` with its company's certificate or not, and whose server is at `origin`.
+/// The build of a release an Agent downloads (see `Release::windows_download`), for `app`.
 struct Build<'a> {
     release: &'a meshrmm_self_update::Release,
-    signed: bool,
-    origin: &'a str,
+    app: WindowsApp<'a>,
 }
 
 /// Downloads `build` to `staged` and checks it: its SHA-256, then its Authenticode digest, which
@@ -656,12 +656,10 @@ fn stage_executable(
     if header != *b"MZ" {
         bail!("downloaded Agent update is not a Windows executable");
     }
-    let signature =
-        build
-            .release
-            .verify_windows_build(&mut file, build.signed, Some(build.origin))?;
+    let signature = build.release.verify_windows_build(&mut file, &build.app)?;
     if signature.is_some() {
-        meshrmm_self_update::windows::verify_trust(staged, verified.file())?;
+        let subject = meshrmm_self_update::windows::verify_trust(staged, verified.file())?;
+        build.app.check_trusted_signer(&subject)?;
     }
     Ok(verified)
 }
@@ -781,8 +779,10 @@ mod tests {
         let release = release_of_build(code, bytes);
         let build = Build {
             release: &release,
-            signed,
-            origin: ORIGIN,
+            app: WindowsApp::Agent {
+                origin: ORIGIN,
+                signed,
+            },
         };
         stage_executable(bytes, path, &build, || Ok(()))
     }

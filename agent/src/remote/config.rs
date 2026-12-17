@@ -131,11 +131,25 @@ impl Config {
     /// configured server is another.
     #[cfg(windows)]
     pub fn check_signer(&self) -> anyhow::Result<()> {
-        signed_for(
-            meshrmm_self_update::windows::own_signature()?
-                .and_then(|signature| signature.signer.origin),
-            &self.server,
-        )
+        signed_for(own_origin(), &self.server)
+    }
+}
+
+/// The origin of the MeshRMM server that signed this Agent with its company's certificate, if one
+/// did, from the signature's signed attributes. It reads only the signature, not the whole
+/// executable, and doesn't check it: whether the signature is valid is for Windows to say. A
+/// signature it can't read is logged and counts as none, so that it doesn't stop the Agent.
+#[cfg(windows)]
+pub fn own_origin() -> Option<String> {
+    match meshrmm_self_update::windows::own_signer() {
+        Ok(signer) => signer.and_then(|signer| signer.origin),
+        Err(error) => {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "the Agent can't read its own code signature, so it counts as unsigned"
+            );
+            None
+        }
     }
 }
 
