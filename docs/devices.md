@@ -515,6 +515,17 @@ not told to uninstall. It keeps trying to connect, every few minutes at first
 and then about once an hour, so restoring the device's record brings it back
 online.
 
+To remove such an Agent, or any Agent the server can't reach, uninstall it on
+the computer itself:
+
+- Mac: `sudo "/Library/Application Support/MeshRMM/MeshRMM Agent.app/Contents/MacOS/meshrmm-agent" --uninstall`
+- Linux: `sudo /opt/meshrmm/meshrmm-agent --uninstall`
+- Windows: there is no supported way yet. Delete a Windows device while its
+  Agent is online, so that the Agent uninstalls itself.
+
+Uninstalling on the computer doesn't tell the server, so delete the device's
+entry on the website too.
+
 ## Logs and settings
 
 - The Agent logs to `%ProgramData%\MeshRMM\Agent\agent.log`. A log is rotated
