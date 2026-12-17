@@ -15,55 +15,12 @@ import {
   verifyArtifacts,
   writeArtifacts,
 } from "./release-artifacts.mjs";
+import { minimalPe as pe } from "./stand-in-builds.mjs";
 
 const version = "1.2.0";
 const { privateKey } = generateKeyPairSync("ed25519");
 const signingKey = privateKey.export({ type: "pkcs8", format: "pem" });
 const publicKey = publicKeyHex(privateKey);
-
-// A minimal PE32+ executable holding `code`, as crates/authenticode's
-// testing::pe makes it.
-function pe(code) {
-  const headers = Buffer.alloc(0x200);
-  const rawSize = Math.max(Math.ceil(code.length / 0x200) * 0x200, 0x200);
-  headers.write("MZ", 0, "latin1");
-  headers.writeUInt32LE(0x80, 0x3c);
-  headers.write("PE\0\0", 0x80, "latin1");
-  const coff = 0x84;
-  headers.writeUInt16LE(0x8664, coff);
-  headers.writeUInt16LE(1, coff + 2);
-  headers.writeUInt16LE(240, coff + 16);
-  headers.writeUInt16LE(0x22, coff + 18);
-  const optional = coff + 20;
-  headers.writeUInt16LE(0x20b, optional);
-  headers.writeUInt32LE(rawSize, optional + 4);
-  headers.writeUInt32LE(0x1000, optional + 16);
-  headers.writeUInt32LE(0x1000, optional + 20);
-  headers.writeBigUInt64LE(0x140000000n, optional + 24);
-  headers.writeUInt32LE(0x1000, optional + 32);
-  headers.writeUInt32LE(0x200, optional + 36);
-  headers.writeUInt16LE(6, optional + 40);
-  headers.writeUInt16LE(6, optional + 48);
-  headers.writeUInt32LE(0x1000 + Math.ceil(rawSize / 0x1000) * 0x1000, optional + 56);
-  headers.writeUInt32LE(0x200, optional + 60);
-  headers.writeUInt16LE(3, optional + 68);
-  headers.writeUInt16LE(0x8160, optional + 70);
-  headers.writeBigUInt64LE(0x100000n, optional + 72);
-  headers.writeBigUInt64LE(0x1000n, optional + 80);
-  headers.writeBigUInt64LE(0x100000n, optional + 88);
-  headers.writeBigUInt64LE(0x1000n, optional + 96);
-  headers.writeUInt32LE(16, optional + 108);
-  const section = optional + 240;
-  headers.write(".text", section, "latin1");
-  headers.writeUInt32LE(rawSize, section + 8);
-  headers.writeUInt32LE(0x1000, section + 12);
-  headers.writeUInt32LE(rawSize, section + 16);
-  headers.writeUInt32LE(0x200, section + 20);
-  headers.writeUInt32LE(0x60000020, section + 36);
-  const body = Buffer.alloc(rawSize, 0xcc);
-  Buffer.from(code).copy(body);
-  return Buffer.concat([headers, body]);
-}
 
 // `file` with `signature` in a certificate table, as signing adds it: the file
 // padded to 8 bytes, then a WIN_CERTIFICATE, and the checksum set.
