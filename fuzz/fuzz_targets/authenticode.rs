@@ -103,10 +103,12 @@ fuzz_target!(|input: Input| {
     assert_eq!(signature.image_digest, image_digest(&file).unwrap());
     assert_eq!(signature.image_digest, image_digest(build).unwrap());
     assert_eq!(signature.origin.as_deref(), Some(ORIGIN));
-    let slot = signature
-        .enrollment_slot
-        .clone()
-        .expect("the server signed with a slot");
+    // The slot is among the unauthenticated attributes, which anyone can
+    // change without breaking the signature: an edit to its attribute's
+    // type leaves a signature with no slot, an installer with no enrollment.
+    let Some(slot) = signature.enrollment_slot.clone() else {
+        return;
+    };
     let slot = usize::try_from(slot.start).unwrap()..usize::try_from(slot.end).unwrap();
     assert_eq!(slot.len(), enrollment::SLOT_BYTES);
     assert!(slot.end <= file.len());
