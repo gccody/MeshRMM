@@ -1,19 +1,30 @@
-//! Process handling shared by the Agent and viewer update helpers on Windows.
+//! Process handling shared by the Agent and viewer update helpers on Windows, and the checks of
+//! their own and their updates' code signatures.
 use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
+use std::fs::File;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
+use anyhow::{Context, bail};
+use windows::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::WinTrust::{
+    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+    WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+};
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
-use windows::core::PWSTR;
+use windows::core::{HRESULT, PCWSTR, PWSTR};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -99,6 +110,59 @@ fn from_file_time(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
+/// The Authenticode signature of this program's executable, checked, or `None` when it isn't
+/// signed. A build a company's MeshRMM server signed takes only updates signed the same way.
+pub fn own_signature() -> anyhow::Result<Option<meshrmm_authenticode::Signature>> {
+    let path = std::env::current_exe().context("could not locate this program's executable")?;
+    let mut file =
+        File::open(&path).with_context(|| format!("could not read {}", path.display()))?;
+    meshrmm_authenticode::verify_file(&mut file)
+        .with_context(|| format!("the code signature of {} is not valid", path.display()))
+}
+
+/// Checks that Windows trusts the Authenticode signature of `file`, open at `path`, as it would
+/// before running it: that the signature is intact and its certificate chains to a root this
+/// computer trusts for code signing. Revocation isn't checked, so a computer that can't reach the
+/// certificate authority still updates, as it still runs what it has.
+pub fn verify_trust(path: &Path, file: &File) -> anyhow::Result<()> {
+    let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(path_wide.as_ptr()),
+        // Read through this handle, so it's the file already checked and still open.
+        hFile: HANDLE(file.as_raw_handle()),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_REVOCATION_CHECK_NONE,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    // No interactive user: the check never shows anything.
+    let no_window = HWND(INVALID_HANDLE_VALUE.0);
+    let status = unsafe { WinVerifyTrust(no_window, &mut action, (&raw mut data).cast()) };
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe { WinVerifyTrust(no_window, &mut action, (&raw mut data).cast()) };
+    if status != 0 {
+        let status = HRESULT(status);
+        bail!(
+            "Windows does not trust the code signature of {} ({:#010x}: {})",
+            path.display(),
+            status.0,
+            status.message().trim()
+        );
+    }
+    Ok(())
+}
+
 /// Builds a windowless `cmd.exe` that waits about two seconds for `helper` to exit, then deletes it
 /// and its now-empty directory.
 ///
@@ -150,6 +214,45 @@ fn system_directory() -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use meshrmm_authenticode::{Statement, testing};
+
+    /// CERT_E_UNTRUSTEDROOT: the signature is intact but its root isn't trusted.
+    const UNTRUSTED_ROOT: u32 = 0x800b_0109;
+    /// TRUST_E_NOSIGNATURE.
+    const NO_SIGNATURE: u32 = 0x800b_0100;
+
+    fn trust_error(name: &str, contents: &[u8]) -> String {
+        let path = std::env::temp_dir().join(format!("meshrmm-trust-{}-{name}.exe", now()));
+        std::fs::write(&path, contents).unwrap();
+        let file = File::open(&path).unwrap();
+        let error = verify_trust(&path, &file).unwrap_err().to_string();
+        drop(file);
+        std::fs::remove_file(&path).unwrap();
+        error
+    }
+
+    #[test]
+    fn windows_reads_the_signature_and_distrusts_an_unknown_root() {
+        let unsigned = testing::pe(b"agent");
+        let error = trust_error("unsigned", &unsigned);
+        assert!(error.contains(&format!("{NO_SIGNATURE:#010x}")), "{error}");
+
+        // Windows parses the signature MeshRMM makes and finds it intact: only the test CA,
+        // which this computer doesn't trust, stops it.
+        let signed = testing::TestSigner::new("Contoso Ltd").sign(
+            &unsigned,
+            &Statement {
+                origin: Some("https://rmm.example.com"),
+                program_name: Some("MeshRMM Agent"),
+                enrollment_slot: true,
+            },
+        );
+        let error = trust_error("signed", &signed);
+        assert!(
+            error.contains(&format!("{UNTRUSTED_ROOT:#010x}")),
+            "{error}"
+        );
+    }
 
     #[test]
     fn helper_cleanup_deletes_the_helper_and_its_directory() {

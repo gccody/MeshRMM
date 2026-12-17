@@ -1,7 +1,10 @@
 // The Agent and viewer builds a server release ships, described by the
 // artifacts.json beside them. The server reads that file to serve the builds
 // and to write its update manifest; each build's signature lets installed
-// Agents and viewers trust an update whichever server offers it.
+// Agents and viewers trust an update whichever server offers it. For a
+// Windows build the signature covers its Authenticode digest rather than its
+// SHA-256, so it still covers the build once a company's server signs it with
+// its own code signing certificate.
 //
 //   node scripts/release-artifacts.mjs write <dir>
 //     Describes the builds in <dir>, signed when MESHRMM_RELEASE_SIGNING_KEY
@@ -18,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { readReleaseConfig } from "./release-config.mjs";
 
 export const MANIFEST = "artifacts.json";
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 // Each update target (see crates/self-update) and its file.
 export const ARTIFACTS = {
@@ -33,9 +36,57 @@ export const ARTIFACTS = {
   "agent-linux-arm64": "meshrmm-agent-linux-arm64",
 };
 
+// The targets whose signature covers their Authenticode digest
+// (crates/self-update's WINDOWS_TARGETS).
+export const WINDOWS_TARGETS = new Set(["agent-windows-x64", "agent-windows-arm64", "client-windows-x64"]);
+
 // What a signature covers; crates/self-update's `signed_message` must match.
-export function signedMessage(target, version, sha256) {
-  return `meshrmm-release-v1\n${target}\n${version}\n${sha256.toLowerCase()}\n`;
+// `digest` is a Windows build's Authenticode digest, and any other build's
+// SHA-256.
+export function signedMessage(target, version, digest) {
+  const kind = WINDOWS_TARGETS.has(target) ? "meshrmm-release-authenticode-v1" : "meshrmm-release-v1";
+  return `${kind}\n${target}\n${version}\n${digest.toLowerCase()}\n`;
+}
+
+// The Authenticode digest of the Windows executable `bytes`, in hexadecimal:
+// the SHA-256 of the file without its checksum, its certificate table's
+// directory entry and the certificate table, as if padded with zeros to a
+// multiple of 8 bytes, as signing pads it. Signing the file doesn't change it.
+// crates/authenticode's `image_digest` must match.
+export function authenticodeDigest(bytes) {
+  const invalid = () => {
+    throw new Error("not a Windows executable");
+  };
+  if (bytes.length < 0x40 || bytes[0] !== 0x4d || bytes[1] !== 0x5a) invalid();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const pe = view.getUint32(0x3c, true);
+  if (pe + 24 + 2 > bytes.length || view.getUint32(pe, true) !== 0x4550) invalid();
+  const optional = pe + 24;
+  const optionalSize = view.getUint16(pe + 20, true);
+  const magic = view.getUint16(optional, true);
+  if (magic !== 0x10b && magic !== 0x20b) invalid();
+  const directories = optional + (magic === 0x10b ? 96 : 112);
+  // The certificate table is the fifth data directory.
+  const entry = directories + 4 * 8;
+  if (entry + 8 > Math.min(optional + optionalSize, bytes.length) || view.getUint32(directories - 4, true) < 5) {
+    invalid();
+  }
+  const checksum = optional + 64;
+  const tableOffset = view.getUint32(entry, true);
+  const tableSize = view.getUint32(entry + 4, true);
+  let end = bytes.length;
+  if (tableOffset !== 0 || tableSize !== 0) {
+    if (tableOffset % 8 !== 0 || tableSize < 8 || tableOffset + tableSize !== bytes.length) {
+      throw new Error("the Windows executable's certificate table is not where Authenticode puts it");
+    }
+    end = tableOffset;
+  }
+  return createHash("sha256")
+    .update(bytes.subarray(0, checksum))
+    .update(bytes.subarray(checksum + 4, entry))
+    .update(bytes.subarray(entry + 8, end))
+    .update(Buffer.alloc((8 - (end % 8)) % 8))
+    .digest("hex");
 }
 
 // The raw Ed25519 public key of `key`, in hexadecimal.
@@ -47,8 +98,18 @@ function publicKeyObject(hex) {
   return createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(hex, "hex").toString("base64url") }, format: "jwk" });
 }
 
-async function sha256(path) {
-  return createHash("sha256").update(await readFile(path)).digest("hex");
+// What artifacts.json says of the build of `target` at `path`, besides its
+// signature, and the digest its signature covers.
+async function describe(target, file, path) {
+  const bytes = await readFile(path);
+  const artifact = { file, sha256: createHash("sha256").update(bytes).digest("hex") };
+  if (!WINDOWS_TARGETS.has(target)) return { artifact, digest: artifact.sha256 };
+  try {
+    artifact.authenticode_sha256 = authenticodeDigest(bytes);
+  } catch (error) {
+    throw new Error(`${file}: ${error.message}`);
+  }
+  return { artifact, digest: artifact.authenticode_sha256 };
 }
 
 // Writes `directory`/artifacts.json for the builds it contains. With
@@ -67,11 +128,11 @@ export async function writeArtifacts(directory, { version, publicKey, signingKey
   const artifacts = {};
   for (const [target, file] of Object.entries(ARTIFACTS)) {
     if (!present.has(file)) continue;
-    const digest = await sha256(join(directory, file));
-    artifacts[target] = { file, sha256: digest };
+    const { artifact, digest } = await describe(target, file, join(directory, file));
     if (key) {
-      artifacts[target].signature = sign(null, Buffer.from(signedMessage(target, version, digest)), key).toString("hex");
+      artifact.signature = sign(null, Buffer.from(signedMessage(target, version, digest)), key).toString("hex");
     }
+    artifacts[target] = artifact;
   }
   if (Object.keys(artifacts).length === 0) {
     throw new Error(`${directory} contains none of: ${Object.values(ARTIFACTS).join(", ")}`);
@@ -98,11 +159,15 @@ export async function verifyArtifacts(directory, { version, publicKey, allowUnsi
     const artifact = manifest.artifacts?.[target];
     if (!artifact) throw new Error(`${MANIFEST} is missing ${target}`);
     if (artifact.file !== file) throw new Error(`${target} must be ${file}`);
-    if (artifact.sha256 !== (await sha256(join(directory, file)))) {
+    const actual = await describe(target, file, join(directory, file));
+    if (artifact.sha256 !== actual.artifact.sha256) {
       throw new Error(`${target} SHA-256 does not match ${file}`);
     }
+    if (artifact.authenticode_sha256 !== actual.artifact.authenticode_sha256) {
+      throw new Error(`${target} Authenticode digest does not match ${file}`);
+    }
     if (artifact.signature === undefined && allowUnsigned) continue;
-    const message = Buffer.from(signedMessage(target, version, artifact.sha256));
+    const message = Buffer.from(signedMessage(target, version, actual.digest));
     if (
       typeof artifact.signature !== "string" ||
       !verify(null, message, key, Buffer.from(artifact.signature, "hex"))

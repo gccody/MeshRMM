@@ -16,25 +16,48 @@ use crate::{Statement, ToBeSigned, embed, image_digest, oid, timestamp};
 /// The time [`timestamp_response`] stamps.
 pub const TIMESTAMP_TIME: &str = "20261217120000Z";
 
-/// A minimal PE32+ file: its headers, then one section holding `code`.
+/// A minimal PE32+ executable: its headers, then one section holding `code`.
+/// Windows reads it as an image, though it doesn't run.
 pub fn pe(code: &[u8]) -> Vec<u8> {
     let mut file = vec![0_u8; 0x200];
-    file[..2].copy_from_slice(b"MZ");
-    file[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
-    file[0x80..0x84].copy_from_slice(b"PE\0\0");
+    let mut put =
+        |offset: usize, bytes: &[u8]| file[offset..offset + bytes.len()].copy_from_slice(bytes);
+    put(0, b"MZ");
+    put(0x3c, &0x80_u32.to_le_bytes());
+    put(0x80, b"PE\0\0");
     let coff = 0x84;
-    file[coff..coff + 2].copy_from_slice(&0x8664_u16.to_le_bytes());
-    file[coff + 2..coff + 4].copy_from_slice(&1_u16.to_le_bytes());
-    file[coff + 16..coff + 18].copy_from_slice(&240_u16.to_le_bytes());
+    put(coff, &0x8664_u16.to_le_bytes()); // AMD64
+    put(coff + 2, &1_u16.to_le_bytes()); // one section
+    put(coff + 16, &240_u16.to_le_bytes()); // SizeOfOptionalHeader
+    put(coff + 18, &0x22_u16.to_le_bytes()); // an executable, large-address-aware image
     let optional = coff + 20;
-    file[optional..optional + 2].copy_from_slice(&0x20b_u16.to_le_bytes());
-    file[optional + 60..optional + 64].copy_from_slice(&0x200_u32.to_le_bytes());
-    file[optional + 108..optional + 112].copy_from_slice(&16_u32.to_le_bytes());
-    let section = optional + 240;
-    file[section..section + 5].copy_from_slice(b".text");
     let raw_size = code.len().next_multiple_of(0x200).max(0x200) as u32;
-    file[section + 16..section + 20].copy_from_slice(&raw_size.to_le_bytes());
-    file[section + 20..section + 24].copy_from_slice(&0x200_u32.to_le_bytes());
+    let virtual_size = raw_size.next_multiple_of(0x1000);
+    put(optional, &0x20b_u16.to_le_bytes()); // PE32+
+    put(optional + 4, &raw_size.to_le_bytes()); // SizeOfCode
+    put(optional + 16, &0x1000_u32.to_le_bytes()); // AddressOfEntryPoint
+    put(optional + 20, &0x1000_u32.to_le_bytes()); // BaseOfCode
+    put(optional + 24, &0x1_4000_0000_u64.to_le_bytes()); // ImageBase
+    put(optional + 32, &0x1000_u32.to_le_bytes()); // SectionAlignment
+    put(optional + 36, &0x200_u32.to_le_bytes()); // FileAlignment
+    put(optional + 40, &6_u16.to_le_bytes()); // MajorOperatingSystemVersion
+    put(optional + 48, &6_u16.to_le_bytes()); // MajorSubsystemVersion
+    put(optional + 56, &(0x1000 + virtual_size).to_le_bytes()); // SizeOfImage
+    put(optional + 60, &0x200_u32.to_le_bytes()); // SizeOfHeaders
+    put(optional + 68, &3_u16.to_le_bytes()); // the console subsystem
+    put(optional + 70, &0x8160_u16.to_le_bytes()); // DllCharacteristics
+    put(optional + 72, &0x10_0000_u64.to_le_bytes()); // SizeOfStackReserve
+    put(optional + 80, &0x1000_u64.to_le_bytes()); // SizeOfStackCommit
+    put(optional + 88, &0x10_0000_u64.to_le_bytes()); // SizeOfHeapReserve
+    put(optional + 96, &0x1000_u64.to_le_bytes()); // SizeOfHeapCommit
+    put(optional + 108, &16_u32.to_le_bytes()); // NumberOfRvaAndSizes
+    let section = optional + 240;
+    put(section, b".text");
+    put(section + 8, &raw_size.to_le_bytes()); // VirtualSize
+    put(section + 12, &0x1000_u32.to_le_bytes()); // VirtualAddress
+    put(section + 16, &raw_size.to_le_bytes()); // SizeOfRawData
+    put(section + 20, &0x200_u32.to_le_bytes()); // PointerToRawData
+    put(section + 36, &0x6000_0020_u32.to_le_bytes()); // code, executable, readable
     file.extend_from_slice(code);
     file.resize(0x200 + raw_size as usize, 0xcc);
     file

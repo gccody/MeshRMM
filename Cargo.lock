@@ -3751,6 +3751,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
+ "meshrmm-authenticode",
  "semver",
  "serde",
  "serde_json",
