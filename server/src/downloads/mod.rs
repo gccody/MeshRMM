@@ -133,6 +133,8 @@ impl Downloads {
                     .map_or_else(BTreeMap::new, |(_, builds)| {
                         builds
                             .iter()
+                            // Only MeshRMM's own builds: the certificate vouches for them.
+                            .filter(|(target, _)| !inner.unsigned.contains(target))
                             .filter_map(|(target, artifact)| {
                                 let (program_name, enrollment_slot) = match target.as_str() {
                                     AGENT_WINDOWS_X64 | AGENT_WINDOWS_ARM64 => {
@@ -147,6 +149,10 @@ impl Downloads {
                                         path: inner.dir.join(&artifact.file),
                                         file: artifact.file.clone(),
                                         sha256: artifact.sha256.clone(),
+                                        authenticode_sha256: artifact
+                                            .authenticode_sha256
+                                            .clone()
+                                            .unwrap_or_default(),
                                         program_name,
                                         enrollment_slot,
                                     },
@@ -213,6 +219,22 @@ impl Downloads {
     /// was built with. Agents and viewers built with it won't update to them.
     pub fn unsigned(&self) -> &[String] {
         &self.inner.unsigned
+    }
+
+    /// Targets the company would sign but won't, because the release key
+    /// didn't sign them: its certificate vouches only for MeshRMM's own
+    /// builds. Their downloads answer 503.
+    pub fn refused_for_signing(&self) -> Vec<&str> {
+        self.unsigned()
+            .iter()
+            .map(String::as_str)
+            .filter(|target| self.signs(target))
+            .collect()
+    }
+
+    /// Whether the company signs `target`'s build when the release key has.
+    fn signs(&self, target: &str) -> bool {
+        is_windows_target(target) && self.inner.authenticode.is_some()
     }
 
     /// Where signing the macOS builds with the company's Developer ID stands,
@@ -286,6 +308,13 @@ impl Downloads {
             tracing::warn!(
                 targets = self.unsigned().join(", "),
                 "these downloads aren't signed with the release key; installed Agents and viewers won't update to them"
+            );
+        }
+        let refused = self.refused_for_signing();
+        if !refused.is_empty() {
+            tracing::warn!(
+                targets = refused.join(", "),
+                "the server signs only builds signed with the release key, so it won't sign these with your certificate, and their downloads stay unavailable; to sign builds of your own, make a release key with scripts/release-artifacts.mjs generate-key (see docs/releases.md)"
             );
         }
         let has_macos = self.inner.release.as_ref().is_some_and(|(_, builds)| {
@@ -393,6 +422,12 @@ impl Downloads {
                 .map(Found::File);
         }
         let (target, artifact) = listed(path)?;
+        if self.signs(target) && inner.unsigned.contains(target) {
+            return Some(Found::Unavailable(format!(
+                "This server's {} isn't signed with the MeshRMM release key, so the server won't sign it with your certificate. Its log says more.",
+                artifact.file
+            )));
+        }
         let signed = match (&inner.developer_id, &inner.authenticode) {
             (Some(signer), _) if MACOS_TARGETS.contains(&target.as_str()) => {
                 signer.signed_build(target)

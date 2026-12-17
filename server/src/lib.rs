@@ -306,6 +306,13 @@ pub async fn check(config: Config) -> anyhow::Result<()> {
             }
         }
     }
+    let refused = downloads.refused_for_signing();
+    if !refused.is_empty() {
+        println!(
+            "these builds aren't signed with the release key, so the server won't sign them with your certificate: {}",
+            refused.join(", ")
+        );
+    }
     if config.turn.enabled && config.turn.public_ip.is_none() {
         let host = config.turn_host();
         let ip = turn::resolve(&host).await?;

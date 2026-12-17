@@ -3,6 +3,8 @@ use std::io::{Read, Seek};
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(feature = "testing")]
+pub mod testing;
 #[cfg(windows)]
 pub mod windows;
 
@@ -439,6 +441,10 @@ fn verify_signature(
 }
 
 fn release_key() -> VerifyingKey {
+    #[cfg(feature = "testing")]
+    if let Some(key) = testing::trusted_key() {
+        return key;
+    }
     parse_key(RELEASE_PUBLIC_KEY).expect("the build script checked the release key")
 }
 

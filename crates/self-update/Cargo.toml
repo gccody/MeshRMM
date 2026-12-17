@@ -10,6 +10,11 @@ description = "MeshRMM release manifest and update integrity checks"
 [lints]
 workspace = true
 
+[features]
+# For tests of programs that check release signatures: a release key of their own (see
+# `testing`). Never in a build that ships.
+testing = []
+
 [dependencies]
 anyhow.workspace = true
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }

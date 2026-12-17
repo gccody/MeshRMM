@@ -62,12 +62,14 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// How often to ask a service that failed, or asked to be asked again.
 const ATTEMPTS: u32 = 4;
 
-/// A release build to sign.
+/// A release build to sign, one the release key signed.
 #[derive(Debug)]
 pub struct Source {
     pub path: PathBuf,
     pub file: String,
     pub sha256: String,
+    /// Its Authenticode digest, in hexadecimal, which the release key signed.
+    pub authenticode_sha256: String,
     /// What Windows calls the program when it asks to run it as an
     /// administrator.
     pub program_name: &'static str,
@@ -300,6 +302,14 @@ impl Signer {
             Ok((unsigned, digest))
         })
         .await?;
+        // What's signed is what the release key signed, even if the file changed since the
+        // server checked it.
+        if !meshrmm_authenticode::hex(&digest).eq_ignore_ascii_case(&source.authenticode_sha256) {
+            bail!(
+                "{} is no longer the build the release key signed; reinstall this release's downloads",
+                source.file
+            );
+        }
         let to_be_signed = ToBeSigned::new(
             &digest,
             &Statement {

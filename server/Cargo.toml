@@ -86,6 +86,7 @@ http-body-util = "0.1"
 # WebRTC peers that connect through the relay tunnel, as the Agent and viewer do.
 meshrmm-signaling-client.workspace = true
 meshrmm-authenticode = { workspace = true, features = ["testing"] }
+meshrmm-self-update = { workspace = true, features = ["testing"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 tempfile = "3"

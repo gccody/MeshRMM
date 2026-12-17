@@ -127,12 +127,16 @@ fn authenticode_sha256(build: &[u8]) -> String {
     meshrmm_authenticode::hex(&meshrmm_authenticode::image_digest(build).unwrap())
 }
 
-/// artifacts.json's entry for the Windows build `contents` in `file`.
-fn windows_artifact(file: &str, contents: &[u8]) -> serde_json::Value {
+/// artifacts.json's entry for `target`'s Windows build `contents` in `file`,
+/// signed with the test release key, which the server then trusts.
+fn windows_artifact(target: &str, file: &str, contents: &[u8]) -> serde_json::Value {
+    meshrmm_self_update::testing::trust_test_key();
+    let digest = authenticode_sha256(contents);
     serde_json::json!({
         "file": file,
         "sha256": sha256(contents),
-        "authenticode_sha256": authenticode_sha256(contents),
+        "signature": meshrmm_self_update::testing::sign(target, "1.2.0", &digest),
+        "authenticode_sha256": digest,
     })
 }
 
@@ -141,7 +145,8 @@ async fn downloads_serve_the_listed_builds_and_their_manifest() {
     let dir = tempfile::tempdir().unwrap();
     let signature = "ab".repeat(64);
     let agent = windows_build("agent");
-    let mut windows = windows_artifact("meshrmm-agent-windows-x64.exe", &agent);
+    let mut windows =
+        windows_artifact("agent-windows-x64", "meshrmm-agent-windows-x64.exe", &agent);
     windows["signature"] = signature.clone().into();
     write_downloads(
         dir.path(),
@@ -257,7 +262,9 @@ async fn the_server_refuses_downloads_that_do_not_match_artifacts_json() {
         write_downloads(
             dir.path(),
             files,
-            serde_json::json!({ "agent-windows-x64": windows_artifact(file, &agent) }),
+            serde_json::json!({
+                "agent-windows-x64": windows_artifact("agent-windows-x64", file, &agent)
+            }),
         );
         let error = meshrmm_server::prepare(common::config(dir.path(), "tls.mode = \"proxy\""))
             .await
@@ -427,7 +434,7 @@ async fn the_server_signs_macos_builds_with_the_company_developer_id() {
             ("meshrmm-agent-macos.zip", &archive),
         ],
         serde_json::json!({
-            "agent-windows-x64": windows_artifact("meshrmm-agent-windows-x64.exe", &windows),
+            "agent-windows-x64": windows_artifact("agent-windows-x64", "meshrmm-agent-windows-x64.exe", &windows),
             "agent-macos": { "file": "meshrmm-agent-macos.zip", "sha256": sha256(&archive) },
         }),
     );
@@ -644,8 +651,8 @@ fn write_windows_downloads(dir: &std::path::Path) -> (Vec<u8>, Vec<u8>) {
             ("meshrmm-agent-linux-x64", b"ELF agent"),
         ],
         serde_json::json!({
-            "agent-windows-x64": windows_artifact("meshrmm-agent-windows-x64.exe", &agent),
-            "client-windows-x64": windows_artifact("meshrmm-remote-windows-x64.exe", &viewer),
+            "agent-windows-x64": windows_artifact("agent-windows-x64", "meshrmm-agent-windows-x64.exe", &agent),
+            "client-windows-x64": windows_artifact("client-windows-x64", "meshrmm-remote-windows-x64.exe", &viewer),
             "agent-linux-x64": { "file": "meshrmm-agent-linux-x64", "sha256": sha256(b"ELF agent") },
         }),
     );
@@ -956,6 +963,112 @@ async fn a_failed_signing_keeps_the_windows_downloads_unavailable() {
 /// application `client-1` with secret `s3cret` a token, and signs digests
 /// with an RSA code signing certificate after a moment, sending its
 /// certificates as the service does, in base64 twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_signs_only_builds_the_release_key_signed() {
+    use meshrmm_server::downloads::SigningStatus;
+    let dir = tempfile::tempdir().unwrap();
+    let (agent, viewer) = write_windows_downloads(dir.path());
+    // The viewer's release signature is another build's.
+    let listed = dir.path().join("downloads/artifacts.json");
+    let mut artifacts: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&listed).unwrap()).unwrap();
+    artifacts["artifacts"]["client-windows-x64"]["signature"] = meshrmm_self_update::testing::sign(
+        "client-windows-x64",
+        "1.2.0",
+        &authenticode_sha256(&windows_build("another viewer")),
+    )
+    .into();
+    std::fs::write(&listed, serde_json::to_vec(&artifacts).unwrap()).unwrap();
+    let (tsa, _) = time_stamping_service(false).await;
+    let certificate = dir.path().join("code-signing.pem");
+    std::fs::write(&certificate, code_signing_pem("Contoso Ltd")).unwrap();
+    let signing = format!(
+        "certificate = \"{}\"\ntimestamp_url = \"{tsa}\"\n",
+        certificate.display()
+    );
+    let state = meshrmm_server::prepare(windows_signing_config(dir.path(), &signing))
+        .await
+        .unwrap();
+    // The Linux Agent isn't signed either, but the company doesn't sign it anyway.
+    assert_eq!(
+        state.downloads.unsigned(),
+        ["agent-linux-x64", "client-windows-x64"]
+    );
+    assert_eq!(
+        state.downloads.refused_for_signing(),
+        ["client-windows-x64"]
+    );
+    let downloads = state.downloads.clone();
+    let router = meshrmm_server::http::router(state);
+    downloads.start_signing();
+    assert_eq!(
+        wait_for_windows_signing(&downloads).await,
+        SigningStatus::Signed
+    );
+
+    // The Agent is signed with the company's certificate.
+    let (status, _, signed) = get(&router, "/downloads/meshrmm-agent-windows-x64.exe").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(signed, agent);
+    assert!(meshrmm_authenticode::verify(&signed).unwrap().is_some());
+    // The viewer isn't, and its download says why.
+    let (status, _, body) = get(&router, "/downloads/meshrmm-remote-windows-x64.exe").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let body = String::from_utf8_lossy(&body);
+    assert!(
+        body.contains("isn't signed with the MeshRMM release key"),
+        "{body}"
+    );
+    let (status, _, _) = get(
+        &router,
+        "/downloads/authenticode/meshrmm-remote-windows-x64.exe",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, _, body) = get(&router, "/downloads/update-manifest.json").await;
+    let manifest = meshrmm_self_update::UpdateManifest::parse(&body).unwrap();
+    assert!(
+        manifest.releases["agent-windows-x64"]
+            .authenticode
+            .is_some()
+    );
+    assert_eq!(manifest.releases["client-windows-x64"].authenticode, None);
+    // The release's own build stays as it is.
+    let (status, _, body) = get(&router, "/downloads/release/meshrmm-remote-windows-x64.exe").await;
+    assert_eq!((status, body), (StatusCode::OK, viewer));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_signs_a_build_only_as_the_release_key_signed_it() {
+    use meshrmm_server::downloads::SigningStatus;
+    let dir = tempfile::tempdir().unwrap();
+    write_windows_downloads(dir.path());
+    let (tsa, _) = time_stamping_service(false).await;
+    let certificate = dir.path().join("code-signing.pem");
+    std::fs::write(&certificate, code_signing_pem("Contoso Ltd")).unwrap();
+    let signing = format!(
+        "certificate = \"{}\"\ntimestamp_url = \"{tsa}\"\n",
+        certificate.display()
+    );
+    let state = meshrmm_server::prepare(windows_signing_config(dir.path(), &signing))
+        .await
+        .unwrap();
+    // The Agent changes after the server checked it.
+    std::fs::write(
+        dir.path().join("downloads/meshrmm-agent-windows-x64.exe"),
+        windows_build("changed"),
+    )
+    .unwrap();
+    state.downloads.start_signing();
+    match wait_for_windows_signing(&state.downloads).await {
+        SigningStatus::Failed(error) => assert!(
+            error.contains("no longer the build the release key signed"),
+            "{error}"
+        ),
+        status => panic!("{status:?}"),
+    }
+}
+
 async fn trusted_signing_service() -> String {
     use openssl::{
         asn1::Asn1Time,

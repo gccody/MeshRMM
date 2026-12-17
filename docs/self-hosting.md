@@ -696,6 +696,13 @@ the certificate file, the Trusted Signing profile or `public_url` changes. The
 server needs outbound HTTP access to the time-stamping service, and HTTPS to
 Microsoft Entra and the Trusted Signing endpoint if it uses them.
 
+Your certificate vouches only for MeshRMM's own builds: the server signs a
+build only if the MeshRMM release key signed it, and checks again just before
+signing that the file is still that build. A build without that signature,
+such as one you built yourself without a release key of your own (see
+[releases](releases.md#local-and-development-builds)), stays unsigned, the
+server logs why, and its download answers 503.
+
 What signing changes:
 
 - **Installers stay signed.** The website writes each installer's enrollment
