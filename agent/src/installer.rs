@@ -158,7 +158,7 @@ pub fn schedule_uninstall() -> anyhow::Result<()> {
     // cleanup removes.
     let system = meshrmm_self_update::windows::system_directory()
         .context("could not find the Windows system directory")?;
-    let helper = stage_uninstall_helper(&program_data()?, &source)?;
+    let helper = stage_uninstall_helper(&uninstall_helpers_parent()?, &source)?;
     let helper_directory = helper
         .parent()
         .context("the uninstall helper has no parent directory")?;
@@ -183,12 +183,12 @@ pub const STAGED_HELPER: &str = "--staged-helper";
 const UNINSTALL_HELPER_DIRECTORY_PREFIX: &str = "MeshRMM-uninstall-";
 const UNINSTALL_HELPER: &str = "meshrmm-agent-uninstall.exe";
 
-/// The helper runs as LocalSystem, so it is copied into a new administrator-only directory. A
-/// shared temporary folder can be pre-created by a standard user, who could then replace the
-/// executable or plant DLLs beside it. The directory sits beside the Agent data it deletes, and
-/// the helper removes it through `schedule_helper_cleanup`.
-fn stage_uninstall_helper(program_data: &Path, source: &Path) -> anyhow::Result<PathBuf> {
-    let helper_directory = program_data.join(format!(
+/// The helper runs as LocalSystem, so it is copied into a new administrator-only directory, which
+/// fails if anything is already there. A shared temporary folder can be pre-created by a standard
+/// user, who could then replace the executable or plant DLLs beside it. The helper removes the
+/// directory through `schedule_helper_cleanup`.
+fn stage_uninstall_helper(parent: &Path, source: &Path) -> anyhow::Result<PathBuf> {
+    let helper_directory = parent.join(format!(
         "{UNINSTALL_HELPER_DIRECTORY_PREFIX}{}",
         uuid::Uuid::new_v4().simple()
     ));
@@ -199,9 +199,22 @@ fn stage_uninstall_helper(program_data: &Path, source: &Path) -> anyhow::Result<
     Ok(helper)
 }
 
+/// Where [`stage_uninstall_helper`] stages helpers: Program Files, once it has checked that only
+/// SYSTEM, Administrators and TrustedInstaller can add folders there, or rename or replace it.
+/// The helper's cleanup deletes the helper's directory, by its path, as LocalSystem. In a folder
+/// where other accounts can create folders, as they can in ProgramData, one could create another
+/// by that path once the cleanup had deleted the helper's, and a cleanup that went on to delete
+/// that would delete whatever its creator made it lead to.
+fn uninstall_helpers_parent() -> anyhow::Result<PathBuf> {
+    let program_files = program_files()?;
+    private_directory::ensure_only_administrators_change(&program_files)
+        .context("the uninstall helper must run from a folder only administrators can change")?;
+    Ok(program_files)
+}
+
 /// Whether `executable` is an uninstall helper that [`stage_uninstall_helper`] staged in
-/// `program_data`: only then is its directory its own, to delete when it's done.
-fn is_uninstall_helper(program_data: &Path, executable: &Path) -> bool {
+/// `parent`: only then is its directory its own, to delete when it's done.
+fn is_uninstall_helper(parent: &Path, executable: &Path) -> bool {
     let same = |left: &OsStr, right: &OsStr| {
         left.to_string_lossy()
             .eq_ignore_ascii_case(&right.to_string_lossy())
@@ -228,7 +241,7 @@ fn is_uninstall_helper(program_data: &Path, executable: &Path) -> bool {
             .is_some_and(|name| same(name, OsStr::new(UNINSTALL_HELPER)))
         && directory
             .parent()
-            .is_some_and(|parent| same(parent.as_os_str(), program_data.as_os_str()))
+            .is_some_and(|directory_parent| same(directory_parent.as_os_str(), parent.as_os_str()))
 }
 
 /// `--uninstall`. The copy [`stage_uninstall_helper`] staged, started with [`STAGED_HELPER`]
@@ -237,16 +250,16 @@ fn is_uninstall_helper(program_data: &Path, executable: &Path) -> bool {
 /// the copy's output and exit code are its own.
 pub fn uninstall(staged: bool) -> anyhow::Result<()> {
     let current = std::env::current_exe().context("could not locate the Agent executable")?;
-    let program_data = program_data()?;
+    let helpers_parent = uninstall_helpers_parent()?;
     if !staged {
-        return uninstall_with_helper(&program_data, &current);
+        return uninstall_with_helper(&helpers_parent, &current);
     }
     // It deletes the directory it runs from, so only from one it was staged in.
-    if !is_uninstall_helper(&program_data, &current) {
+    if !is_uninstall_helper(&helpers_parent, &current) {
         bail!(
             "{} is not an uninstall helper in {}; run the Agent with --uninstall alone",
             current.display(),
-            program_data.display()
+            helpers_parent.display()
         );
     }
     let helper_directory = current
@@ -269,7 +282,7 @@ pub fn uninstall(staged: bool) -> anyhow::Result<()> {
 /// Runs the uninstall helper for a person or a script that ran `--uninstall`. Unlike the helper
 /// the service starts, it shares this console and runs as whoever ran this, so it reports there
 /// and needs an administrator.
-fn uninstall_with_helper(program_data: &Path, current: &Path) -> anyhow::Result<()> {
+fn uninstall_with_helper(helpers_parent: &Path, current: &Path) -> anyhow::Result<()> {
     // Only an elevated administrator or LocalSystem may change services.
     ServiceManager::local_computer(
         None::<&str>,
@@ -286,7 +299,7 @@ fn uninstall_with_helper(program_data: &Path, current: &Path) -> anyhow::Result<
     let system = meshrmm_self_update::windows::system_directory()
         .context("could not find the Windows system directory")?;
     std::env::set_current_dir(&system).context("could not leave the Agent's install directory")?;
-    let helper = stage_uninstall_helper(program_data, current)?;
+    let helper = stage_uninstall_helper(helpers_parent, current)?;
     let helper_directory = helper
         .parent()
         .context("the uninstall helper has no parent directory")?;
@@ -1246,16 +1259,16 @@ mod tests {
         if !elevated() {
             return;
         }
-        let program_data = scratch("uninstall");
-        let source = program_data.join("meshrmm-agent.exe");
+        let parent = scratch("uninstall");
+        let source = parent.join("meshrmm-agent.exe");
         std::fs::write(&source, b"MZ helper").unwrap();
 
-        let first = stage_uninstall_helper(&program_data, &source).unwrap();
-        let second = stage_uninstall_helper(&program_data, &source).unwrap();
+        let first = stage_uninstall_helper(&parent, &source).unwrap();
+        let second = stage_uninstall_helper(&parent, &source).unwrap();
         assert_eq!(std::fs::read(&first).unwrap(), b"MZ helper");
         let directory = first.parent().unwrap();
         assert_ne!(directory, second.parent().unwrap());
-        assert_eq!(directory.parent().unwrap(), program_data);
+        assert_eq!(directory.parent().unwrap(), parent);
         assert!(
             directory
                 .file_name()
@@ -1263,33 +1276,53 @@ mod tests {
                 .to_string_lossy()
                 .starts_with("MeshRMM-uninstall-")
         );
-        assert!(is_uninstall_helper(&program_data, &first));
-        assert!(!is_uninstall_helper(&program_data, &source));
+        assert!(is_uninstall_helper(&parent, &first));
+        assert!(!is_uninstall_helper(&parent, &source));
         assert_eq!(sddl_of(directory), PRIVATE);
-        remove(&program_data);
+        remove(&parent);
+    }
+
+    #[test]
+    fn stages_uninstall_helpers_where_only_administrators_create_folders() {
+        assert_eq!(
+            uninstall_helpers_parent().unwrap(),
+            program_files().unwrap()
+        );
+        // Not in ProgramData, where every user may create folders.
+        let error = private_directory::ensure_only_administrators_change(&program_data().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with(
+                "lets an account other than SYSTEM, Administrators or TrustedInstaller modify it"
+            ),
+            "{error}"
+        );
     }
 
     #[test]
     fn recognizes_only_a_staged_uninstall_helper() {
-        let program_data = Path::new(r"C:\ProgramData");
+        let program_files = Path::new(r"C:\Program Files");
         let id = "0123456789abcdef0123456789ABCDEF";
-        let helper = |path: &str| is_uninstall_helper(program_data, Path::new(path));
+        let helper = |path: &str| is_uninstall_helper(program_files, Path::new(path));
         assert!(helper(&format!(
-            r"C:\ProgramData\MeshRMM-uninstall-{id}\meshrmm-agent-uninstall.exe"
+            r"C:\Program Files\MeshRMM-uninstall-{id}\meshrmm-agent-uninstall.exe"
         )));
         // Windows paths ignore case.
         assert!(helper(&format!(
-            r"c:\programdata\meshrmm-UNINSTALL-{id}\MeshRMM-Agent-Uninstall.EXE"
+            r"c:\program files\meshrmm-UNINSTALL-{id}\MeshRMM-Agent-Uninstall.EXE"
         )));
         for path in [
             r"C:\Program Files\MeshRMM\Agent\meshrmm-agent.exe".to_owned(),
-            format!(r"C:\ProgramData\MeshRMM-uninstall-{id}\meshrmm-agent.exe"),
+            format!(r"C:\Program Files\MeshRMM-uninstall-{id}\meshrmm-agent.exe"),
+            // Where helpers were staged before.
+            format!(r"C:\ProgramData\MeshRMM-uninstall-{id}\meshrmm-agent-uninstall.exe"),
             format!(r"C:\Users\Someone\Downloads\MeshRMM-uninstall-{id}\meshrmm-agent-uninstall.exe"),
-            format!(r"C:\ProgramData\MeshRMM\MeshRMM-uninstall-{id}\meshrmm-agent-uninstall.exe"),
-            r"C:\ProgramData\MeshRMM-uninstall-0123\meshrmm-agent-uninstall.exe".to_owned(),
-            r"C:\ProgramData\MeshRMM-uninstall-0123456789abcdef0123456789abcdeg\meshrmm-agent-uninstall.exe".to_owned(),
-            r"C:\ProgramData\MeshRMM-uninstall\meshrmm-agent-uninstall.exe".to_owned(),
-            r"C:\ProgramData\meshrmm-agent-uninstall.exe".to_owned(),
+            format!(r"C:\Program Files\MeshRMM\MeshRMM-uninstall-{id}\meshrmm-agent-uninstall.exe"),
+            r"C:\Program Files\MeshRMM-uninstall-0123\meshrmm-agent-uninstall.exe".to_owned(),
+            r"C:\Program Files\MeshRMM-uninstall-0123456789abcdef0123456789abcdeg\meshrmm-agent-uninstall.exe".to_owned(),
+            r"C:\Program Files\MeshRMM-uninstall\meshrmm-agent-uninstall.exe".to_owned(),
+            r"C:\Program Files\meshrmm-agent-uninstall.exe".to_owned(),
         ] {
             assert!(!helper(&path), "{path}");
         }

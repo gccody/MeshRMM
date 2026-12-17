@@ -527,10 +527,11 @@ the computer itself:
 - Linux: `sudo /opt/meshrmm/meshrmm-agent --uninstall`
 - Windows, from a command prompt or PowerShell opened as administrator:
   `"C:\Program Files\MeshRMM\Agent\meshrmm-agent.exe" --uninstall` (in
-  PowerShell, start the line with `& `). It runs a copy of itself from
-  `%ProgramData%`, which can delete the install folder, and reports how it
-  went. A prompt whose current folder is the install folder keeps it from
-  being deleted.
+  PowerShell, start the line with `& `). It runs a copy of itself from a new
+  folder in `C:\Program Files`, where only administrators can make folders,
+  so that the copy can delete the install folder. It reports how it went, and
+  the copy's folder is deleted a few seconds later. A prompt whose current
+  folder is the install folder keeps it from being deleted.
 
 Uninstalling on the computer doesn't tell the server, so delete the device's
 entry on the website too.

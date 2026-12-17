@@ -309,13 +309,7 @@ pub fn read_protected_file(file: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 /// rename or replace their entries; ProgramData and the root let Users create new ones. None may
 /// be a reparse point, so a planted junction cannot borrow a trusted folder's security.
 pub fn ensure_trusted_program(install: &Path, program: &Path) -> anyhow::Result<()> {
-    let mut components = program.components();
-    let on_local_disk = matches!(
-        components.next(),
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
-    ) && components.next() == Some(Component::RootDir)
-        && components.all(|component| matches!(component, Component::Normal(_)));
-    if !on_local_disk || program == install || !program.starts_with(install) {
+    if !on_local_disk(program) || program == install || !program.starts_with(install) {
         bail!(
             "{} is not a program in {} on a local disk",
             program.display(),
@@ -339,6 +333,43 @@ pub fn ensure_trusted_program(install: &Path, program: &Path) -> anyhow::Result<
         }
     }
     Ok(())
+}
+
+/// Fails with [`UntrustedPath`] unless only SYSTEM, Administrators and TrustedInstaller own
+/// `directory` and can add entries to it or change it, as in Program Files, and no other account
+/// can rename or replace it or a folder above it. None may be a reparse point. Another account
+/// can't create a folder there, so it can't re-create one that the LocalSystem Agent made there
+/// and deleted.
+pub fn ensure_only_administrators_change(directory: &Path) -> anyhow::Result<()> {
+    if !on_local_disk(directory) {
+        bail!("{} is not a folder on a local disk", directory.display());
+    }
+    let _privileges = Privileges::enable()?;
+    for (index, path) in directory.ancestors().enumerate() {
+        let forbidden = if index == 0 {
+            MODIFY_RIGHTS
+        } else {
+            REPLACE_RIGHTS
+        };
+        if inspect_protected(path, true, READ_CONTROL, forbidden, Trusted::System)?.is_none() {
+            return Err(UntrustedPath {
+                path: path.to_owned(),
+                reason: "does not exist",
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` is an absolute path on a drive, such as C:\, without `.` or `..`.
+fn on_local_disk(path: &Path) -> bool {
+    let mut components = path.components();
+    matches!(
+        components.next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+    ) && components.next() == Some(Component::RootDir)
+        && components.all(|component| matches!(component, Component::Normal(_)))
 }
 
 /// Why a file from an older installation, or a program the Agent would run, cannot be trusted.
