@@ -165,18 +165,31 @@ pub fn verify_trust(path: &Path, file: &File) -> anyhow::Result<()> {
 
 /// Builds a windowless `cmd.exe` that waits about two seconds for `helper` to exit, then deletes it
 /// and its now-empty directory.
+pub fn helper_cleanup_command(helper: &Path, helper_directory: &Path) -> std::io::Result<Command> {
+    delayed_command(&format!(
+        "del /f /q \"{}\" & rmdir /q \"{}\"",
+        helper.display(),
+        helper_directory.display()
+    ))
+}
+
+/// Builds a windowless `cmd.exe` that waits about two seconds for the programs running from
+/// `directory` to exit, then deletes it with everything in it.
+pub fn directory_cleanup_command(directory: &Path) -> std::io::Result<Command> {
+    delayed_command(&format!("rmdir /s /q \"{}\"", directory.display()))
+}
+
+/// A windowless `cmd.exe` that runs `commands` after about two seconds.
 ///
 /// cmd looks for a program named without a path in its current directory before PATH, and the
 /// helpers run elevated or as LocalSystem, often from under %ProgramData%, where standard users
 /// can create files. So the command runs from the system directory and names `cmd.exe` and
 /// `ping.exe` by their full paths there.
-pub fn helper_cleanup_command(helper: &Path, helper_directory: &Path) -> std::io::Result<Command> {
+fn delayed_command(commands: &str) -> std::io::Result<Command> {
     let system = system_directory()?;
     let cleanup = format!(
-        "\"{}\" 127.0.0.1 -n 3 >NUL & del /f /q \"{}\" & rmdir /q \"{}\"",
-        system.join("ping.exe").display(),
-        helper.display(),
-        helper_directory.display()
+        "\"{}\" 127.0.0.1 -n 3 >NUL & {commands}",
+        system.join("ping.exe").display()
     );
     let mut command = Command::new(system.join("cmd.exe"));
     command
@@ -184,7 +197,7 @@ pub fn helper_cleanup_command(helper: &Path, helper_directory: &Path) -> std::io
         // `arg` would escape the inner quotes as \", which cmd does not understand. With /S, cmd
         // removes only the outer pair of quotes.
         .raw_arg(format!("\"{cleanup}\""))
-        // Outside the helper directory, so cmd doesn't keep it open while removing it.
+        // Outside the directories it removes, so cmd doesn't keep them open.
         .current_dir(&system)
         // Not DETACHED_PROCESS: Windows ignores CREATE_NO_WINDOW alongside it, and cmd, left
         // without a console, would open a visible one for ping. This gives cmd a hidden console
@@ -283,6 +296,38 @@ mod tests {
         let status = command.spawn().unwrap().wait().unwrap();
         assert!(status.success());
         assert!(!helper_directory.exists());
+        std::fs::remove_dir(&parent).unwrap();
+    }
+
+    #[test]
+    fn directory_cleanup_deletes_the_directory_and_everything_in_it() {
+        // Not the helper cleanup test's folder, which may be named for the same moment.
+        let parent = std::env::temp_dir().join(format!(
+            "meshrmm directory cleanup {}-{}",
+            std::process::id(),
+            now()
+        ));
+        let directory = parent.join("helper dir");
+        std::fs::create_dir_all(directory.join("nested")).unwrap();
+        std::fs::write(directory.join("uninstall-helper.exe"), b"MZ helper").unwrap();
+        std::fs::write(directory.join("nested").join("moved.exe"), b"MZ moved").unwrap();
+
+        let mut command = directory_cleanup_command(&directory).unwrap();
+        let system = system_directory().unwrap();
+        assert_eq!(command.get_program(), system.join("cmd.exe").as_os_str());
+        assert_eq!(command.get_current_dir(), Some(system.as_path()));
+        let cleanup = format!(
+            "\"\"{}\" 127.0.0.1 -n 3 >NUL & rmdir /s /q \"{}\"\"",
+            system.join("ping.exe").display(),
+            directory.display()
+        );
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["/D", "/S", "/C", cleanup.as_str()].map(std::ffi::OsStr::new)
+        );
+        let status = command.spawn().unwrap().wait().unwrap();
+        assert!(status.success());
+        assert!(!directory.exists());
         std::fs::remove_dir(&parent).unwrap();
     }
 

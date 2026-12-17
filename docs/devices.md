@@ -525,8 +525,12 @@ the computer itself:
 
 - Mac: `sudo "/Library/Application Support/MeshRMM/MeshRMM Agent.app/Contents/MacOS/meshrmm-agent" --uninstall`
 - Linux: `sudo /opt/meshrmm/meshrmm-agent --uninstall`
-- Windows: there is no supported way yet. Delete a Windows device while its
-  Agent is online, so that the Agent uninstalls itself.
+- Windows, from a command prompt or PowerShell opened as administrator:
+  `"C:\Program Files\MeshRMM\Agent\meshrmm-agent.exe" --uninstall` (in
+  PowerShell, start the line with `& `). It runs a copy of itself from
+  `%ProgramData%`, which can delete the install folder, and reports how it
+  went. A prompt whose current folder is the install folder keeps it from
+  being deleted.
 
 Uninstalling on the computer doesn't tell the server, so delete the device's
 entry on the website too.
