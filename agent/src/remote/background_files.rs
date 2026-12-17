@@ -6,6 +6,7 @@ mod frame;
 mod launch;
 mod model;
 mod paint;
+mod properties;
 mod window;
 mod work;
 
@@ -623,12 +624,8 @@ impl State {
             ResultData::Opened(path) => {
                 set_text(self.status, &format!("Opened {}.", path.display()))
             }
-            ResultData::Text {
-                title,
-                text,
-                monospace,
-            } => {
-                show_text(&title, &text, monospace)?;
+            ResultData::Preview { title, text } => {
+                show_preview(&title, &text)?;
                 self.selection_status();
             }
             ResultData::List {
@@ -727,9 +724,7 @@ impl State {
             }
         }
         let mut paths = vec![("This PC".to_owned(), PathBuf::new())];
-        if self.path == Path::new("::QuickAccess") {
-            paths = vec![("Quick access".to_owned(), self.path.clone())];
-        } else if !self.path.as_os_str().is_empty() {
+        if !virtual_location(&self.path) {
             let ancestors: Vec<_> = self
                 .path
                 .ancestors()

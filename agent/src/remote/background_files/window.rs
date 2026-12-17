@@ -70,7 +70,7 @@ pub(super) fn context_menu(state: &State, point: Option<POINT>) -> Option<(HMENU
             (NEW_FOLDER, "New folder\tCtrl+Shift+N", real),
             (REFRESH, "Refresh\tF5", true),
             (0, "", false),
-            (PROPERTIES, "Properties\tAlt+Enter", selected),
+            (PROPERTIES, "Properties\tAlt+Enter", selected || real),
         ] {
             if id == 0 {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -142,10 +142,10 @@ pub(super) fn track_menu(hwnd: HWND, menu: HMENU, point: POINT, flags: TRACK_POP
     }
 }
 
-const TEXT_CLASS: PCWSTR = w!("MeshRMMBackgroundPreview");
+const PREVIEW_CLASS: PCWSTR = w!("MeshRMMBackgroundPreview");
 
-/// A window showing read-only text: a file's preview, or Properties.
-struct TextWindow {
+/// A window showing a file's text read-only.
+struct Preview {
     title: String,
     font: HFONT,
     caption: HFONT,
@@ -158,7 +158,7 @@ pub(super) unsafe extern "system" fn preview_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
-        let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TextWindow;
+        let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Preview;
         let edit = GetDlgItem(Some(hwnd), 1).ok();
         match message {
             WM_NCCALCSIZE => {
@@ -236,8 +236,8 @@ pub(super) unsafe extern "system" fn preview_proc(
     }
 }
 
-/// Whether `window` shows a preview or Properties.
-pub(super) fn is_text_window(window: HWND) -> bool {
+/// Whether `window` shows a preview.
+pub(super) fn is_preview(window: HWND) -> bool {
     let mut class = [0u16; 32];
     let length = unsafe { GetClassNameW(window, &mut class) }.max(0) as usize;
     String::from_utf16_lossy(&class[..length]) == "MeshRMMBackgroundPreview"
@@ -266,16 +266,16 @@ fn cascade(x: i32, y: i32) -> POINT {
     point
 }
 
-/// Shows `text` read-only in a window of its own, in Consolas when `monospace`.
-pub(super) fn show_text(title: &str, text: &str, monospace: bool) -> anyhow::Result<()> {
+/// Shows a file's `text` read-only, in Consolas, in a window of its own.
+pub(super) fn show_preview(title: &str, text: &str) -> anyhow::Result<()> {
     unsafe {
-        let (width, height) = if monospace { (1000, 640) } else { (480, 400) };
+        let (width, height) = (1000, 640);
         let position = cascade(80, 48);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            TEXT_CLASS,
+            PREVIEW_CLASS,
             PCWSTR(wide(title).as_ptr()),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             position.x,
             position.y,
             width,
@@ -285,16 +285,9 @@ pub(super) fn show_text(title: &str, text: &str, monospace: bool) -> anyhow::Res
             None,
             None,
         )?;
-        let data = Box::new(TextWindow {
+        let data = Box::new(Preview {
             title: title.to_owned(),
-            font: create_font(
-                if monospace { -13 } else { -12 },
-                if monospace {
-                    w!("Consolas")
-                } else {
-                    w!("Segoe UI")
-                },
-            ),
+            font: create_font(-13, w!("Consolas")),
             caption: create_font(-12, w!("Segoe UI")),
         });
         let font = data.font;
@@ -306,16 +299,12 @@ pub(super) fn show_text(title: &str, text: &str, monospace: bool) -> anyhow::Res
             WS_CHILD
                 | WS_VISIBLE
                 | WS_VSCROLL
-                | if monospace {
-                    WS_HSCROLL
-                } else {
-                    WINDOW_STYLE(0)
-                }
+                | WS_HSCROLL
                 | WINDOW_STYLE(
                     ES_MULTILINE as u32
                         | ES_READONLY as u32
                         | ES_AUTOVSCROLL as u32
-                        | if monospace { ES_AUTOHSCROLL as u32 } else { 0 },
+                        | ES_AUTOHSCROLL as u32,
                 ),
             0,
             0,
@@ -345,16 +334,6 @@ pub(super) fn show_text(title: &str, text: &str, monospace: bool) -> anyhow::Res
             Some(WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize)),
             Some(LPARAM(10 | (10 << 16))),
         );
-        if !monospace {
-            // Properties are "Label:<tab>value" lines.
-            let stops = [64u32];
-            SendMessageW(
-                edit,
-                EM_SETTABSTOPS,
-                Some(WPARAM(1)),
-                Some(LPARAM(stops.as_ptr() as isize)),
-            );
-        }
         set_text(edit, text);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
@@ -365,6 +344,8 @@ pub(super) fn run_inner() -> anyhow::Result<()> {
     meshrmm_remote_screen::background::require_session_zero()?;
     let _desktop = meshrmm_remote_screen::background::Desktop::bind()?;
     let _styles = controls::VisualStyles::activate()?;
+    // After binding the desktop: OLE creates a window on this thread.
+    let _ole = properties::Ole::initialize()?;
     // Run opens a folder here, and Task Manager a file to select in its folder. Without
     // either, the browser lists the drives.
     let argument = std::env::args_os()
@@ -392,7 +373,9 @@ pub(super) fn run_inner() -> anyhow::Result<()> {
             WINDOW_EX_STYLE(0),
             w!("MeshRMMBackgroundFiles"),
             w!("File Explorer"),
-            WS_OVERLAPPEDWINDOW,
+            // Painting the window's background must never cover a control that
+            // has already painted.
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             position.x,
             position.y,
             1100,
@@ -417,6 +400,7 @@ pub(super) fn run_inner() -> anyhow::Result<()> {
         if IsWindow(Some(hwnd)).as_bool() {
             let _ = DestroyWindow(hwnd);
         }
+        properties::wait_for_dialogs();
         let _ = DeleteObject(font.into());
         let _ = DeleteObject(symbols.into());
     }
@@ -430,7 +414,7 @@ fn register_classes() -> anyhow::Result<()> {
             Some(window_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
         ),
         (
-            TEXT_CLASS,
+            PREVIEW_CLASS,
             Some(preview_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT),
         ),
     ] {
@@ -517,10 +501,7 @@ fn create_state(hwnd: HWND, path: &Path, font: HFONT, symbols: HFONT) -> anyhow:
                     cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32,
                     ..Default::default()
                 };
-                if let Some(id) = id {
-                    let _ =
-                        unsafe { SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_SMALLICON, &mut info) };
-                }
+                let _ = unsafe { SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_SMALLICON, &mut info) };
                 info.hIcon
             })
             .collect(),
@@ -640,11 +621,12 @@ fn create_address_bar(hwnd: HWND, path: &Path, font: HFONT) -> anyhow::Result<(H
     Ok((location, search))
 }
 
-/// Returns the navigation pane, and the path and stock icon of each of its entries.
+/// Returns the navigation pane, and the path and stock icon of each of its entries: This
+/// PC, then its drives.
 fn create_navigation(
     hwnd: HWND,
     font: HFONT,
-) -> anyhow::Result<(HWND, Vec<PathBuf>, Vec<Option<SHSTOCKICONID>>)> {
+) -> anyhow::Result<(HWND, Vec<PathBuf>, Vec<SHSTOCKICONID>)> {
     let nav = control(
         hwnd,
         w!("LISTBOX"),
@@ -662,25 +644,10 @@ fn create_navigation(
         font,
     )?;
     unsafe { SendMessageW(nav, LB_SETITEMHEIGHT, None, Some(LPARAM(28))) };
-    let public =
-        PathBuf::from(std::env::var("PUBLIC").unwrap_or_else(|_| "C:\\Users\\Public".into()));
-    let folder = Some(SIID_FOLDER);
-    let mut places = vec![
-        (
-            "Quick access".to_owned(),
-            PathBuf::from("::QuickAccess"),
-            None,
-        ),
-        ("Desktop".to_owned(), public.join("Desktop"), folder),
-        ("Downloads".to_owned(), public.join("Downloads"), folder),
-        ("Documents".to_owned(), public.join("Documents"), folder),
-        ("Pictures".to_owned(), public.join("Pictures"), folder),
-        ("This PC".to_owned(), PathBuf::new(), Some(SIID_DESKTOPPC)),
-    ];
-    places.extend(
+    let places = std::iter::once(("This PC".to_owned(), PathBuf::new(), SIID_DESKTOPPC)).chain(
         drives()
             .into_iter()
-            .map(|drive| (drive.name, drive.path, Some(drive.icon))),
+            .map(|drive| (drive.name, drive.path, drive.icon)),
     );
     let mut paths = Vec::new();
     let mut icons = Vec::new();

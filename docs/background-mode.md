@@ -99,6 +99,11 @@ The workspace composes one from its windows:
   Printing windows with `PrintWindow` copied them before their controls had
   finished painting. Composited windows, and windows their application
   already layers itself, are still printed.
+- A layered window that first paints while a window that isn't layered yet
+  covers it takes no clicks until it paints again. So every new window is
+  layered before any repaints, and new windows repaint once more on the next
+  capture, in case one appeared over another in between. Windows that open
+  together, such as the Properties of two drives, all take clicks.
 - Window images are kept between captures. Refreshes rotate through the
   windows within a 100 ms budget, and composing uses every kept image, so a
   slow or hung window does not make the others disappear. A failed capture
@@ -201,9 +206,8 @@ Windows Explorer does not create a folder window on the background desktop.
 The pin opens a Windows 10-style file browser instead, and restores the one
 already open. **File → Open new window** opens another.
 
-- **Places.** This PC lists drives and public folders. Quick access uses the
-  public folders, because the desktop runs as SYSTEM and does not
-  impersonate the signed-in user.
+- **Places.** The navigation pane shows This PC and, under it, each drive by
+  name and letter. This PC lists the drives.
 - **Navigation.** Breadcrumbs, an editable address bar taking drive, UNC and
   file paths, Back, Forward and Up. A file's path opens its folder with the
   file selected. Esc, or clicking elsewhere, leaves the address bar. A
@@ -235,8 +239,11 @@ already open. **File → Open new window** opens another.
   under SYSTEM, in the workspace's job. It does not use `ShellExecute` or
   DDE, which could redirect the launch into an interactive session.
 - **Preview** shows text read-only (UTF-8, or UTF-16 with a byte-order
-  mark), up to 1 MiB. **Properties** is read-only. **File → Copy path**
-  copies quoted paths.
+  mark), up to 1 MiB. **File → Copy path** copies quoted paths.
+- **Properties** opens Windows' own Properties, as Explorer does: one for an
+  item, one for several files and folders together, and one for each drive,
+  or, with nothing selected, the folder shown. Asking again brings an open
+  one forward. They stay open after the window that opened them closes.
 
 Directory listing, search, copying, moving and deleting run off the UI
 thread and can be cancelled between file system calls. A folder lists at most
@@ -263,9 +270,8 @@ target.
 | Enter | Open the selected item, or press the focused button |
 | Escape | Cancel a pending delete, drag or rename; clear the search; leave the address bar |
 
-Not provided: the Recycle Bin, shell extensions, indexed search, thumbnails,
-editable ACLs and property sheets, archive folders, and OLE dragging into
-other applications. Each File Explorer window is its own process, so items
+Not provided: the Recycle Bin, the shell's context menus, indexed search,
+thumbnails, archive folders, and OLE dragging into other applications. Each File Explorer window is its own process, so items
 can't be dragged between windows; cut and paste work between them.
 Associations that need UWP activation, DDE or an interactive user session
 may not work.

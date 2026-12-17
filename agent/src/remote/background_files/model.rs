@@ -157,9 +157,6 @@ pub(super) fn location(text: &str) -> anyhow::Result<PathBuf> {
     if text.eq_ignore_ascii_case("This PC") {
         return Ok(PathBuf::new());
     }
-    if text.eq_ignore_ascii_case("Quick access") {
-        return Ok(PathBuf::from("::QuickAccess"));
-    }
     let path = PathBuf::from(text);
     ensure!(
         path.is_absolute(),
@@ -222,14 +219,13 @@ pub(super) struct Entry {
     pub kind: String,
     pub icon: i32,
 }
+/// Whether `path` is This PC, the empty path, which lists the drives.
 pub(super) fn virtual_location(path: &Path) -> bool {
-    path.as_os_str().is_empty() || path == Path::new("::QuickAccess")
+    path.as_os_str().is_empty()
 }
 pub(super) fn location_label(path: &Path) -> String {
-    if path.as_os_str().is_empty() {
+    if virtual_location(path) {
         "This PC".into()
-    } else if path == Path::new("::QuickAccess") {
-        "Quick access".into()
     } else {
         path.to_string_lossy().into_owned()
     }
@@ -313,36 +309,13 @@ pub(super) fn shell_info(path: &Path, directory: bool) -> (String, i32) {
 }
 pub(super) fn entries(path: &Path) -> anyhow::Result<Vec<Entry>> {
     if virtual_location(path) {
-        let public =
-            PathBuf::from(std::env::var("PUBLIC").unwrap_or_else(|_| "C:\\Users\\Public".into()));
-        let mut places = Vec::new();
-        for name in [
-            "Desktop",
-            "Documents",
-            "Downloads",
-            "Music",
-            "Pictures",
-            "Videos",
-        ] {
-            let folder = public.join(name);
-            if folder.is_dir() {
-                places.push((name.to_owned(), folder, "File folder"));
-            }
-        }
-        if path.as_os_str().is_empty() {
-            places.extend(
-                drives()
-                    .into_iter()
-                    .map(|drive| (drive.name, drive.path, drive.kind)),
-            );
-        }
-        return Ok(places
+        return Ok(drives()
             .into_iter()
-            .map(|(name, path, kind)| {
+            .map(|drive| {
                 let mut info = SHFILEINFOW::default();
                 unsafe {
                     SHGetFileInfoW(
-                        PCWSTR(wide(&path).as_ptr()),
+                        PCWSTR(wide(&drive.path).as_ptr()),
                         FILE_ATTRIBUTE_DIRECTORY,
                         Some(&mut info),
                         std::mem::size_of::<SHFILEINFOW>() as u32,
@@ -350,13 +323,13 @@ pub(super) fn entries(path: &Path) -> anyhow::Result<Vec<Entry>> {
                     );
                 }
                 Entry {
-                    path,
-                    name,
+                    path: drive.path,
+                    name: drive.name,
                     directory: true,
                     size: None,
                     modified: 0,
                     hidden: false,
-                    kind: kind.into(),
+                    kind: drive.kind.into(),
                     icon: info.iIcon,
                 }
             })
@@ -554,12 +527,8 @@ pub(super) fn sort_entries(rows: &mut [Entry], column: usize, descending: bool) 
         if folders != std::cmp::Ordering::Equal {
             return folders;
         }
-        // This PC lists its folders first, then the drives by letter, as Windows does.
+        // This PC lists the drives by letter, as Windows does.
         let drive = |entry: &Entry| entry.path.has_root() && entry.path.parent().is_none();
-        let drives = drive(a).cmp(&drive(b));
-        if drives != std::cmp::Ordering::Equal {
-            return drives;
-        }
         let order = match column {
             1 => a.modified.cmp(&b.modified),
             2 => a.kind.cmp(&b.kind),

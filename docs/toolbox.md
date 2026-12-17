@@ -97,8 +97,7 @@ Choosing a file sends it to the connected device:
   `Documents\MeshRMM Transferred Files`, where the viewer's own file transfers
   go.
 - On the background desktop: `C:\Users\Public\Documents\MeshRMM Transferred
-  Files`. Public Documents is what the background desktop's File Explorer
-  shows as Documents.
+  Files`. The desktop runs as SYSTEM, which has no Documents of its own.
 - With nobody signed in: Public Documents too.
 
 On a Mac, the user's file goes to `~/Documents/MeshRMM Transferred Files`,

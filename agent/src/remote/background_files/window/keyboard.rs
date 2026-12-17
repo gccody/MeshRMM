@@ -34,9 +34,9 @@ pub(super) fn message_loop(state: &RefCell<State>) {
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             keyboard.track_modifiers(&message);
-            // Esc closes a preview or Properties, as it closes Explorer's dialogs.
+            // Esc closes a preview, as it closes Explorer's dialogs.
             let root = GetAncestor(message.hwnd, GA_ROOT);
-            if message.message == WM_KEYDOWN && message.wParam.0 == 0x1b && is_text_window(root) {
+            if message.message == WM_KEYDOWN && message.wParam.0 == 0x1b && is_preview(root) {
                 let _ = DestroyWindow(root);
                 continue;
             }
@@ -46,6 +46,14 @@ pub(super) fn message_loop(state: &RefCell<State>) {
             if !handled && !IsDialogMessageW(root, &message).as_bool() {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
+            }
+            if messages::UNPAINTED.take() {
+                let _ = RedrawWindow(
+                    Some(keyboard.hwnd),
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+                );
             }
         }
     }

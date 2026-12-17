@@ -165,6 +165,8 @@ pub fn windows() -> windows::core::Result<Vec<HWND>> {
 pub struct Renderer {
     windows: Vec<WindowImage>,
     next: usize,
+    /// Windows layered on the last frame, which repaint again on the next.
+    fresh: Vec<HWND>,
 }
 
 struct WindowImage {
@@ -278,6 +280,21 @@ impl Renderer {
                 }
                 layout.push((hwnd, rect));
             }
+            // Layer every new window before repainting any into its new surface: a
+            // layered window that repaints while an unlayered one covers it takes no
+            // clicks until it repaints again. A window can also appear over another
+            // before this frame repaints it, so new windows repaint again on the next.
+            let fresh = layout
+                .iter()
+                .map(|(hwnd, _)| *hwnd)
+                .filter(|hwnd| !IsHungAppWindow(*hwnd).as_bool() && layer(*hwnd))
+                .collect();
+            let previous = std::mem::replace(&mut self.fresh, fresh);
+            for &hwnd in previous.iter().chain(&self.fresh) {
+                if IsWindowVisible(hwnd).as_bool() && !IsHungAppWindow(hwnd).as_bool() {
+                    fill(hwnd);
+                }
+            }
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
             let count = self.windows.len();
             for offset in 0..count {
@@ -363,7 +380,7 @@ impl Renderer {
 /// that can't be layered.
 unsafe fn capture(hwnd: HWND, dc: HDC, width: i32, height: i32) -> bool {
     unsafe {
-        if redirect(hwnd) {
+        if layered(hwnd) {
             let source = GetWindowDC(Some(hwnd));
             if !source.is_invalid() {
                 let copied = BitBlt(dc, 0, 0, width, height, Some(source), 0, 0, SRCCOPY).is_ok();
@@ -378,41 +395,54 @@ unsafe fn capture(hwnd: HWND, dc: HDC, width: i32, height: i32) -> bool {
     }
 }
 
-/// Gives the window a persistent layered surface unless it already has one.
-unsafe fn redirect(hwnd: HWND) -> bool {
+/// Whether the window has a persistent layered surface that a window-DC copy reads.
+unsafe fn layered(hwnd: HWND) -> bool {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        style & WS_EX_COMPOSITED.0 as isize == 0
+            && style & WS_EX_LAYERED.0 as isize != 0
+            // Only SetLayeredWindowAttributes windows paint into a window DC.
+            && GetLayeredWindowAttributes(hwnd, None, None, None).is_ok()
+    }
+}
+
+/// Gives the window a persistent layered surface, which starts empty, unless it
+/// already has one or can't have one. Returns whether it did.
+unsafe fn layer(hwnd: HWND) -> bool {
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         // A composited window paints its whole tree before PrintWindow copies
         // it, while its children's own repaints never reach a layered surface.
-        if style & WS_EX_COMPOSITED.0 as isize != 0 {
+        if style & (WS_EX_COMPOSITED.0 | WS_EX_LAYERED.0) as isize != 0 {
             return false;
-        }
-        if style & WS_EX_LAYERED.0 as isize != 0 {
-            // Only SetLayeredWindowAttributes windows paint into a window DC.
-            return GetLayeredWindowAttributes(hwnd, None, None, None).is_ok();
         }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
         if SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA).is_err() {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
             return false;
         }
-        // The new surface starts empty, so fill it before the first copy. The
-        // redraw returns once the window itself has painted, while its thread
-        // may still be painting children: paint those that are still pending,
-        // then let a round trip finish the one in progress.
-        unsafe extern "system" fn update(hwnd: HWND, _: LPARAM) -> BOOL {
-            unsafe {
-                let _ = RedrawWindow(Some(hwnd), None, None, RDW_UPDATENOW);
-            }
-            BOOL(1)
+        true
+    }
+}
+
+/// Repaints the window and its children into its layered surface. The redraw
+/// returns once the window itself has painted, while its thread may still be
+/// painting children: paint those that are still pending, then let a round trip
+/// finish the one in progress.
+unsafe fn fill(hwnd: HWND) {
+    unsafe extern "system" fn update(hwnd: HWND, _: LPARAM) -> BOOL {
+        unsafe {
+            let _ = RedrawWindow(Some(hwnd), None, None, RDW_UPDATENOW);
         }
-        let painted = RedrawWindow(
+        BOOL(1)
+    }
+    unsafe {
+        let _ = RedrawWindow(
             Some(hwnd),
             None,
             None,
             RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
-        )
-        .as_bool();
+        );
         let _ = EnumChildWindows(Some(hwnd), Some(update), LPARAM(0));
         SendMessageTimeoutW(
             hwnd,
@@ -423,7 +453,6 @@ unsafe fn redirect(hwnd: HWND) -> bool {
             100,
             None,
         );
-        painted
     }
 }
 
@@ -482,7 +511,7 @@ pub fn snapshot_bmp() -> windows::core::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::Foundation::{LRESULT, POINT};
 
     unsafe extern "system" fn slow_window(
         hwnd: HWND,
@@ -592,5 +621,101 @@ mod tests {
         })
         .join()
         .expect("capture regression thread panicked")
+    }
+
+    /// Makes a desktop Session 0's input desktop until dropped.
+    struct InputDesktop(HDESK);
+
+    impl InputDesktop {
+        fn switch(desktop: HDESK) -> windows::core::Result<Self> {
+            unsafe {
+                let previous =
+                    OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP)?;
+                let input = Self(previous);
+                SwitchDesktop(desktop)?;
+                Ok(input)
+            }
+        }
+    }
+
+    impl Drop for InputDesktop {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = SwitchDesktop(self.0);
+                let _ = CloseDesktop(self.0);
+            }
+        }
+    }
+
+    unsafe extern "system" fn plain_window(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+    }
+
+    /// Windows that appear together, such as the Properties dialogs of two drives,
+    /// take clicks once raised, even one that another covered when they appeared.
+    #[test]
+    #[ignore = "Requires a dedicated Session 0 process; creates GUI windows"]
+    fn windows_that_appear_together_take_clicks() -> windows::core::Result<()> {
+        std::thread::spawn(|| unsafe {
+            let station = OpenWindowStationW(w!("WinSta0"), false, 0x000f037f)?;
+            SetProcessWindowStation(station)?;
+            let owner = Desktop::create()?;
+            let _binding = Desktop::bind()?;
+            // Layered windows take clicks only on the input desktop, which the
+            // workspace makes the background desktop.
+            let _input = InputDesktop::switch(owner.handle)?;
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(plain_window),
+                lpszClassName: w!("MeshRMMLayeringTest"),
+                hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&class), 0);
+            let create = |offset, size| {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    class.lpszClassName,
+                    w!(""),
+                    WS_POPUP | WS_VISIBLE,
+                    offset,
+                    offset,
+                    size,
+                    size,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            // The second covers all of the first.
+            let lower = create(20, 200)?;
+            let upper = create(10, 240)?;
+            let screen = GetDC(None);
+            let output = WindowImage::new(lower, WIDTH as i32, HEIGHT as i32, screen)?;
+            ReleaseDC(None, screen);
+            Renderer::default().paint(output.dc)?;
+            SetWindowPos(
+                lower,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )?;
+            for x in [30, 120] {
+                assert_eq!(WindowFromPoint(POINT { x, y: 100 }), lower, "at x {x}");
+            }
+            DestroyWindow(lower)?;
+            DestroyWindow(upper)?;
+            Ok(())
+        })
+        .join()
+        .expect("layering regression thread panicked")
     }
 }

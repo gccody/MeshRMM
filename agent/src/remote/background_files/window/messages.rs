@@ -1,6 +1,13 @@
 //! The file browser window procedure and its message handlers.
 use super::*;
 
+thread_local! {
+    /// Whether a paint drew nothing because the state was in use, as it is when a
+    /// command or result moves controls, which paints them on the spot. The
+    /// message loop repaints once the state is free.
+    pub(super) static UNPAINTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(super) unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -229,10 +236,12 @@ unsafe fn state_message(
                 paint(hwnd, &state);
                 return Some(LRESULT(0));
             }
+            UNPAINTED.set(true);
             return Some(DefWindowProcW(hwnd, message, wparam, lparam));
         }
         if message == WM_DRAWITEM {
             let Ok(state) = cell.try_borrow() else {
+                UNPAINTED.set(true);
                 return Some(LRESULT(0));
             };
             let draw = &*(lparam.0 as *const DRAWITEMSTRUCT);
