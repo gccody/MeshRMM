@@ -343,7 +343,25 @@ esac
 
 /// A zipped `MeshRMM Agent.app`, as the release ships it.
 #[cfg(unix)]
+/// artifacts.json's entry for `target`'s build `contents` in `file`, not a
+/// Windows one, signed with the test release key, which the server then
+/// trusts.
+fn release_artifact(target: &str, file: &str, contents: &[u8]) -> serde_json::Value {
+    meshrmm_self_update::testing::trust_test_key();
+    let digest = sha256(contents);
+    serde_json::json!({
+        "file": file,
+        "sha256": digest,
+        "signature": meshrmm_self_update::testing::sign(target, "1.2.0", &digest),
+    })
+}
+
 fn agent_archive() -> Vec<u8> {
+    app_archive(b"agent")
+}
+
+/// The Agent app, zipped as the release ships it, with `executable` as its program.
+fn app_archive(executable: &[u8]) -> Vec<u8> {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -359,7 +377,7 @@ fn agent_archive() -> Vec<u8> {
             SimpleFileOptions::default().unix_permissions(0o755),
         )
         .unwrap();
-    writer.write_all(b"agent").unwrap();
+    writer.write_all(executable).unwrap();
     writer
         .start_file(
             "MeshRMM Agent.app/Contents/Info.plist",
@@ -435,7 +453,7 @@ async fn the_server_signs_macos_builds_with_the_company_developer_id() {
         ],
         serde_json::json!({
             "agent-windows-x64": windows_artifact("agent-windows-x64", "meshrmm-agent-windows-x64.exe", &windows),
-            "agent-macos": { "file": "meshrmm-agent-macos.zip", "sha256": sha256(&archive) },
+            "agent-macos": release_artifact("agent-macos", "meshrmm-agent-macos.zip", &archive),
         }),
     );
     let state = meshrmm_server::prepare(signing_config(dir.path(), &rcodesign))
@@ -530,7 +548,7 @@ async fn a_failed_signing_keeps_the_macos_installer_unavailable() {
         dir.path(),
         &[("meshrmm-agent-macos.zip", &archive)],
         serde_json::json!({
-            "agent-macos": { "file": "meshrmm-agent-macos.zip", "sha256": sha256(&archive) },
+            "agent-macos": release_artifact("agent-macos", "meshrmm-agent-macos.zip", &archive),
         }),
     );
     let state = meshrmm_server::prepare(signing_config(dir.path(), &rcodesign))
@@ -551,6 +569,85 @@ async fn a_failed_signing_keeps_the_macos_installer_unavailable() {
     assert!(String::from_utf8_lossy(&body).contains("could not sign"));
     let (status, _, _) = get(&router, "/downloads/release/meshrmm-agent-macos.zip").await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_server_signs_only_macos_builds_the_release_key_signed() {
+    use meshrmm_server::downloads::SigningStatus;
+    let dir = tempfile::tempdir().unwrap();
+    let rcodesign = fake_rcodesign(dir.path(), false);
+    let archive = agent_archive();
+    let viewer = app_archive(b"a viewer of someone else's");
+    write_downloads(
+        dir.path(),
+        &[
+            ("meshrmm-agent-macos.zip", &archive),
+            ("meshrmm-remote-macos-arm64.zip", &viewer),
+        ],
+        serde_json::json!({
+            "agent-macos": release_artifact("agent-macos", "meshrmm-agent-macos.zip", &archive),
+            "client-macos-arm64": {
+                "file": "meshrmm-remote-macos-arm64.zip",
+                "sha256": sha256(&viewer),
+            },
+        }),
+    );
+    let state = meshrmm_server::prepare(signing_config(dir.path(), &rcodesign))
+        .await
+        .unwrap();
+    assert_eq!(
+        state.downloads.refused_for_signing(),
+        ["client-macos-arm64"]
+    );
+    let downloads = state.downloads.clone();
+    let router = meshrmm_server::http::router(state);
+    downloads.start_signing();
+    assert_eq!(wait_for_signing(&downloads).await, SigningStatus::Signed);
+
+    let (status, _, signed) = get(&router, "/downloads/meshrmm-agent-macos.zip").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(signed, archive);
+    let (status, _, body) = get(&router, "/downloads/meshrmm-remote-macos-arm64.zip").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let body = String::from_utf8_lossy(&body);
+    assert!(
+        body.contains("isn't signed with the MeshRMM release key"),
+        "{body}"
+    );
+    let (_, _, body) = get(&router, "/downloads/update-manifest.json").await;
+    let manifest = meshrmm_self_update::UpdateManifest::parse(&body).unwrap();
+    assert!(manifest.releases["agent-macos"].developer_id.is_some());
+    assert_eq!(manifest.releases["client-macos-arm64"].developer_id, None);
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert_eq!(calls.matches("sign\n").count(), 1, "{calls}");
+
+    // A build that changed after the server checked it isn't signed either.
+    let dir = tempfile::tempdir().unwrap();
+    let rcodesign = fake_rcodesign(dir.path(), false);
+    write_downloads(
+        dir.path(),
+        &[("meshrmm-agent-macos.zip", &archive)],
+        serde_json::json!({
+            "agent-macos": release_artifact("agent-macos", "meshrmm-agent-macos.zip", &archive),
+        }),
+    );
+    let state = meshrmm_server::prepare(signing_config(dir.path(), &rcodesign))
+        .await
+        .unwrap();
+    std::fs::write(
+        dir.path().join("downloads/meshrmm-agent-macos.zip"),
+        app_archive(b"changed"),
+    )
+    .unwrap();
+    state.downloads.start_signing();
+    let SigningStatus::Failed(error) = wait_for_signing(&state.downloads).await else {
+        panic!("signing succeeded");
+    };
+    assert!(
+        error.contains("no longer the build the release key signed"),
+        "{error}"
+    );
 }
 
 /// A stand-in RFC 3161 time-stamping service on this computer, which

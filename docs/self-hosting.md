@@ -562,6 +562,13 @@ wait for their update. Later starts reuse the signed builds in
 server needs outbound access to Apple: `http://timestamp.apple.com` for the
 signature's timestamp, and HTTPS to Apple's notary service to notarize.
 
+Your Developer ID vouches only for MeshRMM's own builds: the server signs a
+build only if the MeshRMM release key signed it, and signs a copy it has
+checked is still that build. A build without that signature, such as one
+you built yourself without a release key of your own (see
+[releases](releases.md#local-and-development-builds)), stays unsigned, the
+server logs why, and its download answers 503.
+
 A Mac signed with your Developer ID only takes updates signed by the same
 team. A renewed certificate from the same team works; a different team's
 means reinstalling the Macs and viewers.

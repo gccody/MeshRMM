@@ -174,7 +174,11 @@ impl Downloads {
                     .map_or_else(BTreeMap::new, |(_, builds)| {
                         builds
                             .iter()
-                            .filter(|(target, _)| MACOS_TARGETS.contains(&target.as_str()))
+                            // Only MeshRMM's own builds: the Developer ID vouches for them.
+                            .filter(|(target, _)| {
+                                MACOS_TARGETS.contains(&target.as_str())
+                                    && !inner.unsigned.contains(target)
+                            })
                             .map(|(target, artifact)| {
                                 (
                                     target.clone(),
@@ -234,7 +238,8 @@ impl Downloads {
 
     /// Whether the company signs `target`'s build when the release key has.
     fn signs(&self, target: &str) -> bool {
-        is_windows_target(target) && self.inner.authenticode.is_some()
+        (is_windows_target(target) && self.inner.authenticode.is_some())
+            || (MACOS_TARGETS.contains(&target) && self.inner.developer_id.is_some())
     }
 
     /// Where signing the macOS builds with the company's Developer ID stands,
