@@ -34,6 +34,7 @@ lettre = { version = "0.11.23", default-features = false, features = ["builder",
 meshrmm-log-file.workspace = true
 meshrmm-protocol-types.workspace = true
 meshrmm-self-update.workspace = true
+meshrmm-turn-stream.workspace = true
 openidconnect = { version = "4.0.1", default-features = false, features = ["accept-string-booleans"] }
 # webauthn-rs verifies with OpenSSL; building it from source keeps the server
 # free of a system OpenSSL, as the static Linux builds need.

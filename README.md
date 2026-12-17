@@ -271,6 +271,8 @@ For developers:
   set up, and how the server and the Agent are built
 - [Development](docs/development.md): building, running, testing and
   installing local builds
+- [Fuzzing](docs/fuzzing.md): the fuzz targets for what MeshRMM reads from
+  other computers, and running them
 - [Devices](docs/devices.md): enrollment, companies, tags, notes, the
   device list, resource monitoring, updates and removal
 - [Custom fields](docs/custom-fields.md): fields on devices and companies,

@@ -1,0 +1,16 @@
+[package]
+name = "meshrmm-turn-stream"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "TURN's messages on a stream (RFC 8656, section 12.5), as the MeshRMM server reads TURN over TLS"
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tracing.workspace = true

@@ -1,0 +1,6 @@
+target
+corpus
+artifacts
+coverage
+# scripts/fuzz.sh copies the main workspace's in before each build.
+Cargo.lock

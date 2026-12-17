@@ -3781,6 +3781,7 @@ dependencies = [
  "meshrmm-protocol-types",
  "meshrmm-self-update",
  "meshrmm-signaling-client",
+ "meshrmm-turn-stream",
  "openidconnect",
  "openssl",
  "rcgen 0.14.10",
@@ -3855,6 +3856,15 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "meshrmm-turn-stream"
+version = "0.2.0"
+dependencies = [
+ "bytes",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
