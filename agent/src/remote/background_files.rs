@@ -15,10 +15,7 @@ use model::*;
 use paint::*;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 use window::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
@@ -27,7 +24,7 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Time::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, SetFocus,
+    GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL,
 };
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -78,11 +75,22 @@ const SORT_NAME: usize = 240;
 const SORT_DATE: usize = 241;
 const SORT_TYPE: usize = 242;
 const SORT_SIZE: usize = 243;
+/// Sorts search results by the folder they are in.
+const SORT_FOLDER: usize = 244;
+const OPEN_NOTEPAD: usize = 245;
 const MAX_ENTRIES: usize = 20_000;
 const MAX_PREVIEW: u64 = 1024 * 1024;
 const UPDATE_SELECTION: u32 = WM_APP + 1;
 const NAVIGATE: u32 = WM_APP + 2;
+/// Drops the dragged items; `wparam` is 1 to copy them and `lparam` the pointer
+/// in screen coordinates.
 const DROP_FILES: u32 = WM_APP + 3;
+/// Selects a new name's stem in the label editor; `wparam` is the item being renamed.
+const SELECT_STEM: u32 = WM_APP + 4;
+/// Shows where the dragged items would go; it takes DROP_FILES' parameters.
+const DRAG_OVER: u32 = WM_APP + 5;
+/// Checks whether the address bar was left, once the focus has moved.
+const ADDRESS_BLUR: u32 = WM_APP + 6;
 
 fn window_text(hwnd: HWND) -> String {
     unsafe {
@@ -139,6 +147,32 @@ fn modified_text(value: u64) -> String {
     }
     String::new()
 }
+/// "1 item", "2 items".
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!(
+        "{} {}",
+        thousands(n as u64),
+        if n == 1 { one } else { many }
+    )
+}
+/// `value` with the user's thousands separator: "1,234,567".
+fn thousands(value: u64) -> String {
+    let mut separator = [0u16; 8];
+    let length = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_STHOUSAND, Some(&mut separator)) };
+    let separator = match usize::try_from(length) {
+        Ok(length) if length > 1 => String::from_utf16_lossy(&separator[..length - 1]),
+        _ => ",".into(),
+    };
+    let digits = value.to_string();
+    let mut result = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            result.push_str(&separator);
+        }
+        result.push(digit);
+    }
+    result
+}
 fn size_text(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} bytes")
@@ -148,6 +182,34 @@ fn size_text(bytes: u64) -> String {
         format!("{:.1} MB", bytes as f64 / 1048576.0)
     } else {
         format!("{:.1} GB", bytes as f64 / 1073741824.0)
+    }
+}
+
+/// Where dragged items are: over the listed folder's empty space, a list item, or a
+/// navigation pane entry.
+#[derive(Clone, Copy, PartialEq)]
+enum Spot {
+    Folder,
+    List(usize),
+    Nav(usize),
+}
+
+/// The text of navigation pane entry `index`.
+fn nav_text(nav: HWND, index: usize) -> String {
+    unsafe {
+        let length = SendMessageW(nav, LB_GETTEXTLEN, Some(WPARAM(index)), None).0;
+        let Ok(length) = usize::try_from(length) else {
+            return String::new();
+        };
+        let mut text = vec![0u16; length + 1];
+        let copied = SendMessageW(
+            nav,
+            LB_GETTEXT,
+            Some(WPARAM(index)),
+            Some(LPARAM(text.as_mut_ptr() as isize)),
+        )
+        .0;
+        String::from_utf16_lossy(&text[..usize::try_from(copied).unwrap_or(0).min(length)])
     }
 }
 
@@ -161,7 +223,8 @@ struct State {
     crumbs: Vec<(HWND, PathBuf, i32)>,
     address_edit: bool,
     dragging: Vec<PathBuf>,
-    control_down: bool,
+    /// The navigation pane entry the dragged items would be dropped in.
+    drop_nav: Option<usize>,
     undo_stack: Vec<Vec<UndoAction>>,
     font: HFONT,
     symbols: HFONT,
@@ -176,7 +239,11 @@ struct State {
     history: History,
     travel: Option<usize>,
     receiver: Option<std::sync::mpsc::Receiver<anyhow::Result<ResultData>>>,
-    cancelled: Arc<AtomicBool>,
+    progress: Arc<Progress>,
+    /// Items to select when the folder they are in is listed next.
+    reveal: Vec<PathBuf>,
+    /// The list's layout: the DETAILS, SMALL or LARGE command.
+    view: usize,
     sort: usize,
     descending: bool,
     hidden: bool,
@@ -205,13 +272,13 @@ impl State {
         );
         let (sender, receiver) = std::sync::mpsc::channel();
         self.receiver = Some(receiver);
-        self.cancelled = Arc::new(AtomicBool::new(false));
-        let cancelled = self.cancelled.clone();
+        self.progress = Arc::new(Progress::default());
+        let progress = self.progress.clone();
         self.pending_delete.clear();
         self.layout();
         set_text(self.status, "Working…");
         std::thread::spawn(move || {
-            let _ = sender.send(work.execute_cancellable(&cancelled));
+            let _ = sender.send(work.run(&progress));
         });
         Ok(())
     }
@@ -275,32 +342,85 @@ impl State {
             }
         }
     }
+    /// Highlights the folder that dragged items would be dropped in, as Explorer does.
+    fn highlight_drop(&mut self, spot: Option<Spot>) {
+        let item = match spot {
+            Some(Spot::List(item)) => Some(item),
+            _ => None,
+        };
+        let nav = match spot {
+            Some(Spot::Nav(index)) => Some(index),
+            _ => None,
+        };
+        unsafe {
+            let current = usize::try_from(
+                SendMessageW(
+                    self.list,
+                    LVM_GETNEXTITEM,
+                    Some(WPARAM(usize::MAX)),
+                    Some(LPARAM(LVNI_DROPHILITED as isize)),
+                )
+                .0,
+            )
+            .ok();
+            if current != item {
+                for (index, highlighted) in [(current, false), (item, true)] {
+                    let Some(index) = index else {
+                        continue;
+                    };
+                    let state = LVITEMW {
+                        stateMask: LVIS_DROPHILITED,
+                        state: if highlighted {
+                            LVIS_DROPHILITED
+                        } else {
+                            LIST_VIEW_ITEM_STATE_FLAGS(0)
+                        },
+                        ..Default::default()
+                    };
+                    SendMessageW(
+                        self.list,
+                        LVM_SETITEMSTATE,
+                        Some(WPARAM(index)),
+                        Some(LPARAM((&state as *const LVITEMW) as isize)),
+                    );
+                }
+            }
+            if self.drop_nav != nav {
+                for index in [self.drop_nav, nav].into_iter().flatten() {
+                    let mut bounds = RECT::default();
+                    SendMessageW(
+                        self.nav,
+                        LB_GETITEMRECT,
+                        Some(WPARAM(index)),
+                        Some(LPARAM((&mut bounds as *mut RECT) as isize)),
+                    );
+                    let _ = InvalidateRect(Some(self.nav), Some(&bounds), false);
+                }
+                self.drop_nav = nav;
+            }
+        }
+    }
     fn selection_status(&self) {
-        if self.receiver.is_some() || !self.pending_delete.is_empty() {
+        // A drag or a confirmation shows its own instructions.
+        if self.receiver.is_some() || !self.pending_delete.is_empty() || !self.dragging.is_empty() {
             return;
         }
         let selection = self.selection();
-        set_text(
-            self.status,
-            &format!(
-                "{} items{}{}",
-                self.visible.len(),
-                if selection.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "    {} items selected    {}",
-                        selection.len(),
-                        size_text(selection.iter().filter_map(|e| e.size).sum())
-                    )
-                },
-                if self.searching {
-                    "    Search results"
-                } else {
-                    ""
-                }
-            ),
-        );
+        let mut status = count(self.visible.len(), "item", "items");
+        if !selection.is_empty() {
+            status += &format!("    {} selected", count(selection.len(), "item", "items"));
+            // Like Explorer, the size counts the selected files, not what folders hold.
+            if selection.iter().any(|e| e.size.is_some()) {
+                status += &format!(
+                    "    {}",
+                    size_text(selection.iter().filter_map(|e| e.size).sum())
+                );
+            }
+        }
+        if self.searching {
+            status += "    Search results";
+        }
+        set_text(self.status, &status);
     }
     fn render(&mut self, edit: Option<&Path>, restore: Option<Vec<PathBuf>>) {
         let selected: Vec<_> = if edit.is_some() {
@@ -311,7 +431,27 @@ impl State {
         sort_entries(&mut self.rows, self.sort, self.descending);
         unsafe {
             let header = HWND(SendMessageW(self.list, LVM_GETHEADER, None, None).0 as *mut _);
-            for index in 0..4 {
+            // Search results come from many folders, so they show which one.
+            let columns = SendMessageW(header, HDM_GETITEMCOUNT, None, None).0;
+            if self.searching && columns == 4 {
+                let mut text = wide("Folder");
+                let column = LVCOLUMNW {
+                    mask: LVCF_TEXT | LVCF_WIDTH | LVCF_FMT,
+                    cx: 300,
+                    fmt: LVCFMT_LEFT,
+                    pszText: PWSTR(text.as_mut_ptr()),
+                    ..Default::default()
+                };
+                SendMessageW(
+                    self.list,
+                    LVM_INSERTCOLUMNW,
+                    Some(WPARAM(4)),
+                    Some(LPARAM((&column as *const LVCOLUMNW) as isize)),
+                );
+            } else if !self.searching && columns == 5 {
+                SendMessageW(self.list, LVM_DELETECOLUMN, Some(WPARAM(4)), None);
+            }
+            for index in 0..if self.searching { 5 } else { 4 } {
                 let mut item = HDITEMW {
                     mask: HDI_FORMAT,
                     fmt: HEADER_CONTROL_FORMAT_FLAGS(
@@ -345,6 +485,8 @@ impl State {
             .map(|(i, _)| i)
             .collect();
         let mut edit_index = None;
+        let cut =
+            self.cut && self.clipboard_sequence == meshrmm_file_transfer::clipboard_sequence();
         unsafe {
             let _ = SetPropW(
                 self.hwnd,
@@ -364,14 +506,30 @@ impl State {
                         .to_string_lossy()
                         .into_owned()
                 };
-                let values = [
+                let mut values = vec![
                     display_name,
                     modified_text(entry.modified),
                     entry.kind.clone(),
-                    entry
-                        .size
-                        .map_or_else(String::new, |size| format!("{} KB", size.div_ceil(1024))),
+                    entry.size.map_or_else(String::new, |size| {
+                        format!("{} KB", thousands(size.div_ceil(1024)))
+                    }),
                 ];
+                if self.searching {
+                    values.push(
+                        entry
+                            .path
+                            .parent()
+                            .map(|folder| folder.display().to_string())
+                            .unwrap_or_default(),
+                    );
+                }
+                // As in Explorer, hidden items look faded, and so do cut items until
+                // they are pasted.
+                let chosen = selected.contains(&entry.path) || edit == Some(entry.path.as_path());
+                let faded = entry.hidden || (cut && self.copied.contains(&entry.path));
+                let state = LIST_VIEW_ITEM_STATE_FLAGS(
+                    if chosen { LVIS_SELECTED.0 } else { 0 } | if faded { LVIS_CUT.0 } else { 0 },
+                );
                 for (column, value) in values.iter().enumerate() {
                     let mut text = wide(value);
                     let item = LVITEMW {
@@ -385,14 +543,8 @@ impl State {
                         iSubItem: column as i32,
                         pszText: PWSTR(text.as_mut_ptr()),
                         iImage: entry.icon,
-                        stateMask: LVIS_SELECTED,
-                        state: if selected.contains(&entry.path)
-                            || edit == Some(entry.path.as_path())
-                        {
-                            LVIS_SELECTED
-                        } else {
-                            LIST_VIEW_ITEM_STATE_FLAGS(0)
-                        },
+                        stateMask: LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_CUT.0),
+                        state,
                         ..Default::default()
                     };
                     SendMessageW(
@@ -409,6 +561,24 @@ impl State {
                 if edit == Some(entry.path.as_path()) {
                     edit_index = Some(index);
                 }
+            }
+            if let Some(index) = self
+                .visible
+                .iter()
+                .position(|row| selected.contains(&self.rows[*row].path))
+            {
+                let item = LVITEMW {
+                    stateMask: LVIS_FOCUSED,
+                    state: LVIS_FOCUSED,
+                    ..Default::default()
+                };
+                SendMessageW(
+                    self.list,
+                    LVM_SETITEMSTATE,
+                    Some(WPARAM(index)),
+                    Some(LPARAM((&item as *const LVITEMW) as isize)),
+                );
+                SendMessageW(self.list, LVM_ENSUREVISIBLE, Some(WPARAM(index)), None);
             }
             SendMessageW(self.list, WM_SETREDRAW, Some(WPARAM(1)), None);
             let _ = RemovePropW(self.hwnd, w!("MeshRMMReplacingRows"));
@@ -427,21 +597,38 @@ impl State {
         };
         let result = match receiver.try_recv() {
             Ok(value) => value,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                let status = self.progress.status();
+                if !status.is_empty() && window_text(self.status) != status {
+                    set_text(self.status, &status);
+                }
+                return Ok(());
+            }
             Err(error) => Err(error.into()),
         };
         self.receiver = None;
         self.layout();
         if result.is_err() {
             self.travel = None;
-            set_text(self.location, &location_label(&self.path));
+            if self.address_edit {
+                // Like Explorer, a typed address that fails stays to be corrected.
+                unsafe {
+                    SendMessageW(self.location, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                }
+            } else {
+                set_text(self.location, &location_label(&self.path));
+            }
         }
         match result? {
             ResultData::Opened(path) => {
-                set_text(self.status, &format!("Opened {}", path.display()))
+                set_text(self.status, &format!("Opened {}.", path.display()))
             }
-            ResultData::Preview { path, text } => {
-                show_preview(&path, &text)?;
+            ResultData::Text {
+                title,
+                text,
+                monospace,
+            } => {
+                show_text(&title, &text, monospace)?;
                 self.selection_status();
             }
             ResultData::List {
@@ -449,6 +636,7 @@ impl State {
                 rows,
                 status,
                 rename,
+                select,
                 search,
                 clipboard,
                 undo,
@@ -480,11 +668,22 @@ impl State {
                 if path != self.path {
                     set_text(self.search, "");
                 }
-                let restore = if self.path == path {
+                let restore = if !select.is_empty() {
+                    select
+                } else if self.reveal.first().and_then(|item| item.parent()) == Some(&path) {
+                    std::mem::take(&mut self.reveal)
+                } else if self.path == path {
                     self.selection().into_iter().map(|e| e.path).collect()
                 } else {
-                    Vec::new()
+                    // Like Explorer, going up selects the folder (or drive) you came from.
+                    let came_from = if path.as_os_str().is_empty() {
+                        self.path.ancestors().last()
+                    } else {
+                        self.path.ancestors().find(|a| a.parent() == Some(&path))
+                    };
+                    came_from.map(Path::to_path_buf).into_iter().collect()
                 };
+                self.reveal.clear();
                 self.path = path;
                 self.rows = rows;
                 self.visible.clear();
@@ -498,6 +697,13 @@ impl State {
                     set_text(self.status, &status);
                 }
                 unsafe {
+                    // The navigation pane highlights the place shown, if it lists it.
+                    let place = self
+                        .nav_paths
+                        .iter()
+                        .position(|place| place == &self.path)
+                        .unwrap_or(usize::MAX);
+                    SendMessageW(self.nav, LB_SETCURSEL, Some(WPARAM(place)), None);
                     for (id, enabled) in [
                         (BACK, !self.history.back.is_empty()),
                         (FORWARD, !self.history.forward.is_empty()),

@@ -19,9 +19,11 @@ impl State {
             RUN_TASK => {
                 self.run_visible = true;
                 self.pending = None;
+                self.notice.clear();
                 unsafe {
                     if let Ok(edit) = GetDlgItem(Some(self.hwnd), RUN_EDIT as i32) {
                         let _ = SetFocus(Some(edit));
+                        SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                     }
                 }
             }
@@ -60,32 +62,31 @@ impl State {
                 self.grouped = !self.grouped;
                 self.rebuild();
             }
+            EXPAND => self.expand(None),
             END_TREE => self.request_end(true)?,
             GO_DETAILS => self.go_to_details()?,
-            PRIORITY_NORMAL..=PRIORITY_HIGH => {
-                let row = self
+            GO_SERVICES => self.go_to_services()?,
+            OPEN_LOCATION => self.open_location()?,
+            PRIORITY_LOW..=PRIORITY_HIGH => {
+                let process = self
                     .selected()
                     .and_then(|r| r.processes.first())
                     .map(|i| self.snapshot.processes[*i].clone())
                     .context("Select a process first.")?;
-                let class = [
-                    NORMAL_PRIORITY_CLASS.0,
-                    IDLE_PRIORITY_CLASS.0,
-                    HIGH_PRIORITY_CLASS.0,
-                ][id - PRIORITY_NORMAL];
-                self.notice = format!("Change {} priority to {}?", row.name, priority(class));
-                self.pending = Some(Pending::Priority(row, class));
+                let class = PRIORITIES[id - PRIORITY_LOW];
+                self.notice = format!(
+                    "Change the priority of {} (PID {}) to {}? Some programs become unstable.",
+                    process.name,
+                    process.pid,
+                    priority(class)
+                );
+                self.pending = Some(Pending::Priority(process, class));
             }
             RESET_HISTORY => {
                 self.history.clear();
                 self.rebuild();
             }
             SERVICE_START | SERVICE_STOP | SERVICE_RESTART => self.request_service(id)?,
-            COPY => {
-                if let Some(row) = self.selected() {
-                    self.notice = row.cells.join("  |  ");
-                }
-            }
             _ => {}
         }
         self.check_menu_items();
@@ -135,14 +136,65 @@ impl State {
         let mut text = [0u16; 32768];
         let count = unsafe { GetWindowTextW(edit, &mut text) };
         let command = String::from_utf16_lossy(&text[..count as usize]);
-        ensure!(
-            !command.trim().is_empty(),
-            "Enter a program and optional arguments."
-        );
-        launch(&command)?;
+        if let Err(error) = launch(&command) {
+            // As in the Run dialog, the next try replaces the command that failed.
+            unsafe { SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
+            return Err(error);
+        }
         self.run_visible = false;
-        self.notice = "Task started on the isolated background desktop as SYSTEM.".into();
+        self.notice = format!("Started {}.", command.trim());
         self.refresh();
+        Ok(())
+    }
+    /// Opens File Explorer with the selected program's file selected in its folder.
+    fn open_location(&mut self) -> anyhow::Result<()> {
+        let row = self.selected().context("Select an item first.")?;
+        let path = if let Some(startup) = self.startup(&row.key) {
+            match &startup.file {
+                Some((path, _)) => path.clone(),
+                None => crate::remote::background::launch::program_file(&startup.command)
+                    .with_context(|| format!("Windows cannot find {}.", startup.command))?,
+            }
+        } else {
+            row.processes
+                .first()
+                .map(|i| std::path::PathBuf::from(&self.snapshot.processes[*i].path))
+                .filter(|path| path.is_absolute())
+                .context("Windows doesn't report where this process's file is.")?
+        };
+        crate::remote::background::launch::explore(
+            &path,
+            &std::env::current_exe()?,
+            PROCESS_CREATION_FLAGS(0),
+        )?;
+        Ok(())
+    }
+    /// Shows the Services tab with the first service the selected process runs selected.
+    fn go_to_services(&mut self) -> anyhow::Result<()> {
+        let pid = self
+            .selected()
+            .and_then(|r| r.processes.first())
+            .map(|i| self.snapshot.processes[*i].pid)
+            .context("Select a process first.")?;
+        let key = self
+            .snapshot
+            .services
+            .iter()
+            .find(|s| s.pid == pid && pid != 0)
+            .map(|s| Key::Service(s.name.clone()))
+            .context("This process runs no services.")?;
+        self.change_tab(Tab::Services);
+        unsafe {
+            SendMessageW(
+                self.tabs,
+                TCM_SETCURSEL,
+                Some(WPARAM(Tab::Services.index())),
+                None,
+            );
+        }
+        if let Some(index) = self.rows.iter().position(|r| r.key == key) {
+            self.select(index);
+        }
         Ok(())
     }
     fn go_to_details(&mut self) -> anyhow::Result<()> {
@@ -208,7 +260,7 @@ impl State {
         ));
         Ok(())
     }
-    fn check_menu_items(&self) {
+    pub(super) fn check_menu_items(&self) {
         unsafe {
             let menu = self.menu;
             let _ = CheckMenuItem(

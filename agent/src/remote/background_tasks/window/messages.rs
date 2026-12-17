@@ -9,6 +9,14 @@ pub(super) unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     unsafe {
         let cell = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<State>;
+        if let Some(result) = crate::win32::keep_focus(
+            hwnd,
+            message,
+            wparam,
+            GetDlgItem(Some(hwnd), LIST as i32).unwrap_or_default(),
+        ) {
+            return result;
+        }
         if message == WM_NCCALCSIZE {
             return client_area(hwnd, message, wparam, lparam);
         }
@@ -30,6 +38,40 @@ pub(super) unsafe extern "system" fn window_proc(
         if message == WM_DESTROY {
             PostQuitMessage(0);
             return LRESULT(0);
+        }
+        if matches!(message, WM_NCPAINT | WM_NCACTIVATE | WM_PRINT) {
+            let result = crate::remote::background::default_frame(hwnd, message, wparam, lparam);
+            let dc = if message == WM_PRINT {
+                HDC(wparam.0 as *mut _)
+            } else {
+                GetWindowDC(Some(hwnd))
+            };
+            if !dc.is_invalid() {
+                caption(hwnd, dc);
+                if message != WM_PRINT {
+                    ReleaseDC(Some(hwnd), dc);
+                }
+            }
+            return result;
+        }
+        if message == WM_MEASUREITEM && lparam.0 != 0 {
+            let item = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
+            if item.CtlType == ODT_MENU {
+                measure_menu_title(hwnd, item);
+                return LRESULT(1);
+            }
+        }
+        if message == WM_DRAWITEM && lparam.0 != 0 {
+            let item = &*(lparam.0 as *const DRAWITEMSTRUCT);
+            if item.CtlType == ODT_MENU {
+                draw_menu_title(item);
+                return LRESULT(1);
+            }
+        }
+        if message == WM_CTLCOLORSTATIC {
+            // The status line sits on the window's white background.
+            SetBkColor(HDC(wparam.0 as *mut _), WHITE);
+            return LRESULT(GetStockObject(WHITE_BRUSH).0 as isize);
         }
         if !cell.is_null()
             && let Some(result) = state_message(hwnd, &*cell, message, wparam, lparam)
@@ -102,23 +144,6 @@ unsafe fn state_message(
             );
             return Some(LRESULT(0));
         }
-        if matches!(message, WM_NCPAINT | WM_NCACTIVATE | WM_PRINT) {
-            let result = DefWindowProcW(hwnd, message, wparam, lparam);
-            if let Ok(state) = cell.try_borrow() {
-                let dc = if message == WM_PRINT {
-                    HDC(wparam.0 as *mut _)
-                } else {
-                    GetWindowDC(Some(hwnd))
-                };
-                if !dc.is_invalid() {
-                    caption(&state, dc);
-                    if message != WM_PRINT {
-                        ReleaseDC(Some(hwnd), dc);
-                    }
-                }
-            }
-            return Some(result);
-        }
         if message == WM_NOTIFY && lparam.0 != 0 {
             let notification = &*(lparam.0 as *const NMHDR);
             if notification.code == NM_CUSTOMDRAW
@@ -129,6 +154,27 @@ unsafe fn state_message(
             {
                 return Some(result);
             }
+            if notification.code == LVN_ITEMCHANGING
+                && let Ok(state) = cell.try_borrow()
+                && notification.hwndFrom == state.list
+            {
+                return heading_change(hwnd, &state, &*(lparam.0 as *const NMLISTVIEW));
+            }
+        }
+        if message == WM_CONTEXTMENU {
+            let point = (lparam.0 != -1).then_some(POINT {
+                x: lparam.0 as i16 as i32,
+                y: (lparam.0 >> 16) as i16 as i32,
+            });
+            let menu = cell.try_borrow().ok().and_then(|state| {
+                (HWND(wparam.0 as *mut _) == state.list)
+                    .then(|| context_menu(&state, point))
+                    .flatten()
+            });
+            if let Some((menu, point)) = menu {
+                track_menu(hwnd, menu, point);
+            }
+            return Some(LRESULT(0));
         }
         let Ok(mut state) = cell.try_borrow_mut() else {
             return None;
@@ -145,23 +191,15 @@ unsafe fn state_message(
                 state.layout();
                 Ok(())
             }
+            SELECT_ROW => {
+                if state.rows.get(wparam.0).is_some_and(|r| !r.section) {
+                    state.select(wparam.0);
+                }
+                Ok(())
+            }
             WM_COMMAND => state.command(wparam.0 & 0xffff),
             WM_NOTIFY if lparam.0 != 0 => {
                 notification(hwnd, &mut state, lparam);
-                Ok(())
-            }
-            WM_CONTEXTMENU => {
-                let point = if lparam.0 == -1 {
-                    let mut p = POINT::default();
-                    let _ = GetCursorPos(&mut p);
-                    p
-                } else {
-                    POINT {
-                        x: lparam.0 as i16 as i32,
-                        y: (lparam.0 >> 16) as i16 as i32,
-                    }
-                };
-                context_menu(&state, point);
                 Ok(())
             }
             _ => return None,
@@ -175,6 +213,37 @@ unsafe fn state_message(
         }
         Some(LRESULT(0))
     }
+}
+
+/// Section headings ("Apps (2)") only label the rows below them: they never take the focus
+/// or the selection. A click on one selects nothing, and the keyboard steps over it.
+unsafe fn heading_change(hwnd: HWND, state: &State, change: &NMLISTVIEW) -> Option<LRESULT> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    let index = usize::try_from(change.iItem).ok()?;
+    if change.uChanged.0 & LVIF_STATE.0 == 0 {
+        return None;
+    }
+    if !state.rows.get(index).is_some_and(|r| r.section) {
+        // The keyboard deselects the row it leaves before it selects the next one.
+        if change.uOldState & !change.uNewState & LVIS_SELECTED.0 != 0 {
+            state.deselected.set(Some(index));
+        }
+        return None;
+    }
+    let gains = (LVIS_SELECTED.0 | LVIS_FOCUSED.0) & change.uNewState & !change.uOldState;
+    if gains == 0 {
+        return None;
+    }
+    unsafe {
+        let clicked = GetKeyState(0x01) < 0 || GetKeyState(0x02) < 0;
+        if !clicked
+            && gains & LVIS_SELECTED.0 != 0
+            && let Some(target) = past_heading(&state.rows, index, state.deselected.get())
+        {
+            let _ = PostMessageW(Some(hwnd), SELECT_ROW, WPARAM(target), LPARAM(0));
+        }
+    }
+    Some(LRESULT(1))
 }
 
 unsafe fn draw_compact_button(state: &State, item: &DRAWITEMSTRUCT) {
@@ -323,32 +392,20 @@ unsafe fn notification(hwnd: HWND, state: &mut State, lparam: LPARAM) {
             match notification.code {
                 LVN_COLUMNCLICK => {
                     let info = &*(lparam.0 as *const NMLISTVIEW);
-                    let column = info.iSubItem as usize;
-                    if state.sort == column {
-                        state.descending = !state.descending;
-                    } else {
-                        state.sort = column;
-                        state.descending = false;
-                    }
-                    state.rebuild();
+                    state.sort_by(info.iSubItem as usize, false);
                 }
-                NM_DBLCLK => state.expand(),
+                NM_DBLCLK => state.expand(None),
                 NM_CLICK => {
+                    // The chevron left of a group's name.
                     let info = &*(lparam.0 as *const NMITEMACTIVATE);
                     if info.ptAction.x < 28 {
-                        state.expand();
+                        state.expand(None);
                     }
                 }
                 LVN_KEYDOWN => {
                     let info = &*(lparam.0 as *const NMLVKEYDOWN);
-                    match info.wVKey {
-                        0x2e => {
-                            let _ =
-                                PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(END_TASK), LPARAM(0));
-                        }
-                        0x25 | 0x27 | 0x0d => state.expand(),
-                        0x74 => state.refresh(),
-                        _ => {}
+                    if info.wVKey == 0x2e {
+                        let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(END_TASK), LPARAM(0));
                     }
                 }
                 _ => {}

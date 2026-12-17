@@ -46,7 +46,14 @@ impl State {
                 }
                 Ok(())
             }
-            NEW_WINDOW => open_new_window(),
+            NEW_WINDOW => {
+                crate::remote::background::launch::explore(
+                    &self.path,
+                    &std::env::current_exe()?,
+                    windows::Win32::System::Threading::PROCESS_CREATION_FLAGS(0),
+                )?;
+                Ok(())
+            }
             GO => self.start(Work::List(location(&window_text(self.location))?)),
             UP => self.start(Work::List(
                 self.path.parent().unwrap_or(Path::new("")).to_path_buf(),
@@ -67,12 +74,14 @@ impl State {
                     self.start(Work::Search(self.path.clone(), query))
                 }
             }
-            OPEN | PREVIEW => {
+            OPEN | PREVIEW | OPEN_NOTEPAD => {
                 let entry = self.selected()?;
                 self.start(if entry.directory {
                     Work::List(entry.path)
                 } else if command == PREVIEW {
                     Work::Preview(entry.path)
+                } else if command == OPEN_NOTEPAD {
+                    Work::OpenWithNotepad(entry.path)
                 } else {
                     Work::Open(entry.path)
                 })
@@ -87,7 +96,11 @@ impl State {
                 let paths = std::mem::take(&mut self.pending_delete);
                 self.start(Work::Delete(self.path.clone(), paths))
             }
-            PROPERTIES => self.show_properties(),
+            PROPERTIES => {
+                let paths: Vec<_> = self.selection().into_iter().map(|e| e.path).collect();
+                ensure!(!paths.is_empty(), "Select an item first.");
+                self.start(Work::Properties(paths))
+            }
             COPY_PATH => self.copy_paths(),
             SELECT_ALL | SELECT_NONE | INVERT => {
                 self.select(command == SELECT_ALL, command == INVERT);
@@ -100,6 +113,7 @@ impl State {
             }
             DETAILS | SMALL | LARGE => {
                 self.set_view(command);
+                self.redraw_ribbon();
                 Ok(())
             }
             HIDDEN | EXTENSIONS => {
@@ -111,8 +125,9 @@ impl State {
                 self.render(None, None);
                 Ok(())
             }
-            SORT_NAME..=SORT_SIZE => {
+            SORT_NAME..=SORT_FOLDER => {
                 self.sort_by(command - SORT_NAME);
+                self.redraw_ribbon();
                 Ok(())
             }
             _ => Ok(()),
@@ -120,22 +135,38 @@ impl State {
     }
     fn cancel(&mut self) {
         if self.receiver.is_some() {
-            self.cancelled.store(true, Ordering::Relaxed);
-            set_text(self.status, "Cancelling…");
+            self.progress.cancel();
+            set_text(self.status, &self.progress.status());
             return;
         }
-        self.address_edit = false;
+        let confirming = !self.pending_delete.is_empty();
+        self.leave_address();
         self.dragging.clear();
+        self.highlight_drop(None);
         self.pending_delete.clear();
         self.layout();
         self.selection_status();
+        if confirming {
+            unsafe {
+                let _ = SetFocus(Some(self.list));
+            }
+        }
     }
-    fn edit_address(&mut self) {
+    pub(super) fn edit_address(&mut self) {
         self.address_edit = true;
         self.layout();
         unsafe {
             let _ = SetFocus(Some(self.location));
             SendMessageW(self.location, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+    }
+    /// Shows the path as breadcrumbs again, as Explorer does when the address bar is
+    /// left without going anywhere.
+    pub(super) fn leave_address(&mut self) {
+        if self.address_edit {
+            self.address_edit = false;
+            set_text(self.location, &location_label(&self.path));
+            self.layout();
         }
     }
     fn travel(&mut self, command: usize) -> anyhow::Result<()> {
@@ -201,8 +232,8 @@ impl State {
         set_text(
             self.status,
             &format!(
-                "{} item(s) ready to {}. Choose a destination and Paste.",
-                self.copied.len(),
+                "{} ready to {}. Open the destination and choose Paste.",
+                count(self.copied.len(), "item", "items"),
                 if self.cut { "move" } else { "copy" }
             ),
         );
@@ -230,26 +261,31 @@ impl State {
             "Select files or folders first."
         );
         self.layout();
+        // As in Windows' confirmation, Enter deletes and Esc keeps the items.
+        unsafe {
+            if let Ok(confirm) = GetDlgItem(Some(self.hwnd), CONFIRM as i32) {
+                let _ = SetFocus(Some(confirm));
+            }
+        }
+        let names: Vec<_> = self
+            .pending_delete
+            .iter()
+            .filter_map(|p| p.file_name())
+            .map(|p| p.to_string_lossy())
+            .collect();
         set_text(
             self.status,
-            &format!(
-                "Permanently delete {} item(s)? They will not go to the Recycle Bin. {}",
-                self.pending_delete.len(),
-                self.pending_delete
-                    .iter()
-                    .filter_map(|p| p.file_name())
-                    .map(|p| p.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            &if let [name] = names.as_slice() {
+                format!("Permanently delete {name}? It won't go to the Recycle Bin.")
+            } else {
+                format!(
+                    "Permanently delete these {}? They won't go to the Recycle Bin. {}",
+                    count(names.len(), "item", "items"),
+                    names.join(", ")
+                )
+            },
         );
         Ok(())
-    }
-    fn show_properties(&self) -> anyhow::Result<()> {
-        let rows = self.selection();
-        ensure!(!rows.is_empty(), "Select an item first.");
-        let text = rows.iter().map(|e| format!("Name: {}\r\nType: {}\r\nLocation: {}\r\nSize: {}\r\nDate modified: {}\r\nHidden: {}\r\n", e.name, e.kind, e.path.display(), e.size.map_or_else(|| "Folder".into(), size_text), modified_text(e.modified), e.hidden)).collect::<Vec<_>>().join("\r\n");
-        show_preview(Path::new("Properties"), &text)
     }
     fn copy_paths(&self) -> anyhow::Result<()> {
         let text = self
@@ -264,7 +300,8 @@ impl State {
         set_text(self.status, "Paths copied to clipboard.");
         Ok(())
     }
-    fn set_view(&self, command: usize) {
+    fn set_view(&mut self, command: usize) {
+        self.view = command;
         unsafe {
             SendMessageW(
                 self.list,
@@ -284,13 +321,12 @@ impl State {
         self.sort = column;
         self.render(None, None);
     }
-}
-
-fn open_new_window() -> anyhow::Result<()> {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new(std::env::current_exe()?)
-        .arg("--background-file-browser")
-        .creation_flags(0x08000000)
-        .spawn()?;
-    Ok(())
+    /// Repaints the ribbon buttons that show the layout and sort order.
+    fn redraw_ribbon(&self) {
+        for item in RIBBON {
+            if let Ok(button) = unsafe { GetDlgItem(Some(self.hwnd), item.id as i32) } {
+                let _ = unsafe { InvalidateRect(Some(button), None, false) };
+            }
+        }
+    }
 }

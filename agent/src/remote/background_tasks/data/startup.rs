@@ -89,6 +89,38 @@ fn registry_string(root: HKEY, path: &str, name: &str) -> Option<String> {
     let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
     Some(String::from_utf16_lossy(&text[..end]))
 }
+/// The account a profile hive's SID names, or the SID when it doesn't resolve.
+fn account_name(sid: &str) -> String {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::{Authorization::ConvertStringSidToSidW, *};
+    let text = wide(sid);
+    let mut binary = PSID::default();
+    if unsafe { ConvertStringSidToSidW(PCWSTR(text.as_ptr()), &mut binary) }.is_err() {
+        return sid.to_owned();
+    }
+    let (mut name, mut domain) = ([0u16; 256], [0u16; 256]);
+    let (mut name_length, mut domain_length) = (name.len() as u32, domain.len() as u32);
+    let mut kind = SID_NAME_USE::default();
+    let found = unsafe {
+        LookupAccountSidW(
+            PCWSTR::null(),
+            binary,
+            Some(PWSTR(name.as_mut_ptr())),
+            &mut name_length,
+            Some(PWSTR(domain.as_mut_ptr())),
+            &mut domain_length,
+            &mut kind,
+        )
+    };
+    unsafe {
+        LocalFree(Some(HLOCAL(binary.0)));
+    }
+    if found.is_ok() {
+        String::from_utf16_lossy(&name[..name_length as usize])
+    } else {
+        sid.to_owned()
+    }
+}
 /// The machine hive and every loaded user profile hive, as (name, root, subkey prefix).
 fn startup_roots() -> anyhow::Result<Vec<(String, HKEY, String)>> {
     let mut roots = vec![("Machine".to_string(), HKEY_LOCAL_MACHINE, String::new())];
@@ -121,12 +153,23 @@ fn startup_roots() -> anyhow::Result<Vec<(String, HKEY, String)>> {
 pub(super) fn startups() -> anyhow::Result<Vec<Startup>> {
     let mut rows = Vec::new();
     for (root_name, root, prefix) in startup_roots()? {
-        folder_startups(&root_name, root, &prefix, &mut rows);
-        run_key_startups(&root_name, root, &prefix, &mut rows)?;
+        let location = if root_name == "Machine" {
+            "All users".to_owned()
+        } else {
+            account_name(&root_name)
+        };
+        folder_startups(&root_name, &location, root, &prefix, &mut rows);
+        run_key_startups(&root_name, &location, root, &prefix, &mut rows)?;
     }
     Ok(rows)
 }
-fn folder_startups(root_name: &str, root: HKEY, prefix: &str, rows: &mut Vec<Startup>) {
+fn folder_startups(
+    root_name: &str,
+    location: &str,
+    root: HKEY,
+    prefix: &str,
+    rows: &mut Vec<Startup>,
+) {
     // Shell Folders stores the user's expanded path, including redirection.
     // Never expand USERPROFILE against this SYSTEM helper's environment.
     let shell =
@@ -168,11 +211,7 @@ fn folder_startups(root_name: &str, root: HKEY, prefix: &str, rows: &mut Vec<Sta
         rows.push(Startup {
             name,
             command: entry.path().display().to_string(),
-            location: if root_name == "Machine" {
-                "All users".into()
-            } else {
-                root_name.to_owned()
-            },
+            location: location.to_owned(),
             enabled,
             root: root_name.to_owned(),
             run_key: folder.clone(),
@@ -183,6 +222,7 @@ fn folder_startups(root_name: &str, root: HKEY, prefix: &str, rows: &mut Vec<Sta
 }
 fn run_key_startups(
     root_name: &str,
+    location: &str,
     root: HKEY,
     prefix: &str,
     rows: &mut Vec<Startup>,
@@ -234,11 +274,7 @@ fn run_key_startups(
             rows.push(Startup {
                 name,
                 command: String::from_utf16_lossy(&value[..end]),
-                location: if root_name == "Machine" {
-                    "All users".into()
-                } else {
-                    root_name.to_owned()
-                },
+                location: location.to_owned(),
                 enabled,
                 root: root_name.to_owned(),
                 run_key: path.clone(),

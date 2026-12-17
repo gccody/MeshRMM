@@ -77,41 +77,28 @@ impl State {
         }
         rows
     }
-    /// Processes with a visible top-level window, plus their descendants.
-    fn app_processes(&self) -> HashSet<u32> {
-        let mut visible = visible_processes();
-        loop {
-            let before = visible.len();
-            for p in &self.snapshot.processes {
-                if visible.contains(&p.parent)
-                    && self.snapshot.processes.iter().any(|parent| {
-                        parent.pid == p.parent
-                            && parent.created.zip(p.created).is_some_and(|(a, b)| a <= b)
-                    })
-                {
-                    visible.insert(p.pid);
-                }
-            }
-            if before == visible.len() {
-                break;
-            }
-        }
-        visible
-    }
-    /// Process indices keyed by (category, description), where the category is
-    /// apps, background processes or Windows processes.
+    /// Process indices keyed by (category, name), where the category is apps, background
+    /// processes or Windows processes. An app's processes share the name of its windowed
+    /// process, which comes first; other processes are grouped by their own name.
     fn process_groups(&self) -> BTreeMap<(u8, String), Vec<usize>> {
-        let visible = self.app_processes();
+        let roots = app_roots(&self.snapshot.processes, visible_processes());
         let mut groups: BTreeMap<(u8, String), Vec<usize>> = BTreeMap::new();
         let system = crate::win32::windows_directory()
             .map(|directory| directory.to_string_lossy().into_owned())
             .unwrap_or_else(|_| "C:\\Windows".into())
             .to_lowercase();
+        let names: HashMap<u32, &str> = self
+            .snapshot
+            .processes
+            .iter()
+            .map(|p| (p.pid, p.description.as_str()))
+            .collect();
         for (index, p) in self.snapshot.processes.iter().enumerate() {
             if p.pid == 0 {
                 continue;
             }
-            let category = if visible.contains(&p.pid) {
+            let root = roots.get(&p.pid).copied();
+            let category = if root.is_some() {
                 0
             } else if p.path.to_lowercase().starts_with(&format!("{system}\\")) || p.pid == 4 {
                 2
@@ -121,11 +108,21 @@ impl State {
             if self.compact && category != 0 {
                 continue;
             }
+            let name = root
+                .and_then(|root| names.get(&root).copied())
+                .unwrap_or(&p.description);
             let category = if self.grouped { category } else { 0 };
             groups
-                .entry((category, p.description.clone()))
+                .entry((category, name.to_owned()))
                 .or_default()
                 .push(index);
+        }
+        // An app's windowed process comes first: Go to details and Open file location show it.
+        for indices in groups.values_mut() {
+            indices.sort_by_key(|i| {
+                let pid = self.snapshot.processes[*i].pid;
+                roots.get(&pid) != Some(&pid)
+            });
         }
         groups
     }
@@ -161,22 +158,28 @@ impl State {
                 rows.push(section);
             }
             for member in members {
-                let children = if member.expandable && self.expanded.contains(&member.key) {
-                    member.processes.clone()
-                } else {
-                    Vec::new()
-                };
+                let mut children: Vec<Row> =
+                    if member.expandable && self.expanded.contains(&member.key) {
+                        member
+                            .processes
+                            .iter()
+                            .map(|index| {
+                                let p = &self.snapshot.processes[*index];
+                                self.process_row(
+                                    vec![*index],
+                                    process_key(p),
+                                    format!("{} ({})", p.name, p.pid),
+                                    1,
+                                    false,
+                                )
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                self.sort_rows(&mut children);
                 rows.push(member);
-                for index in children {
-                    let p = &self.snapshot.processes[index];
-                    rows.push(self.process_row(
-                        vec![index],
-                        process_key(p),
-                        format!("{} ({})", p.name, p.pid),
-                        1,
-                        false,
-                    ));
-                }
+                rows.extend(children);
             }
         }
         rows
@@ -239,7 +242,6 @@ impl State {
                         s.name.clone(),
                         s.location.clone(),
                         if s.enabled { "Enabled" } else { "Disabled" }.into(),
-                        "Not measured".into(),
                         s.command.clone(),
                     ],
                 )
@@ -250,12 +252,16 @@ impl State {
         let mut rows = Vec::new();
         let mut members = Vec::new();
         for user in &self.snapshot.users {
+            // The user's own processes: Windows runs others, such as its console
+            // and desktop windows, in the session as SYSTEM.
             let indices: Vec<_> = self
                 .snapshot
                 .processes
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| p.session == Some(user.id))
+                .filter(|(_, p)| {
+                    p.session == Some(user.id) && p.user.eq_ignore_ascii_case(&user.name)
+                })
                 .map(|(i, _)| i)
                 .collect();
             let cpu: f64 = indices
@@ -271,39 +277,43 @@ impl State {
                 vec![
                     format!("{} ({})", user.name, indices.len()),
                     user.id.to_string(),
-                    user.status.clone(),
+                    user.status().into(),
                     percent(Some(cpu)),
                     memory(Some(mem)),
                 ],
             );
-            row.processes = indices.clone();
-            row.expandable = true;
+            row.processes = indices;
+            row.expandable = !row.processes.is_empty();
             members.push(row);
         }
         self.sort_rows(&mut members);
         for row in members {
-            let children = if self.expanded.contains(&row.key) {
-                row.processes.clone()
+            let mut children: Vec<Row> = if self.expanded.contains(&row.key) {
+                row.processes
+                    .iter()
+                    .map(|i| {
+                        let p = &self.snapshot.processes[*i];
+                        let mut child = Row::plain(
+                            process_key(p),
+                            vec![
+                                p.description.clone(),
+                                p.pid.to_string(),
+                                String::new(),
+                                percent(p.cpu),
+                                memory(p.memory),
+                            ],
+                        );
+                        child.processes.push(*i);
+                        child.indent = 1;
+                        child
+                    })
+                    .collect()
             } else {
                 Vec::new()
             };
+            self.sort_rows(&mut children);
             rows.push(row);
-            for i in children {
-                let p = &self.snapshot.processes[i];
-                let mut row = Row::plain(
-                    process_key(p),
-                    vec![
-                        p.description.clone(),
-                        p.pid.to_string(),
-                        String::new(),
-                        percent(p.cpu),
-                        memory(p.memory),
-                    ],
-                );
-                row.processes.push(i);
-                row.indent = 1;
-                rows.push(row);
-            }
+            rows.extend(children);
         }
         rows
     }
@@ -359,7 +369,7 @@ impl State {
                 }
                 number(left).total_cmp(&number(right))
             } else {
-                left.to_lowercase().cmp(&right.to_lowercase())
+                crate::win32::natural_cmp(left, right)
             };
             let order = if self.descending {
                 order.reverse()
@@ -368,6 +378,31 @@ impl State {
             };
             order.then_with(|| a.cells[0].cmp(&b.cells[0]))
         });
+    }
+}
+
+/// The processes in `windowed` and their descendants, each with the app it belongs to: its
+/// nearest ancestor, or itself, in `windowed`.
+pub(super) fn app_roots(processes: &[Process], windowed: HashSet<u32>) -> HashMap<u32, u32> {
+    let mut roots: HashMap<u32, u32> = windowed.into_iter().map(|pid| (pid, pid)).collect();
+    let created: HashMap<u32, Option<u64>> = processes.iter().map(|p| (p.pid, p.created)).collect();
+    loop {
+        let before = roots.len();
+        for p in processes {
+            if roots.contains_key(&p.pid) {
+                continue;
+            }
+            // A parent must be older than its child; a recycled PID isn't the parent.
+            let parent_older = created
+                .get(&p.parent)
+                .is_some_and(|parent| parent.zip(p.created).is_some_and(|(a, b)| a <= b));
+            if parent_older && let Some(root) = roots.get(&p.parent).copied() {
+                roots.insert(p.pid, root);
+            }
+        }
+        if before == roots.len() {
+            return roots;
+        }
     }
 }
 

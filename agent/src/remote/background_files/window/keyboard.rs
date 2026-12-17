@@ -34,11 +34,16 @@ pub(super) fn message_loop(state: &RefCell<State>) {
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             keyboard.track_modifiers(&message);
+            // Esc closes a preview or Properties, as it closes Explorer's dialogs.
+            let root = GetAncestor(message.hwnd, GA_ROOT);
+            if message.message == WM_KEYDOWN && message.wParam.0 == 0x1b && is_text_window(root) {
+                let _ = DestroyWindow(root);
+                continue;
+            }
             let handled = matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN)
-                && GetAncestor(message.hwnd, GA_ROOT) == keyboard.hwnd
+                && root == keyboard.hwnd
                 && keyboard.shortcut(&message);
-            if !handled && !IsDialogMessageW(GetAncestor(message.hwnd, GA_ROOT), &message).as_bool()
-            {
+            if !handled && !IsDialogMessageW(root, &message).as_bool() {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
@@ -54,10 +59,7 @@ impl Keyboard<'_> {
         ) {
             let down = matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN);
             match message.wParam.0 {
-                0x11 | 0xa2 | 0xa3 => {
-                    self.control_down = down;
-                    self.state.borrow_mut().control_down = down;
-                }
+                0x11 | 0xa2 | 0xa3 => self.control_down = down,
                 0x10 | 0xa0 | 0xa1 => self.shift_down = down,
                 0x12 | 0xa4 | 0xa5 => self.alt_down = down,
                 _ => {}
@@ -75,14 +77,22 @@ impl Keyboard<'_> {
                 || message.hwnd == self.search
                 || SendMessageW(self.list, LVM_GETEDITCONTROL, None, None).0
                     == message.hwnd.0 as isize;
+            // Enter presses a focused button, such as Delete when a deletion is confirmed.
+            if key == 0x0d
+                && !control_down
+                && !alt_down
+                && crate::win32::is_push_button(message.hwnd)
+            {
+                SendMessageW(message.hwnd, BM_CLICK, None, None);
+                return true;
+            }
             let command = self.command(message, editing);
             if key == 0x41 && control_down && editing {
                 SendMessageW(message.hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
             } else if (control_down && key == 0x4c) || (alt_down && key == 0x44) || key == 0x75 {
-                self.state.borrow_mut().address_edit = true;
-                self.state.borrow().layout();
-                let _ = SetFocus(Some(self.location));
-                SendMessageW(self.location, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                self.state.borrow_mut().edit_address();
+            } else if key == 0x1b && message.hwnd == self.location {
+                self.state.borrow_mut().leave_address();
             } else if (control_down && matches!(key, 0x46 | 0x45)) || key == 0x72 {
                 let _ = SetFocus(Some(self.search));
                 SendMessageW(self.search, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
@@ -103,7 +113,10 @@ impl Keyboard<'_> {
         match message.wParam.0 {
             0x5a if control_down && !editing => Some(UNDO),
             0x41 if control_down && !editing => Some(SELECT_ALL),
+            0x43 if control_down && self.shift_down && !editing => Some(COPY_PATH),
             0x43 if control_down && !editing => Some(COPY),
+            0x4e if control_down && !self.shift_down => Some(NEW_WINDOW),
+            0x57 if control_down => Some(CLOSE),
             0x58 if control_down && !editing => Some(CUT),
             0x56 if control_down && !editing => Some(PASTE),
             0x4e if control_down && self.shift_down && !editing => Some(NEW_FOLDER),

@@ -489,13 +489,15 @@ fn performance_summary(state: &State, values: &[String; 4], used: u64) -> Vec<St
     }
 }
 
-pub(super) unsafe fn caption(state: &State, dc: HDC) {
+/// Paints the caption and the resize border over what `DefWindowProc` painted. It needs
+/// no window state: a command that holds the state can move or resize the window.
+pub(super) unsafe fn caption(hwnd: HWND, dc: HDC) {
     unsafe {
         let mut outer = RECT::default();
-        if GetWindowRect(state.hwnd, &mut outer).is_err() {
+        if GetWindowRect(hwnd, &mut outer).is_err() {
             return;
         }
-        let window = crate::remote::background::frame_rect(state.hwnd, outer);
+        let window = crate::remote::background::frame_rect(hwnd, outer);
         let mut origin = POINT::default();
         let _ = OffsetViewportOrgEx(
             dc,
@@ -505,12 +507,16 @@ pub(super) unsafe fn caption(state: &State, dc: HDC) {
         );
         let width = window.right - window.left;
         let mut menu_rect = RECT::default();
-        let menu = GetMenu(state.hwnd);
-        let bottom = if GetMenuItemRect(Some(state.hwnd), menu, 0, &mut menu_rect).is_ok() {
+        let menu = GetMenu(hwnd);
+        let bottom = if GetMenuItemRect(Some(hwnd), menu, 0, &mut menu_rect).is_ok() {
             menu_rect.top - window.top
         } else {
             31
         };
+        // Like Windows with accent-coloured title bars, an inactive window's
+        // caption turns white with grey text.
+        let active = crate::remote::background::frame_active(hwnd);
+        let ink = COLORREF(if active { 0x111111 } else { 0x999999 });
         fill(
             dc,
             &RECT {
@@ -519,10 +525,10 @@ pub(super) unsafe fn caption(state: &State, dc: HDC) {
                 right: width - 1,
                 bottom,
             },
-            COLORREF(0xe8a32c),
+            if active { COLORREF(0xe8a32c) } else { WHITE },
         );
         // Windows would draw a classic sizing frame in the resize border.
-        let border = crate::remote::background::frame_border(state.hwnd);
+        let border = crate::remote::background::frame_border(hwnd);
         let height = window.bottom - window.top;
         for strip in [
             RECT {
@@ -546,7 +552,12 @@ pub(super) unsafe fn caption(state: &State, dc: HDC) {
         ] {
             fill(dc, &strip, WHITE);
         }
-        SelectObject(dc, state.font.into());
+        if let Ok(tabs) = GetDlgItem(Some(hwnd), TABS as i32) {
+            SelectObject(
+                dc,
+                HGDIOBJ(SendMessageW(tabs, WM_GETFONT, None, None).0 as *mut _),
+            );
+        }
         if let Ok(icon) = LoadIconW(None, IDI_APPLICATION) {
             let _ = DrawIconEx(dc, 8, (bottom - 16) / 2, icon, 16, 16, 0, None, DI_NORMAL);
         }
@@ -559,7 +570,7 @@ pub(super) unsafe fn caption(state: &State, dc: HDC) {
                 right: width - 140,
                 bottom,
             },
-            COLORREF(0x111111),
+            ink,
             DT_LEFT,
         );
         for (i, label) in ["—", "□", "×"].iter().enumerate() {
@@ -572,21 +583,98 @@ pub(super) unsafe fn caption(state: &State, dc: HDC) {
                     right: width - 1 - (2 - i as i32) * 46,
                     bottom,
                 },
-                COLORREF(0x111111),
+                ink,
                 DT_CENTER,
             );
         }
-        for (i, label) in ["File", "Options", "View"].iter().enumerate() {
-            let mut rect = RECT::default();
-            if GetMenuItemRect(Some(state.hwnd), menu, i as u32, &mut rect).is_ok() {
-                rect.left -= window.left;
-                rect.right -= window.left;
-                rect.top -= window.top;
-                rect.bottom -= window.top;
-                fill(dc, &rect, WHITE);
-                draw_text(dc, label, rect, COLORREF(0x111111), DT_CENTER);
+        // Windows lays the menu bar out inside its classic frame, which is wider
+        // than this one, and paints the gap as that frame.
+        let mut bar = MENUBARINFO {
+            cbSize: size_of::<MENUBARINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mut bar).is_ok() {
+            let top = bar.rcBar.top - window.top;
+            let bottom = bar.rcBar.bottom - window.top;
+            for (left, right) in [
+                (1, bar.rcBar.left - window.left),
+                (bar.rcBar.right - window.left, width - 1),
+            ] {
+                fill(
+                    dc,
+                    &RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    WHITE,
+                );
             }
         }
         let _ = SetViewportOrgEx(dc, origin.x, origin.y, None);
+    }
+}
+
+/// Sizes a title of the menu bar, which the window draws.
+pub(super) unsafe fn measure_menu_title(hwnd: HWND, item: &mut MEASUREITEMSTRUCT) {
+    unsafe {
+        let Some(title) = MENU_TITLES.get(item.itemData) else {
+            return;
+        };
+        let dc = GetDC(Some(hwnd));
+        let font = create_font(-12);
+        let old = SelectObject(dc, font.into());
+        let mut rect = RECT::default();
+        DrawTextW(
+            dc,
+            &mut title.encode_utf16().collect::<Vec<_>>(),
+            &mut rect,
+            DT_CALCRECT | DT_SINGLELINE,
+        );
+        SelectObject(dc, old);
+        let _ = DeleteObject(font.into());
+        ReleaseDC(Some(hwnd), dc);
+        // Windows adds the bar's own spacing around it.
+        item.itemWidth = rect.right as u32;
+        item.itemHeight = rect.bottom as u32;
+    }
+}
+
+/// Draws a title of the menu bar: highlighted while its menu is open or the
+/// pointer is over it, with its access key underlined while Windows shows them.
+pub(super) unsafe fn draw_menu_title(item: &DRAWITEMSTRUCT) {
+    unsafe {
+        let Some(title) = MENU_TITLES.get(item.itemData) else {
+            return;
+        };
+        let state = item.itemState.0;
+        let lit = state & (ODS_SELECTED.0 | ODS_HOTLIGHT.0) != 0;
+        let (back, ink) = if lit {
+            (
+                COLORREF(GetSysColor(COLOR_MENUHILIGHT)),
+                COLORREF(GetSysColor(COLOR_HIGHLIGHTTEXT)),
+            )
+        } else {
+            (WHITE, COLORREF(0x111111))
+        };
+        fill(item.hDC, &item.rcItem, back);
+        let font = create_font(-12);
+        let old = SelectObject(item.hDC, font.into());
+        SetTextColor(item.hDC, ink);
+        SetBkMode(item.hDC, TRANSPARENT);
+        let mut rect = item.rcItem;
+        let mut flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+        if state & ODS_NOACCEL.0 != 0 {
+            flags |= DT_HIDEPREFIX;
+        }
+        DrawTextW(
+            item.hDC,
+            &mut title.encode_utf16().collect::<Vec<_>>(),
+            &mut rect,
+            flags,
+        );
+        SelectObject(item.hDC, old);
+        let _ = DeleteObject(font.into());
     }
 }

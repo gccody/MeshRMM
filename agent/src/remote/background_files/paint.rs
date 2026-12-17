@@ -154,23 +154,14 @@ pub(super) fn draw_navigation(draw: &DRAWITEMSTRUCT, state: &State) {
         return;
     }
     let index = draw.itemID as usize;
-    let selected = draw.itemState.0 & ODS_SELECTED.0 != 0;
+    // Items dragged over an entry are dropped in it.
+    let selected = draw.itemState.0 & ODS_SELECTED.0 != 0 || state.drop_nav == Some(index);
     fill(
         draw.hDC,
         &draw.rcItem,
         if selected { 0xf7e8d5 } else { 0xffffff },
     );
-    let mut text = vec![0u16; 512];
-    unsafe {
-        SendMessageW(
-            state.nav,
-            LB_GETTEXT,
-            Some(WPARAM(index)),
-            Some(LPARAM(text.as_mut_ptr() as isize)),
-        );
-    }
-    let text =
-        String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(text.len())]);
+    let text = nav_text(state.nav, index);
     let heading = index == 0 || index == 5;
     let left = if heading { 20 } else { 36 };
     if index == 0 {
@@ -186,28 +177,21 @@ pub(super) fn draw_navigation(draw: &DRAWITEMSTRUCT, state: &State) {
             0xdb8f22,
             state.font,
         );
-    } else {
-        let icon = state.nav_icons[if index == 5 {
-            1
-        } else if index > 5 {
-            2
-        } else {
-            0
-        }];
-        if !icon.is_invalid() {
-            unsafe {
-                let _ = DrawIconEx(
-                    draw.hDC,
-                    left + 2,
-                    draw.rcItem.top + 6,
-                    icon,
-                    16,
-                    16,
-                    0,
-                    None,
-                    DI_NORMAL,
-                );
-            }
+    } else if let Some(icon) = state.nav_icons.get(index).copied()
+        && !icon.is_invalid()
+    {
+        unsafe {
+            let _ = DrawIconEx(
+                draw.hDC,
+                left + 2,
+                draw.rcItem.top + 6,
+                icon,
+                16,
+                16,
+                0,
+                None,
+                DI_NORMAL,
+            );
         }
     }
     draw_text(
@@ -226,8 +210,11 @@ pub(super) fn draw_navigation(draw: &DRAWITEMSTRUCT, state: &State) {
 pub(super) fn draw_button(draw: &DRAWITEMSTRUCT, state: &State) {
     let id = draw.CtlID as usize;
     let pressed = draw.itemState.0 & ODS_SELECTED.0 != 0;
+    // Like Explorer's ribbon, the current tab, layout, sort and options look pressed.
     let checked = (id == HOME && !state.view_tab)
         || (id == VIEW && state.view_tab)
+        || id == state.view
+        || id == SORT_NAME + state.sort
         || (id == HIDDEN && state.hidden)
         || (id == EXTENSIONS && state.extensions);
     let disabled = draw.itemState.0 & ODS_DISABLED.0 != 0;

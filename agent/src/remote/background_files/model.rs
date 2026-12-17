@@ -1,15 +1,154 @@
 //! Filesystem operations run off the UI thread. Never follow reparse points during recursive mutations.
-use super::{MAX_ENTRIES, MAX_PREVIEW, wide};
-use anyhow::{Context, ensure};
+use super::{MAX_ENTRIES, MAX_PREVIEW, size_text, thousands, wide};
+use anyhow::{Context, bail, ensure};
 use std::{
+    collections::HashMap,
     io::Read,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows::{
-    Win32::{Storage::FileSystem::*, UI::Shell::*},
+    Win32::{Foundation::HANDLE, Globalization::*, Storage::FileSystem::*, UI::Shell::*},
     core::PCWSTR,
 };
+
+/// How far work running off the window thread has got, and whether to stop it.
+#[derive(Default)]
+pub(super) struct Progress {
+    cancelled: AtomicBool,
+    activity: Mutex<(String, u64, u64)>,
+}
+impl Progress {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+    /// Starts reporting `label`, such as the file being copied.
+    pub fn begin(&self, label: String) {
+        if let Ok(mut activity) = self.activity.lock() {
+            *activity = (label, 0, 0);
+        }
+    }
+    fn bytes(&self, done: u64, total: u64) {
+        if let Ok(mut activity) = self.activity.lock() {
+            (activity.1, activity.2) = (done, total);
+        }
+    }
+    /// The status bar text: what the work does and how much of the current file is done.
+    pub fn status(&self) -> String {
+        if self.cancelled() {
+            return "Cancelling…".into();
+        }
+        let Ok(activity) = self.activity.lock() else {
+            return String::new();
+        };
+        let (label, done, total) = &*activity;
+        if *total > 0 {
+            format!("{label} — {} of {}", size_text(*done), size_text(*total))
+        } else {
+            label.clone()
+        }
+    }
+}
+
+/// The Win32 error code behind `error`, if it has one.
+pub(super) fn error_code(error: &anyhow::Error) -> Option<u32> {
+    error.chain().find_map(|cause| {
+        if let Some(error) = cause.downcast_ref::<windows::core::Error>() {
+            let code = error.code().0 as u32;
+            (code & 0xffff_0000 == 0x8007_0000).then_some(code & 0xffff)
+        } else {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::raw_os_error)
+                .map(|code| code as u32)
+        }
+    })
+}
+/// `error`'s message without the HRESULT codes Windows appends, such as "(0x80070005)".
+/// The error's text without the codes Windows and Rust append to it, such as
+/// "(0x80070005)" and "(os error 5)".
+pub(super) fn plain(error: &(impl std::fmt::Display + ?Sized)) -> String {
+    let text = format!("{error:#}");
+    let mut result = String::new();
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find(" (") {
+        let inside = &rest[start + 2..];
+        let code = inside.find(')').map(|end| &inside[..end]).filter(|code| {
+            code.strip_prefix("0x")
+                .is_some_and(|hex| hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                || code
+                    .strip_prefix("os error ")
+                    .is_some_and(|digits| digits.parse::<u32>().is_ok())
+        });
+        if let Some(code) = code {
+            result.push_str(&rest[..start]);
+            rest = &inside[code.len() + 1..];
+        } else {
+            result.push_str(&rest[..start + 2]);
+            rest = inside;
+        }
+    }
+    result.push_str(rest);
+    result
+}
+/// Explains why the folder at `path` can't be listed.
+fn list_error(error: &std::io::Error, path: &Path) -> String {
+    let path = path.display();
+    match error.raw_os_error() {
+        // ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME.
+        Some(2 | 3 | 53 | 67) => {
+            format!("Windows can't find {path}. Check the spelling and try again.")
+        }
+        Some(5) => format!("Windows denied access to {path}."),
+        Some(21) => format!("{path} isn't ready. Insert a disc or connect the drive."),
+        _ => format!("{path} can't be opened: {}", plain(error)),
+    }
+}
+/// An item's name, or the whole path of a drive.
+pub(super) fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+/// Explains why `item` could not be copied or moved (`verb`) into `folder`.
+pub(super) fn transfer_error(
+    error: &anyhow::Error,
+    verb: &str,
+    item: &Path,
+    folder: &Path,
+) -> String {
+    let name = file_name(item);
+    match error_code(error) {
+        Some(80 | 183) => format!("{} already has an item named {name}.", folder.display()),
+        Some(5) => format!(
+            "Windows denied access when {verb} {name} to {}.",
+            folder.display()
+        ),
+        Some(19) => format!("{} is write-protected.", folder.display()),
+        Some(32 | 33) => format!("{name} is open in another program."),
+        Some(39 | 112) => format!("{} is full.", folder.display()),
+        Some(1235) => "Cancelled.".into(),
+        _ => format!("{name}: {}", plain(error)),
+    }
+}
+/// Explains why `item` could not be deleted.
+pub(super) fn delete_error(error: &anyhow::Error, item: &Path) -> String {
+    let name = file_name(item);
+    match error_code(error) {
+        Some(5) => format!("Windows denied access to {name}."),
+        Some(32 | 33) => format!("{name} is open in another program."),
+        Some(145) => format!("{name} contains items that couldn't be deleted."),
+        _ => format!("{name}: {}", plain(error)),
+    }
+}
 pub(super) fn location(text: &str) -> anyhow::Result<PathBuf> {
     ensure!(
         !text.contains('\0') && text.len() <= 32767,
@@ -38,15 +177,16 @@ pub(super) fn location(text: &str) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 pub(super) fn child_path(directory: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    ensure!(!name.trim().is_empty(), "Type a name.");
     ensure!(
-        !name.is_empty()
-            && name.encode_utf16().count() <= 255
-            && name != "."
-            && name != ".."
-            && !name.ends_with(['.', ' '])
-            && !name.chars().any(|c| c < ' ' || "\\/:*?\"<>|".contains(c)),
-        "Enter a single file or folder name without path separators."
+        !name.chars().any(|c| c < ' ' || "\\/:*?\"<>|".contains(c)),
+        "A file name can't contain any of these characters: \\ / : * ? \" < > |"
     );
+    ensure!(
+        !name.ends_with(['.', ' ']),
+        "A file name can't end with a period or a space."
+    );
+    ensure!(name.encode_utf16().count() <= 255, "The name is too long.");
     let stem = name
         .split('.')
         .next()
@@ -64,7 +204,10 @@ pub(super) fn child_path(directory: &Path, name: &str) -> anyhow::Result<PathBuf
             )
         })
     });
-    ensure!(!reserved, "That name is reserved by Windows.");
+    ensure!(
+        !reserved,
+        "{name} is reserved by Windows. Choose another name."
+    );
     Ok(directory.join(name))
 }
 
@@ -91,6 +234,83 @@ pub(super) fn location_label(path: &Path) -> String {
         path.to_string_lossy().into_owned()
     }
 }
+/// A drive as This PC shows it.
+pub(super) struct Drive {
+    pub path: PathBuf,
+    /// The volume label, or the kind of drive, and the drive letter: "Local Disk (C:)".
+    pub name: String,
+    pub kind: &'static str,
+    pub icon: SHSTOCKICONID,
+}
+pub(super) fn drives() -> Vec<Drive> {
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|index| mask & (1 << index) != 0)
+        .map(|index| {
+            let letter = (b'A' + index) as char;
+            let root = format!("{letter}:\\");
+            // DRIVE_REMOVABLE, DRIVE_REMOTE, DRIVE_CDROM and DRIVE_RAMDISK.
+            let (kind, icon) = match unsafe { GetDriveTypeW(PCWSTR(wide(&root).as_ptr())) } {
+                2 => ("Removable Disk", SIID_DRIVEREMOVE),
+                4 => ("Network Drive", SIID_DRIVENET),
+                5 => ("CD Drive", SIID_DRIVECD),
+                6 => ("RAM Disk", SIID_DRIVERAM),
+                _ => ("Local Disk", SIID_DRIVEFIXED),
+            };
+            // A disconnected network drive can take long to answer.
+            let label = (icon != SIID_DRIVENET)
+                .then(|| volume_label(&root))
+                .flatten();
+            Drive {
+                name: format!("{} ({letter}:)", label.as_deref().unwrap_or(kind)),
+                path: root.into(),
+                kind,
+                icon,
+            }
+        })
+        .collect()
+}
+fn volume_label(root: &str) -> Option<String> {
+    let mut label = [0u16; 261];
+    unsafe {
+        GetVolumeInformationW(
+            PCWSTR(wide(root).as_ptr()),
+            Some(&mut label),
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    let label = String::from_utf16_lossy(&label[..label.iter().position(|c| *c == 0)?]);
+    (!label.is_empty()).then_some(label)
+}
+/// The type name and system image list index Windows shows for a file or folder.
+pub(super) fn shell_info(path: &Path, directory: bool) -> (String, i32) {
+    let mut info = SHFILEINFOW::default();
+    unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide(path).as_ptr()),
+            if directory {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            },
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES,
+        );
+    }
+    let kind = String::from_utf16_lossy(
+        &info.szTypeName[..info
+            .szTypeName
+            .iter()
+            .position(|v| *v == 0)
+            .unwrap_or(info.szTypeName.len())],
+    );
+    (kind, info.iIcon)
+}
 pub(super) fn entries(path: &Path) -> anyhow::Result<Vec<Entry>> {
     if virtual_location(path) {
         let public =
@@ -110,17 +330,11 @@ pub(super) fn entries(path: &Path) -> anyhow::Result<Vec<Entry>> {
             }
         }
         if path.as_os_str().is_empty() {
-            let drives = unsafe { GetLogicalDrives() };
-            for index in 0..26 {
-                if drives & (1 << index) != 0 {
-                    let letter = (b'A' + index) as char;
-                    places.push((
-                        format!("Local Disk ({letter}:)"),
-                        PathBuf::from(format!("{letter}:\\")),
-                        "Local Disk",
-                    ));
-                }
-            }
+            places.extend(
+                drives()
+                    .into_iter()
+                    .map(|drive| (drive.name, drive.path, drive.kind)),
+            );
         }
         return Ok(places
             .into_iter()
@@ -149,48 +363,39 @@ pub(super) fn entries(path: &Path) -> anyhow::Result<Vec<Entry>> {
             .collect());
     }
     let mut result = Vec::new();
+    // Every file of a type shows that type's name and icon: ask the shell once per type.
+    let mut types: HashMap<Option<String>, (String, i32)> = HashMap::new();
     for entry in
-        std::fs::read_dir(path).with_context(|| format!("Cannot read {}", path.display()))?
+        std::fs::read_dir(path).map_err(|error| anyhow::anyhow!(list_error(&error, path)))?
     {
         let entry = entry?;
         ensure!(
             result.len() < MAX_ENTRIES,
-            "This folder exceeds the {MAX_ENTRIES} entry limit. Enter a subfolder path."
+            "This folder has more than {} items. Enter the path of a subfolder.",
+            thousands(MAX_ENTRIES as u64)
         );
         let metadata = entry.metadata();
-        let directory = metadata.as_ref().is_ok_and(|m| m.is_dir());
+        let attributes = metadata.as_ref().map_or(0, |m| m.file_attributes());
+        // Junctions and folder links are folders too.
+        let directory = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
         let modified = metadata.as_ref().ok().map_or(0, |m| m.last_write_time());
-        let hidden = metadata
-            .as_ref()
-            .is_ok_and(|m| m.file_attributes() & 2 != 0);
+        let hidden = attributes & FILE_ATTRIBUTE_HIDDEN.0 != 0;
         let size = metadata.ok().filter(|m| m.is_file()).map(|m| m.len());
-        let mut info = SHFILEINFOW::default();
-        unsafe {
-            SHGetFileInfoW(
-                PCWSTR(wide(entry.path()).as_ptr()),
-                if directory {
-                    FILE_ATTRIBUTE_DIRECTORY
-                } else {
-                    FILE_ATTRIBUTE_NORMAL
-                },
-                Some(&mut info),
-                std::mem::size_of::<SHFILEINFOW>() as u32,
-                SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES,
-            );
-        }
-        let kind = String::from_utf16_lossy(
-            &info.szTypeName[..info
-                .szTypeName
-                .iter()
-                .position(|v| *v == 0)
-                .unwrap_or(info.szTypeName.len())],
-        );
+        let path = entry.path();
+        let key = (!directory).then(|| {
+            path.extension()
+                .map_or_else(String::new, |e| e.to_string_lossy().to_lowercase())
+        });
+        let (kind, icon) = types
+            .entry(key)
+            .or_insert_with(|| shell_info(&path, directory))
+            .clone();
         result.push(Entry {
             modified,
             hidden,
             kind,
-            icon: info.iIcon,
-            path: entry.path(),
+            icon,
+            path,
             name: entry.file_name().to_string_lossy().into_owned(),
             directory,
             size,
@@ -199,18 +404,20 @@ pub(super) fn entries(path: &Path) -> anyhow::Result<Vec<Entry>> {
     sort_entries(&mut result, 0, false);
     Ok(result)
 }
+/// The text of a file for Preview: UTF-16 with a byte order mark, UTF-8, or else the
+/// system's ANSI code page, as Notepad reads it.
 pub(super) fn preview(path: &Path) -> anyhow::Result<String> {
-    ensure!(path.is_file(), "Select a regular file to preview.");
+    let name = file_name(path);
+    ensure!(path.is_file(), "Select a file to preview.");
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(MAX_PREVIEW + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= MAX_PREVIEW,
-        "Text preview is limited to 1 MiB."
+        "{name} is larger than 1 MB. Preview shows text files up to 1 MB."
     );
     let text = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
-        ensure!(bytes.len().is_multiple_of(2), "Invalid UTF-16 text.");
         let little = bytes[0] == 0xff;
         let units: Vec<_> = bytes[2..]
             .chunks_exact(2)
@@ -222,38 +429,114 @@ pub(super) fn preview(path: &Path) -> anyhow::Result<String> {
                 }
             })
             .collect();
-        String::from_utf16(&units).context("This file is not valid text.")?
+        String::from_utf16_lossy(&units)
+    } else if bytes.contains(&0) {
+        bail!("{name} isn't a text file, so it can't be previewed.");
     } else {
-        String::from_utf8(bytes)
-            .context("Preview supports UTF-8 and BOM-marked UTF-16 text files.")?
-            .trim_start_matches('\u{feff}')
-            .to_owned()
+        match String::from_utf8(bytes) {
+            Ok(text) => text.trim_start_matches('\u{feff}').to_owned(),
+            Err(error) => ansi(error.as_bytes()),
+        }
     };
     ensure!(
         !text.contains('\0'),
-        "This file is binary and cannot be displayed as text."
+        "{name} isn't a text file, so it can't be previewed."
     );
     Ok(text.replace("\r\n", "\n").replace('\n', "\r\n"))
 }
-pub(super) fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()> {
-    ensure!(source.is_file(), "Select a regular file to copy.");
+fn ansi(bytes: &[u8]) -> String {
     unsafe {
-        CopyFileW(
+        let length = MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, None);
+        let mut text = vec![0u16; length.max(0) as usize];
+        let length = MultiByteToWideChar(
+            CP_ACP,
+            MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0),
+            bytes,
+            Some(&mut text),
+        );
+        String::from_utf16_lossy(&text[..length.max(0) as usize])
+    }
+}
+unsafe extern "system" fn copy_progress(
+    total: i64,
+    transferred: i64,
+    _stream_size: i64,
+    _stream_transferred: i64,
+    _stream: u32,
+    _reason: LPPROGRESS_ROUTINE_CALLBACK_REASON,
+    _source: HANDLE,
+    _destination: HANDLE,
+    data: *const core::ffi::c_void,
+) -> COPYPROGRESSROUTINE_PROGRESS {
+    let progress = unsafe { &*data.cast::<Progress>() };
+    if progress.cancelled() {
+        return PROGRESS_CANCEL;
+    }
+    progress.bytes(transferred as u64, total as u64);
+    PROGRESS_CONTINUE
+}
+/// Copies a file to `destination`, which must not exist. Cancelling `progress` stops the
+/// copy and removes the partial file.
+pub(super) fn copy_file(
+    source: &Path,
+    destination: &Path,
+    progress: &Progress,
+) -> anyhow::Result<()> {
+    ensure!(source.is_file(), "Select a regular file to copy.");
+    progress.begin(format!("Copying {}", file_name(source)));
+    unsafe {
+        CopyFileExW(
             PCWSTR(wide(source).as_ptr()),
             PCWSTR(wide(destination).as_ptr()),
-            true,
+            Some(copy_progress),
+            Some((progress as *const Progress).cast()),
+            None,
+            COPY_FILE_FAIL_IF_EXISTS,
         )?;
     }
     Ok(())
 }
-pub(super) fn rename(source: &Path, destination: &Path) -> anyhow::Result<()> {
+/// Moves or renames `source` to `destination`, which must not exist. Moving a folder to
+/// another drive copies it, then deletes the original.
+pub(super) fn move_item(
+    source: &Path,
+    destination: &Path,
+    progress: &Progress,
+) -> anyhow::Result<()> {
+    progress.begin(format!("Moving {}", file_name(source)));
+    if source.is_dir() && !is_link(source) {
+        let folder = destination.parent().context("Invalid destination")?;
+        ensure!(
+            !std::fs::canonicalize(folder)?.starts_with(std::fs::canonicalize(source)?),
+            "A folder can't be moved into itself."
+        );
+        // Windows moves only files between drives: it refuses a folder as access denied.
+        if volume_of(folder) != volume_of(source) {
+            copy_tree(source, destination, progress)?;
+            return delete_tree(source);
+        }
+    }
     unsafe {
-        MoveFileW(
+        MoveFileWithProgressW(
             PCWSTR(wide(source).as_ptr()),
             PCWSTR(wide(destination).as_ptr()),
-        )?;
+            Some(copy_progress),
+            Some((progress as *const Progress).cast()),
+            MOVEFILE_COPY_ALLOWED,
+        )
     }
-    Ok(())
+    .map_err(anyhow::Error::from)
+}
+/// The root of the volume `path` is on, such as `C:\` or a mounted folder.
+fn volume_of(path: &Path) -> Option<String> {
+    let mut root = [0u16; 1024];
+    unsafe { GetVolumePathNameW(PCWSTR(wide(path).as_ptr()), &mut root) }.ok()?;
+    let length = root.iter().position(|c| *c == 0)?;
+    Some(String::from_utf16_lossy(&root[..length]).to_lowercase())
+}
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
 }
 
 pub(super) fn search_matches(name: &str, query: &str) -> bool {
@@ -271,39 +554,34 @@ pub(super) fn sort_entries(rows: &mut [Entry], column: usize, descending: bool) 
         if folders != std::cmp::Ordering::Equal {
             return folders;
         }
+        // This PC lists its folders first, then the drives by letter, as Windows does.
+        let drive = |entry: &Entry| entry.path.has_root() && entry.path.parent().is_none();
+        let drives = drive(a).cmp(&drive(b));
+        if drives != std::cmp::Ordering::Equal {
+            return drives;
+        }
         let order = match column {
             1 => a.modified.cmp(&b.modified),
             2 => a.kind.cmp(&b.kind),
             3 => a.size.cmp(&b.size),
-            _ => unsafe {
-                StrCmpLogicalW(
-                    PCWSTR(wide(&a.name).as_ptr()),
-                    PCWSTR(wide(&b.name).as_ptr()),
-                )
-                .cmp(&0)
-            },
+            4 => a.path.parent().cmp(&b.path.parent()),
+            _ if drive(a) => a.path.cmp(&b.path),
+            _ => crate::win32::natural_cmp(&a.name, &b.name),
         }
         .then_with(|| a.name.cmp(&b.name));
         if descending { order.reverse() } else { order }
     });
 }
-#[cfg(test)]
-pub(super) fn copy_tree(source: &Path, target: &Path) -> anyhow::Result<()> {
-    copy_tree_cancellable(source, target, &std::sync::atomic::AtomicBool::new(false))
-}
-pub(super) fn copy_tree_cancellable(
-    source: &Path,
-    target: &Path,
-    cancelled: &std::sync::atomic::AtomicBool,
-) -> anyhow::Result<()> {
+/// Copies a file or folder to `target`, which must not exist. Links aren't followed.
+pub(super) fn copy_tree(source: &Path, target: &Path, progress: &Progress) -> anyhow::Result<()> {
     ensure!(
-        !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+        !progress.cancelled(),
         "Copy cancelled; completed items were kept."
     );
     let metadata = std::fs::symlink_metadata(source)?;
     ensure!(
         metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-        "Copying junctions or symbolic links is not supported: {}",
+        "{} is a junction or symbolic link, which can't be copied.",
         source.display()
     );
     if metadata.is_dir() {
@@ -311,16 +589,16 @@ pub(super) fn copy_tree_cancellable(
         let parent_real = std::fs::canonicalize(target.parent().context("Invalid destination")?)?;
         ensure!(
             !parent_real.starts_with(&source_real),
-            "A folder cannot be copied into itself."
+            "A folder can't be copied into itself."
         );
         std::fs::create_dir(target)?;
         for entry in std::fs::read_dir(source)? {
             let entry = entry?;
-            copy_tree_cancellable(&entry.path(), &target.join(entry.file_name()), cancelled)?;
+            copy_tree(&entry.path(), &target.join(entry.file_name()), progress)?;
         }
         Ok(())
     } else {
-        copy_file(source, target)
+        copy_file(source, target, progress)
     }
 }
 pub(super) fn unique_target(directory: &Path, source: &Path) -> PathBuf {
@@ -407,15 +685,16 @@ mod tests {
         let target = f.0.join("target");
         std::fs::create_dir_all(source.join("child")).unwrap();
         std::fs::write(source.join("child/data.txt"), b"preserved").unwrap();
-        assert!(copy_tree(&source, &source.join("nested")).is_err());
+        let progress = Progress::default();
+        assert!(copy_tree(&source, &source.join("nested"), &progress).is_err());
         assert!(!source.join("nested").exists());
-        copy_tree(&source, &target).unwrap();
+        copy_tree(&source, &target, &progress).unwrap();
         assert_eq!(
             std::fs::read(target.join("child/data.txt")).unwrap(),
             b"preserved"
         );
         std::fs::write(target.join("child/data.txt"), b"existing").unwrap();
-        assert!(copy_tree(&source, &target).is_err());
+        assert!(copy_tree(&source, &target, &progress).is_err());
         assert_eq!(
             std::fs::read(target.join("child/data.txt")).unwrap(),
             b"existing"
@@ -473,10 +752,9 @@ mod tests {
         let source = f.0.join("source.txt");
         let target = f.0.join("target.txt");
         std::fs::write(&source, b"preserve").unwrap();
-        assert!(
-            copy_tree_cancellable(&source, &target, &std::sync::atomic::AtomicBool::new(true))
-                .is_err()
-        );
+        let progress = Progress::default();
+        progress.cancel();
+        assert!(copy_tree(&source, &target, &progress).is_err());
         assert!(!target.exists());
         assert_eq!(std::fs::read(source).unwrap(), b"preserve");
     }
@@ -498,7 +776,7 @@ mod tests {
             "Could not create junction fixture: {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert!(copy_tree(&link, &f.0.join("copy")).is_err());
+        assert!(copy_tree(&link, &f.0.join("copy"), &Progress::default()).is_err());
         delete_tree(&link).unwrap();
         assert!(!link.exists());
         assert_eq!(std::fs::read(source.join("keep.txt")).unwrap(), b"keep");
@@ -607,6 +885,13 @@ impl UndoAction {
             },
         })
     }
+    /// The item that undoing a move or rename puts back.
+    pub fn restored(&self) -> Option<&Path> {
+        match &self.kind {
+            UndoKind::Moved { original, .. } => Some(original),
+            UndoKind::Created { .. } => None,
+        }
+    }
     fn validate(&self) -> anyhow::Result<()> {
         match &self.kind {
             UndoKind::Created { path, snapshot } => ensure!(
@@ -640,7 +925,7 @@ impl UndoAction {
             UndoKind::Created { path, .. } => delete_tree(path),
             UndoKind::Moved {
                 original, current, ..
-            } => rename(current, original),
+            } => move_item(current, original, &Progress::default()),
         }
     }
 }
@@ -670,7 +955,7 @@ mod undo_tests {
         assert!(undo(&[action]).is_err());
         assert!(file.exists());
         let renamed = root.join("renamed.txt");
-        rename(&file, &renamed).unwrap();
+        move_item(&file, &renamed, &Progress::default()).unwrap();
         let action = UndoAction::moved(&file, &renamed).unwrap();
         std::fs::write(&file, b"new file at original location").unwrap();
         assert!(undo(std::slice::from_ref(&action)).is_err());

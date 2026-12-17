@@ -30,6 +30,35 @@ pub(super) fn parent_process(process: u32) -> Option<u32> {
     None
 }
 
+/// Whether `opener` started `process`, or the process that started it, within the last
+/// `within`. Console windows belong to the console host that their program started.
+pub(super) fn opened_by(process: u32, opener: u32, within: std::time::Duration) -> bool {
+    if opener == 0 || process == opener || age(process).is_none_or(|age| age > within) {
+        return false;
+    }
+    let parent = parent_process(process);
+    parent == Some(opener) || parent.and_then(parent_process) == Some(opener)
+}
+
+/// How long ago `process` started.
+fn age(process: u32) -> Option<std::time::Duration> {
+    unsafe {
+        let handle = crate::win32::OwnedHandle(
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?,
+        );
+        let (mut created, mut exit, mut kernel, mut user) = Default::default();
+        GetProcessTimes(handle.0, &mut created, &mut exit, &mut kernel, &mut user).ok()?;
+        let ticks =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        let now = windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime();
+        Some(std::time::Duration::from_nanos(
+            ticks(now)
+                .saturating_sub(ticks(created))
+                .saturating_mul(100),
+        ))
+    }
+}
+
 pub(super) fn task_windows(shell: HWND, tooltip: HWND) -> windows::core::Result<Vec<TaskWindow>> {
     unsafe extern "system" fn collect(hwnd: HWND, parameter: LPARAM) -> windows::core::BOOL {
         unsafe {

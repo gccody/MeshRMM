@@ -7,11 +7,28 @@ use windows::Win32::System::RemoteDesktop::WTSDisconnectSession;
 // The action captures identities/handles before confirmation. Refreshing or
 // selecting another row cannot redirect it to a different process or service.
 pub(super) enum Pending {
-    End(Vec<OwnedHandle>),
+    /// Processes to end, what they are called in the result, and whether they are a tree.
+    End(Vec<OwnedHandle>, String, bool),
     Service(String, data::ServiceAction),
     Startup(data::startup::Startup),
-    Disconnect(u32),
+    Disconnect(u32, String),
     Priority(Process, u32),
+}
+impl Pending {
+    /// The label of the button that confirms the action.
+    pub(super) fn verb(&self) -> &'static str {
+        match self {
+            Self::End(_, _, true) => "End process tree",
+            Self::End(..) => "End task",
+            Self::Service(_, data::ServiceAction::Start) => "Start",
+            Self::Service(_, data::ServiceAction::Stop) => "Stop",
+            Self::Service(_, data::ServiceAction::Restart) => "Restart",
+            Self::Startup(row) if row.enabled => "Disable",
+            Self::Startup(_) => "Enable",
+            Self::Disconnect(..) => "Disconnect",
+            Self::Priority(..) => "Change priority",
+        }
+    }
 }
 impl State {
     fn execute(&mut self, pending: Pending) {
@@ -21,7 +38,7 @@ impl State {
         // HANDLEs are transferable between threads in this process. Transfer
         // ownership as integer values; the worker restores RAII immediately.
         let action: Box<dyn FnOnce() -> anyhow::Result<String> + Send> = match pending {
-            Pending::End(handles) => {
+            Pending::End(handles, name, _) => {
                 let handles: Vec<usize> = handles
                     .into_iter()
                     .map(|h| {
@@ -40,17 +57,17 @@ impl State {
                             TerminateProcess(handle.0, 1)?;
                         }
                     }
-                    Ok(format!("Ended {} process(es).", handles.len()))
+                    Ok(format!("Ended {name}."))
                 })
             }
             Pending::Service(name, action) => Box::new(move || {
                 data::service_action(&name, action)?;
                 Ok(format!(
-                    "{} requested for {name}.",
+                    "{name} {}.",
                     match action {
-                        data::ServiceAction::Start => "Start",
-                        data::ServiceAction::Stop => "Stop",
-                        data::ServiceAction::Restart => "Restart",
+                        data::ServiceAction::Start => "is starting",
+                        data::ServiceAction::Stop => "is stopping",
+                        data::ServiceAction::Restart => "restarted",
                     }
                 ))
             }),
@@ -62,19 +79,24 @@ impl State {
                     if row.enabled { "disabled" } else { "enabled" }
                 ))
             }),
-            Pending::Disconnect(id) => Box::new(move || {
+            Pending::Disconnect(id, name) => Box::new(move || {
                 ensure!(id != 0, "Session 0 cannot be disconnected.");
                 unsafe {
                     WTSDisconnectSession(None, id, false)?;
                 }
-                Ok("User disconnected.".into())
+                Ok(format!("Disconnected {name}."))
             }),
             Pending::Priority(row, class) => Box::new(move || {
                 let handle = data::identified_handle(&row, PROCESS_SET_INFORMATION)?;
                 unsafe {
                     SetPriorityClass(handle.0, PROCESS_CREATION_FLAGS(class))?;
                 }
-                Ok("Process priority changed.".into())
+                Ok(format!(
+                    "{} (PID {}) now runs at {} priority.",
+                    row.name,
+                    row.pid,
+                    priority(class).to_lowercase()
+                ))
             }),
         };
         std::thread::spawn(move || {
@@ -122,12 +144,32 @@ impl State {
                 &protected,
             )?);
         }
-        self.notice = format!(
-            "End {} — {} process(es)? Unsaved work will be lost.",
-            row.cells[0],
-            handles.len()
-        );
-        self.pending = Some(Pending::End(handles));
+        let first = &self.snapshot.processes[indices[0]];
+        let name = if row.processes.len() == 1 {
+            row.cells[0]
+                .strip_suffix(&format!(" ({})", first.pid))
+                .unwrap_or(&row.cells[0])
+                .to_owned()
+        } else {
+            first.description.clone()
+        };
+        let processes = count(handles.len(), "process", "processes");
+        let (question, result) = match (handles.len(), tree) {
+            (1, _) => (format!("End {name} (PID {})?", first.pid), name),
+            (_, false) => (
+                format!("End {name} ({processes})?"),
+                format!("{name} ({processes})"),
+            ),
+            (_, true) => (
+                format!(
+                    "End {name} (PID {}) and the processes it started, {processes} in all?",
+                    first.pid
+                ),
+                format!("{name} and the processes it started"),
+            ),
+        };
+        self.notice = format!("{question} Unsaved work will be lost.");
+        self.pending = Some(Pending::End(handles, result, tree));
         Ok(())
     }
     pub(super) fn activate(&mut self) -> anyhow::Result<()> {
@@ -137,6 +179,7 @@ impl State {
         }
         if self.tab == Tab::History {
             self.history.clear();
+            self.rebuild();
             return Ok(());
         }
         let row = self.selected().context("Select an item first.")?.clone();
@@ -183,11 +226,13 @@ impl State {
             }
             (Tab::Users, Key::User(id)) => {
                 ensure!(*id != 0, "Session 0 cannot be disconnected.");
+                let user = self.user(*id).context("The user signed out.")?;
+                ensure!(user.active, "{} is already disconnected.", user.name);
+                let name = user.name.clone();
                 self.notice = format!(
-                    "Disconnect {}? Applications will keep running.",
-                    row.cells[0]
+                    "Disconnect {name}? Their apps keep running, and they can sign in again to return to them."
                 );
-                self.pending = Some(Pending::Disconnect(*id));
+                self.pending = Some(Pending::Disconnect(*id, name));
             }
             _ => self.request_end(false)?,
         }

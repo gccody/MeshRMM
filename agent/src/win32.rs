@@ -20,6 +20,19 @@ pub(crate) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
+/// Compares names as File Explorer does: ignoring case, with numbers in numeric
+/// order, so "file 9" comes before "file 10".
+pub(crate) fn natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    let (left, right) = (wide(left), wide(right));
+    unsafe {
+        windows::Win32::UI::Shell::StrCmpLogicalW(
+            windows::core::PCWSTR(left.as_ptr()),
+            windows::core::PCWSTR(right.as_ptr()),
+        )
+    }
+    .cmp(&0)
+}
+
 /// A kernel handle closed when dropped. Handles are process-wide, so it can
 /// move between threads.
 pub(crate) struct OwnedHandle(pub(crate) HANDLE);
@@ -113,6 +126,58 @@ impl Drop for HandleListAttribute<'_> {
     }
 }
 
+/// Whether `window` is a push button, which Enter presses when it has the focus. Outside
+/// a dialog, `IsDialogMessage` sends `IDOK` for Enter instead.
+pub(crate) fn is_push_button(window: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClassNameW, GetWindowLongW};
+    let mut class = [0u16; 16];
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    let style = unsafe { GetWindowLongW(window, GWL_STYLE) } & 0x0f;
+    String::from_utf16_lossy(&class[..length.max(0) as usize]).eq_ignore_ascii_case("button")
+        // BS_PUSHBUTTON, BS_DEFPUSHBUTTON or BS_OWNERDRAW.
+        && matches!(style, 0x00 | 0x01 | 0x0b)
+}
+
+/// Gives keyboard focus back to the control that had it when `window` was last
+/// active, or to `initial` at first, the way dialog boxes do. Window procedures
+/// call it first, for `WM_ACTIVATE` and `WM_SETFOCUS`, and return its result
+/// when it has one.
+pub(crate) unsafe fn keep_focus(
+    window: windows::Win32::Foundation::HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    initial: windows::Win32::Foundation::HWND,
+) -> Option<windows::Win32::Foundation::LRESULT> {
+    use windows::Win32::Foundation::{HWND, LRESULT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    const FOCUS: windows::core::PCWSTR = windows::core::w!("MeshRMMFocus");
+    unsafe {
+        match message {
+            WM_ACTIVATE if wparam.0 & 0xffff == WA_INACTIVE as usize => {
+                let focus = GetFocus();
+                if IsChild(window, focus).as_bool() {
+                    let _ = SetPropW(window, FOCUS, Some(HANDLE(focus.0)));
+                }
+                None
+            }
+            WM_SETFOCUS => {
+                let saved = HWND(GetPropW(window, FOCUS).0);
+                let usable = IsChild(window, saved).as_bool()
+                    && IsWindowVisible(saved).as_bool()
+                    && IsWindowEnabled(saved).as_bool();
+                let _ = SetFocus(Some(if usable { saved } else { initial }));
+                Some(LRESULT(0))
+            }
+            WM_NCDESTROY => {
+                let _ = RemovePropW(window, FOCUS);
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +186,14 @@ mod tests {
     fn wide_strings_end_with_nul() {
         assert_eq!(wide("ab"), vec![97, 98, 0]);
         assert_eq!(wide(OsStr::new("é")), vec![0xe9, 0]);
+    }
+
+    #[test]
+    fn names_compare_numbers_by_value_and_ignore_case() {
+        use std::cmp::Ordering::{Equal, Less};
+        assert_eq!(natural_cmp("agent.exe (9840)", "agent.exe (10016)"), Less);
+        assert_eq!(natural_cmp("alpha", "Beta"), Less);
+        assert_eq!(natural_cmp("Notepad", "notepad"), Equal);
     }
 
     #[test]

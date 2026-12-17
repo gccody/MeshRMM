@@ -47,7 +47,8 @@ pub(super) fn hit(hwnd: HWND, point: POINT) -> u32 {
         }
     }
 }
-pub(super) fn paint(hwnd: HWND, dc: HDC, font: HFONT) {
+/// Paints the frame and caption: `title`, after a folder mark when `folder`.
+pub(super) fn paint(hwnd: HWND, dc: HDC, font: HFONT, title: &str, folder: bool) {
     unsafe {
         let mut window = RECT::default();
         let _ = GetWindowRect(hwnd, &mut window);
@@ -61,6 +62,12 @@ pub(super) fn paint(hwnd: HWND, dc: HDC, font: HFONT) {
         );
         let width = bounds.right - bounds.left;
         let height = bounds.bottom - bounds.top;
+        // Like Windows, an inactive window keeps its caption but greys its text.
+        let ink = if crate::remote::background::frame_active(hwnd) {
+            0x242424
+        } else {
+            0x999999
+        };
         fill(
             dc,
             &RECT {
@@ -107,41 +114,43 @@ pub(super) fn paint(hwnd: HWND, dc: HDC, font: HFONT) {
             pen,
         );
         let _ = DeleteObject(pen.into());
-        // The folder mark uses the same gold as Explorer's standard folder icon.
-        fill(
-            dc,
-            &RECT {
-                left: 10,
-                top: 10,
-                right: 18,
-                bottom: 12,
-            },
-            0x24c6f5,
-        );
-        fill(
-            dc,
-            &RECT {
-                left: 10,
-                top: 12,
-                right: 26,
-                bottom: 23,
-            },
-            0x24c6f5,
-        );
+        if folder {
+            // The folder mark uses the same gold as Explorer's standard folder icon.
+            fill(
+                dc,
+                &RECT {
+                    left: 10,
+                    top: 10,
+                    right: 18,
+                    bottom: 12,
+                },
+                0x24c6f5,
+            );
+            fill(
+                dc,
+                &RECT {
+                    left: 10,
+                    top: 12,
+                    right: 26,
+                    bottom: 23,
+                },
+                0x24c6f5,
+            );
+        }
         draw_text(
             dc,
-            "File Explorer",
+            title,
             RECT {
-                left: 34,
+                left: if folder { 34 } else { 12 },
                 top: 1,
                 right: width - 140,
                 bottom: 30,
             },
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-            0x242424,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            ink,
             font,
         );
-        let line = CreatePen(PS_SOLID, 1, COLORREF(0x242424));
+        let line = CreatePen(PS_SOLID, 1, COLORREF(ink));
         let old = SelectObject(dc, line.into());
         for index in 0..3 {
             let x = width - 139 + index * 46 + 18;

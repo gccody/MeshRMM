@@ -89,8 +89,8 @@ fn every_tab_renders(
     {
         select_tab(workspace, tabs, index)?;
         settle(workspace, 250);
-        if index == 6 {
-            services_scrollbars_scroll(workspace, window)?;
+        if index == 5 {
+            details_scrollbars_scroll(workspace, window)?;
             settle(workspace, 100);
         }
         std::fs::write(
@@ -101,9 +101,9 @@ fn every_tab_renders(
     Ok(())
 }
 
-/// Checks that the service list's scrollbar arrows and thumbs take clicks and
-/// drags, then scrolls the list back.
-fn services_scrollbars_scroll(workspace: &mut Workspace, window: HWND) -> anyhow::Result<()> {
+/// Checks that the Details list's scrollbar arrows and thumbs take clicks and
+/// drags, then scrolls the list back. Its columns are wider than the window.
+fn details_scrollbars_scroll(workspace: &mut Workspace, window: HWND) -> anyhow::Result<()> {
     let list = unsafe { GetDlgItem(Some(window), 101)? };
     for (id, bar) in [(OBJID_VSCROLL, SB_VERT), (OBJID_HSCROLL, SB_HORZ)] {
         let mut info = SCROLLBARINFO {
@@ -306,19 +306,18 @@ fn ends_task_after_confirmation(
                 SendMessageW(list, WM_CHAR, Some(WPARAM(c as usize)), None);
             }
         }
-        command(window, 222)?;
+        // End task only asks first; the question names the PID it would end.
+        command(window, 103)?;
         settle(workspace, 100);
+        anyhow::ensure!(child.try_wait()?.is_none(), "End task skipped confirmation");
         let status = unsafe { GetDlgItem(Some(window), 109)? };
         let mut text = [0u16; 4096];
         let len = unsafe { GetWindowTextW(status, &mut text) };
         let text = String::from_utf16_lossy(&text[..len as usize]);
-        anyhow::ensure!(
-            text.split("  |  ").nth(1) == Some(child.id().to_string().as_str()),
-            "Refusing to end unexpected selection: {text}"
-        );
-        command(window, 103)?;
-        settle(workspace, 100);
-        anyhow::ensure!(child.try_wait()?.is_none(), "End task skipped confirmation");
+        if !text.contains(&format!("(PID {})?", child.id())) {
+            command(window, 106)?;
+            anyhow::bail!("Refusing to end unexpected selection: {text}");
+        }
         std::fs::write(
             proof.join("task-manager-confirmation.bmp"),
             background::snapshot_bmp()?,
