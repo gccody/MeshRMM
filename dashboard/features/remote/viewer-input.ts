@@ -4,22 +4,27 @@
 // a drag. Keys go by their place on the keyboard, whatever its layout.
 //
 // Besides controlling the device, the pointer can draw annotations, or do
-// nothing in a view-only session. Pasting with the keyboard first puts what
-// the technician pasted on the device's clipboard, then presses the
-// device's own paste keys; input that follows waits for it, so it lands
-// after the paste.
+// nothing in a view-only session. A view-only session sends no keys,
+// pastes or dropped files either, drawing or not. Pasting with the keyboard
+// first puts what the technician pasted on the device's clipboard, then
+// presses the device's own paste keys; input that follows waits for it, so
+// it lands after the paste.
 import { HeldInput, type Rect, WheelNormalizer, letterbox, normalize, normalizeClamped, pointerButton } from "./input.ts";
 import { scanCode } from "./keymap.ts";
 import type { Annotation, DevicePlatform, DisplayId, RemoteInput } from "./protocol.ts";
 
-export type InputMode = "control" | "annotate" | "view";
+// What the pointer does.
+export type PointerMode = "control" | "annotate" | "view";
 
 export type InputTarget = {
   // The display the video shows, or null while there's none to control.
   displayId: () => DisplayId | null;
   // The video's size in pixels.
   videoSize: () => { width: number; height: number } | null;
-  mode: () => InputMode;
+  // The technician's input doesn't go to the device.
+  viewOnly: () => boolean;
+  // The pointer draws on the device's screen.
+  annotating: () => boolean;
   platform: () => DevicePlatform | null;
   // Sends input: the person's, or the viewer's own (`automatic`), such as
   // letting go of keys when the page loses focus.
@@ -88,8 +93,14 @@ export function pasteChord(displayId: DisplayId, platform: DevicePlatform | null
   ];
 }
 
+// What the pointer does: it draws while annotating, view only or not, and
+// otherwise controls the device unless the session is view only.
+export const pointerMode = (viewOnly: boolean, annotating: boolean): PointerMode =>
+  annotating ? "annotate" : viewOnly ? "view" : "control";
+
 // Listens for input on `canvas` until the returned function is called.
 export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () => void {
+  const mode = () => pointerMode(target.viewOnly(), target.annotating());
   const held = new HeldInput();
   const wheel = new WheelNormalizer();
   // While a paste is on its way, the input after it, in order; a pointer
@@ -137,10 +148,18 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
     return clamped ? normalizeClamped(video, event.clientX, event.clientY) : normalize(video, event.clientX, event.clientY);
   };
 
+  // Lets go of everything held, as the page loses focus. A paste shortcut
+  // whose paste event hasn't come is dropped, and the releases follow
+  // whatever input waits for a paste, so they never reach the device
+  // before the presses they let go of.
   const releaseAll = () => {
+    if (pastePending) {
+      window.clearTimeout(pastePending.timer);
+      pastePending = null;
+    }
     const display = target.displayId();
     if (display === null) return;
-    for (const input of held.releaseAll(display)) target.send(input, true);
+    for (const input of held.releaseAll(display)) run(() => target.send(input, true));
   };
 
   const button = (event: PointerEvent, pressed: boolean) => {
@@ -176,9 +195,9 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
     canvas.focus({ preventScroll: true });
     event.preventDefault();
     target.gesture();
-    const mode = target.mode();
-    if (mode === "annotate") annotateButton(event, true);
-    else if (mode === "control") button(event, true);
+    const pointer = mode();
+    if (pointer === "annotate") annotateButton(event, true);
+    else if (pointer === "control") button(event, true);
   };
   // A button held when the mode changed is still let go.
   const releaseHeld = (event: PointerEvent) => {
@@ -187,15 +206,15 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
   };
   const onPointerUp = (event: PointerEvent) => {
     event.preventDefault();
-    const mode = target.mode();
-    if (mode === "control") button(event, false);
+    const pointer = mode();
+    if (pointer === "control") button(event, false);
     else releaseHeld(event);
-    if (mode === "annotate") annotateButton(event, false);
+    if (pointer === "annotate") annotateButton(event, false);
   };
   const onPointerMove = (event: PointerEvent) => {
-    const mode = target.mode();
+    const pointer = mode();
     const display = target.displayId();
-    if (mode === "annotate") {
+    if (pointer === "annotate") {
       if (!stroke || display === null || event.timeStamp - stroke.lastAt < ANNOTATE_INTERVAL_MS) return;
       const point = position(event, true);
       if (!point) return;
@@ -206,18 +225,18 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
     // A second button pressed or let go while one is held comes as a move.
     if (event.button >= 0 && event.button < BUTTON_BITS.length) {
       const pressed = (event.buttons & BUTTON_BITS[event.button]) !== 0;
-      if (mode === "control") button(event, pressed);
+      if (pointer === "control") button(event, pressed);
       else if (!pressed) releaseHeld(event);
       return;
     }
-    if (mode !== "control" || display === null) return;
+    if (pointer !== "control" || display === null) return;
     const point = position(event, held.dragging);
     if (point) run(() => target.move(display, point[0], point[1]), true);
   };
   const onWheel = (event: WheelEvent) => {
     // Also keeps Ctrl+wheel from zooming the page.
     event.preventDefault();
-    if (target.mode() !== "control") return;
+    if (mode() !== "control") return;
     const display = target.displayId();
     const point = position(event, false);
     if (display === null || !point) return;
@@ -261,7 +280,7 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
     }
     const code = scanCode(event.code);
     const display = target.displayId();
-    if (!code || display === null || target.mode() === "view") return;
+    if (!code || display === null || target.viewOnly()) return;
     if (!pressed && event.code === "KeyV") flushPaste();
     if (pressed && !event.repeat && isPasteShortcut(event, isMac()) && target.takesPaste()) {
       // Left to the browser, which pastes what it has into a paste event.
@@ -302,7 +321,7 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
   };
 
   const onDragOver = (event: DragEvent) => {
-    if (!event.dataTransfer?.types.includes("Files") || target.mode() === "view") return;
+    if (!event.dataTransfer?.types.includes("Files") || target.viewOnly()) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
     target.dragging(true);
@@ -310,7 +329,7 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
   const onDragLeave = () => target.dragging(false);
   const onDrop = (event: DragEvent) => {
     target.dragging(false);
-    if (!event.dataTransfer?.types.includes("Files") || target.mode() === "view") return;
+    if (!event.dataTransfer?.types.includes("Files") || target.viewOnly()) return;
     event.preventDefault();
     const display = target.displayId();
     const point = position(event, true);

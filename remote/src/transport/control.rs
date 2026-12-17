@@ -28,6 +28,9 @@ const POINTER_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_mi
 #[derive(Clone)]
 pub(super) struct ViewerControlQueue {
     pub(super) recording: crate::recording::Recorder,
+    /// This connection's number in the recording, which its frames go in
+    /// with.
+    pub(super) recording_connection: u64,
     pub(super) maintenance: Arc<Mutex<crate::platform::MaintenanceState>>,
     pub(super) credentials: Arc<Mutex<meshrmm_protocol::CredentialState>>,
     pub(super) files: meshrmm_file_transfer::TransferSession,
@@ -89,27 +92,21 @@ impl ViewerControlQueue {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(outgoing.clone());
         let keyframes: Arc<Mutex<KeyframeRequests>> = Default::default();
-        {
+        let recording_connection = {
             // A recording that fell behind asks for its keyframe through the
             // same limiter, on the newest connection. A weak sender, so the
             // recorder never keeps a closed connection's queue open.
             let keyframes = Arc::clone(&keyframes);
             let outgoing = outgoing.downgrade();
-            resume_state
-                .recording
-                .set_keyframe_request(move |stream_id| {
-                    if let Some(outgoing) = outgoing.upgrade() {
-                        request_keyframe(
-                            &keyframes,
-                            &outgoing,
-                            stream_id,
-                            monotonic_timestamp_us(),
-                        );
-                    }
-                });
-        }
+            resume_state.recording.connect(move |stream_id| {
+                if let Some(outgoing) = outgoing.upgrade() {
+                    request_keyframe(&keyframes, &outgoing, stream_id, monotonic_timestamp_us());
+                }
+            })
+        };
         Self {
             recording: resume_state.recording.clone(),
+            recording_connection,
             maintenance: Arc::new(Mutex::new(crate::platform::MaintenanceState::default())),
             credentials: Arc::new(Mutex::new(Default::default())),
             files: meshrmm_file_transfer::TransferSession::viewer(
@@ -1310,8 +1307,9 @@ mod tests {
         let (second_tx, mut second_rx) = mpsc::unbounded_channel();
         let second = ViewerControlQueue::new(second_tx, state.clone());
         assert!(!state.wallpaper_hidden.load(Ordering::SeqCst));
-        // Both connections record into the same recorder...
+        // Both connections record into the same recorder, each as itself...
         assert!(first.recording.is_same(&second.recording));
+        assert_ne!(first.recording_connection, second.recording_connection);
         // ...and its state changes go to the newest connection.
         state
             .recording_outgoing

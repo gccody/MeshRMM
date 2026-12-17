@@ -43,7 +43,7 @@ use crate::{
 pub const MAX_TRANSFERS_PER_DEVICE: usize = 4;
 pub const MAX_TRANSFERS_PER_USER: usize = 6;
 /// Downloads and uploads a user may have waiting at once.
-const MAX_WAITING_PER_USER: usize = 200;
+pub const MAX_WAITING_PER_USER: usize = 200;
 /// A technician's file operations on a device show the company's
 /// connection notification once in this long.
 const NOTIFY_EVERY: Duration = Duration::from_secs(30 * 60);
@@ -417,6 +417,10 @@ impl Files {
                 .count()
     }
 
+    /// The user has [`MAX_WAITING_PER_USER`] downloads and uploads waiting.
+    /// Unlike [`Refusal`], which lasts until a transfer streaming now ends,
+    /// this lasts until the user finishes or cancels some, so it has a code
+    /// of its own: trying again soon doesn't help.
     fn too_many_waiting() -> ApiError {
         ApiError::new(
             axum::http::StatusCode::TOO_MANY_REQUESTS,
@@ -424,7 +428,7 @@ impl Files {
                 "you have {MAX_WAITING_PER_USER} downloads and uploads waiting; finish or cancel some first"
             ),
         )
-        .with_code("too_many_transfers")
+        .with_code("too_many_waiting")
     }
 
     pub fn add_download(&self, download: Download) -> Result<(), ApiError> {

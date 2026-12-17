@@ -158,8 +158,9 @@ Where a browser differs from the installed viewer:
   under the toolbar, with a button to stop sending.
 - **Recording.** **Record the video** downloads the recording when you stop
   it, or when the session ends: one `.mkv`, or a ZIP of parts when the
-  stream changed. Chrome and Edge hold it in the site's storage while
-  recording; other browsers hold it in memory, up to 2 GiB.
+  stream changed or the session reconnected. Chrome and Edge hold it in the
+  site's storage while recording; other browsers hold it in memory, up to
+  2 GiB.
 - **Network.** A browser can't open the Remote app's relay WebSocket.
   Where UDP is blocked, it relays through TURN over TLS on the HTTPS port
   instead, when the server serves HTTPS itself; behind a reverse proxy or
@@ -409,7 +410,9 @@ computer. A red **REC** item stays in the toolbar; click it to stop.
   `Downloads/MeshRMM Recordings/session-…`, holding the H.264 or H.265 stream
   as received. Audio, chat and the viewer's own controls are not recorded.
 - Recording starts at the next keyframe and starts a new part when the stream
-  changes, for example when another display or quality is chosen.
+  changes, for example when another display or quality is chosen, and when
+  the viewer reconnects, so each part's timing starts from its own first
+  frame.
 - Frames are written as they arrive by a bounded background writer, so
   nothing is converted at the end. A disk error or a full queue stops the
   recording with a message and leaves the session running.
@@ -421,7 +424,9 @@ computer. A red **REC** item stays in the toolbar; click it to stop.
 
 The pen icon turns on drawing, in view-only sessions too. Drag on the remote
 view to draw and right-click to erase. While it is on, the mouse draws
-instead of reaching the device; the keyboard still does. The Agent draws the
+instead of reaching the device; the keyboard still does, unless the session
+is view only, which keeps keys, pastes and dropped files off the device
+whatever the pen does. The Agent draws the
 red strokes in a click-through window above everything else on the viewed
 monitor, so the user sees them and they appear in the video and in
 recordings. Turning the pen off, switching displays or ending the session

@@ -84,8 +84,12 @@ With `files.manage`:
   Nothing is replaced: an entry whose name is taken in the destination stays
   where it is, and the dialog lists it with the reason. A move to another
   volume copies, then deletes the original once the copy is whole (a copy
-  that fails is removed and the original kept). Links are moved as links,
-  never followed; on Windows a link can't move to another drive.
+  that fails is removed and the original kept). It deletes only what it
+  copied, each entry while it is still as the copy read it: a file that
+  comes or changes while the move runs stays in the original folder, with
+  the folders it is in, and the move fails as `changed`, naming it. Links
+  are moved as links, never followed; on Windows a link can't move to
+  another drive.
 - **Delete**, after a confirmation that names what goes. As the signed-in
   user the default is the user's Recycle Bin or Trash, where they can find
   it (see [platform parity](platform-parity.md#file-browser) for each
@@ -133,7 +137,8 @@ goes offline, or whose file shrinks while it's read, fails the same way.
 and folders dragged from your computer onto the listing upload into the
 folder shown, or onto a folder row into that folder. A folder keeps its
 structure, empty folders included when dragged; missing folders on the way
-are created.
+are created. An empty folder that can't be made (a file has its name, say)
+is named in a message, and the files still upload.
 
 Each file goes to a hidden partial file beside where it ends up,
 `.meshrmm-upload-<id>` (with the hidden flag on Windows), in pieces of 64
@@ -150,11 +155,20 @@ and the quarantine attribute on macOS, as files received in a remote
 session do.
 
 An upload never replaces a file by itself: one whose name is taken waits
-with **Replace** and **Skip**. A dropped connection goes on from what the
-device has, by itself up to three times; a device that goes offline pauses
-its uploads, and they go on when it's back (or with **Resume**). **Cancel**
-removes the partial file. Closing or leaving the page while files are
-uploading asks first, since it stops them.
+with **Replace** and **Skip**, whether the file was there when it started or
+came while it uploaded; **Replace** then finishes the same upload,
+replacing the file, without sending it again. A dropped connection goes on
+from what the device has, by itself up to three times; a device that goes
+offline pauses its uploads, and they go on when it's back (or with
+**Resume**). One that finds as many transfers streaming as the device or
+the user may have waits for them, longer each time (2 seconds, doubling to
+a minute), and pauses after eight tries. One refused because the user has
+too many downloads and uploads waiting pauses at once, with the server's
+reason, since trying again doesn't help until some finish. **Cancel**
+stops an upload wherever it is, even before the device has answered, and
+removes the partial file; once the device is checking the file and putting
+it in place it's too late, and **Cancel** goes away. Closing or leaving the
+page while files are uploading asks first, since it stops them.
 
 The Agent records each partial file, as itself, before making it (an
 upload whose partial file it can't record doesn't start), and every hour
@@ -181,6 +195,10 @@ reach is kept, and forgotten once out of reach for 30 days.
 - Paths up to 32 KB; 1,000 entries per move, delete or download.
 - 1,000 unfinished uploads per device; another doesn't start until one is
   finished, cancelled or deleted as abandoned.
+- 200 downloads and uploads waiting per user, counted before the device is
+  asked to make anything, so one refused leaves no partial file:
+  `429 too_many_waiting`. A transfer refused because as many are streaming
+  as allowed is `429 too_many_transfers`, which ends as one of them does.
 
 Transfers stream through the server without being stored there, a piece at
 a time. A reverse proxy in front of the server must allow request bodies of
@@ -287,15 +305,16 @@ answer arrives while the server still waits.
   answer lists what it did as `done`, and every entry it didn't get to as
   `failed` with `timed_out`, untouched. A move to another volume, a copy
   then a delete, also checks before each entry it copies and each 16 MB of
-  a file. One that stops while it copies removes its partial copy and keeps
-  the original. Once the copy is whole, the original is deleted however
-  long that takes, so running out of time never leaves neither, nor a
-  half-deleted original beside its copy. A folder being deleted is deleted
-  in one go,
-  by the standard library's removal, which a link swapped in part way
-  can't turn on what it points to; so one large folder can outlast the
-  wait, and is then `device_timeout`. Preparing a download stops
-  measuring at its time, `timed_out`.
+  a file. One that stops while it copies removes its partial copy, only
+  the entries it made, and keeps the original. Once the copy is whole, the
+  original is deleted however long that takes, so running out of time
+  never leaves neither, nor a half-deleted original beside its copy; it
+  goes entry by entry through the folders it holds open, as the copy did,
+  so a link swapped in part way can't turn it on what the link points to.
+  A folder being deleted is deleted in one go, by the standard library's
+  removal, which a link swapped in can't redirect either; so one large
+  folder can outlast the wait, and is then `device_timeout`. Preparing a
+  download stops measuring at its time, `timed_out`.
 - One system call can't be stopped. A rename, listing or delete on a drive
   or network folder that stops answering may never return. Five seconds
   after the server stopped waiting for it, it stops holding its turn, so
@@ -351,7 +370,7 @@ The API, all of it open to API tokens:
 |---|---|
 | `GET /v1/agents/{id}/files/roots?run_as=` | Drives or `/` and volumes, and users' folders |
 | `GET /v1/agents/{id}/files?path=&run_as=&offset=&limit=&sort=&order=&hidden=&filter=&refresh=` | A page of a folder (`limit` 1–1000, 500 by default; `sort` `name`, `size`, `modified` or `type`; `order` `asc` or `desc`) |
-| `POST /v1/agents/{id}/files/folders {path, run_as}` | A new folder |
+| `POST /v1/agents/{id}/files/folders {path, parents, run_as}` | A new folder; with `parents`, the missing folders above it too, and a folder already there is as good |
 | `POST /v1/agents/{id}/files/rename {path, name, run_as}` | Renames in place |
 | `POST /v1/agents/{id}/files/move {paths, destination, run_as}` | `{done, failed}` |
 | `POST /v1/agents/{id}/files/delete {paths, trash, run_as}` | `{done, failed}` |
@@ -361,7 +380,7 @@ The API, all of it open to API tokens:
 | `POST /v1/agents/{id}/files/uploads {path, size, overwrite, run_as}` | Starts an upload: `{id, received}` |
 | `GET /v1/file-uploads/{id}` | `{received}`: how much the device has |
 | `PUT /v1/file-uploads/{id}?offset=` | Bytes from `offset`, the whole rest or a piece |
-| `POST /v1/file-uploads/{id}/finish {sha256}` | Checks and places the file |
+| `POST /v1/file-uploads/{id}/finish {sha256, overwrite}` | Checks and places the file, replacing one at the path if the upload was started with `overwrite` or this says so |
 | `DELETE /v1/file-uploads/{id}` | Cancels it and removes the partial file |
 
 `run_as` is `system` (the default) or `user`. With curl:

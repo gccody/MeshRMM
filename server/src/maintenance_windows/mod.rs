@@ -192,8 +192,10 @@ pub struct MaintenanceWindows {
 #[derive(Debug, Default)]
 struct Inner {
     held: RwLock<HashMap<String, Vec<Held>>>,
-    /// The devices in maintenance as of the last tick.
-    in_force: Mutex<HashSet<String>>,
+    /// What each device with a window in force or to come showed as of the
+    /// last tick or change: a window starting or ending can change it
+    /// without the device entering or leaving maintenance.
+    shown: Mutex<HashMap<String, DeviceMaintenance>>,
     /// Wakes the task.
     changed: Notify,
     /// One tick at a time.
@@ -297,18 +299,18 @@ impl MaintenanceWindows {
     /// What presence shows of the device's maintenance at `now`: `None`
     /// with no window in force or to come.
     pub fn device(&self, device_id: &str, now: i64) -> Option<DeviceMaintenance> {
-        let held = self.held();
-        let windows = held.get(device_id)?;
-        let current = current_of(windows, now);
-        let next_starts_at = windows
+        maintenance_of(self.held().get(device_id)?, now)
+    }
+
+    /// What presence shows of each device's maintenance at `now`, of those
+    /// with a window in force or to come.
+    fn devices(&self, now: i64) -> HashMap<String, DeviceMaintenance> {
+        self.held()
             .iter()
-            .filter(|window| window.starts_at > now && !window.over(now))
-            .map(|window| window.starts_at)
-            .min();
-        (current.is_some() || next_starts_at.is_some()).then_some(DeviceMaintenance {
-            current,
-            next_starts_at,
-        })
+            .filter_map(|(device_id, windows)| {
+                Some((device_id.clone(), maintenance_of(windows, now)?))
+            })
+            .collect()
     }
 
     /// Why a scheduled job of `kind` skips the device at `now`, if it does.
@@ -318,15 +320,6 @@ impl MaintenanceWindows {
             .automation
             .skips(kind)
             .then(|| skip_detail(&current))
-    }
-
-    /// The devices in maintenance at `now`.
-    fn in_force_devices(&self, now: i64) -> HashSet<String> {
-        self.held()
-            .iter()
-            .filter(|(_, windows)| windows.iter().any(|window| window.in_force(now)))
-            .map(|(device_id, _)| device_id.clone())
-            .collect()
     }
 
     /// The first start or end of a held window after `now`.
@@ -353,6 +346,39 @@ impl MaintenanceWindows {
     pub fn wake(&self) {
         self.inner.changed.notify_one();
     }
+}
+
+/// What presence shows of a device's maintenance at `now` from its windows:
+/// `None` with none in force or to come.
+fn maintenance_of(windows: &[Held], now: i64) -> Option<DeviceMaintenance> {
+    let current = current_of(windows, now);
+    let next_starts_at = windows
+        .iter()
+        .filter(|window| window.starts_at > now && !window.over(now))
+        .map(|window| window.starts_at)
+        .min();
+    (current.is_some() || next_starts_at.is_some()).then_some(DeviceMaintenance {
+        current,
+        next_starts_at,
+    })
+}
+
+/// Records what `device_id` shows now, `maintenance`, in `shown`. Returns
+/// whether that changed, and whether the device left maintenance with it.
+fn record(
+    shown: &mut HashMap<String, DeviceMaintenance>,
+    device_id: &str,
+    maintenance: Option<DeviceMaintenance>,
+) -> (bool, bool) {
+    let was = match maintenance {
+        Some(maintenance) => shown.insert(device_id.to_owned(), maintenance),
+        None => shown.remove(device_id),
+    };
+    let now = shown.get(device_id);
+    let changed = was.as_ref() != now;
+    let left =
+        was.is_some_and(|was| was.current.is_some()) && now.is_none_or(|now| now.current.is_none());
+    (changed, left)
 }
 
 /// The device's maintenance at `now` from its windows.
@@ -401,8 +427,9 @@ pub fn skip_detail(current: &Current) -> String {
 }
 
 /// Acts on what changed since the last tick: ends the windows of update
-/// installs that reported, republishes the devices that entered or left
-/// maintenance, and for those that left judges their alert rules and
+/// installs that reported, republishes the devices whose maintenance shows
+/// differently (entering or leaving it, or a window starting or ending
+/// beside another), and for those that left judges their alert rules and
 /// monitors again at once.
 pub async fn tick(state: &AppState, now: i64) -> anyhow::Result<()> {
     let windows = &state.maintenance_windows;
@@ -411,24 +438,38 @@ pub async fn tick(state: &AppState, now: i64) -> anyhow::Result<()> {
     if !finished.is_empty() {
         windows.reload(&mut &state.database, &finished, now).await?;
     }
-    let in_force = windows.in_force_devices(now);
-    let (entered, left) = {
-        let mut known = windows
+    let mut devices = windows.devices(now);
+    let (changed, entered, left) = {
+        let mut shown = windows
             .inner
-            .in_force
+            .shown
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let entered = in_force.difference(&known).cloned().collect::<Vec<_>>();
-        let left = known.difference(&in_force).cloned().collect::<Vec<_>>();
-        *known = in_force;
-        (entered, left)
+        let mut device_ids = shown.keys().cloned().collect::<HashSet<_>>();
+        device_ids.extend(devices.keys().cloned());
+        let (mut changed, mut entered, mut left) = (Vec::new(), Vec::new(), Vec::new());
+        for device_id in device_ids {
+            let maintenance = devices.remove(&device_id);
+            let entering = maintenance
+                .as_ref()
+                .is_some_and(|maintenance| maintenance.current.is_some())
+                && shown
+                    .get(&device_id)
+                    .is_none_or(|was| was.current.is_none());
+            let (differs, leaving) = record(&mut shown, &device_id, maintenance);
+            if entering {
+                entered.push(device_id.clone());
+            }
+            if leaving {
+                left.push(device_id.clone());
+            }
+            if differs {
+                changed.push(device_id);
+            }
+        }
+        (changed, entered, left)
     };
     windows.prune(now);
-    let mut changed = entered.clone();
-    changed.extend(left.iter().cloned());
-    changed.extend(finished);
-    changed.sort_unstable();
-    changed.dedup();
     if !changed.is_empty() {
         state.presence.maintenance_changed(&changed).await;
     }
@@ -639,17 +680,19 @@ pub async fn changed(state: &AppState, device_ids: &[String], now: i64) {
         tracing::warn!(%error, "could not read changed maintenance windows");
         return;
     }
+    let devices = device_ids
+        .iter()
+        .map(|device_id| (device_id, windows.device(device_id, now)))
+        .collect::<Vec<_>>();
     let left = {
-        let mut known = windows
+        let mut shown = windows
             .inner
-            .in_force
+            .shown
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut left = Vec::new();
-        for device_id in device_ids {
-            if windows.in_maintenance(device_id, now) {
-                known.insert(device_id.clone());
-            } else if known.remove(device_id) {
+        for (device_id, maintenance) in devices {
+            if record(&mut shown, device_id, maintenance).1 {
                 left.push(device_id.clone());
             }
         }

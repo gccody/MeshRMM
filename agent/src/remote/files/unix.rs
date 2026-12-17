@@ -23,6 +23,7 @@ use meshrmm_protocol::{
 };
 
 use super::account::{Account, nobody_signed_in};
+use super::operations::{Copied, Kept};
 use super::{Deadline, io_error, paths, timed_out};
 
 /// How much of a file a copy writes between looks at its deadline.
@@ -528,16 +529,60 @@ fn changed_or_io(error: &io::Error, path: &Path) -> FileError {
     }
 }
 
+/// What an entry was when a copy read it: which entry, of what kind, and for
+/// a file its size and when its contents and its details last changed. A
+/// folder's own times change as entries come and go, and a link can't change
+/// in place, so for those which entry it is says it all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Stamp {
+    device: u64,
+    inode: u64,
+    kind: u32,
+    size: i64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    // The fields' types differ between Linux and macOS, so the casts are
+    // needed on one and a no-op on the other.
+    #[allow(clippy::unnecessary_cast)]
+    fn of(stat: &libc::stat) -> Self {
+        let kind = (stat.st_mode as u32) & (libc::S_IFMT as u32);
+        let entry = Self {
+            device: stat.st_dev as u64,
+            inode: stat.st_ino as u64,
+            kind,
+            ..Self::default()
+        };
+        if kind != (libc::S_IFREG as u32) {
+            return entry;
+        }
+        Self {
+            size: stat.st_size as i64,
+            modified: (stat.st_mtime as i64, stat.st_mtime_nsec as i64),
+            changed: (stat.st_ctime as i64, stat.st_ctime_nsec as i64),
+            ..entry
+        }
+    }
+
+    #[allow(clippy::unnecessary_cast)]
+    pub(super) fn is_dir(&self) -> bool {
+        self.kind == (libc::S_IFDIR as u32)
+    }
+}
+
 /// Copies `source` to `target`, a folder with everything in it, descending
 /// with directory descriptors so a link swapped into the walk can't make a
 /// privileged copy read or write somewhere the user chose. Links are copied
 /// as links, never followed. Stops at the deadline, before an entry or a
-/// piece of a file.
+/// piece of a file. `made` holds what it made, however it ends.
 pub(super) fn copy_tree(
     account: &Account,
     source: &Path,
     target: &Path,
     deadline: &Deadline,
+    made: &mut Option<Copied>,
 ) -> Result<(), FileError> {
     let (Some(source_parent), Some(source_name)) = (source.parent(), source.file_name()) else {
         return Err(io_error(&io::ErrorKind::InvalidInput.into(), source));
@@ -547,7 +592,8 @@ pub(super) fn copy_tree(
     };
     let source_parent = open_dir(source_parent).map_err(|error| io_error(&error, source))?;
     let target_parent = open_dir(target_parent).map_err(|error| io_error(&error, target))?;
-    copy_entry(
+    let mut top = Vec::new();
+    let copied = copy_entry(
         privileged(account),
         source_parent.as_fd(),
         source_name,
@@ -556,13 +602,18 @@ pub(super) fn copy_tree(
         target_name,
         target,
         deadline,
-    )
+        &mut top,
+    );
+    *made = top.pop().map(|(_, copied)| copied);
+    copied
 }
 
 /// Copies one entry, `source_name` inside `source_parent`, to `target_name`
 /// inside `target_parent`, both named by descriptor. `source` and `target`
 /// are the paths only for error messages. Recurses into folders through the
 /// descriptors it opens. `adopt` gives each new entry its folder's owner.
+/// Adds what it makes to `made` as soon as it exists, with what the
+/// original was when it read it.
 // The mode constants are `mode_t`, 32 bits on Linux and 16 on macOS, so the
 // casts are needed on one and a no-op on the other.
 #[allow(clippy::too_many_arguments, clippy::unnecessary_cast)]
@@ -575,6 +626,7 @@ fn copy_entry(
     target_name: &OsStr,
     target: &Path,
     deadline: &Deadline,
+    made: &mut Vec<(OsString, Copied)>,
 ) -> Result<(), FileError> {
     if deadline.passed() {
         return Err(timed_out("The device ran out of time."));
@@ -584,11 +636,14 @@ fn copy_entry(
     if kind == (libc::S_IFLNK as u32) {
         let points_to =
             read_link_at(source_parent, source_name).map_err(|error| io_error(&error, source))?;
-        return symlink_at(&points_to, target_parent, target_name)
-            .map_err(|error| io_error(&error, target));
+        symlink_at(&points_to, target_parent, target_name)
+            .map_err(|error| io_error(&error, target))?;
+        Copied::add(made, target_name, Stamp::of(&stat));
+        return Ok(());
     }
     if kind == (libc::S_IFDIR as u32) {
         mkdir_at(target_parent, target_name).map_err(|error| io_error(&error, target))?;
+        let entries = Copied::add(made, target_name, Stamp::of(&stat));
         let target_dir = open_dir_at(target_parent, target_name)
             .map_err(|error| changed_or_io(&error, target))?;
         if adopt {
@@ -596,6 +651,13 @@ fn copy_entry(
         }
         let source_dir = open_dir_at(source_parent, source_name)
             .map_err(|error| changed_or_io(&error, source))?;
+        // The folder opened is the one looked at.
+        let opened = fstat(source_dir.as_fd()).map_err(|error| io_error(&error, source))?;
+        if Stamp::of(&opened) != Stamp::of(&stat) {
+            return Err(changed(source));
+        }
+        // The names as the folder lists them now: what comes later isn't
+        // copied, and stays with the original.
         for name in read_dir_names(source_dir.as_fd()).map_err(|error| io_error(&error, source))? {
             copy_entry(
                 adopt,
@@ -606,6 +668,7 @@ fn copy_entry(
                 &name,
                 &target.join(&name),
                 deadline,
+                entries,
             )?;
         }
         return Ok(());
@@ -613,6 +676,9 @@ fn copy_entry(
     if kind == (libc::S_IFREG as u32) {
         let source_file = open_no_follow(source_parent, source_name)
             .map_err(|error| changed_or_io(&error, source))?;
+        // What the file is before a byte of it is read, so a change while
+        // it is copied keeps the original.
+        let original = fstat(source_file.as_fd()).map_err(|error| io_error(&error, source))?;
         let mut source_file = fs::File::from(source_file);
         let metadata = source_file
             .metadata()
@@ -624,6 +690,7 @@ fn copy_entry(
         }
         let target_file =
             create_file_at(target_parent, target_name).map_err(|error| io_error(&error, target))?;
+        Copied::add(made, target_name, Stamp::of(&original));
         let mut target_file = fs::File::from(target_file);
         loop {
             use std::io::Read;
@@ -649,6 +716,147 @@ fn copy_entry(
         FileErrorCode::Failed,
         format!("{} isn't a regular file, folder or link.", source.display()),
     ))
+}
+
+/// Removes `name` inside `dir`: a folder, which must be empty, or anything
+/// else itself, a link included, never what it points to.
+fn unlink_at(dir: BorrowedFd, name: &OsStr, folder: bool) -> io::Result<()> {
+    let name = c_name(name)?;
+    let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
+    // SAFETY: the name is NUL-terminated; the flags are constants.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Whether removing a folder failed because something is in it.
+fn not_empty(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::DirectoryNotEmpty || error.raw_os_error() == Some(libc::EEXIST)
+}
+
+/// Removes what a copy that failed made at `target`, `made`: its entries
+/// and nothing else, a folder only once empty, through directory
+/// descriptors as the copy walked. What was there first, or came since,
+/// stays.
+pub(super) fn remove_made(target: &Path, made: &Copied) {
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return;
+    };
+    if let Ok(parent) = open_dir(parent) {
+        remove_made_at(parent.as_fd(), name, made);
+    }
+}
+
+fn remove_made_at(dir: BorrowedFd, name: &OsStr, made: &Copied) {
+    if made.original.is_dir() {
+        if let Ok(inner) = open_dir_at(dir, name) {
+            for (child, entry) in &made.entries {
+                remove_made_at(inner.as_fd(), child, entry);
+            }
+        }
+        let _ = unlink_at(dir, name, true);
+    } else {
+        let _ = unlink_at(dir, name, false);
+    }
+}
+
+/// Deletes the original `source` of a whole copy, `copied`: each entry the
+/// copy read, while it is still that entry and unchanged, and each folder
+/// once it is empty, through directory descriptors as the copy walked. What
+/// came or changed since the copy read it stays, with the folders it is
+/// in; `kept` says what, and what couldn't be deleted.
+pub(super) fn remove_copied(source: &Path, copied: &Copied, kept: &mut Kept) {
+    let (Some(parent), Some(name)) = (source.parent(), source.file_name()) else {
+        kept.fail(io_error(&io::ErrorKind::InvalidInput.into(), source));
+        return;
+    };
+    match open_dir(parent) {
+        Ok(parent) => {
+            remove_original(parent.as_fd(), name, source, copied, kept);
+        }
+        Err(error) => kept.fail(io_error(&error, source)),
+    }
+}
+
+/// Deletes the original `name` inside `dir`, as [`remove_copied`] does.
+/// Returns whether it is gone.
+fn remove_original(
+    dir: BorrowedFd,
+    name: &OsStr,
+    path: &Path,
+    copied: &Copied,
+    kept: &mut Kept,
+) -> bool {
+    let stat = match lstat_at(dir, name) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
+        Err(error) => {
+            kept.fail(io_error(&error, path));
+            return false;
+        }
+    };
+    if Stamp::of(&stat) != copied.original {
+        kept.changed.push(path.to_path_buf());
+        return false;
+    }
+    if !copied.original.is_dir() {
+        return match unlink_at(dir, name, false) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+            Err(error) => {
+                kept.fail(io_error(&error, path));
+                false
+            }
+        };
+    }
+    let inner = match open_dir_at(dir, name) {
+        Ok(inner) => inner,
+        Err(error) => {
+            match error.raw_os_error() {
+                // Swapped for a link or a file since it was looked at.
+                Some(libc::ELOOP) | Some(libc::ENOTDIR) => kept.changed.push(path.to_path_buf()),
+                _ => kept.fail(io_error(&error, path)),
+            }
+            return false;
+        }
+    };
+    // The folder opened must be the one looked at.
+    match fstat(inner.as_fd()) {
+        Ok(opened) if Stamp::of(&opened) == copied.original => {}
+        Ok(_) => {
+            kept.changed.push(path.to_path_buf());
+            return false;
+        }
+        Err(error) => {
+            kept.fail(io_error(&error, path));
+            return false;
+        }
+    }
+    let mut emptied = true;
+    for (child, entry) in &copied.entries {
+        emptied &= remove_original(inner.as_fd(), child, &path.join(child), entry, kept);
+    }
+    match unlink_at(dir, name, true) {
+        Ok(()) => true,
+        Err(error) if not_empty(&error) => {
+            // Everything copied from it is gone, so what is left came after
+            // the copy read the folder.
+            if emptied {
+                match read_dir_names(inner.as_fd()) {
+                    Ok(names) if !names.is_empty() => kept
+                        .changed
+                        .extend(names.iter().map(|child| path.join(child))),
+                    _ => kept.changed.push(path.to_path_buf()),
+                }
+            }
+            false
+        }
+        Err(error) => {
+            kept.fail(io_error(&error, path));
+            false
+        }
+    }
 }
 
 /// `time` on the device's clock: year, month, day, hour, minute, second.

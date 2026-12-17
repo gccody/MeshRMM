@@ -85,7 +85,13 @@ pub(super) struct Deadline {
     /// For tests, passes once it has been checked this many times more.
     #[cfg(test)]
     checks: Option<AtomicUsize>,
+    /// For tests, answers each check, given how many came before it.
+    #[cfg(test)]
+    watch: Option<(AtomicUsize, Watch)>,
 }
+
+#[cfg(test)]
+type Watch = Box<dyn Fn(usize) -> bool + Send + Sync>;
 
 impl Deadline {
     fn at(at: Instant) -> Self {
@@ -93,6 +99,8 @@ impl Deadline {
             at,
             #[cfg(test)]
             checks: None,
+            #[cfg(test)]
+            watch: None,
         }
     }
 
@@ -104,6 +112,10 @@ impl Deadline {
 
     /// Whether the time is up.
     pub(super) fn passed(&self) -> bool {
+        #[cfg(test)]
+        if let Some((count, watch)) = &self.watch {
+            return watch(count.fetch_add(1, Ordering::Relaxed));
+        }
         #[cfg(test)]
         if let Some(checks) = &self.checks {
             return checks
@@ -126,6 +138,16 @@ impl Deadline {
     pub(super) fn after_checks(checks: usize) -> Self {
         Self {
             checks: Some(AtomicUsize::new(checks)),
+            ..Self::distant()
+        }
+    }
+
+    /// A deadline that `watch` answers at each check, given how many came
+    /// before it: a way to change files at a given point of an operation.
+    #[cfg(test)]
+    pub(super) fn watched(watch: impl Fn(usize) -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            watch: Some((AtomicUsize::new(0), Box::new(watch))),
             ..Self::distant()
         }
     }
@@ -370,7 +392,9 @@ fn change(
         FileOperation::Roots | FileOperation::List { .. } => {
             unreachable!("listings are handled by operate")
         }
-        FileOperation::CreateFolder { path } => operations::create_folder(account, &path),
+        FileOperation::CreateFolder { path, parents } => {
+            operations::create_folder(account, &path, parents)
+        }
         FileOperation::Rename { path, name } => operations::rename(account, &path, &name),
         FileOperation::Move { paths, destination } => {
             operations::move_all(account, &paths, &destination, deadline).map(FileReply::Batch)

@@ -372,7 +372,15 @@ function FileBrowser({ agent, account, accounts, path, authorizedFetch, canManag
 
   const upload = (picked: Picked, into = folder) => {
     if (!picked.files.length && !picked.folders.length) return;
-    void transfers.enqueue(picked, into, account);
+    transfers.enqueue(picked, into, account).then(
+      (problems) => {
+        if (problems.length === 1) flash(problems[0], true);
+        else if (problems.length) flash(`${problems.length} empty folders couldn’t be created. ${problems[0]}`, true);
+      },
+      (error: unknown) => {
+        if (!(error instanceof AuthenticationRequired)) flash(errorText(error, "The upload couldn’t start."), true);
+      },
+    );
   };
 
   const actionsFor = (entry: FileEntry): RowAction[] => {

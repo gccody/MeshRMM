@@ -273,7 +273,23 @@ async fn listings_and_changes_go_through_the_agent() {
         .await;
         assert_eq!(
             request["operation"],
-            json!({ "op": "create_folder", "path": "/srv/new" })
+            json!({ "op": "create_folder", "path": "/srv/new", "parents": false })
+        );
+        assert_eq!(call.await.unwrap().status, 201);
+        // An upload's empty folders come with the folders above them.
+        let call = post(
+            &admin,
+            format!("{base}/folders"),
+            json!({ "path": "/srv/top/empty", "parents": true }),
+        );
+        let request = answer(
+            &mut control,
+            json!({ "reply": "entry", "path": "/srv/top/empty", "entry": entry("empty", "directory") }),
+        )
+        .await;
+        assert_eq!(
+            request["operation"],
+            json!({ "op": "create_folder", "path": "/srv/top/empty", "parents": true })
         );
         assert_eq!(call.await.unwrap().status, 201);
         let call = post(
@@ -330,9 +346,17 @@ async fn listings_and_changes_go_through_the_agent() {
         assert_eq!(call.await.unwrap().status, 200);
 
         let created = audit_events(&app, "files.create_folder").await;
+        let mut paths = created
+            .iter()
+            .map(|event| event.metadata.clone())
+            .collect::<Vec<_>>();
+        paths.sort_by_key(|metadata| metadata["path"].to_string());
         assert_eq!(
-            created[0].metadata,
-            json!({ "path": "/srv/new", "run_as": "system" }),
+            paths,
+            [
+                json!({ "path": "/srv/new", "run_as": "system" }),
+                json!({ "path": "/srv/top/empty", "run_as": "system" }),
+            ],
             "{name}"
         );
         assert_eq!(created[0].target_id, agent.device_id);
@@ -1146,6 +1170,42 @@ async fn uploads_resume_and_land_only_when_verified() {
             "upload_not_found"
         );
 
+        // A file that came to the path while it uploaded stops the finish;
+        // replacing it is decided then, and goes with the next finish.
+        let call = post(
+            &admin,
+            format!("/v1/agents/{}/files/uploads", agent.device_id),
+            json!({ "path": "/srv/z", "size": 3 }),
+        );
+        answer(&mut control, json!({ "reply": "upload", "received": 3 })).await;
+        let id = call.await.unwrap().body["id"].as_str().unwrap().to_owned();
+        let call = post(
+            &admin,
+            format!("/v1/file-uploads/{id}/finish"),
+            json!({ "sha256": hex(b"abc") }),
+        );
+        let request = answer(&mut control, json!({ "reply": "failed", "error": { "code": "already_exists", "message": "/srv/z already exists." } })).await;
+        assert_eq!(request["operation"]["overwrite"], false, "{name}");
+        assert_eq!(call.await.unwrap().code(), "already_exists", "{name}");
+        let call = post(
+            &admin,
+            format!("/v1/file-uploads/{id}/finish"),
+            json!({ "sha256": hex(b"abc"), "overwrite": true }),
+        );
+        let request = answer(&mut control, json!({ "reply": "entry", "path": "/srv/z", "entry": { "name": "z", "kind": "file", "size": 3 } })).await;
+        assert_eq!(
+            request["operation"],
+            json!({ "op": "finish_upload", "upload_id": id, "path": "/srv/z", "size": 3, "sha256": hex(b"abc"), "overwrite": true }),
+            "{name}"
+        );
+        assert_eq!(call.await.unwrap().status, 200, "{name}");
+        let replaced = audit_events(&app, "files.upload")
+            .await
+            .into_iter()
+            .find(|event| event.metadata["path"] == "/srv/z")
+            .expect("the replacing upload is recorded");
+        assert_eq!(replaced.metadata["overwrite"], true, "{name}");
+
         // A device that runs out of room stops the upload with its reason.
         let call = post(
             &admin,
@@ -1184,6 +1244,63 @@ async fn uploads_resume_and_land_only_when_verified() {
             access,
             "{name}"
         );
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn uploads_past_the_waiting_list_are_refused_before_the_device_makes_anything() {
+    for app in apps_with(quick).await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let (agent, mut control) = enrolled(&app, &mut admin, &server).await;
+        let user_id = admin.get("/v1/account").await.body["user"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // As many uploads waiting as a user may have.
+        for index in 0..meshrmm_server::files::MAX_WAITING_PER_USER {
+            app.state
+                .files
+                .add_upload(meshrmm_server::files::Upload {
+                    id: format!("waiting-{index}"),
+                    device_id: agent.device_id.clone(),
+                    user_id: user_id.clone(),
+                    actor: meshrmm_server::audit::Actor::user(&user_id, "admin", None),
+                    run_as: meshrmm_protocol_types::RunAs::System,
+                    path: format!("/srv/waiting-{index}"),
+                    size: 1,
+                    overwrite: false,
+                })
+                .unwrap();
+        }
+        let refused = post(
+            &admin,
+            format!("/v1/agents/{}/files/uploads", agent.device_id),
+            json!({ "path": "/srv/one-more", "size": 1 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(refused.status, 429, "{name}");
+        assert_eq!(
+            refused.code(),
+            "too_many_waiting",
+            "{name}: told apart from transfers streaming now, which end by themselves"
+        );
+        // The device was never asked to make a partial file for it.
+        common::quiet(&mut control, Duration::from_millis(300)).await;
+
+        // A device that doesn't make the partial file gives its place back.
+        app.state.files.remove_upload("waiting-0");
+        let call = post(
+            &admin,
+            format!("/v1/agents/{}/files/uploads", agent.device_id),
+            json!({ "path": "/srv/one-more", "size": 1 }),
+        );
+        answer(&mut control, json!({ "reply": "failed", "error": { "code": "no_space", "message": "The disk is full." } })).await;
+        assert_eq!(call.await.unwrap().code(), "no_space", "{name}");
+        new_upload(&admin, &mut control, &agent.device_id, "/srv/one-more", 1).await;
         app.finish().await;
     }
 }

@@ -18,6 +18,7 @@ import {
   sendEntries,
   transferId,
 } from "../features/remote/transfer.ts";
+import { folderSink } from "../features/remote/save.ts";
 
 const bytes = (text) => new TextEncoder().encode(text);
 const sha256 = (data) => new Uint8Array(createHash("sha256").update(data).digest());
@@ -240,6 +241,94 @@ test("a received transfer is checked as the native viewer checks it", async () =
   const unfinished = new IncomingTransfer(9n, memorySink());
   await unfinished.accept(totals(1, 1));
   await assert.rejects(unfinished.finish(), { message: "incomplete transfer" });
+});
+
+// A folder on a disk that ignores case, as the File System Access API shows
+// it: "a.txt" opens "A.txt", and a folder isn't a file.
+function caseBlindFolder(name) {
+  const entries = new Map();
+  return {
+    kind: "directory",
+    name,
+    entries,
+    async getDirectoryHandle(child, options = {}) {
+      const entry = entries.get(child.toLowerCase());
+      if (entry && entry.kind !== "directory") throw new DOMException("not a folder", "TypeMismatchError");
+      if (entry) return entry.handle;
+      if (!options.create) throw new DOMException("absent", "NotFoundError");
+      const handle = caseBlindFolder(child);
+      entries.set(child.toLowerCase(), { name: child, kind: "directory", handle });
+      return handle;
+    },
+    async getFileHandle(child, options = {}) {
+      let entry = entries.get(child.toLowerCase());
+      if (entry && entry.kind !== "file") throw new DOMException("not a file", "TypeMismatchError");
+      if (!entry) {
+        if (!options.create) throw new DOMException("absent", "NotFoundError");
+        entry = { name: child, kind: "file", text: "" };
+        entries.set(child.toLowerCase(), entry);
+      }
+      const file = entry;
+      return {
+        async createWritable() {
+          const parts = [];
+          return {
+            async write(data) {
+              parts.push(Buffer.from(data));
+            },
+            async close() {
+              file.text = Buffer.concat(parts).toString();
+            },
+            async abort() {},
+          };
+        },
+      };
+    },
+    async removeEntry(child) {
+      entries.delete(child.toLowerCase());
+    },
+  };
+}
+
+// What `folder` holds, by path as saved: a folder's path ends in "/".
+function savedIn(folder, prefix = "") {
+  const saved = {};
+  for (const entry of folder.entries.values()) {
+    if (entry.kind === "file") {
+      saved[prefix + entry.name] = entry.text;
+    } else {
+      saved[`${prefix}${entry.name}/`] = null;
+      Object.assign(saved, savedIn(entry.handle, `${prefix}${entry.name}/`));
+    }
+  }
+  return saved;
+}
+
+test("received names that differ only in case are all kept on a disk that ignores case", async () => {
+  const downloads = caseBlindFolder("Downloads");
+  await downloads.getDirectoryHandle("Docs", { create: true });
+  const incoming = new IncomingTransfer(7n, folderSink(downloads));
+  const files = {
+    docs: null,
+    "docs/A.txt": bytes("upper"),
+    "docs/a.txt": bytes("lower"),
+    "docs/Sub": null,
+    "docs/sub": null,
+    "docs/Sub/one.txt": bytes("one"),
+    "docs/sub/two.txt": bytes("two"),
+  };
+  for (const message of transferMessages(7n, files).slice(0, -1)) await incoming.accept(message);
+  assert.equal(await incoming.finish(), "Saved “docs (2)” in “Downloads”");
+  assert.deepEqual(savedIn(downloads), {
+    "Docs/": null,
+    "docs (2)/": null,
+    "docs (2)/A.txt": "upper",
+    "docs (2)/a (2).txt": "lower",
+    "docs (2)/Sub/": null,
+    "docs (2)/Sub/one.txt": "one",
+    "docs (2)/sub (2)/": null,
+    "docs (2)/sub (2)/two.txt": "two",
+  });
 });
 
 // A session's transfers with a device that sends `messages` and a clock

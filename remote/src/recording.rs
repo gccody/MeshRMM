@@ -1,5 +1,10 @@
 //! Local, video-only Matroska recording. Each stream configuration gets its own
 //! independently playable part. No decoding, re-encoding or external tools.
+//!
+//! A stream is known by its connection as well as its ID: the Agent numbers
+//! streams afresh on each connection, and a device that restarted starts its
+//! capture clock over, so a reconnection's stream is a part of its own even
+//! with the ID an earlier one had.
 use anyhow::Context;
 use meshrmm_protocol::{EncodedFrame, VideoFormat, VideoStreamId};
 use std::{
@@ -32,6 +37,8 @@ type KeyframeRequest = Arc<dyn Fn(VideoStreamId) + Send + Sync>;
 struct State {
     session: Option<Session>,
     stream: Option<VideoStreamId>,
+    /// The connections so far, each numbered by [`Recorder::connect`].
+    connections: u64,
     notice: Option<String>,
     finishing: Vec<Session>,
     on_active: Option<Arc<dyn Fn(bool) + Send + Sync>>,
@@ -54,10 +61,15 @@ impl Recorder {
         })))
     }
 
-    /// Sets how the recorder asks for a keyframe; each connection sets its
-    /// own.
-    pub fn set_keyframe_request(&self, request: impl Fn(VideoStreamId) + Send + Sync + 'static) {
-        self.0.lock().unwrap().request_keyframe = Some(Arc::new(request));
+    /// A new connection, whose frames are [received](Self::receive) with
+    /// the number this returns: its streams go in parts of their own,
+    /// whatever their IDs. From now on the recorder asks for keyframes with
+    /// `request`, as the newest connection's.
+    pub fn connect(&self, request: impl Fn(VideoStreamId) + Send + Sync + 'static) -> u64 {
+        let mut state = self.0.lock().unwrap();
+        state.request_keyframe = Some(Arc::new(request));
+        state.connections += 1;
+        state.connections
     }
 
     #[cfg(test)]
@@ -235,13 +247,17 @@ impl Recorder {
         self.0.lock().unwrap().notice = Some(notice);
     }
 
-    pub fn receive(&self, frame: &EncodedFrame, format: VideoFormat) {
+    /// Records `frame` of the connection numbered `connection`.
+    pub fn receive(&self, connection: u64, frame: &EncodedFrame, format: VideoFormat) {
         let request = {
             let mut state = self.0.lock().unwrap();
             state.stream = Some(frame.stream_id);
             match &state.session {
                 Some(session) => {
-                    session.queue.push(frame, format, Instant::now()) == Pushed::DroppedAskKeyframe
+                    session
+                        .queue
+                        .push(connection, frame, format, Instant::now())
+                        == Pushed::DroppedAskKeyframe
                 }
                 None => false,
             }
@@ -288,9 +304,18 @@ struct QueueState {
 }
 
 struct Queued {
+    stream: StreamKey,
     frame: EncodedFrame,
     format: VideoFormat,
     arrived: Instant,
+}
+
+/// A stream as a part knows it: by the connection it came over, as well as
+/// its ID on that connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StreamKey {
+    connection: u64,
+    id: VideoStreamId,
 }
 
 struct Gap {
@@ -329,7 +354,13 @@ impl FrameQueue {
     /// bounds. Every frame from then on is left out too until a keyframe
     /// fits: a frame whose reference frames are missing cannot be decoded,
     /// and the writer resumes the part at that keyframe, with a gap in time.
-    fn push(&self, frame: &EncodedFrame, format: VideoFormat, now: Instant) -> Pushed {
+    fn push(
+        &self,
+        connection: u64,
+        frame: &EncodedFrame,
+        format: VideoFormat,
+        now: Instant,
+    ) -> Pushed {
         let mut state = self.state.lock().unwrap();
         if state.closed || state.writer_ended {
             return Pushed::Closed;
@@ -346,6 +377,10 @@ impl FrameQueue {
             }
             state.bytes += frame.data.len();
             state.frames.push_back(Queued {
+                stream: StreamKey {
+                    connection,
+                    id: frame.stream_id,
+                },
                 frame: frame.clone(),
                 format,
                 arrived: now,
@@ -391,14 +426,14 @@ impl FrameQueue {
 
     /// The next frame to write, waiting for one; `None` once the queue is
     /// closed and empty.
-    fn pop(&self) -> Option<(EncodedFrame, VideoFormat)> {
+    fn pop(&self) -> Option<Queued> {
         let mut state = self.state.lock().unwrap();
         loop {
             if let Some(queued) = state.frames.pop_front() {
                 state.bytes -= queued.frame.data.len();
                 drop(state);
                 self.changed.notify_all();
-                return Some((queued.frame, queued.format));
+                return Some(queued);
             }
             if state.closed {
                 return None;
@@ -464,10 +499,18 @@ impl Drop for WriterEnded<'_> {
 
 fn write_recording(queue: &FrameQueue, output: PathBuf) -> anyhow::Result<usize> {
     let _ended = WriterEnded(queue);
-    let mut part: Option<(VideoStreamId, crate::matroska::Matroska<BufWriter<File>>)> = None;
+    let mut part: Option<(StreamKey, crate::matroska::Matroska<BufWriter<File>>)> = None;
     let mut count = 0;
-    while let Some((frame, format)) = queue.pop() {
-        if part.as_ref().is_none_or(|(id, _)| *id != frame.stream_id) {
+    while let Some(Queued {
+        stream,
+        frame,
+        format,
+        ..
+    }) = queue.pop()
+    {
+        // A part starts at its stream's keyframe, with the stream's own
+        // codec header and time origin.
+        if part.as_ref().is_none_or(|(key, _)| *key != stream) {
             if !frame.keyframe {
                 continue;
             }
@@ -480,7 +523,7 @@ fn write_recording(queue: &FrameQueue, output: PathBuf) -> anyhow::Result<usize>
                 .create_new(true)
                 .open(output.join(format!("part-{count:03}.mkv")))?;
             part = Some((
-                frame.stream_id,
+                stream,
                 crate::matroska::Matroska::new(BufWriter::new(file), format, &frame)?,
             ));
         }
@@ -531,7 +574,7 @@ mod tests {
         let directory = temporary_directory();
         let recorder = Recorder::default();
         let (requests, keyframe_requests) = mpsc::channel();
-        recorder.set_keyframe_request(move |stream_id| {
+        recorder.connect(move |stream_id| {
             let _ = requests.send(stream_id);
         });
         let queue = Arc::new(FrameQueue::new(limits));
@@ -566,7 +609,7 @@ mod tests {
 
     fn receive(recorder: &Recorder, index: u64, keyframe: bool) {
         let (frame, format) = frame(index, keyframe);
-        recorder.receive(&frame, format);
+        recorder.receive(1, &frame, format);
     }
 
     /// The frame indexes in a part, and whether each was written as a
@@ -648,6 +691,35 @@ mod tests {
         let expected: Vec<_> = (0..70).map(|index| (index, index == 0)).collect();
         assert_eq!(blocks(&held.directory.join("part-001.mkv")), expected);
         assert!(held.keyframe_requests.try_recv().is_err());
+        std::fs::remove_dir_all(&held.directory).unwrap();
+    }
+
+    #[test]
+    fn a_reconnection_starts_a_part_of_its_own_whatever_its_stream_ids() {
+        let held = held(QUEUE_LIMITS);
+        for index in 0..3 {
+            receive(&held.recorder, index, index == 0);
+        }
+        // The device restarted: the new connection numbers its stream as
+        // the first did, and its capture clock started over.
+        let connection = held.recorder.connect(|_| {});
+        assert_eq!(connection, 2);
+        for index in 0..3 {
+            let (mut frame, format) = frame(index, index == 0);
+            frame.capture_timestamp_us = 5_000 + index * 16_667;
+            held.recorder.receive(connection, &frame, format);
+        }
+        held.release.send(()).unwrap();
+        let notice = held.recorder.finish(Duration::from_secs(10)).unwrap();
+        assert!(notice.starts_with("Recording saved to"), "{notice}");
+        let expected = vec![(0, true), (1, false), (2, false)];
+        assert_eq!(blocks(&held.directory.join("part-001.mkv")), expected);
+        assert_eq!(
+            blocks(&held.directory.join("part-002.mkv")),
+            expected,
+            "its own part, timed from its own first frame"
+        );
+        assert_eq!(std::fs::read_dir(&held.directory).unwrap().count(), 2);
         std::fs::remove_dir_all(&held.directory).unwrap();
     }
 
@@ -738,9 +810,9 @@ mod tests {
     fn a_queued_frame_shares_the_received_bytes() {
         let queue = FrameQueue::new(QUEUE_LIMITS);
         let (key, format) = frame(0, true);
-        assert_eq!(queue.push(&key, format, Instant::now()), Pushed::Queued);
-        let (queued, _) = queue.pop().unwrap();
-        assert_eq!(queued.data.as_ptr(), key.data.as_ptr());
+        assert_eq!(queue.push(1, &key, format, Instant::now()), Pushed::Queued);
+        let queued = queue.pop().unwrap();
+        assert_eq!(queued.frame.data.as_ptr(), key.data.as_ptr());
     }
 
     #[test]
@@ -752,15 +824,15 @@ mod tests {
         let start = Instant::now();
         let (key, format) = frame(0, true);
         let (delta, _) = frame(1, false);
-        assert_eq!(queue.push(&key, format, start), Pushed::Queued);
+        assert_eq!(queue.push(1, &key, format, start), Pushed::Queued);
         let later = start + Duration::from_millis(9_999);
-        assert_eq!(queue.push(&delta, format, later), Pushed::Queued);
+        assert_eq!(queue.push(1, &delta, format, later), Pushed::Queued);
         let past = start + Duration::from_secs(10);
-        assert_eq!(queue.push(&delta, format, past), Pushed::Dropped);
+        assert_eq!(queue.push(1, &delta, format, past), Pushed::Dropped);
         // Once the writer takes the oldest frame, the next keyframe fits.
         queue.pop().unwrap();
         assert_eq!(
-            queue.push(&key, format, past + Duration::from_secs(2)),
+            queue.push(1, &key, format, past + Duration::from_secs(2)),
             Pushed::Queued
         );
         queue.close(past + Duration::from_secs(3));
@@ -860,7 +932,10 @@ mod tests {
         for (stream, keyframe) in [(1, false), (1, true), (1, false), (2, false), (2, true)] {
             frame.stream_id = VideoStreamId(stream);
             frame.keyframe = keyframe;
-            assert_eq!(queue.push(&frame, format, Instant::now()), Pushed::Queued);
+            assert_eq!(
+                queue.push(1, &frame, format, Instant::now()),
+                Pushed::Queued
+            );
         }
         let second = directory.join("part-002.mkv");
         let deadline = Instant::now() + Duration::from_secs(5);

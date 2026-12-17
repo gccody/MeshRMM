@@ -517,16 +517,30 @@ fn installed<'a>(scan: &'a ApplicationScan, key: &PackageKey) -> Option<&'a Scan
         .find(|package| key.is(package.source, &package.id))
 }
 
+/// The package manager whose scan lists `source`'s packages: Homebrew's
+/// lists its casks too.
+fn manager_of(source: PackageSource) -> PackageSource {
+    match source {
+        PackageSource::HomebrewCask => PackageSource::Homebrew,
+        source => source,
+    }
+}
+
+/// Why the manager of `source` couldn't list what it has installed, if its
+/// scan failed: then none of its packages are in the scan, though they may
+/// be installed.
+fn failed_scan(scan: &ApplicationScan, source: PackageSource) -> Option<&str> {
+    let manager = manager_of(source);
+    scan.managers
+        .iter()
+        .find(|state| state.source == manager)
+        .and_then(|state| state.error.as_deref())
+}
+
 /// Whether the manager of `source` reported a failed scan, so its packages
 /// may be installed without the scan knowing.
 fn scan_failed(scan: &ApplicationScan, source: PackageSource) -> bool {
-    let manager = match source {
-        PackageSource::HomebrewCask => PackageSource::Homebrew,
-        source => source,
-    };
-    scan.managers
-        .iter()
-        .any(|state| state.source == manager && state.error.is_some())
+    failed_scan(scan, source).is_some()
 }
 
 /// Does what `request` asks, and returns how it went and the scan after it.
@@ -579,38 +593,19 @@ fn work(
             }
         }
         ApplicationOperation::Update { choice } => {
-            let chosen = choose_updates(choice, before);
-            for (index, (package, chosen_as)) in chosen.iter().enumerate() {
-                let name = &package.name;
-                let note = match chosen_as {
-                    Chosen::Outdated => None,
-                    Chosen::Current => Some(Attempt::unchanged("It is up to date.")),
-                    Chosen::Pinned(version) => Some(Attempt::skipped(format!(
-                        "It is pinned to {version} in the library."
-                    ))),
-                };
-                if let Some(note) = note {
-                    items.push(result(index, name, Some(package.key()), note));
-                    continue;
-                }
-                progress.report(format!(
-                    "Updating {} of {}: {name}",
-                    index + 1,
-                    chosen.len()
-                ));
-                let attempt = if Instant::now() > deadline {
-                    Attempt::failed(TOO_LONG)
-                } else {
-                    match tool_for(tools, package.source) {
-                        Some(tool) => platform::update(tool, package),
-                        None => Attempt::failed(format!(
-                            "{} is no longer installed",
-                            package.source.label()
-                        )),
-                    }
-                };
-                items.push(result(index, name, Some(package.key()), attempt));
-            }
+            items = update_packages(
+                choice,
+                before,
+                progress,
+                deadline,
+                |package| match tool_for(tools, package.source) {
+                    Some(tool) => platform::update(tool, package),
+                    None => Attempt::failed(format!(
+                        "{} is no longer installed",
+                        package.source.label()
+                    )),
+                },
+            );
         }
         ApplicationOperation::Uninstall { items: wanted } => {
             for (index, item) in wanted.iter().enumerate() {
@@ -628,6 +623,47 @@ fn work(
                 items.push(result);
             }
         }
+    }
+    items
+}
+
+/// Updates what `choice` covers, as `before` lists it, until `deadline`:
+/// `update` hands one package to its manager. What it couldn't check comes
+/// first ([`unchecked_updates`]), and takes its room in the run.
+fn update_packages(
+    choice: &UpdateChoice,
+    before: &ApplicationScan,
+    progress: &Progress,
+    deadline: Instant,
+    mut update: impl FnMut(&ScannedPackage) -> Attempt,
+) -> Vec<ItemResult> {
+    let mut items = unchecked_updates(choice, before);
+    let chosen = choose_updates(choice, before, MAX_RUN_ITEMS.saturating_sub(items.len()));
+    for (position, (package, chosen_as)) in chosen.iter().enumerate() {
+        let index = items.len();
+        let name = &package.name;
+        let note = match chosen_as {
+            Chosen::Outdated => None,
+            Chosen::Current => Some(Attempt::unchanged("It is up to date.")),
+            Chosen::Pinned(version) => Some(Attempt::skipped(format!(
+                "It is pinned to {version} in the library."
+            ))),
+        };
+        if let Some(note) = note {
+            items.push(result(index, name, Some(package.key()), note));
+            continue;
+        }
+        progress.report(format!(
+            "Updating {} of {}: {name}",
+            position + 1,
+            chosen.len()
+        ));
+        let attempt = if Instant::now() > deadline {
+            Attempt::failed(TOO_LONG)
+        } else {
+            update(package)
+        };
+        items.push(result(index, name, Some(package.key()), attempt));
     }
     items
 }
@@ -712,13 +748,56 @@ enum Chosen {
     Pinned(String),
 }
 
+/// What an update can't check. A manager whose scan failed lists none of
+/// its packages, so which of them are outdated, or even installed, isn't
+/// known: an update of only the packages named fails each one it names of
+/// such a manager (but one the library pins, which it wouldn't update), and
+/// any other update fails once for each such manager. Either way the run
+/// says what it couldn't do, rather than reading as though there were
+/// nothing to update.
+fn unchecked_updates(choice: &UpdateChoice, scan: &ApplicationScan) -> Vec<ItemResult> {
+    let mut items = Vec::new();
+    if choice.mode == UpdateMode::Only {
+        for key in &choice.packages {
+            if choice.pinned(key).is_some() || installed(scan, key).is_some() {
+                continue;
+            }
+            if let Some(error) = failed_scan(scan, key.source) {
+                let attempt = Attempt::failed(format!(
+                    "{} couldn't list what is installed, so whether this needs updating isn't known: {error}",
+                    manager_of(key.source).label()
+                ));
+                items.push(result(items.len(), &key.id, Some(key.clone()), attempt));
+            }
+        }
+    } else {
+        for manager in &scan.managers {
+            let Some(error) = &manager.error else {
+                continue;
+            };
+            let label = manager.source.label();
+            let attempt = Attempt::failed(format!(
+                "{label} couldn't list what is installed, so which of its applications need updating isn't known: {error}"
+            ));
+            let mut item = result(items.len(), &format!("{label} updates"), None, attempt);
+            item.source = Some(manager.source);
+            items.push(item);
+        }
+    }
+    items
+}
+
 /// The packages an update covers: every outdated one it covers, and the
 /// ones it names that are installed, so asking for one that is up to date
 /// or pinned says so. A named one whose installed version the manager
 /// doesn't know (winget's "Unknown") isn't outdated, but is handed to the
-/// manager, which knows whether it has a newer one. At most
-/// [`MAX_RUN_ITEMS`]: the rest wait for the next update.
-fn choose_updates(choice: &UpdateChoice, scan: &ApplicationScan) -> Vec<(ScannedPackage, Chosen)> {
+/// manager, which knows whether it has a newer one. At most `room`: the
+/// rest wait for the next update.
+fn choose_updates(
+    choice: &UpdateChoice,
+    scan: &ApplicationScan,
+    room: usize,
+) -> Vec<(ScannedPackage, Chosen)> {
     let mut chosen = scan
         .packages
         .iter()
@@ -742,12 +821,13 @@ fn choose_updates(choice: &UpdateChoice, scan: &ApplicationScan) -> Vec<(Scanned
             }
         }
     }
-    if chosen.len() > MAX_RUN_ITEMS {
+    if chosen.len() > room {
         tracing::info!(
             outdated = chosen.len(),
-            "updating the first {MAX_RUN_ITEMS} outdated applications; the rest wait for the next update"
+            room,
+            "updating as many outdated applications as a run has room for; the rest wait for the next update"
         );
-        chosen.truncate(MAX_RUN_ITEMS);
+        chosen.truncate(room);
     }
     chosen
 }
@@ -1267,7 +1347,7 @@ mod tests {
             ..Default::default()
         };
         let ids = |choice: UpdateChoice| {
-            choose_updates(&choice, &scan)
+            choose_updates(&choice, &scan, MAX_RUN_ITEMS)
                 .into_iter()
                 .map(|(package, chosen)| (package.id, chosen))
                 .collect::<Vec<_>>()
@@ -1355,7 +1435,7 @@ mod tests {
             packages: vec![unknown, package("a", "1", Some("2"))],
             ..Default::default()
         };
-        let chosen = choose_updates(&UpdateChoice::default(), &scan);
+        let chosen = choose_updates(&UpdateChoice::default(), &scan, MAX_RUN_ITEMS);
         assert_eq!(chosen.len(), 1, "update all: {chosen:?}");
         let chosen = choose_updates(
             &UpdateChoice {
@@ -1364,6 +1444,7 @@ mod tests {
                 held: vec![],
             },
             &scan,
+            MAX_RUN_ITEMS,
         );
         assert_eq!(chosen.len(), 1);
         assert_eq!(chosen[0].0.id, "Roblox.Roblox", "as the device lists it");
@@ -1378,9 +1459,202 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let chosen = choose_updates(&UpdateChoice::default(), &scan);
+        let chosen = choose_updates(&UpdateChoice::default(), &scan, MAX_RUN_ITEMS);
         assert_eq!(chosen.len(), MAX_RUN_ITEMS);
         assert_eq!(chosen[0].0.id, "app.n0");
+    }
+
+    /// A scan in which winget couldn't list what it has installed, and
+    /// Chocolatey has `git` outdated and `curl` up to date.
+    fn scan_with_winget_failed() -> ApplicationScan {
+        let chocolatey = |id: &str, available: Option<&str>| ScannedPackage {
+            source: PackageSource::Chocolatey,
+            ..package(id, "1", available)
+        };
+        ApplicationScan {
+            managers: vec![
+                ManagerState {
+                    source: PackageSource::Winget,
+                    version: None,
+                    error: Some("winget list timed out".into()),
+                },
+                ManagerState {
+                    source: PackageSource::Chocolatey,
+                    version: Some("2.4.3".into()),
+                    error: None,
+                },
+            ],
+            packages: vec![chocolatey("git", Some("2")), chocolatey("curl", None)],
+            ..Default::default()
+        }
+    }
+
+    /// Updates `choice` covers in `scan`, each succeeding, and which
+    /// packages were handed to their manager.
+    fn updated(choice: &UpdateChoice, scan: &ApplicationScan) -> (Vec<ItemResult>, Vec<String>) {
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        let progress = Progress {
+            run_id: "run".into(),
+            sender,
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut handed = Vec::new();
+        let items = update_packages(choice, scan, &progress, deadline, |package| {
+            handed.push(package.id.clone());
+            Attempt {
+                outcome: ItemOutcome::Succeeded,
+                exit_code: Some(0),
+                error: None,
+                output: String::new(),
+                reboot_required: false,
+            }
+        });
+        (items, handed)
+    }
+
+    fn outcomes(items: &[ItemResult]) -> Vec<(u32, &str, Option<PackageSource>, ItemOutcome)> {
+        items
+            .iter()
+            .map(|item| (item.index, item.name.as_str(), item.source, item.outcome))
+            .collect()
+    }
+
+    #[test]
+    fn updates_fail_for_a_manager_that_couldnt_list_what_it_has() {
+        let scan = scan_with_winget_failed();
+        for mode in [UpdateMode::All, UpdateMode::Except] {
+            let choice = UpdateChoice {
+                mode,
+                ..Default::default()
+            };
+            let (items, handed) = updated(&choice, &scan);
+            assert_eq!(handed, ["git"], "{mode:?}");
+            assert_eq!(
+                outcomes(&items),
+                [
+                    (
+                        0,
+                        "winget updates",
+                        Some(PackageSource::Winget),
+                        ItemOutcome::Failed
+                    ),
+                    (
+                        1,
+                        "GIT",
+                        Some(PackageSource::Chocolatey),
+                        ItemOutcome::Succeeded
+                    ),
+                ],
+                "{mode:?}"
+            );
+            assert_eq!(items[0].package_id, None);
+            let error = items[0].error.as_deref().unwrap_or_default();
+            assert!(
+                error.starts_with("winget couldn't list what is installed")
+                    && error.ends_with("winget list timed out"),
+                "{error}"
+            );
+            let (run, _) = finish(items, scan.clone());
+            assert_eq!(run.status, RunStatus::Partial, "{mode:?}");
+        }
+        // Nothing else to update: the run failed, rather than finding
+        // nothing to do.
+        let (items, handed) = updated(
+            &UpdateChoice::default(),
+            &ApplicationScan {
+                managers: scan.managers[..1].to_vec(),
+                ..Default::default()
+            },
+        );
+        assert!(handed.is_empty());
+        assert_eq!(finish(items, scan).0.status, RunStatus::Failed);
+    }
+
+    #[test]
+    fn updates_of_named_packages_fail_those_a_failed_scan_couldnt_check() {
+        let scan = scan_with_winget_failed();
+        let chocolatey = |id: &str| PackageKey {
+            source: PackageSource::Chocolatey,
+            id: id.into(),
+        };
+        let choice = UpdateChoice {
+            mode: UpdateMode::Only,
+            packages: vec![
+                key("Mozilla.Firefox"),
+                key("Pinned.App"),
+                chocolatey("git"),
+                chocolatey("curl"),
+                chocolatey("not-installed"),
+            ],
+            held: vec![meshrmm_protocol::Held {
+                package: key("Pinned.App"),
+                version: "1.0".into(),
+            }],
+        };
+        let (items, handed) = updated(&choice, &scan);
+        assert_eq!(handed, ["git"]);
+        assert_eq!(
+            outcomes(&items),
+            [
+                (
+                    0,
+                    "Mozilla.Firefox",
+                    Some(PackageSource::Winget),
+                    ItemOutcome::Failed
+                ),
+                (
+                    1,
+                    "GIT",
+                    Some(PackageSource::Chocolatey),
+                    ItemOutcome::Succeeded
+                ),
+                (
+                    2,
+                    "CURL",
+                    Some(PackageSource::Chocolatey),
+                    ItemOutcome::Unchanged
+                ),
+            ],
+            "the pinned one isn't updated anyway, and Chocolatey's list shows not-installed isn't"
+        );
+        assert_eq!(items[0].package_id.as_deref(), Some("Mozilla.Firefox"));
+        let (run, _) = finish(items, scan.clone());
+        assert_eq!(run.status, RunStatus::Partial);
+
+        let (items, _) = updated(
+            &UpdateChoice {
+                mode: UpdateMode::Only,
+                packages: vec![key("Mozilla.Firefox")],
+                held: vec![],
+            },
+            &scan,
+        );
+        assert_eq!(finish(items, scan).0.status, RunStatus::Failed);
+    }
+
+    #[test]
+    fn updates_that_couldnt_check_a_manager_still_fit_in_a_run() {
+        let mut scan = scan_with_winget_failed();
+        scan.packages = (0..MAX_RUN_ITEMS + 10)
+            .map(|n| ScannedPackage {
+                source: PackageSource::Chocolatey,
+                ..package(&format!("app.n{n}"), "1", Some("2"))
+            })
+            .collect();
+        let (items, handed) = updated(&UpdateChoice::default(), &scan);
+        assert_eq!(items.len(), MAX_RUN_ITEMS);
+        assert_eq!(
+            handed.len(),
+            MAX_RUN_ITEMS - 1,
+            "nothing updated without a result"
+        );
+        assert_eq!(items[0].source, Some(PackageSource::Winget));
+        assert!(
+            items
+                .iter()
+                .enumerate()
+                .all(|(index, item)| item.index as usize == index)
+        );
     }
 
     #[test]

@@ -1,9 +1,12 @@
 // Recording the session's video, as the native viewer does
 // (remote/src/recording.rs): the frames the Agent sends, written as they
 // come into Matroska, without decoding or encoding them again. Each stream
-// gets its own part, starting at a keyframe. The parts are held in the
-// site's storage, or in memory, and downloaded when the recording stops:
-// one part as an .mkv file, several as a ZIP of them.
+// gets its own part, starting at a keyframe. A stream is known by its
+// connection as well as its ID: the Agent numbers streams afresh on each
+// connection, and a device that restarted starts its capture clock over.
+// The parts are held in the site's storage, or in memory, and downloaded
+// when the recording stops: one part as an .mkv file, several as a ZIP of
+// them.
 import { matroskaCluster, matroskaHeader } from "./matroska.ts";
 import type { VideoFormat } from "./protocol.ts";
 import { downloadBlob, MEMORY_LIMIT_BYTES, openStage, type Stage, type StagedFile } from "./save.ts";
@@ -16,9 +19,9 @@ import { Crc32, zipBlob, type ZipItem } from "./zip.ts";
 const QUEUE_BYTES = 64 * 1024 ** 2;
 const QUEUE_MS = 10_000;
 
-type Queued = { frame: EncodedFrame; format: VideoFormat; at: number };
+type Queued = { frame: EncodedFrame; format: VideoFormat; connection: number; at: number };
 
-type Part = { name: string; file: StagedFile; crc: Crc32; streamId: number; originUs: number };
+type Part = { name: string; file: StagedFile; crc: Crc32; connection: number; streamId: number; originUs: number };
 
 // What a recording lost because writing fell behind.
 type Loss = { gaps: number; frames: number; ms: number };
@@ -124,10 +127,11 @@ export class Recorder {
     return !oldest || (this.#queuedBytes + bytes <= limitBytes && now - oldest.at < limitMs);
   }
 
-  // Queues a frame of the stream as it arrives. When writing falls behind,
-  // frames are left out until a keyframe fits, as frames whose references
-  // are missing can't be decoded.
-  frame(frame: EncodedFrame, format: VideoFormat) {
+  // Queues a frame of the stream as it arrives over the session's
+  // connection numbered `connection`. When writing falls behind, frames are
+  // left out until a keyframe fits, as frames whose references are missing
+  // can't be decoded.
+  frame(frame: EncodedFrame, format: VideoFormat, connection: number) {
     if (!this.active || this.#failure) return;
     const now = this.#now();
     const fits = this.#fits(frame.data.length, QUEUE_BYTES, QUEUE_MS, now);
@@ -136,7 +140,7 @@ export class Recorder {
         this.#loss.ms += now - this.#gap.since;
         this.#gap = null;
       }
-      this.#queue.push({ frame, format, at: now });
+      this.#queue.push({ frame, format, connection, at: now });
       this.#queuedBytes += frame.data.length;
       this.#writing ??= this.#write();
       return;
@@ -157,7 +161,7 @@ export class Recorder {
     try {
       for (let queued = this.#queue.shift(); queued; queued = this.#queue.shift()) {
         this.#queuedBytes -= queued.frame.data.length;
-        await this.#writeFrame(queued.frame, queued.format);
+        await this.#writeFrame(queued);
       }
     } catch (error) {
       this.#failure = error instanceof Error ? error.message : String(error);
@@ -178,16 +182,24 @@ export class Recorder {
     this.#written += data.length;
   }
 
-  async #writeFrame(frame: EncodedFrame, format: VideoFormat) {
+  async #writeFrame({ frame, format, connection }: Queued) {
     const stage = this.#stage;
     if (!stage) return;
     let part = this.#current;
-    if (!part || part.streamId !== frame.streamId) {
-      // A part starts at its stream's keyframe.
+    if (!part || part.connection !== connection || part.streamId !== frame.streamId) {
+      // A part starts at its stream's keyframe, with the stream's own codec
+      // header and time origin.
       if (!frame.keyframe) return;
       const header = matroskaHeader(format, frame.data);
       const number = this.#parts.length + 1;
-      part = { name: `${this.#name} part ${number}.mkv`, file: await stage.file(`${number}`), crc: new Crc32(), streamId: frame.streamId, originUs: frame.captureUs };
+      part = {
+        name: `${this.#name} part ${number}.mkv`,
+        file: await stage.file(`${number}`),
+        crc: new Crc32(),
+        connection,
+        streamId: frame.streamId,
+        originUs: frame.captureUs,
+      };
       this.#parts.push(part);
       this.#current = part;
       await this.#put(part, header);

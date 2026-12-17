@@ -242,6 +242,10 @@ On a device's **Applications** tab:
 - **Update all** updates every outdated package except pinned ones, up to
   50 at a time; the rest wait for the next update.
   **Update** on a package, or **Update N selected**, updates only those.
+  The run's own scan says what is outdated, so a manager whose scan fails
+  then fails the update, as one item ("winget updates") or, for chosen
+  packages, as each one of its packages chosen, saying what the scan
+  couldn't do; the run doesn't read as though there were nothing to update.
 - **Uninstall** on a package, or **Uninstall N selected**, uninstalls with
   the package's manager.
 - **Uninstall a program…** chooses programs from the device's

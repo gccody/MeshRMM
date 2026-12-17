@@ -219,11 +219,16 @@ fn entry_view(reply: FileReply) -> Result<EntryView, ApiError> {
 #[serde(deny_unknown_fields)]
 pub struct CreateFolder {
     path: String,
+    /// Makes the missing folders above it too, and takes one already there.
+    #[serde(default)]
+    parents: bool,
     #[serde(default = "default_account")]
     run_as: RunAs,
 }
 
-/// `POST /v1/agents/{id}/files/folders {path, run_as}`: a new folder.
+/// `POST /v1/agents/{id}/files/folders {path, parents, run_as}`: a new
+/// folder; with `parents`, the missing folders above it too, and a folder
+/// already there is as good.
 pub async fn create_folder(
     State(state): State<AppState>,
     actor: Authorized,
@@ -232,8 +237,11 @@ pub async fn create_folder(
 ) -> Result<(StatusCode, Json<EntryView>), ApiError> {
     files::require(&actor, Permission::FilesManage, request.run_as)?;
     let device_id = device(&state, &actor, Permission::FilesManage, request.run_as, &id).await?;
-    let asked = json!({ "path": request.path });
-    let operation = FileOperation::CreateFolder { path: request.path };
+    let asked = json!({ "path": request.path, "parents": request.parents });
+    let operation = FileOperation::CreateFolder {
+        path: request.path,
+        parents: request.parents,
+    };
     let view = entry_view(
         ask_change(
             &state,
@@ -592,15 +600,19 @@ pub async fn create_upload(
         size: upload.size,
         overwrite: upload.overwrite,
     };
-    let FileReply::Upload { received } =
-        files::ask(&state, &actor, &upload.device_id, upload.run_as, operation).await?
-    else {
-        return Err(unexpected());
-    };
-    if received > upload.size {
-        return Err(unexpected());
-    }
+    // Counted among the user's waiting uploads before the device makes its
+    // partial file, so one refused for too many waiting leaves nothing
+    // behind there; given back if the device doesn't make it.
     state.files.add_upload(upload.clone())?;
+    let received =
+        match files::ask(&state, &actor, &upload.device_id, upload.run_as, operation).await {
+            // A device can't have more of an upload than it holds.
+            Ok(FileReply::Upload { received }) if received <= upload.size => received,
+            prepared => {
+                state.files.remove_upload(&upload.id);
+                return Err(prepared.err().unwrap_or_else(unexpected));
+            }
+        };
     Ok((StatusCode::CREATED, Json(upload_view(&upload, received))))
 }
 
@@ -664,11 +676,16 @@ pub async fn send_upload(
 #[serde(deny_unknown_fields)]
 pub struct Finish {
     sha256: String,
+    /// Replaces a file that came to the path while the upload went on.
+    #[serde(default)]
+    overwrite: bool,
 }
 
-/// `POST /v1/file-uploads/{id}/finish {sha256}`: once the device has the
-/// whole file, checks it against the browser's SHA-256 and puts it in
-/// place. A mismatch discards it.
+/// `POST /v1/file-uploads/{id}/finish {sha256, overwrite}`: once the device
+/// has the whole file, checks it against the browser's SHA-256 and puts it
+/// in place. A mismatch discards it. A file at the path is replaced if the
+/// upload was started to replace it or `overwrite` says so now: a file can
+/// come there while the upload goes on, and replacing it is decided then.
 pub async fn finish_upload(
     State(state): State<AppState>,
     actor: Authorized,
@@ -680,18 +697,19 @@ pub async fn finish_upload(
     if !valid_sha256_hex(&sha256) {
         return Err(ApiError::bad_request("the SHA-256 must be 64 hex digits"));
     }
+    let overwrite = upload.overwrite || request.overwrite;
     let operation = FileOperation::FinishUpload {
         upload_id: upload.id.clone(),
         path: upload.path.clone(),
         size: upload.size,
         sha256: sha256.clone(),
-        overwrite: upload.overwrite,
+        overwrite,
     };
     let asked = json!({
         "path": upload.path,
         "size": upload.size,
         "sha256": sha256,
-        "overwrite": upload.overwrite,
+        "overwrite": overwrite,
     });
     let finished = ask_change(
         &state,
@@ -720,7 +738,7 @@ pub async fn finish_upload(
             "path": view.path,
             "size": upload.size,
             "sha256": sha256,
-            "overwrite": upload.overwrite,
+            "overwrite": overwrite,
             "run_as": upload.run_as.as_str(),
         }),
     )
