@@ -907,6 +907,9 @@ struct Desired {
     prevent_idle_lock: bool,
     chat: bool,
     display_border: bool,
+    /// The viewer said it takes file transfers. Each helper's session has a
+    /// new file worker, which must hear it too.
+    viewer_takes_files: bool,
 }
 
 /// A remote session's view of the console's helper. The session follows the
@@ -1151,6 +1154,9 @@ impl Remote {
             desired
                 .display_border
                 .then_some(Request::SetDisplayBorder(true)),
+            desired
+                .viewer_takes_files
+                .then_some(Request::Files(FileMessage::Available)),
         ]
         .into_iter()
         .flatten()
@@ -1952,6 +1958,13 @@ impl ScreenInput for HelperInput {
         self.0.done(Request::SetAgentInputBlocked(blocked))
     }
     fn apply_files(&self, message: FileMessage) -> anyhow::Result<()> {
+        if message == FileMessage::Available {
+            self.0
+                .desired
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .viewer_takes_files = true;
+        }
         self.0.done(Request::Files(message))
     }
     fn poll_files(&self) -> Option<FileMessage> {
@@ -2776,6 +2789,63 @@ mod tests {
         assert_eq!(names(&c.received()), ["Input"]);
         assert!(remote.poll_ended().is_none());
         assert!(a.received().is_empty());
+    }
+
+    #[test]
+    fn every_helper_the_session_moves_to_hears_that_the_viewer_takes_files() {
+        let console = Arc::new(Mutex::new(C.console()));
+        let (registry, _injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let input = HelperInput(Arc::clone(&remote));
+        let told = |requests: &[Request]| {
+            requests
+                .iter()
+                .filter(|request| matches!(request, Request::Files(FileMessage::Available)))
+                .count()
+        };
+
+        // The viewer says it takes files while the console's session has no
+        // helper, as at the sign-in screen: the announcement goes nowhere.
+        assert!(start(&remote, None).is_err());
+        input.apply_files(FileMessage::Available).unwrap();
+
+        // Somebody signs in: their helper's new file worker hears it.
+        let c = FakeHelper::connect(&registry, C);
+        start(&remote, None).unwrap();
+        let requests = c.received();
+        assert_eq!(names(&requests), ["BeginSession", "Files", "Start"]);
+        assert_eq!(told(&requests), 1);
+
+        // So does the helper of the next session to take the console.
+        *console.lock().unwrap() = A.console();
+        assert!(remote.poll_ended().is_some());
+        start(&remote, None).unwrap();
+        let requests = a.received();
+        assert_eq!(names(&requests), ["BeginSession", "Files", "Start"]);
+        assert_eq!(told(&requests), 1);
+        assert_eq!(names(&c.received()), ["EndSession"]);
+    }
+
+    #[test]
+    fn no_helper_hears_of_files_before_the_viewer_says_it_takes_them() {
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, _injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let b = FakeHelper::connect(&registry, B);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        start(&remote, None).unwrap();
+        assert_eq!(names(&a.received()), ["BeginSession", "Start"]);
+        *console.lock().unwrap() = B.console();
+        assert!(remote.poll_ended().is_some());
+        start(&remote, None).unwrap();
+        assert_eq!(names(&b.received()), ["BeginSession", "Start"]);
     }
 
     #[test]

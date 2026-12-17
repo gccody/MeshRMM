@@ -286,7 +286,10 @@ Other ways to move files:
 
 Sent and received files land in the signed-in user's
 `Documents/MeshRMM Transferred Files`. Nested and empty folders are kept, and
-a name that exists gets a number instead of being overwritten.
+a name that exists gets a number instead of being overwritten. Files move
+once somebody is signed in. In a session that began at the sign-in screen,
+the Agent tells the signed-in user's file helper that the viewer takes
+files, as it does each helper that replaces one.
 
 - Files are sent in bounded, acknowledged chunks. The receiver publishes them
   only after every chunk and SHA-256 check passes.

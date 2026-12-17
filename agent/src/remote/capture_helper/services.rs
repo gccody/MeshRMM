@@ -237,6 +237,14 @@ impl DesktopCaptureStreamer {
                             self.wallpaper_hidden.load(Ordering::Acquire),
                         ),
                     )?;
+                    // Its worker is new, and the viewer announced itself
+                    // only to the helper before it, if any.
+                    if self.viewer_takes_files.load(Ordering::Acquire) {
+                        send_command(
+                            &helper.input,
+                            &ParentCommand::Files(meshrmm_protocol::FileMessage::Available),
+                        )?;
+                    }
                     *route = Some(Arc::clone(&helper.input));
                     self.file_helper = Some(helper);
                 }

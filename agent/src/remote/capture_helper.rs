@@ -387,6 +387,9 @@ pub struct DesktopCaptureStreamer {
     wallpaper_hidden: Arc<AtomicBool>,
     prevent_idle_lock: Arc<AtomicBool>,
     chat_enabled: Arc<AtomicBool>,
+    /// Whether the viewer said it takes file transfers. A file helper
+    /// started after that, as when a user signs in, is told so too.
+    viewer_takes_files: Arc<AtomicBool>,
     headless_resolution: HeadlessResolution,
     launcher: HelperLauncher,
     /// How long a running helper may take to restart capture in place
@@ -436,6 +439,7 @@ impl DesktopCaptureStreamer {
             wallpaper_hidden: Arc::new(AtomicBool::new(false)),
             prevent_idle_lock: Arc::new(AtomicBool::new(false)),
             chat_enabled: Arc::new(AtomicBool::new(false)),
+            viewer_takes_files: Arc::new(AtomicBool::new(false)),
             headless_resolution: super::virtual_display::last_resolution(),
             launcher: Arc::new(launch_helper),
             restart_timeout: START_TIMEOUT,
@@ -530,6 +534,7 @@ impl DesktopCaptureStreamer {
             wallpaper_hidden: Arc::clone(&self.wallpaper_hidden),
             prevent_idle_lock: Arc::clone(&self.prevent_idle_lock),
             chat_enabled: Arc::clone(&self.chat_enabled),
+            viewer_takes_files: Arc::clone(&self.viewer_takes_files),
         })
     }
 

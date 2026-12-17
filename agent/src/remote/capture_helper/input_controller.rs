@@ -19,6 +19,7 @@ pub(super) struct DesktopInputController {
     pub(super) wallpaper_hidden: Arc<AtomicBool>,
     pub(super) prevent_idle_lock: Arc<AtomicBool>,
     pub(super) chat_enabled: Arc<AtomicBool>,
+    pub(super) viewer_takes_files: Arc<AtomicBool>,
 }
 
 impl ScreenInput for DesktopInputController {
@@ -174,12 +175,17 @@ impl ScreenInput for DesktopInputController {
                 *display_id = *local;
             }
         }
-        let writer = self
-            .file_route
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .context("interactive file helper unavailable")?;
+        let writer = {
+            let route = self.file_route.lock().unwrap_or_else(|e| e.into_inner());
+            // Noted under the route's lock: a file helper started meanwhile
+            // either has its route here or is told by `ensure_file_helper`.
+            if message == meshrmm_protocol::FileMessage::Available {
+                self.viewer_takes_files.store(true, Ordering::Release);
+            }
+            route
+                .clone()
+                .context("interactive file helper unavailable")?
+        };
         send_command(&writer, &ParentCommand::Files(message))?;
         Ok(())
     }
