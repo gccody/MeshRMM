@@ -464,6 +464,94 @@ async fn windows_start_change_and_end_and_show_on_the_device() {
     }
 }
 
+/// The next upsert of `device_id` on `events` whose agent `wanted` takes.
+async fn upsert_of(
+    events: &mut common::Ws,
+    device_id: &str,
+    wanted: impl Fn(&Value) -> bool,
+) -> Value {
+    loop {
+        let event = receive_any_json(events).await;
+        if event["type"] == "agent_upsert"
+            && event["agent"]["id"] == device_id
+            && wanted(&event["agent"])
+        {
+            return event["agent"].clone();
+        }
+    }
+}
+
+/// Sleeps until `at`, by the server's clock.
+async fn sleep_until(at: i64) {
+    let wait = at - now_ms();
+    if wait > 0 {
+        tokio::time::sleep(Duration::from_millis(wait as u64)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_window_starting_or_ending_beside_another_shows_on_the_device() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let desk = app.enroll(&mut admin, "Desk").await;
+        let mut events = admin.events(&server).await.unwrap();
+        assert_eq!(receive_any_json(&mut events).await["type"], "snapshot");
+
+        // A short window now, and a longer one starting while it lasts.
+        let now = now_ms();
+        let short_ends = now + 3 * SECOND_MS;
+        let long_starts = now + 1500;
+        start(
+            &mut admin,
+            json!({ "target": "devices", "device_ids": [desk.device_id], "reason": "Short",
+                    "ends_at": short_ends }),
+        )
+        .await;
+        start(
+            &mut admin,
+            json!({ "target": "devices", "device_ids": [desk.device_id], "reason": "Long",
+                    "starts_at": long_starts, "duration_minutes": 60, "automation": "run" }),
+        )
+        .await;
+        let shown = upsert_of(&mut events, &desk.device_id, |agent| {
+            agent["maintenance"]["next_starts_at"] == long_starts
+        })
+        .await;
+        assert_eq!(shown["maintenance"]["current"]["reason"], "Short", "{name}");
+        tick(&app, now_ms()).await;
+
+        // The long one starts: two windows, and its reason, as it lasts longest.
+        sleep_until(long_starts + 100).await;
+        tick(&app, now_ms()).await;
+        let shown = upsert_of(&mut events, &desk.device_id, |agent| {
+            agent["maintenance"]["current"]["windows"] == 2
+        })
+        .await;
+        let maintenance = &shown["maintenance"];
+        assert_eq!(maintenance["current"]["reason"], "Long", "{name}: {shown}");
+        assert_eq!(
+            maintenance["current"]["automation"], "skip",
+            "{name}: the strictest"
+        );
+        assert_eq!(maintenance["next_starts_at"], Value::Null, "{name}");
+
+        // The short one ends; the device is still in maintenance, now by one.
+        sleep_until(short_ends + 100).await;
+        tick(&app, now_ms()).await;
+        let shown = upsert_of(&mut events, &desk.device_id, |agent| {
+            agent["maintenance"]["current"]["windows"] == 1
+        })
+        .await;
+        let current = &shown["maintenance"]["current"];
+        assert_eq!(current["reason"], "Long", "{name}: {shown}");
+        assert_eq!(current["automation"], "run", "{name}: {shown}");
+        assert_eq!(current["starts_at"], long_starts, "{name}: {shown}");
+        app.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn device_alerts_hold_during_maintenance_and_are_judged_again_after() {
     for app in apps().await {

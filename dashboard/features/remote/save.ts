@@ -260,16 +260,18 @@ export async function chooseFolder(): Promise<FileSystemDirectoryHandle | null> 
   }
 }
 
+// Whether `folder` has something called `name`, as its disk compares names:
+// on one that ignores case, "a.txt" is taken by "A.txt". A folder of that
+// name answers that it isn't a file.
 async function exists(folder: FileSystemDirectoryHandle, name: string): Promise<boolean> {
-  for (const get of [() => folder.getFileHandle(name), () => folder.getDirectoryHandle(name)]) {
-    try {
-      await get();
-      return true;
-    } catch (error) {
-      if (!(error instanceof DOMException) || (error.name !== "NotFoundError" && error.name !== "TypeMismatchError")) throw error;
-    }
+  try {
+    await folder.getFileHandle(name);
+    return true;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TypeMismatchError") return true;
+    if (error instanceof DOMException && error.name === "NotFoundError") return false;
+    throw error;
   }
-  return false;
 }
 
 // `name`, or `name (2)` and so on while that is taken in `folder`.
@@ -284,7 +286,10 @@ async function freeName(folder: FileSystemDirectoryHandle, name: string): Promis
 }
 
 // Writes received files into `folder`, each item the transfer holds under a
-// name not taken there; a transfer that fails leaves nothing behind.
+// name not taken there; a transfer that fails leaves nothing behind. Inside
+// the folders it makes, each item gets a name not taken too, as two the
+// device tells apart (by case, say) may be one name on this disk: the
+// second is saved beside the first rather than over it.
 export function folderSink(folder: FileSystemDirectoryHandle): ReceiveSink {
   // The folders received, by their path in the transfer.
   const folders = new Map<string, FileSystemDirectoryHandle>();
@@ -302,7 +307,7 @@ export function folderSink(folder: FileSystemDirectoryHandle): ReceiveSink {
     }
     const parent = folders.get(path.slice(0, slash));
     if (!parent) throw new Error("parent directory missing");
-    return [parent, path.slice(slash + 1)];
+    return [parent, await freeName(parent, path.slice(slash + 1))];
   }
 
   return {

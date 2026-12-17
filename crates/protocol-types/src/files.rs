@@ -110,15 +110,17 @@ pub enum FileOperation {
         #[serde(default)]
         refresh: bool,
     },
+    /// Creates the folder `path`. With `parents`, also the folders above
+    /// it that are missing, and a folder already there is as good: as an
+    /// upload makes the folders it goes in.
     CreateFolder {
         path: String,
+        #[serde(default)]
+        parents: bool,
     },
     /// Renames `path` to `name` in the same folder, never replacing an
     /// existing entry.
-    Rename {
-        path: String,
-        name: String,
-    },
+    Rename { path: String, name: String },
     /// Moves each of `paths` into the folder `destination`, never replacing
     /// an existing entry.
     Move {
@@ -135,10 +137,7 @@ pub enum FileOperation {
     /// Checks that `paths` can be downloaded: one file as itself, or a
     /// folder or several entries as a ZIP archive of at most `max_bytes` of
     /// content.
-    PrepareDownload {
-        paths: Vec<String>,
-        max_bytes: u64,
-    },
+    PrepareDownload { paths: Vec<String>, max_bytes: u64 },
     /// Starts an upload of `size` bytes to `path`, creating its missing
     /// parent folders. The bytes collect in a hidden partial file beside it.
     PrepareUpload {
@@ -149,10 +148,7 @@ pub enum FileOperation {
         overwrite: bool,
     },
     /// How much of an upload the device has.
-    UploadStatus {
-        upload_id: String,
-        path: String,
-    },
+    UploadStatus { upload_id: String, path: String },
     /// Checks the upload's SHA-256 and puts it in place.
     FinishUpload {
         upload_id: String,
@@ -163,10 +159,7 @@ pub enum FileOperation {
         overwrite: bool,
     },
     /// Removes an unfinished upload.
-    CancelUpload {
-        upload_id: String,
-        path: String,
-    },
+    CancelUpload { upload_id: String, path: String },
 }
 
 impl FileOperation {

@@ -277,7 +277,11 @@ impl VideoOutput {
                 && let Some(active) = guard.as_ref()
                 && active.stream_id == frame.stream_id
             {
-                self.viewer_control.recording.receive(&frame, active.format);
+                self.viewer_control.recording.receive(
+                    self.viewer_control.recording_connection,
+                    &frame,
+                    active.format,
+                );
                 active.presenter.publish(frame, now_us);
             }
             tracing::trace!(

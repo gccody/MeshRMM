@@ -10,6 +10,14 @@
 //! folder is deleted in one go (the standard library's removal, which a
 //! link swapped in can't redirect), so neither is left part done by the
 //! deadline.
+//!
+//! A copy to another volume records what it made and what each original
+//! was like when it read it ([`Copied`]). Deleting the original then takes
+//! only those entries, each while it is still the one copied and unchanged,
+//! and a folder only once it is empty, so what comes or changes while the
+//! copy runs stays where it is; and a copy that fails removes only what it
+//! made.
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -50,12 +58,22 @@ fn batch_paths(texts: &[String]) -> Result<(), FileError> {
     Ok(())
 }
 
-pub(super) fn create_folder(account: &Account, text: &str) -> Result<FileReply, FileError> {
+/// Creates the folder `text`; with `parents`, the missing folders above it
+/// too, and one already there is as good.
+pub(super) fn create_folder(
+    account: &Account,
+    text: &str,
+    parents: bool,
+) -> Result<FileReply, FileError> {
     let path = paths::parse(text)?;
     paths::check_name(&paths::name(&path))?;
     account.run(|| {
-        fs::create_dir(&path).map_err(|error| io_error(&error, &path))?;
-        platform::adopt_parent_owner(account, &path);
+        if parents {
+            create_parents(account, &path)?;
+        } else {
+            fs::create_dir(&path).map_err(|error| io_error(&error, &path))?;
+            platform::adopt_parent_owner(account, &path);
+        }
         entry_reply(&path)
     })
 }
@@ -200,9 +218,87 @@ fn move_one(
     }
 }
 
+/// An entry a copy to another volume made, and what its original was like
+/// when the copy read it: for a folder, with the entries copied into it.
+#[derive(Debug)]
+pub(super) struct Copied {
+    pub(super) original: platform::Stamp,
+    /// A folder's entries, by name, in the order they were copied.
+    pub(super) entries: Vec<(OsString, Copied)>,
+}
+
+impl Copied {
+    /// Adds what a copy just made, `name`, whose original was `original`
+    /// when the copy read it, to `made`; a folder's entries go in what it
+    /// returns.
+    pub(super) fn add<'a>(
+        made: &'a mut Vec<(OsString, Copied)>,
+        name: &std::ffi::OsStr,
+        original: platform::Stamp,
+    ) -> &'a mut Vec<(OsString, Copied)> {
+        made.push((
+            name.to_owned(),
+            Copied {
+                original,
+                entries: Vec::new(),
+            },
+        ));
+        &mut made.last_mut().expect("just added").1.entries
+    }
+}
+
+/// What deleting the original of a whole copy left of it.
+#[derive(Debug, Default)]
+pub(super) struct Kept {
+    /// Entries that came or changed after the copy read them, or a folder
+    /// that holds what came: only the original has them.
+    pub(super) changed: Vec<PathBuf>,
+    /// The first entry that couldn't be deleted, and why.
+    pub(super) failed: Option<FileError>,
+}
+
+impl Kept {
+    pub(super) fn fail(&mut self, error: FileError) {
+        self.failed.get_or_insert(error);
+    }
+
+    /// How the move of `path` to `target` went, now its copy is whole.
+    fn outcome(self, path: &Path, target: &Path) -> Result<(), FileError> {
+        let (shown, to) = (path.display(), target.display());
+        let changed = match self.changed.as_slice() {
+            [] => None,
+            [only] if only.as_path() == path => Some(format!(
+                "{shown} changed while it was being copied to {to}, so the original was kept beside the copy."
+            )),
+            [first] => Some(format!(
+                "{} came or changed while {shown} was being moved to {to}, so it is still in {shown}; everything else moved.",
+                first.display()
+            )),
+            [first, rest @ ..] => Some(format!(
+                "{} and {} more came or changed while {shown} was being moved to {to}, so they are still in {shown}; everything else moved.",
+                first.display(),
+                rest.len()
+            )),
+        };
+        if let Some(message) = changed {
+            return Err(FileError::new(FileErrorCode::Changed, message));
+        }
+        match self.failed {
+            Some(error) => Err(FileError::new(
+                error.code,
+                format!(
+                    "{shown} is copied to {to}, but not all of the original could be deleted: {}",
+                    error.message
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Moves `path` to `target` on another volume: copies it, then deletes the
-/// original once the copy is whole. A failed copy, or one the deadline
-/// stops, is removed and the original kept.
+/// original's entries the copy holds, each as the copy read it. A failed
+/// copy, or one the deadline stops, is removed and the original kept.
 fn move_across(
     account: &Account,
     path: &Path,
@@ -212,8 +308,13 @@ fn move_across(
     if target.symlink_metadata().is_ok() {
         return Err(io_error(&io::ErrorKind::AlreadyExists.into(), target));
     }
-    if let Err(error) = platform::copy_tree(account, path, target, deadline) {
-        let _ = delete_tree(target);
+    let mut made = None;
+    let copied = platform::copy_tree(account, path, target, deadline, &mut made);
+    if let Err(error) = copied {
+        // Only what this copy made: an entry that took the name first stays.
+        if let Some(made) = &made {
+            platform::remove_made(target, made);
+        }
         if error.code == FileErrorCode::TimedOut {
             return Err(timed_out(format!(
                 "The device ran out of time copying {} to the other volume, so it removed the partial copy and kept the original.",
@@ -222,7 +323,15 @@ fn move_across(
         }
         return Err(error);
     }
-    delete_tree(path)
+    let Some(copied) = made else {
+        return Err(FileError::new(
+            FileErrorCode::Failed,
+            format!("{} wasn't copied.", path.display()),
+        ));
+    };
+    let mut kept = Kept::default();
+    platform::remove_copied(path, &copied, &mut kept);
+    kept.outcome(path, target)
 }
 
 pub(super) fn delete_all(
@@ -458,19 +567,45 @@ mod tests {
     fn folders_are_created_and_entries_renamed_without_replacing() {
         let folder = Folder::new();
         let account = own();
-        let FileReply::Entry { entry, .. } = create_folder(&account, &folder.text("new")).unwrap()
+        let FileReply::Entry { entry, .. } =
+            create_folder(&account, &folder.text("new"), false).unwrap()
         else {
             panic!()
         };
         assert_eq!(entry.kind, meshrmm_protocol::FileKind::Directory);
         assert_eq!(
-            code(create_folder(&account, &folder.text("new"))),
+            code(create_folder(&account, &folder.text("new"), false)),
             FileErrorCode::AlreadyExists
         );
         assert_eq!(
-            code(create_folder(&account, &folder.text("missing/new"))),
+            code(create_folder(&account, &folder.text("missing/new"), false)),
             FileErrorCode::NotFound
         );
+        // With its parents, as an upload of empty folders makes them: those
+        // already there are as good, and a file in the way says so.
+        let FileReply::Entry { entry, .. } =
+            create_folder(&account, &folder.text("top/empty/deeper"), true).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(entry.kind, meshrmm_protocol::FileKind::Directory);
+        assert!(folder.0.join("top/empty/deeper").is_dir());
+        create_folder(&account, &folder.text("top/empty/deeper"), true).unwrap();
+        create_folder(&account, &folder.text("top/other"), true).unwrap();
+        fs::write(folder.0.join("top/file"), b"keep").unwrap();
+        assert_eq!(
+            code(create_folder(&account, &folder.text("top/file"), true)),
+            FileErrorCode::NotADirectory
+        );
+        assert_eq!(
+            code(create_folder(
+                &account,
+                &folder.text("top/file/below"),
+                true
+            )),
+            FileErrorCode::NotADirectory
+        );
+        assert_eq!(fs::read(folder.0.join("top/file")).unwrap(), b"keep");
         fs::write(folder.0.join("taken"), b"keep").unwrap();
         assert_eq!(
             code(rename(&account, &folder.text("new"), "taken")),
@@ -706,6 +841,131 @@ mod tests {
         move_across(&account, &source, &target, &Deadline::distant()).unwrap();
         assert!(!source.exists());
         assert_eq!(fs::read(target.join("sub/three")).unwrap(), b"sub/three");
+    }
+
+    #[test]
+    fn a_move_to_another_volume_keeps_what_comes_while_it_copies() {
+        let folder = Folder::new();
+        let account = own();
+        let source = folder.0.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("original.txt"), b"original").unwrap();
+        let target = folder.0.join("target");
+        // The check before the folder's first entry: its listing has been
+        // read, so a file written now isn't copied.
+        let late = source.join("late.txt");
+        let deadline = Deadline::watched(move |check| {
+            if check == 1 {
+                fs::write(&late, b"new work").unwrap();
+            }
+            false
+        });
+        let error = move_across(&account, &source, &target, &deadline).unwrap_err();
+        assert_eq!(error.code, FileErrorCode::Changed, "{error:?}");
+        assert!(
+            error.message.contains("late.txt") && error.message.contains("everything else moved"),
+            "{error:?}"
+        );
+        // The copy is whole, and the original keeps only what it alone has.
+        assert_eq!(fs::read(target.join("original.txt")).unwrap(), b"original");
+        assert!(!target.join("late.txt").exists());
+        assert!(!source.join("original.txt").exists());
+        assert_eq!(fs::read(source.join("late.txt")).unwrap(), b"new work");
+    }
+
+    #[test]
+    fn deleting_the_original_of_a_copy_keeps_what_changed_after_the_copy_read_it() {
+        use std::io::Write;
+        let folder = Folder::new();
+        let account = own();
+        let source = folder.0.join("source");
+        fs::create_dir_all(source.join("sub")).unwrap();
+        for name in ["same", "grown", "replaced", "sub/deep"] {
+            fs::write(source.join(name), name).unwrap();
+        }
+        let target = folder.0.join("target");
+        let mut made = None;
+        platform::copy_tree(&account, &source, &target, &Deadline::distant(), &mut made).unwrap();
+        // After the copy read them: a file grows, another is replaced, and a
+        // new one comes into the subfolder.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(source.join("grown"))
+            .unwrap()
+            .write_all(b" and more")
+            .unwrap();
+        fs::remove_file(source.join("replaced")).unwrap();
+        fs::write(source.join("replaced"), b"a different file").unwrap();
+        fs::write(source.join("sub/new"), b"new").unwrap();
+        let mut kept = Kept::default();
+        platform::remove_copied(&source, &made.unwrap(), &mut kept);
+        assert!(kept.failed.is_none(), "{kept:?}");
+        let mut changed = kept.changed.clone();
+        changed.sort();
+        assert_eq!(
+            changed,
+            [
+                source.join("grown"),
+                source.join("replaced"),
+                source.join("sub/new")
+            ]
+        );
+        // What the copy holds is gone from the original; the rest is kept,
+        // with the folders it is in.
+        assert!(!source.join("same").exists());
+        assert!(!source.join("sub/deep").exists());
+        assert_eq!(fs::read(source.join("grown")).unwrap(), b"grown and more");
+        assert_eq!(
+            fs::read(source.join("replaced")).unwrap(),
+            b"a different file"
+        );
+        assert_eq!(fs::read(source.join("sub/new")).unwrap(), b"new");
+        assert_eq!(fs::read(target.join("sub/deep")).unwrap(), b"sub/deep");
+        assert_eq!(fs::read(target.join("grown")).unwrap(), b"grown");
+    }
+
+    #[test]
+    fn a_failed_move_to_another_volume_removes_only_what_it_made() {
+        let folder = Folder::new();
+        let account = own();
+        let source = folder.0.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("a"), b"a").unwrap();
+        let target = folder.0.join("target");
+        // Someone else makes the target first, as the copy begins.
+        let theirs = target.clone();
+        let deadline = Deadline::watched(move |check| {
+            if check == 0 {
+                fs::create_dir(&theirs).unwrap();
+                fs::write(theirs.join("theirs"), b"keep").unwrap();
+            }
+            false
+        });
+        let error = move_across(&account, &source, &target, &deadline).unwrap_err();
+        assert_eq!(error.code, FileErrorCode::AlreadyExists, "{error:?}");
+        assert_eq!(fs::read(target.join("theirs")).unwrap(), b"keep");
+        assert_eq!(fs::read(source.join("a")).unwrap(), b"a");
+        fs::remove_dir_all(&target).unwrap();
+
+        // Or puts something in the copy's new folder, which then runs out of
+        // time: the copy's own entries go, and theirs stays.
+        fs::write(source.join("b"), b"b").unwrap();
+        let theirs = target.join("theirs");
+        let deadline = Deadline::watched(move |check| {
+            if check == 1 {
+                fs::write(&theirs, b"keep").unwrap();
+            }
+            check == 2
+        });
+        let error = move_across(&account, &source, &target, &deadline).unwrap_err();
+        assert_eq!(error.code, FileErrorCode::TimedOut, "{error:?}");
+        let left = fs::read_dir(&target)
+            .unwrap()
+            .map(|item| item.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(left, ["theirs"]);
+        assert_eq!(fs::read(source.join("a")).unwrap(), b"a");
+        assert_eq!(fs::read(source.join("b")).unwrap(), b"b");
     }
 
     #[cfg(unix)]

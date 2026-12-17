@@ -170,10 +170,10 @@ test("a recording keeps every frame it queued, a part for each stream, and downl
   const h264 = fixture("yuv420p-software.h264");
   const hevc = fixture("yuv420p.hevc");
   // A frame before the stream's first keyframe can't start a part.
-  recorder.frame({ streamId: 1, frameId: 1, captureUs: 0, keyframe: false, data: h264 }, format("H264"));
-  for (let index = 0; index < 30; index += 1) recorder.frame({ streamId: 1, frameId: index + 2, captureUs: index * 33_333, keyframe: true, data: h264 }, format("H264"));
+  recorder.frame({ streamId: 1, frameId: 1, captureUs: 0, keyframe: false, data: h264 }, format("H264"), 1);
+  for (let index = 0; index < 30; index += 1) recorder.frame({ streamId: 1, frameId: index + 2, captureUs: index * 33_333, keyframe: true, data: h264 }, format("H264"), 1);
   // The display changed: a new stream, in a part of its own.
-  for (let index = 0; index < 5; index += 1) recorder.frame({ streamId: 2, frameId: index + 1, captureUs: 9_000_000 + index * 33_333, keyframe: true, data: hevc }, format("H265"));
+  for (let index = 0; index < 5; index += 1) recorder.frame({ streamId: 2, frameId: index + 1, captureUs: 9_000_000 + index * 33_333, keyframe: true, data: hevc }, format("H265"), 1);
   const notice = await recorder.stop();
   assert.equal(recorder.active, false);
   assert.deepEqual(keyframes, []);
@@ -190,6 +190,53 @@ test("a recording keeps every frame it queued, a part for each stream, and downl
   await recorder.start("Front desk");
   assert.deepEqual(await recorder.stop(), { text: "Recording stopped before any video was received; no file saved.", problem: true });
   assert.equal(downloads.length, 1);
+});
+
+// Each cluster's time in a Matroska part, in milliseconds from its start.
+function clusterTimes(data) {
+  const bytes = Buffer.from(data);
+  const cluster = Buffer.from([0x1f, 0x43, 0xb6, 0x75]);
+  const times = [];
+  for (let at = bytes.indexOf(cluster); at >= 0; at = bytes.indexOf(cluster, at + 1)) {
+    // Past the ID and the cluster's size, its timestamp comes first.
+    let inner = at + 4;
+    inner += Math.clz32(bytes[inner]) - 23;
+    assert.equal(bytes[inner], 0xe7);
+    const length = bytes[inner + 1] & 0x7f;
+    times.push(bytes.subarray(inner + 2, inner + 2 + length).reduce((value, byte) => value * 256 + byte, 0));
+  }
+  return times;
+}
+
+test("a reconnection's stream gets a part of its own, timed from its own start, whatever its ID", async (context) => {
+  const downloads = [];
+  const blobs = new Map();
+  globalThis.document = {
+    createElement: () => ({ click() { downloads.push({ name: this.download, blob: blobs.get(this.href) }); }, remove() {} }),
+    body: { append() {} },
+  };
+  context.after(() => { delete globalThis.document; });
+  context.mock.method(URL, "createObjectURL", (blob) => { const url = `blob:${blobs.size}`; blobs.set(url, blob); return url; });
+  context.mock.method(URL, "revokeObjectURL", () => {});
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const recorder = new Recorder({ requestKeyframe() {}, onChange() {}, now: () => 50_000 });
+  await recorder.start("Front desk");
+  const format = { width: 64, height: 48, frames_per_second: 30, codec: "H264", pixel_format: "Nv12", bitrate_bits_per_second: 1_000_000 };
+  const h264 = fixture("yuv420p-software.h264");
+  // Before the device restarted and after: the same stream ID on the new
+  // connection, and a capture clock that started over.
+  for (const [connection, startUs] of [[1, 3_600_000_000], [2, 123_000_000]]) {
+    for (let index = 0; index < 3; index += 1) {
+      recorder.frame({ streamId: 2, frameId: index + 1, captureUs: startUs + index * 33_333, keyframe: index === 0, data: h264 }, format, connection);
+    }
+  }
+  await recorder.stop();
+  assert.equal(downloads.length, 1);
+  assert.match(downloads[0].name, /\.zip$/u);
+  const parts = await readZip(downloads[0].blob);
+  assert.deepEqual(parts.map((part) => part.name.replace(/^.* part /u, "part ")), ["part 1.mkv", "part 2.mkv"]);
+  assert.deepEqual(parts.map((part) => clusterTimes(part.data)), [[0, 33, 66], [0, 33, 66]]);
 });
 
 const pcm = (rate, channels, samples) => {

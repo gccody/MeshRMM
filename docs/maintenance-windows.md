@@ -109,7 +109,9 @@ and **Run now**, never skip a device for maintenance.
 **Ends are kept exactly.** The server notices a window starting or ending
 within a second or two (it wakes for the next start or end, and checks at
 least every 15 seconds), republishes the device and, for a device leaving
-maintenance, judges it again.
+maintenance, judges it again. A window starting or ending beside another
+republishes the device too, though it stays in maintenance: its reason,
+end, automation and count of windows change with it.
 
 ## Maintenance policies
 
@@ -218,9 +220,10 @@ The server keeps the windows not yet over in memory, read again for a device
 after each change, so the alert engine, the dispatcher and presence ask
 nothing of the database to know whether a device is in maintenance. A task
 wakes at the next start or end (and at least every 15 seconds): it ends
-finished installs' windows, republishes the devices that entered or left
-maintenance, re-judges the stored monitor results of those that left, and
-has the alert engine evaluate at once.
+finished installs' windows, republishes the devices whose maintenance shows
+differently than at the last tick (entering or leaving it, or a window
+starting or ending beside another), re-judges the stored monitor results
+of those that left, and has the alert engine evaluate at once.
 
 Jobs carry whether they are a policy's scheduled run (`jobs.scheduled`, set
 by a schedule or an enrollment), which is what maintenance skips, at

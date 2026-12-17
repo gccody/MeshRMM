@@ -91,7 +91,7 @@ import { canChooseFolder, chooseFolder, downloadSink, folderSink } from "./save.
 import { EMPTY_TOOLS, SessionTools, type ToolsSnapshot } from "./session-tools.ts";
 import { FileTransfers, IDLE_TRANSFERS, type OpenSink, type TransfersState, sendEntries } from "./transfer.ts";
 import { type EncodedFrame, KeyframeRequests, VideoReceiver, parseVideoPacket } from "./video.ts";
-import { attachInput, type InputMode } from "./viewer-input.ts";
+import { attachInput } from "./viewer-input.ts";
 
 // How often the viewer tells the server the session is in use, and asks
 // the Agent for its offer until the connection is up.
@@ -206,6 +206,10 @@ type AttemptStats = {
 };
 
 type Attempt = {
+  // Which connection of the session it is, counting from 1. The Agent
+  // numbers its streams afresh on each, so a recording tells them apart by
+  // this as well.
+  number: number;
   bootstrap: SessionBootstrap;
   pc: RTCPeerConnection;
   ws: WebSocket | null;
@@ -404,6 +408,8 @@ export class RemoteSession {
   #wake: (() => void) | null = null;
   readonly #tools: SessionTools;
   readonly #recorder: Recorder;
+  // The connections made so far.
+  #attempts = 0;
   #audioContext: AudioContext | null = null;
   #audio: RemoteAudio | null = null;
   // The copy both sides have, so it isn't sent again, and the device's copy
@@ -467,7 +473,8 @@ export class RemoteSession {
     this.#detachInput = attachInput(canvas, {
       displayId: () => (this.#attempt?.presentedAt != null ? this.#snapshot.activeDisplayId : null),
       videoSize: () => this.#snapshot.videoSize,
-      mode: () => this.#inputMode(),
+      viewOnly: () => this.#snapshot.viewOnly,
+      annotating: () => this.#snapshot.annotating,
       platform: () => this.#snapshot.platform,
       send: (input, automatic) => this.#input(input, automatic),
       move: (displayId, x, y) => this.#move(displayId, x, y),
@@ -481,11 +488,6 @@ export class RemoteSession {
       gesture: () => this.#onGesture(),
       shortcut: (code) => this.#shortcut(code),
     });
-  }
-
-  #inputMode(): InputMode {
-    if (this.#snapshot.annotating) return "annotate";
-    return this.#snapshot.viewOnly ? "view" : "control";
   }
 
   // Ends the session, as the technician asked.
@@ -928,8 +930,11 @@ export class RemoteSession {
       const detail = error instanceof Error ? error.message : String(error);
       return Promise.resolve({ kind: "unsupported", message: `The browser couldn’t start a connection to the device: ${detail}` });
     }
+    this.#attempts += 1;
+    const number = this.#attempts;
     return new Promise((resolve) => {
       const attempt: Attempt = {
+        number,
         bootstrap,
         pc,
         ws: null,
@@ -1419,7 +1424,7 @@ export class RemoteSession {
       attempt.stats.framesReceived += 1;
       if (frame.keyframe) attempt.keyframes.keyframeArrived(frame.streamId);
       attempt.presenter.decode(frame, format);
-      this.#recorder.frame(frame, format);
+      this.#recorder.frame(frame, format, attempt.number);
     }
     if (requestKeyframe) this.#requestKeyframe(attempt);
   }

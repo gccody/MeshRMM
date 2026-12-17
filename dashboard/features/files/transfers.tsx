@@ -1,44 +1,22 @@
 import { ArrowDownToLine, ArrowUpFromLine, CircleAlert, CircleCheck, Copy, LoaderCircle, Pause, RotateCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type AuthorizedFetch, AuthenticationRequired, RequestError, errorText } from "../../lib/http";
+import type { AuthorizedFetch } from "../../lib/http";
 import { sha256OfBlob } from "../../lib/sha256";
 import type { DevicePlatform } from "../agents/types";
 import { formatBytes } from "../metrics/model";
 import { cancelUpload, createFolder, createUpload, downloadProgress, finishUpload, sendUpload, startBrowserDownload, uploadStatus } from "./files-api";
 import { type DownloadView, type FileAccount, joinRelative, percent, rate } from "./model";
-import { type Picked, emptyFolders } from "./picked";
+import type { Picked } from "./picked";
+import { type UploadItem, Uploader, makeEmptyFolders } from "./uploads";
+
+export type { UploadItem, UploadState } from "./uploads";
 
 // Uploads that run at once; the server allows a user six transfers.
 const CONCURRENT_UPLOADS = 3;
 // Files up to this size are hashed by the browser's own crypto in one go.
 const NATIVE_HASH_BYTES = 64 * 1024 * 1024;
-// Each request carries this much of a file: under the 100 MB a proxy such
-// as Cloudflare allows in a request.
-const UPLOAD_PIECE_BYTES = 64 * 1024 * 1024;
-// Times an upload goes on by itself after its connection drops.
-const AUTOMATIC_RESUMES = 3;
 // A download the browser hasn't asked for in this long didn't start.
 const DOWNLOAD_START_MS = 60_000;
-
-export type UploadState = "queued" | "uploading" | "verifying" | "done" | "failed" | "paused" | "conflict" | "cancelled";
-
-export type UploadItem = {
-  kind: "upload";
-  key: number;
-  name: string;
-  path: string;
-  // The folder it lands in, to refresh when it does.
-  folder: string;
-  size: number;
-  account: FileAccount;
-  overwrite: boolean;
-  state: UploadState;
-  sent: number;
-  hashed: number;
-  startedAt: number;
-  sha256?: string;
-  error?: string;
-};
 
 export type DownloadItem = {
   kind: "download";
@@ -74,125 +52,54 @@ const hashOf = async (file: File, onProgress: (bytes: number) => void, signal: A
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 };
 
-// Failures an upload resumes after on its own, a few times, while the device
-// is online: it went away, or is connected but too busy to take more yet,
-// or didn't start the request in time.
-const interruptedCodes = new Set(["device_offline", "device_disconnected", "device_timeout", "timed_out", "device_busy", "network"]);
-
 // The queue of uploads and the downloads started from the page, and what
 // each is doing.
 export function useTransfers({ authorizedFetch, deviceId, platform, connected, onLanded }: Options) {
   const [items, setItems] = useState<TransferItem[]>([]);
   const nextKey = useRef(1);
-  const files = useRef(new Map<number, File>());
-  const uploads = useRef(new Map<number, string>());
-  const hashes = useRef(new Map<number, Promise<string>>());
-  const stops = useRef(new Map<number, AbortController>());
-  const resumes = useRef(new Map<number, number>());
-  const running = useRef(new Set<number>());
-  const latest = useRef({ authorizedFetch, onLanded, connected, items });
+  const latest = useRef({ authorizedFetch, deviceId, onLanded, connected, items });
   useEffect(() => {
-    latest.current = { authorizedFetch, onLanded, connected, items };
+    latest.current = { authorizedFetch, deviceId, onLanded, connected, items };
   });
 
   const update = useCallback((key: number, change: Partial<UploadItem> | Partial<DownloadItem>) => {
     setItems((current) => current.map((item) => (item.key === key ? ({ ...item, ...change } as TransferItem) : item)));
   }, []);
 
-  const run = useCallback(async (item: UploadItem) => {
-    const { key } = item;
-    const file = files.current.get(key);
-    if (!file) return;
-    const fetch = latest.current.authorizedFetch;
-    const stop = new AbortController();
-    stops.current.set(key, stop);
-    update(key, { state: "uploading", error: undefined, startedAt: Date.now() });
-    try {
-      let id = uploads.current.get(key);
-      let received = 0;
-      if (id) {
-        try {
-          received = (await uploadStatus(fetch, id)).received;
-        } catch (error) {
-          // The device or server forgot it; start again.
-          if (!(error instanceof RequestError && (error.code === "upload_not_found" || error.code === "not_found"))) throw error;
-          uploads.current.delete(key);
-          id = undefined;
-        }
-      }
-      if (!id) {
-        const created = await createUpload(fetch, deviceId, item.account, item.path, item.size, item.overwrite);
-        id = created.id;
-        received = created.received;
-        uploads.current.set(key, id);
-      }
-      let hash = hashes.current.get(key);
-      if (!hash) {
-        hash = hashOf(file, (hashed) => update(key, { hashed }), stop.signal);
-        hashes.current.set(key, hash);
-        // Its failure surfaces when it's awaited below.
-        hash.catch(() => hashes.current.delete(key));
-      }
-      update(key, { sent: received });
-      // A piece at a time, so a proxy's limit on request bodies doesn't
-      // matter, and a dropped connection costs one piece at most.
-      while (received < item.size) {
-        const start = received;
-        const piece = file.slice(start, Math.min(item.size, start + UPLOAD_PIECE_BYTES));
-        const done = await sendUpload(id, start, piece, (sent) => update(key, { sent: start + sent }), stop.signal);
-        if (done.received <= start) throw new RequestError("The device didn’t take any of the file.", 409, "incomplete");
-        received = done.received;
-        update(key, { sent: received });
-      }
-      update(key, { state: "verifying", sent: item.size });
-      const sha256 = await hash;
-      await finishUpload(fetch, id, sha256);
-      uploads.current.delete(key);
-      files.current.delete(key);
-      update(key, { state: "done", sha256 });
-      latest.current.onLanded(item.folder);
-    } catch (error) {
-      if (stop.signal.aborted) return;
-      const code = error instanceof RequestError ? error.code : undefined;
-      if (error instanceof AuthenticationRequired) {
-        update(key, { state: "paused", error: "Sign in again to go on." });
-      } else if (code === "already_exists") {
-        update(key, { state: "conflict", error: undefined });
-      } else if (code === "checksum_mismatch") {
-        uploads.current.delete(key);
-        update(key, { state: "failed", error: errorText(error, "The file arrived damaged.") });
-      } else if (code === "too_many_transfers") {
-        update(key, { state: "queued" });
-      } else if (code && interruptedCodes.has(code) || code === "incomplete" || code === "upload_interrupted") {
-        const tries = resumes.current.get(key) ?? 0;
-        if (latest.current.connected && tries < AUTOMATIC_RESUMES) {
-          resumes.current.set(key, tries + 1);
-          update(key, { state: "queued", error: undefined });
-        } else {
-          update(key, { state: "paused", error: errorText(error, "The connection dropped.") });
-        }
-      } else {
-        update(key, { state: "failed", error: errorText(error, "The upload failed.") });
-      }
-    } finally {
-      stops.current.delete(key);
-      running.current.delete(key);
-    }
-  }, [deviceId, update]);
+  // What runs the uploads, made the first time an effect or a click needs
+  // it; it reads the page's latest props as it goes.
+  const uploaderRef = useRef<Uploader | null>(null);
+  const uploader = useCallback(() => {
+    uploaderRef.current ??= new Uploader({
+      api: () => {
+        const { authorizedFetch: fetch, deviceId: device } = latest.current;
+        return {
+          create: (item) => createUpload(fetch, device, item.account, item.path, item.size, item.overwrite),
+          status: (id) => uploadStatus(fetch, id),
+          send: sendUpload,
+          finish: (id, sha256, overwrite) => finishUpload(fetch, id, sha256, overwrite),
+          cancel: (id) => cancelUpload(fetch, id),
+        };
+      },
+      hash: hashOf,
+      update,
+      connected: () => latest.current.connected,
+      landed: (folder) => latest.current.onLanded(folder),
+    });
+    return uploaderRef.current;
+  }, [update]);
 
   // Starts queued uploads while there's room.
   useEffect(() => {
-    const active = items.filter((item) => item.kind === "upload" && (item.state === "uploading" || item.state === "verifying")).length;
+    const active = items.filter((item) => item.kind === "upload" && ["uploading", "verifying", "finishing"].includes(item.state)).length;
     const room = CONCURRENT_UPLOADS - active;
     if (room <= 0 || !connected) return;
+    const uploads = uploader();
     const next = items
-      .filter((item): item is UploadItem => item.kind === "upload" && item.state === "queued" && !running.current.has(item.key))
+      .filter((item): item is UploadItem => item.kind === "upload" && item.state === "queued" && !uploads.running(item.key))
       .slice(0, room);
-    for (const item of next) {
-      running.current.add(item.key);
-      void run(item);
-    }
-  }, [items, connected, run]);
+    for (const item of next) void uploads.run(item);
+  }, [items, connected, uploader]);
 
   // A device back online picks up where its uploads left off.
   const [wasConnected, setWasConnected] = useState(connected);
@@ -232,19 +139,17 @@ export function useTransfers({ authorizedFetch, deviceId, platform, connected, o
     return () => window.clearInterval(timer);
   }, [watching, update]);
 
+  // Queues what was picked to go into `folder`, after making its empty
+  // folders. Returns why any of those couldn't be made.
   const enqueue = useCallback(async (picked: Picked, folder: string, account: FileAccount) => {
     const fetch = latest.current.authorizedFetch;
-    // Empty folders get made now; files make the folders they're in.
-    for (const relative of emptyFolders(picked)) {
-      try {
-        await createFolder(fetch, deviceId, account, joinRelative(platform, folder, relative));
-      } catch {
-        // An existing folder is as good.
-      }
-    }
+    const problems = await makeEmptyFolders(picked, (relative) =>
+      createFolder(fetch, deviceId, account, joinRelative(platform, folder, relative), true),
+    );
+    const uploads = uploader();
     const added: UploadItem[] = picked.files.map(({ file, relative }) => {
       const key = nextKey.current++;
-      files.current.set(key, file);
+      uploads.add(key, file);
       const path = joinRelative(platform, folder, relative);
       const parts = relative.split("/");
       return {
@@ -264,7 +169,8 @@ export function useTransfers({ authorizedFetch, deviceId, platform, connected, o
     });
     setItems((current) => [...current, ...added]);
     if (picked.folders.length && !added.length) latest.current.onLanded(folder);
-  }, [deviceId, platform]);
+    return problems;
+  }, [deviceId, platform, uploader]);
 
   const addDownload = useCallback((view: DownloadView) => {
     const key = nextKey.current++;
@@ -287,22 +193,9 @@ export function useTransfers({ authorizedFetch, deviceId, platform, connected, o
     startBrowserDownload(view.url);
   }, []);
 
-  const cancel = useCallback((key: number) => {
-    stops.current.get(key)?.abort();
-    const id = uploads.current.get(key);
-    uploads.current.delete(key);
-    files.current.delete(key);
-    hashes.current.delete(key);
-    update(key, { state: "cancelled", error: undefined });
-    if (id) void cancelUpload(latest.current.authorizedFetch, id).catch(() => {});
-  }, [update]);
-
-  const resume = useCallback((key: number) => {
-    resumes.current.delete(key);
-    update(key, { state: "queued", error: undefined });
-  }, [update]);
-
-  const replace = useCallback((key: number) => update(key, { state: "queued", overwrite: true, error: undefined }), [update]);
+  const cancel = useCallback((key: number) => uploader().cancel(key), [uploader]);
+  const resume = useCallback((key: number) => uploader().resume(key), [uploader]);
+  const replace = useCallback((key: number) => uploader().replace(key), [uploader]);
 
   const clearFinished = useCallback(() => {
     setItems((current) =>
@@ -315,7 +208,7 @@ export function useTransfers({ authorizedFetch, deviceId, platform, connected, o
   }, []);
 
   // Leaving the page stops uploads, so the browser asks first.
-  const busy = items.some((item) => item.kind === "upload" && ["queued", "uploading", "verifying"].includes(item.state));
+  const busy = items.some((item) => item.kind === "upload" && ["queued", "waiting", "uploading", "verifying", "finishing"].includes(item.state));
   useEffect(() => {
     if (!busy) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -332,12 +225,16 @@ function uploadStatusText(item: UploadItem, now: number, connected: boolean) {
   switch (item.state) {
     case "queued":
       return connected ? "Waiting" : "Waiting for the device to come back online";
+    case "waiting":
+      return "Waiting for other transfers to finish";
     case "uploading": {
       const speed = rate(item.sent, item.startedAt, now);
       return `Uploading ${percent(item.sent, item.size).toFixed(0)}%${speed ? ` · ${formatBytes(speed)}/s` : ""}`;
     }
     case "verifying":
-      return item.hashed < item.size ? `Checking ${percent(item.hashed, item.size).toFixed(0)}%` : "Checking on the device";
+      return `Checking ${percent(item.hashed, item.size).toFixed(0)}%`;
+    case "finishing":
+      return "Checking on the device";
     case "done":
       return "Uploaded and checked";
     case "conflict":
@@ -379,7 +276,7 @@ export function TransfersPanel({ transfers, platformLabel, connected }: { transf
     return () => window.clearInterval(timer);
   }, [moving]);
   if (!items.length) return null;
-  const active = items.filter((item) => ["queued", "uploading", "verifying", "starting", "sending"].includes(item.state)).length;
+  const active = items.filter((item) => ["queued", "waiting", "uploading", "verifying", "finishing", "starting", "sending"].includes(item.state)).length;
   const finished = items.length - active - items.filter((item) => item.state === "paused" || item.state === "conflict").length;
   const copy = (item: TransferItem) => {
     if (!item.sha256) return;
@@ -398,8 +295,9 @@ export function TransfersPanel({ transfers, platformLabel, connected }: { transf
           const upload = item.kind === "upload";
           const bytes = upload ? item.sent : item.offset + item.bytes;
           const progress = upload
-            ? item.state === "verifying" ? percent(item.hashed, item.size) : percent(item.sent, item.size)
+            ? item.state === "verifying" ? percent(item.hashed, item.size) : item.state === "finishing" ? null : percent(item.sent, item.size)
             : item.archive ? null : percent(bytes, item.size);
+          const working = ["uploading", "verifying", "finishing", "sending", "starting"].includes(item.state);
           const status = upload ? uploadStatusText(item, now, connected) : downloadStatusText(item, now);
           const failed = item.state === "failed";
           const done = item.state === "done";
@@ -413,13 +311,13 @@ export function TransfersPanel({ transfers, platformLabel, connected }: { transf
                   <strong title={upload ? item.path : item.name}>{item.name}</strong>
                   <small>{upload ? `to ${platformLabel}` : `from ${platformLabel}`} · {formatBytes(item.size)}{!upload && item.archive ? ` in ${item.files} files` : ""}</small>
                 </p>
-                {(item.state === "uploading" || item.state === "verifying" || item.state === "sending" || item.state === "queued" || item.state === "starting") && (
+                {(working || item.state === "queued" || item.state === "waiting") && (
                   progress === null
                     ? <progress aria-label={`${item.name}: ${status}`} />
                     : <progress aria-label={`${item.name}: ${status}`} max={100} value={progress} />
                 )}
                 <p className="file-transfer-status">
-                  {(item.state === "uploading" || item.state === "verifying" || item.state === "sending" || item.state === "starting") && <LoaderCircle size={13} className="spin" aria-hidden="true" />}
+                  {working && <LoaderCircle size={13} className="spin" aria-hidden="true" />}
                   <span>{status}</span>
                   {item.sha256 && (
                     <button type="button" className="file-digest-button" onClick={() => copy(item)} title="Copy the SHA-256">
@@ -437,7 +335,7 @@ export function TransfersPanel({ transfers, platformLabel, connected }: { transf
                 {upload && (item.state === "paused" || item.state === "failed") && (
                   <button type="button" className="secondary-button" onClick={() => resume(item.key)}><RotateCw size={14} aria-hidden="true" />{item.state === "paused" ? "Resume" : "Retry"}</button>
                 )}
-                {upload && ["queued", "uploading", "verifying", "paused"].includes(item.state) && (
+                {upload && ["queued", "waiting", "uploading", "verifying", "paused"].includes(item.state) && (
                   <button type="button" className="icon-button ghost" onClick={() => cancel(item.key)} aria-label={`Cancel uploading ${item.name}`} title="Cancel"><X size={15} /></button>
                 )}
               </span>

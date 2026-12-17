@@ -1,8 +1,10 @@
 // The file browser's requests. Listings and changes are plain JSON; an
 // upload's bytes go with XMLHttpRequest, the one browser API that reports
 // how much of a request body has been sent.
-import { type AuthorizedFetch, RequestError, expectJson, expectOk, jsonBody } from "../../lib/http";
-import type { DownloadView, FileAccount, FileBatch, FileEntry, FileListing, FileRoots, FileSort, UploadView } from "./model";
+// Imports carry the .ts extension so node:test can load this module
+// directly.
+import { type AuthorizedFetch, RequestError, expectJson, expectOk, jsonBody } from "../../lib/http.ts";
+import type { DownloadView, FileAccount, FileBatch, FileEntry, FileListing, FileRoots, FileSort, UploadView } from "./model.ts";
 
 const device = (deviceId: string) => `/v1/agents/${encodeURIComponent(deviceId)}/files`;
 
@@ -41,8 +43,10 @@ export async function listFolder(fetch: AuthorizedFetch, deviceId: string, reque
 
 type Placed = { path: string; entry: FileEntry };
 
-export async function createFolder(fetch: AuthorizedFetch, deviceId: string, account: FileAccount, path: string) {
-  const response = await fetch(`${device(deviceId)}/folders`, jsonBody({ path, run_as: account }));
+// Creates the folder `path`; with `parents`, the missing folders above it
+// too, and a folder already there is as good.
+export async function createFolder(fetch: AuthorizedFetch, deviceId: string, account: FileAccount, path: string, parents = false) {
+  const response = await fetch(`${device(deviceId)}/folders`, jsonBody({ path, parents, run_as: account }));
   return expectJson<Placed>(response, "The folder couldn’t be created.");
 }
 
@@ -100,8 +104,10 @@ export async function uploadStatus(fetch: AuthorizedFetch, id: string) {
   return expectJson<UploadView>(response, "The upload’s progress couldn’t be read.");
 }
 
-export async function finishUpload(fetch: AuthorizedFetch, id: string, sha256: string) {
-  const response = await fetch(`/v1/file-uploads/${encodeURIComponent(id)}/finish`, jsonBody({ sha256 }));
+// Checks the upload against `sha256` and puts it in place, replacing a file
+// there if `overwrite`: one may have come while it uploaded.
+export async function finishUpload(fetch: AuthorizedFetch, id: string, sha256: string, overwrite: boolean) {
+  const response = await fetch(`/v1/file-uploads/${encodeURIComponent(id)}/finish`, jsonBody({ sha256, overwrite }));
   return expectJson<Placed>(response, "The upload couldn’t be finished.");
 }
 
@@ -120,6 +126,11 @@ export function sendUpload(
   signal: AbortSignal,
 ): Promise<UploadView> {
   return new Promise((resolve, reject) => {
+    // Stopped before it began: nothing is sent.
+    if (signal.aborted) {
+      reject(new DOMException("The upload was stopped.", "AbortError"));
+      return;
+    }
     const request = new XMLHttpRequest();
     request.open("PUT", `/v1/file-uploads/${encodeURIComponent(id)}?offset=${offset}`);
     request.setRequestHeader("X-MeshRMM-Request", "1");

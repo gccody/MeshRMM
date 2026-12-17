@@ -19,10 +19,10 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_SYSTEM, FILE_CREATION_DISPOSITION, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileTimeToLocalFileTime,
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW, GetFileInformationByHandle,
-    GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW, INVALID_FILE_ATTRIBUTES,
-    OPEN_EXISTING, SetFileAttributesW,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileTimeToLocalFileTime, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW,
+    GetFileInformationByHandle, GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW,
+    INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, SetFileAttributesW,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
@@ -34,6 +34,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{GUID, PCWSTR};
 
 use super::account::{Account, nobody_signed_in};
+use super::operations::{Copied, Kept};
 use super::{Deadline, io_error, paths, timed_out};
 use crate::remote::config::ExecutionMode;
 use crate::remote::toolbox::windows::{UserLogon, own_account, signed_in_user};
@@ -268,6 +269,42 @@ fn open_directory(path: &Path) -> io::Result<(fs::File, BY_HANDLE_FILE_INFORMATI
     )
 }
 
+/// What an entry was when a copy read it: which entry, whether a folder, and
+/// for a file its size and when it was last written. A folder's own times
+/// change as entries come and go, so for one which entry it is says it all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Stamp {
+    identity: (u32, u32, u32),
+    folder: bool,
+    size: (u32, u32),
+    written: (u32, u32),
+}
+
+impl Stamp {
+    fn of(info: &BY_HANDLE_FILE_INFORMATION) -> Self {
+        let entry = Self {
+            identity: identity(info),
+            folder: is_directory(info),
+            ..Self::default()
+        };
+        if entry.folder {
+            return entry;
+        }
+        Self {
+            size: (info.nFileSizeHigh, info.nFileSizeLow),
+            written: (
+                info.ftLastWriteTime.dwHighDateTime,
+                info.ftLastWriteTime.dwLowDateTime,
+            ),
+            ..entry
+        }
+    }
+
+    pub(super) fn is_dir(&self) -> bool {
+        self.folder
+    }
+}
+
 /// Copies `source` to `target`, a folder with everything in it. Ownership on
 /// Windows is inherited from the folder, so there is nothing to adopt; the
 /// walk's job is to never follow a junction or link a local user swapped into
@@ -275,17 +312,29 @@ fn open_directory(path: &Path) -> io::Result<(fs::File, BY_HANDLE_FILE_INFORMATI
 /// with `FILE_FLAG_OPEN_REPARSE_POINT` and refused if it turns out to be a
 /// reparse point, and each new file is created with `CREATE_NEW` so a planted
 /// link can't be followed or an existing file overwritten. Stops at the
-/// deadline, before an entry or a piece of a file.
+/// deadline, before an entry or a piece of a file. `made` holds what it made,
+/// however it ends.
 pub(super) fn copy_tree(
     _account: &Account,
     source: &Path,
     target: &Path,
     deadline: &Deadline,
+    made: &mut Option<Copied>,
 ) -> Result<(), FileError> {
-    copy_entry(source, target, deadline)
+    let mut top = Vec::new();
+    let copied = copy_entry(source, target, deadline, &mut top);
+    *made = top.pop().map(|(_, copied)| copied);
+    copied
 }
 
-fn copy_entry(source: &Path, target: &Path, deadline: &Deadline) -> Result<(), FileError> {
+/// Copies one entry, adding what it makes to `made` as soon as it exists,
+/// with what the original was when it read it.
+fn copy_entry(
+    source: &Path,
+    target: &Path,
+    deadline: &Deadline,
+    made: &mut Vec<(OsString, Copied)>,
+) -> Result<(), FileError> {
     if deadline.passed() {
         return Err(timed_out("The device ran out of time."));
     }
@@ -295,6 +344,7 @@ fn copy_entry(source: &Path, target: &Path, deadline: &Deadline) -> Result<(), F
         // A symbolic link, copied as a link, which across drives can't be done.
         return copy_link(source, target);
     }
+    let name = target.file_name().unwrap_or_default();
     if file_type.is_dir() {
         // A junction has the directory attribute too, so it reaches here; the
         // handle shows the reparse point and the walk refuses to follow it.
@@ -305,6 +355,7 @@ fn copy_entry(source: &Path, target: &Path, deadline: &Deadline) -> Result<(), F
         }
         let source_id = identity(&source_info);
         fs::create_dir(target).map_err(|error| io_error(&error, target))?;
+        let entries = Copied::add(made, name, Stamp::of(&source_info));
         // What we just made must be a real directory, not a junction a user
         // put in its place.
         let (_target_dir, target_info) =
@@ -312,8 +363,16 @@ fn copy_entry(source: &Path, target: &Path, deadline: &Deadline) -> Result<(), F
         if is_reparse(&target_info) {
             return Err(changed(target));
         }
-        for item in fs::read_dir(source).map_err(|error| io_error(&error, source))? {
-            let item = item.map_err(|error| io_error(&error, source))?;
+        // The names as the folder lists them now: what comes later isn't
+        // copied, and stays with the original.
+        let names = fs::read_dir(source)
+            .and_then(|items| {
+                items
+                    .map(|item| item.map(|item| item.file_name()))
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .map_err(|error| io_error(&error, source))?;
+        for name in names {
             // The directory being read must still be the one that was
             // verified, or an ancestor was swapped under the walk.
             let (_again, again_info) =
@@ -321,7 +380,7 @@ fn copy_entry(source: &Path, target: &Path, deadline: &Deadline) -> Result<(), F
             if is_reparse(&again_info) || identity(&again_info) != source_id {
                 return Err(changed(source));
             }
-            copy_entry(&item.path(), &target.join(item.file_name()), deadline)?;
+            copy_entry(&source.join(&name), &target.join(&name), deadline, entries)?;
         }
         return Ok(());
     }
@@ -347,6 +406,9 @@ fn copy_entry(source: &Path, target: &Path, deadline: &Deadline) -> Result<(), F
             FILE_FLAGS_AND_ATTRIBUTES(0),
         )
         .map_err(|error| io_error(&error, target))?;
+        // As the file was before a byte of it was read, so a change while
+        // it is copied keeps the original.
+        Copied::add(made, name, Stamp::of(&source_info));
         loop {
             use std::io::Read;
             let copied = io::copy(
@@ -371,6 +433,121 @@ fn copy_entry(source: &Path, target: &Path, deadline: &Deadline) -> Result<(), F
         FileErrorCode::Failed,
         format!("{} isn't a regular file, folder or link.", source.display()),
     ))
+}
+
+/// Removes what a copy that failed made at `target`, `made`: its entries
+/// and nothing else, a folder only once empty. Each folder is held open
+/// while its entries go, so it can't be swapped for a junction meanwhile,
+/// and one that is a junction is never entered.
+pub(super) fn remove_made(target: &Path, made: &Copied) {
+    if made.original.is_dir() {
+        if let Ok((pinned, info)) = open_directory(target)
+            && !is_reparse(&info)
+        {
+            for (name, entry) in &made.entries {
+                remove_made(&target.join(name), entry);
+            }
+            drop(pinned);
+        }
+        // Only an empty folder, or a junction itself.
+        let _ = fs::remove_dir(target);
+    } else {
+        // A link put in a file's place is removed itself.
+        let _ = remove_file(target);
+    }
+}
+
+/// Deletes the original `source` of a whole copy, `copied`: each entry the
+/// copy read, while it is still that entry and unchanged, and each folder
+/// once it is empty, holding each folder open while its entries go as the
+/// copy did. What came or changed since the copy read it stays, with the
+/// folders it is in; `kept` says what, and what couldn't be deleted.
+pub(super) fn remove_copied(source: &Path, copied: &Copied, kept: &mut Kept) {
+    remove_original(source, copied, kept);
+}
+
+/// Returns whether the original `path` is gone.
+fn remove_original(path: &Path, copied: &Copied, kept: &mut Kept) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            // The copy copies no links on Windows, so this one came since.
+            kept.changed.push(path.to_path_buf());
+            return false;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
+        Err(error) => {
+            kept.fail(io_error(&error, path));
+            return false;
+        }
+    }
+    if copied.original.is_dir() {
+        let (pinned, info) = match open_directory(path) {
+            Ok(opened) => opened,
+            Err(error) => {
+                kept.fail(io_error(&error, path));
+                return false;
+            }
+        };
+        if is_reparse(&info) || Stamp::of(&info) != copied.original {
+            kept.changed.push(path.to_path_buf());
+            return false;
+        }
+        let mut emptied = true;
+        for (name, entry) in &copied.entries {
+            emptied &= remove_original(&path.join(name), entry, kept);
+        }
+        drop(pinned);
+        return match fs::remove_dir(path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                // Everything copied from it is gone, so what is left came
+                // after the copy read the folder.
+                if emptied {
+                    let left = fs::read_dir(path).map(|items| {
+                        items
+                            .filter_map(|item| Some(path.join(item.ok()?.file_name())))
+                            .collect::<Vec<_>>()
+                    });
+                    match left {
+                        Ok(left) if !left.is_empty() => kept.changed.extend(left),
+                        _ => kept.changed.push(path.to_path_buf()),
+                    }
+                }
+                false
+            }
+            Err(error) => {
+                kept.fail(io_error(&error, path));
+                false
+            }
+        };
+    }
+    let opened = open_handle(
+        path,
+        FILE_READ_ATTRIBUTES.0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        OPEN_EXISTING,
+        FILE_FLAGS_AND_ATTRIBUTES(0),
+    );
+    let info = match opened {
+        Ok((_file, info)) => info,
+        Err(error) => {
+            kept.fail(io_error(&error, path));
+            return false;
+        }
+    };
+    if is_reparse(&info) || Stamp::of(&info) != copied.original {
+        kept.changed.push(path.to_path_buf());
+        return false;
+    }
+    match remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => {
+            kept.fail(io_error(&error, path));
+            false
+        }
+    }
 }
 
 /// Removes a symbolic link or junction itself.
@@ -729,7 +906,7 @@ mod tests {
             user: None,
         };
         let target = base.join("dst");
-        let result = copy_tree(&account, &source, &target, &Deadline::distant());
+        let result = copy_tree(&account, &source, &target, &Deadline::distant(), &mut None);
         // The privileged copy refuses the junction instead of following it.
         assert!(result.is_err(), "the copy must refuse the junction");
         assert!(
