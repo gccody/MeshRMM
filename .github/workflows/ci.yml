@@ -179,11 +179,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo clippy --locked -p meshrmm-server -p meshrmm-turn-stream --all-targets -- -D warnings
+      - run: cargo clippy --locked -p meshrmm-server -p meshrmm-turn-stream -p meshrmm-authenticode -p meshrmm-self-update --all-targets -- -D warnings
       # The tests' data directories and SQLite databases are in memory too:
       # the server syncs its key, its database and each checkpoint to the
       # disk, which on a real disk takes longer than the tests themselves.
-      - run: cargo test --locked -p meshrmm-server -p meshrmm-turn-stream
+      - run: cargo test --locked -p meshrmm-server -p meshrmm-turn-stream -p meshrmm-authenticode -p meshrmm-self-update
         env:
           TMPDIR: /dev/shm
       - run: python3 -m unittest discover -s scripts/tests -v

@@ -18,7 +18,7 @@ yet.
 |---|---|---|---|
 | Minimum version | Windows 10 1903 | macOS 12.3 | systemd, glibc 2.28 |
 | Architectures | x64, arm64 | Universal (Apple silicon and Intel) | x64, arm64 |
-| Install | Setup executable with the authorization appended | One-time Terminal command (`install-agent-macos.sh`) | One-time shell command (`install-agent-linux.sh`) |
+| Install | Setup executable with the authorization appended, or written into its signature's enrollment slot when the server signs it | One-time Terminal command (`install-agent-macos.sh`) | One-time shell command (`install-agent-linux.sh`) |
 | Runs as | LocalSystem service, plus helpers per session | launchd daemon (root), plus a launchd agent per graphical session | systemd service (root), plus a helper per graphical session |
 | Re-running the installer repairs and keeps the identity | Yes | Yes | Yes |
 | Local uninstall | No | Yes | Yes |

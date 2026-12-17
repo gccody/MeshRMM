@@ -20,6 +20,7 @@ arbitrary = { version = "1", features = ["derive"] }
 async-trait = "0.1.92"
 bytes = "1.12.1"
 libfuzzer-sys = "0.4"
+meshrmm-authenticode = { path = "../crates/authenticode", features = ["testing"] }
 meshrmm-file-transfer = { path = "../crates/file-transfer", features = ["fuzzing"] }
 meshrmm-protocol = { path = "../agent/protocol" }
 meshrmm-turn-stream = { path = "../crates/turn-stream" }
@@ -36,6 +37,13 @@ turn = { path = "../vendor/turn" }
 [profile.release]
 # Line numbers in the backtraces of what the fuzzers find.
 debug = 1
+
+[[bin]]
+name = "authenticode"
+path = "fuzz_targets/authenticode.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "clipboard"

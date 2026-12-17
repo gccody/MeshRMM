@@ -54,24 +54,34 @@ pub(crate) const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 /// 2.5.4.10, organizationName.
 pub(crate) const ORGANIZATION: &[u8] = &[0x55, 0x04, 0x0a];
 
-/// 2.25.66546675986371066789241915066413565424.1: the authenticated
-/// attribute holding the origin of the server that signed a MeshRMM build.
-/// (2.25 is the arc for UUIDs; this one's is
-/// 32106c70-edce-46b3-88e0-be3f8ed945f0.)
+// MeshRMM's own OIDs are under
+// 1.2.840.113556.1.8000.2554.12816.27760.60878.18099.35040.12468110.14239216,
+// the arc Microsoft has anyone derive from a UUID of their own (here
+// 32106c70-edce-46b3-88e0-be3f8ed945f0) by splitting it into numbers that fit
+// 32 bits. Windows can't decode an OID with a larger number, such as the UUID
+// itself under 2.25, and takes a signature with one for no signature.
+
+/// MeshRMM's arc .1: the authenticated attribute holding the origin of the
+/// server that signed a MeshRMM build.
 pub(crate) const MESHRMM_ORIGIN: &[u8] = &[
-    0x69, 0xe4, 0x90, 0xb6, 0x9c, 0x9d, 0xdc, 0xf2, 0x9a, 0xe7, 0x88, 0xf0, 0xaf, 0xc7, 0xf8, 0xf6,
-    0xe5, 0x8b, 0x70, 0x01,
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x14, 0x01, 0xbe, 0x40, 0x93, 0x7a, 0xe4, 0x10, 0x81, 0xd8, 0x70,
+    0x83, 0xdb, 0x4e, 0x81, 0x8d, 0x33, 0x82, 0x91, 0x60, 0x85, 0xf8, 0xff, 0x0e, 0x86, 0xe5, 0x8b,
+    0x70, 0x01,
 ];
-/// 2.25.66546675986371066789241915066413565424.2: the unauthenticated
-/// attribute holding a signed Agent's enrollment slot.
+/// MeshRMM's arc .2: the unauthenticated attribute holding a signed Agent's
+/// enrollment slot.
 pub(crate) const MESHRMM_ENROLLMENT: &[u8] = &[
-    0x69, 0xe4, 0x90, 0xb6, 0x9c, 0x9d, 0xdc, 0xf2, 0x9a, 0xe7, 0x88, 0xf0, 0xaf, 0xc7, 0xf8, 0xf6,
-    0xe5, 0x8b, 0x70, 0x02,
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x14, 0x01, 0xbe, 0x40, 0x93, 0x7a, 0xe4, 0x10, 0x81, 0xd8, 0x70,
+    0x83, 0xdb, 0x4e, 0x81, 0x8d, 0x33, 0x82, 0x91, 0x60, 0x85, 0xf8, 0xff, 0x0e, 0x86, 0xe5, 0x8b,
+    0x70, 0x02,
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MESHRMM_ARC: &str =
+        "1.2.840.113556.1.8000.2554.12816.27760.60878.18099.35040.12468110.14239216";
 
     /// The DER contents of the OID written `dotted`.
     fn encode(dotted: &str) -> Vec<u8> {
@@ -95,6 +105,8 @@ mod tests {
 
     #[test]
     fn match_their_dotted_forms() {
+        let origin = format!("{MESHRMM_ARC}.1");
+        let enrollment = format!("{MESHRMM_ARC}.2");
         for (oid, dotted) in [
             (SIGNED_DATA, "1.2.840.113549.1.7.2"),
             (SPC_INDIRECT_DATA, "1.3.6.1.4.1.311.2.1.4"),
@@ -117,16 +129,32 @@ mod tests {
             (CODE_SIGNING, "1.3.6.1.5.5.7.3.3"),
             (COMMON_NAME, "2.5.4.3"),
             (ORGANIZATION, "2.5.4.10"),
-            (
-                MESHRMM_ORIGIN,
-                "2.25.66546675986371066789241915066413565424.1",
-            ),
-            (
-                MESHRMM_ENROLLMENT,
-                "2.25.66546675986371066789241915066413565424.2",
-            ),
+            (MESHRMM_ORIGIN, origin.as_str()),
+            (MESHRMM_ENROLLMENT, enrollment.as_str()),
         ] {
             assert_eq!(oid, encode(dotted), "{dotted}");
+            // Windows decodes each number into 32 bits.
+            assert!(
+                dotted
+                    .split('.')
+                    .all(|arc| arc.parse::<u128>().unwrap() <= u32::MAX.into()),
+                "{dotted}"
+            );
         }
+    }
+
+    #[test]
+    fn meshrmm_s_arc_is_derived_from_its_uuid() {
+        // Microsoft's derivation: the UUID's hexadecimal digits in groups of
+        // 4, 4, 4, 4, 4, 6 and 6.
+        let uuid = "32106c70edce46b388e0be3f8ed945f0";
+        let mut arc = String::from("1.2.840.113556.1.8000.2554");
+        let mut start = 0;
+        for length in [4, 4, 4, 4, 4, 6, 6] {
+            let group = u32::from_str_radix(&uuid[start..start + length], 16).unwrap();
+            arc.push_str(&format!(".{group}"));
+            start += length;
+        }
+        assert_eq!(arc, MESHRMM_ARC);
     }
 }

@@ -453,6 +453,12 @@ pub fn load_certificate_file(
         )?;
         (key, certificates)
     } else {
+        if config.private_key.is_some() {
+            bail!(
+                "{} is a PKCS #12 file, which holds its own key; private_key is only for a PEM certificate",
+                path.display()
+            );
+        }
         let parsed = Pkcs12::from_der(&contents)
             .with_context(|| format!("{} is neither PEM nor PKCS #12", path.display()))?
             .parse2(password.as_deref().unwrap_or(""))
@@ -887,6 +893,95 @@ mod tests {
         expected.sort();
         assert_eq!(read, expected);
         assert!(trusted_signing_certificates("not base64!").is_err());
+    }
+
+    #[test]
+    fn opens_pkcs12_files_as_windows_and_openssl_3_export_them() {
+        use openssl::{rsa::Rsa, symm::Cipher};
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = openssl::x509::X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "Contoso Ltd").unwrap();
+        let name = name.build();
+        let mut certificate = X509::builder().unwrap();
+        certificate.set_version(2).unwrap();
+        certificate.set_subject_name(&name).unwrap();
+        certificate.set_issuer_name(&name).unwrap();
+        certificate.set_pubkey(&key).unwrap();
+        certificate
+            .set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        certificate
+            .set_not_after(&openssl::asn1::Asn1Time::days_from_now(30).unwrap())
+            .unwrap();
+        certificate
+            .sign(&key, openssl::hash::MessageDigest::sha256())
+            .unwrap();
+        let certificate = certificate.build();
+
+        let directory = tempfile::tempdir().unwrap();
+        let password = directory.path().join("password");
+        fs::write(&password, "correct horse\n").unwrap();
+        let config = |file: &str, private_key: Option<&str>| WindowsSigningConfig {
+            certificate: Some(directory.path().join(file)),
+            certificate_password_file: Some(password.clone()),
+            private_key: private_key.map(|key| directory.path().join(key)),
+            trusted_signing: None,
+            timestamp_url: Url::parse("http://timestamp.example.com").unwrap(),
+        };
+        let pkcs12 = |encryption: Option<Nid>| {
+            let mut builder = Pkcs12::builder();
+            builder.name("code signing").pkey(&key).cert(&certificate);
+            if let Some(encryption) = encryption {
+                builder.key_algorithm(encryption).cert_algorithm(encryption);
+            }
+            builder
+                .build2("correct horse")
+                .map(|built| built.to_der().unwrap())
+        };
+        let loaded = |file: &str, private_key: Option<&str>| {
+            load_certificate_file(&config(file, private_key)).map(|(loaded, certificates)| {
+                assert!(loaded.public_eq(&key));
+                assert_eq!(
+                    certificates[0].to_der().unwrap(),
+                    certificate.to_der().unwrap()
+                );
+            })
+        };
+
+        // AES, as OpenSSL 3 and Windows export by default, and Triple DES, as
+        // Windows can.
+        fs::write(directory.path().join("aes.pfx"), pkcs12(None).unwrap()).unwrap();
+        loaded("aes.pfx", None).unwrap();
+        let triple_des = pkcs12(Some(Nid::PBE_WITHSHA1AND3_KEY_TRIPLEDES_CBC)).unwrap();
+        fs::write(directory.path().join("3des.pfx"), triple_des).unwrap();
+        loaded("3des.pfx", None).unwrap();
+        // Not RC2, which only OpenSSL's legacy provider has.
+        assert!(pkcs12(Some(Nid::PBE_WITHSHA1AND40BITRC2_CBC)).is_err());
+        // A PKCS #12 file holds its own key.
+        let error = loaded("aes.pfx", Some("key.pem")).unwrap_err().to_string();
+        assert!(error.contains("only for a PEM certificate"), "{error}");
+
+        // A PEM certificate with its encrypted key in a file of its own, or
+        // in the same file.
+        let encrypted = key
+            .private_key_to_pem_pkcs8_passphrase(Cipher::aes_256_cbc(), b"correct horse")
+            .unwrap();
+        fs::write(directory.path().join("key.pem"), &encrypted).unwrap();
+        fs::write(
+            directory.path().join("certificate.pem"),
+            certificate.to_pem().unwrap(),
+        )
+        .unwrap();
+        loaded("certificate.pem", Some("key.pem")).unwrap();
+        fs::write(
+            directory.path().join("both.pem"),
+            [certificate.to_pem().unwrap(), encrypted].concat(),
+        )
+        .unwrap();
+        loaded("both.pem", None).unwrap();
+        fs::write(&password, "wrong").unwrap();
+        assert!(loaded("both.pem", None).is_err());
+        assert!(loaded("aes.pfx", None).is_err());
     }
 
     #[test]

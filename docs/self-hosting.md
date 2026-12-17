@@ -566,6 +566,155 @@ A Mac signed with your Developer ID only takes updates signed by the same
 team. A renewed certificate from the same team works; a different team's
 means reinstalling the Macs and viewers.
 
+## Sign the Windows builds
+
+Releases ship the Windows Agent and viewer unsigned. They work, with two
+drawbacks:
+
+- SmartScreen warns about the downloaded installer and viewer, and the
+  administrator approval prompt names an unknown publisher.
+- Security software that trusts programs by their publisher can't tell your
+  Agent from anyone else's copy of MeshRMM.
+
+To avoid both, have the server sign them with your company's code signing
+certificate. The server signs them itself, in process, so it needs no
+Windows, signtool or Java. Set this up before you enroll Windows computers:
+an unsigned Agent moves to the signed build at its next update, but the
+viewers and installers people already downloaded stay unsigned.
+
+The server signs with one of:
+
+- **Azure Trusted Signing**, Microsoft's signing service. Code signing
+  certificates that public certificate authorities issued since June 2023
+  keep their private key in a hardware token or a cloud HSM, which won't
+  export it to a file. The server can't use a hardware token either: it's a
+  static binary, which can't load the PKCS #11 module a token needs. So for a
+  publicly trusted signature, use Trusted Signing.
+- **A certificate file**, PKCS #12 or PEM, with its private key: one from your
+  company's own certificate authority, which your computers trust through
+  Group Policy or Intune, or an older certificate whose key you have.
+
+### With Azure Trusted Signing
+
+1. In the Azure portal, create a Trusted Signing account, validate your
+   organization's identity, and create a **Public Trust** certificate
+   profile.
+2. In Microsoft Entra ID, register an application for the server, and add a
+   client secret to it. Give the application the **Trusted Signing
+   Certificate Profile Signer** role on the certificate profile (or on the
+   account).
+3. Put the client secret in a file of its own, copy it to the server where
+   only it can read it, and configure the profile:
+
+   ```sh
+   sudo install -m 0640 -g meshrmm trusted-signing.secret /etc/meshrmm/
+   ```
+
+   ```toml
+   [downloads.windows_signing.trusted_signing]
+   # The account's regional endpoint, from its Overview page.
+   endpoint = "https://eus.codesigning.azure.net"
+   account = "contoso"
+   certificate_profile = "contoso-public"
+   # The application's directory (tenant) ID and application (client) ID.
+   tenant_id = "00000000-0000-0000-0000-000000000000"
+   client_id = "00000000-0000-0000-0000-000000000000"
+   client_secret_file = "/etc/meshrmm/trusted-signing.secret"
+   ```
+
+   For an account in another cloud than Azure's public one, also set
+   `authority` to that cloud's Microsoft Entra sign-in service, such as
+   `https://login.microsoftonline.us`.
+
+Trusted Signing's certificates last three days. That's fine: each signature
+carries a timestamp, so it stays valid after its certificate expires, and the
+server doesn't sign again when the certificate is renewed.
+
+### With a certificate file
+
+1. Export the certificate with its private key, as a PKCS #12 (`.pfx`) file
+   with a password, or as PEM. Put the password in a file of its own, such as
+   `code-signing.password`.
+
+   The server opens PKCS #12 files encrypted with AES or Triple DES, as
+   Windows and OpenSSL 3 export them, but not the legacy RC2 encryption of
+   OpenSSL 1.1 and older. Convert such a file with OpenSSL 3:
+
+   ```sh
+   openssl pkcs12 -legacy -in old.pfx -nodes -out identity.pem
+   openssl pkcs12 -export -in identity.pem -out code-signing.pfx
+   rm identity.pem
+   ```
+
+2. Copy the files to the server where only it can read them, and configure
+   them:
+
+   ```sh
+   sudo install -m 0640 -g meshrmm code-signing.pfx code-signing.password \
+     /etc/meshrmm/
+   ```
+
+   ```toml
+   [downloads.windows_signing]
+   certificate = "/etc/meshrmm/code-signing.pfx"
+   certificate_password_file = "/etc/meshrmm/code-signing.password"
+   ```
+
+   A PEM `certificate` holds the certificate, then any intermediate
+   certificates, and the private key, or `private_key` names the key's file.
+   `certificate_password_file` is then the password of an encrypted key.
+
+### Then
+
+`timestamp_url` names the RFC 3161 time-stamping service that dates each
+signature; it's `http://timestamp.digicert.com` unless you set another, such
+as your certificate authority's.
+
+With Docker, mount the files read-only and name them with
+`MESHRMM_DOWNLOADS__WINDOWS_SIGNING__CERTIFICATE`,
+`MESHRMM_DOWNLOADS__WINDOWS_SIGNING__CERTIFICATE_PASSWORD_FILE` and so on, or
+for Trusted Signing `MESHRMM_DOWNLOADS__WINDOWS_SIGNING__TRUSTED_SIGNING__ENDPOINT`,
+`..._ACCOUNT`, `..._CERTIFICATE_PROFILE`, `..._TENANT_ID`, `..._CLIENT_ID` and
+`..._CLIENT_SECRET_FILE`. The files must be readable by UID 65532.
+
+Run `meshrmm-server check-config`. It signs a test value with the
+certificate, checks that the certificate is for code signing and when it
+expires, and gets a timestamp.
+
+The first time the server starts a release, it signs the Agent and viewer
+builds in the background, which takes a few seconds (longer with Trusted
+Signing), and logs when it's done. Until then the Windows installers and
+viewer answer "still signing", and signed Agents wait for their update. Later
+starts reuse the signed builds in `<data_dir>/authenticode` until the release,
+the certificate file, the Trusted Signing profile or `public_url` changes. The
+server needs outbound HTTP access to the time-stamping service, and HTTPS to
+Microsoft Entra and the Trusted Signing endpoint if it uses them.
+
+What signing changes:
+
+- **Installers stay signed.** The website writes each installer's enrollment
+  into an unsigned part of its signature, made for it, so the installer
+  people download keeps a valid signature. It installs the Agent without its
+  enrollment, byte for byte the build the server signed.
+- **Your signed Agent works only with your server.** The server's address,
+  from `public_url`, is part of what the certificate signs. A signed
+  installer enrolls only with that server, and a signed Agent runs only with
+  it, so nobody can take your signed Agent and point it at their own server.
+  When `public_url` changes, the server signs its builds for the new address,
+  but Agents installed before keep the old one: keep the old address working
+  until you have reinstalled them from the new one.
+- **Signed stays signed.** A signed Agent or viewer updates only to the build
+  its server signed, and only if Windows trusts its signature, so every
+  computer must trust your certificate. Revocation isn't checked, so a
+  computer that can't reach the certificate authority still updates. With
+  signing turned off, signed Agents stay on their version until it's turned
+  on again or you reinstall them.
+
+The release's own signature still covers every signed build: the release key
+signs what Authenticode signs, which signing doesn't change, so an Agent
+checks that a signed update is the code MeshRMM released whichever
+certificate signed it.
+
 ## First run
 
 When no account exists yet, the server logs a one-time setup link:

@@ -11,9 +11,14 @@ Windows; the [macOS Agent](macos-agent.md) and the
 exist, the [company](#companies) the device joins. For Windows it downloads
 a setup executable; for macOS and Linux it shows an install command. Each carries a
 random, single-use enrollment authorization that expires after 30 minutes
-(`INSTALLER_TTL_MS` in `server/src/api/enrollment.rs`). The browser appends
-the authorization to the Windows installer as a trailer, so the server never
-builds a per-device executable. Creating one needs `devices.enroll`.
+(`INSTALLER_TTL_MS` in `server/src/api/enrollment.rs`). The browser adds
+the authorization to the Windows installer itself, so the server never
+builds a per-device executable: when the server signs the Windows builds with
+the company's certificate (see
+[self-hosting](self-hosting.md#sign-the-windows-builds)), into the enrollment
+slot of the build's signature, which keeps the signature valid; otherwise
+appended as a trailer. A signed installer enrolls only with the server that
+signed it. Creating one needs `devices.enroll`.
 
 Run the installer on the computer and approve the User Account Control
 prompt. Setup:
@@ -76,7 +81,7 @@ one. Only the token's SHA-256 hash is stored, and the website shows the
 token once, inside what it hands you:
 
 - **Windows (x64 and ARM64):** download the installer for each
-  architecture; the token is appended to it as for a single-use installer.
+  architecture; the token goes in it as for a single-use installer.
   Run `MeshRMM-Agent-Setup-Windows-x64.exe --quiet` (or the ARM64 name) as
   SYSTEM or an administrator: from a Group Policy computer startup script,
   as an Intune Win32 app's install command, or from any deployment tool. It
