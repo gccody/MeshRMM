@@ -837,6 +837,19 @@ impl Request {
             return build_and_send_err(&self.conn, self.src_addr, bad_request_msg, err.into())
                 .await;
         }
+        // MeshRMM: ChannelData carries only channel numbers 0x4000 through
+        // 0x7FFF. Data from the peer on any other channel would reach the
+        // client framed as neither ChannelData nor STUN, so refuse it with 400
+        // (Bad Request), as RFC 5766 section 11.2 says. See MESHRMM.md.
+        if !channel.valid() {
+            return build_and_send_err(
+                &self.conn,
+                self.src_addr,
+                bad_request_msg,
+                Error::ErrInvalidChannelNumber,
+            )
+            .await;
+        }
 
         let mut peer_addr = PeerAddress::default();
         match peer_addr.get_from(m) {
