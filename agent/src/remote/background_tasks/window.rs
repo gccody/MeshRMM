@@ -451,7 +451,9 @@ pub(super) fn create_window() -> anyhow::Result<Box<RefCell<State>>> {
             WINDOW_EX_STYLE(0),
             class,
             w!("Task Manager"),
-            WS_OVERLAPPEDWINDOW,
+            // Painting the window's background must never cover a control that
+            // has already painted.
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             40,
             24,
             720,

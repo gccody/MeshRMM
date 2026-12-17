@@ -93,6 +93,7 @@ pub(super) fn interactions(workspace: &mut Workspace, window: HWND) -> anyhow::R
     cuts_and_confirms_deletes(workspace, browser, &fixture, &root)?;
     searches_selects_and_switches_views(workspace, browser, &fixture)?;
     drags_and_undoes(workspace, browser, &fixture)?;
+    shows_windows_properties(workspace, browser, &root)?;
     frame_resizes_and_minimizes(workspace, window)?;
     command(window, 221)?;
     settle(workspace, 150);
@@ -104,7 +105,7 @@ pub(super) fn interactions(workspace: &mut Workspace, window: HWND) -> anyhow::R
     wait(workspace, browser.status)?;
     std::fs::remove_dir_all(fixture)?;
     println!(
-        "Explorer navigation, inline rename, file/folder copy, move, deletion confirmation, search, selection and view modes passed"
+        "Explorer navigation, inline rename, file/folder copy, move, deletion confirmation, search, selection, view modes and Properties passed"
     );
     Ok(())
 }
@@ -395,6 +396,55 @@ fn drags_and_undoes(
     );
     browser.navigate(fixture)?;
     wait(workspace, status)
+}
+
+/// Properties opens Windows' own dialog on the background desktop, as in Explorer.
+fn shows_windows_properties(
+    workspace: &mut Workspace,
+    browser: Browser,
+    root: &Path,
+) -> anyhow::Result<()> {
+    let Browser {
+        window,
+        list,
+        status,
+        ..
+    } = browser;
+    // A folder's title has no extension, which Windows may hide.
+    select(list, "Folder");
+    command(window, 216)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let dialog = loop {
+        workspace.pump();
+        let dialog = background::windows()?.into_iter().find(|hwnd| {
+            let mut class = [0_u16; 64];
+            let mut title = [0_u16; 256];
+            let class_length = unsafe { GetClassNameW(*hwnd, &mut class) } as usize;
+            let title_length = unsafe { GetWindowTextW(*hwnd, &mut title) } as usize;
+            String::from_utf16_lossy(&class[..class_length]) == "#32770"
+                && String::from_utf16_lossy(&title[..title_length]).starts_with("Folder ")
+        });
+        if let Some(dialog) = dialog {
+            break dialog;
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "Windows' Properties did not open: {}",
+            text(status)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    settle(workspace, 500);
+    std::fs::write(
+        root.join("explorer-properties.bmp"),
+        background::snapshot_bmp()?,
+    )?;
+    unsafe {
+        PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0))?;
+    }
+    wait_until(workspace, "Properties to close", 5, &|_| unsafe {
+        !IsWindow(Some(dialog)).as_bool()
+    })
 }
 
 /// Posted background input must resize and minimize the custom frame.

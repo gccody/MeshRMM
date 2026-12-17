@@ -162,22 +162,9 @@ pub(super) fn draw_navigation(draw: &DRAWITEMSTRUCT, state: &State) {
         if selected { 0xf7e8d5 } else { 0xffffff },
     );
     let text = nav_text(state.nav, index);
-    let heading = index == 0 || index == 5;
-    let left = if heading { 20 } else { 36 };
-    if index == 0 {
-        draw_text(
-            draw.hDC,
-            "★",
-            RECT {
-                left,
-                right: left + 20,
-                ..draw.rcItem
-            },
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            0xdb8f22,
-            state.font,
-        );
-    } else if let Some(icon) = state.nav_icons.get(index).copied()
+    // This PC heads its drives.
+    let left = if index == 0 { 20 } else { 36 };
+    if let Some(icon) = state.nav_icons.get(index).copied()
         && !icon.is_invalid()
     {
         unsafe {

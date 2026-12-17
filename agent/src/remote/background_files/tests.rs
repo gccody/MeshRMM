@@ -228,7 +228,7 @@ fn messages_drop_error_codes_and_count_items() {
     );
 }
 #[test]
-fn this_pc_lists_folders_then_drives_by_letter() {
+fn this_pc_lists_drives_by_letter() {
     let entry = |name: &str, path: &str| Entry {
         path: PathBuf::from(path),
         name: name.into(),
@@ -242,20 +242,17 @@ fn this_pc_lists_folders_then_drives_by_letter() {
     let mut rows = vec![
         entry("virtio-win (E:)", "E:\\"),
         entry("Windows (C:)", "C:\\"),
-        entry("Videos", "C:\\Users\\Public\\Videos"),
         entry("Archive (D:)", "D:\\"),
-        entry("Desktop", "C:\\Users\\Public\\Desktop"),
     ];
+    let names = |rows: &[Entry]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
     sort_entries(&mut rows, 0, false);
-    let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(
-        names,
-        [
-            "Desktop",
-            "Videos",
-            "Windows (C:)",
-            "Archive (D:)",
-            "virtio-win (E:)"
-        ]
+        names(&rows),
+        ["Windows (C:)", "Archive (D:)", "virtio-win (E:)"]
+    );
+    sort_entries(&mut rows, 0, true);
+    assert_eq!(
+        names(&rows),
+        ["virtio-win (E:)", "Archive (D:)", "Windows (C:)"]
     );
 }

@@ -5,7 +5,6 @@ use std::os::windows::fs::MetadataExt;
 pub(super) enum Work {
     List(PathBuf),
     Preview(PathBuf),
-    Properties(Vec<PathBuf>),
     Open(PathBuf),
     OpenWithNotepad(PathBuf),
     NewFolder(PathBuf, PathBuf),
@@ -31,11 +30,10 @@ pub(super) enum ResultData {
         clipboard: Option<Vec<PathBuf>>,
         undo: Vec<UndoAction>,
     },
-    /// A preview or Properties, shown in a window of its own.
-    Text {
+    /// A file's preview, shown in a window of its own.
+    Preview {
         title: String,
         text: String,
-        monospace: bool,
     },
 }
 impl Work {
@@ -85,18 +83,9 @@ impl Work {
                 return Ok(ResultData::Opened(path));
             }
             Self::Preview(path) => {
-                return Ok(ResultData::Text {
+                return Ok(ResultData::Preview {
                     text: preview(&path)?,
                     title: format!("{} — Preview", file_name(&path)),
-                    monospace: true,
-                });
-            }
-            Self::Properties(paths) => {
-                let (title, text) = properties(&paths, progress)?;
-                return Ok(ResultData::Text {
-                    title,
-                    text,
-                    monospace: false,
                 });
             }
             Self::Search(path, query) => return search(path, &query, progress),
@@ -331,141 +320,4 @@ fn delete(sources: Vec<PathBuf>, progress: &Progress) -> String {
         status.push_str(&error);
     }
     status
-}
-
-#[derive(Default)]
-struct Contents {
-    bytes: u64,
-    files: usize,
-    folders: usize,
-}
-
-/// Adds what `folder` contains to `contents`. Links aren't followed, and folders that
-/// can't be read are skipped.
-fn measure(folder: &Path, contents: &mut Contents, progress: &Progress) -> anyhow::Result<()> {
-    let mut pending = vec![folder.to_path_buf()];
-    while let Some(folder) = pending.pop() {
-        ensure!(!progress.cancelled(), "Cancelled.");
-        progress.begin(format!(
-            "Calculating size: {}, {}",
-            count(contents.files, "file", "files"),
-            size_text(contents.bytes)
-        ));
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            let attributes = metadata.file_attributes();
-            if attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
-                contents.folders += 1;
-                if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
-                    pending.push(entry.path());
-                }
-            } else {
-                contents.files += 1;
-                contents.bytes += metadata.len();
-            }
-        }
-    }
-    Ok(())
-}
-
-fn attribute_names(attributes: u32) -> String {
-    let names: Vec<_> = [
-        (FILE_ATTRIBUTE_READONLY, "Read-only"),
-        (FILE_ATTRIBUTE_HIDDEN, "Hidden"),
-        (FILE_ATTRIBUTE_SYSTEM, "System"),
-        (FILE_ATTRIBUTE_ARCHIVE, "Archive"),
-        (FILE_ATTRIBUTE_COMPRESSED, "Compressed"),
-        (FILE_ATTRIBUTE_ENCRYPTED, "Encrypted"),
-        (FILE_ATTRIBUTE_REPARSE_POINT, "Junction or symbolic link"),
-        (FILE_ATTRIBUTE_OFFLINE, "Offline"),
-    ]
-    .into_iter()
-    .filter(|(attribute, _)| attributes & attribute.0 != 0)
-    .map(|(_, name)| name)
-    .collect();
-    if names.is_empty() {
-        "None".into()
-    } else {
-        names.join(", ")
-    }
-}
-
-/// The title and text of the Properties window for `paths`.
-fn properties(paths: &[PathBuf], progress: &Progress) -> anyhow::Result<(String, String)> {
-    let size = |bytes: u64| format!("{} ({} bytes)", size_text(bytes), thousands(bytes));
-    let mut contents = Contents::default();
-    let (mut files, mut folders) = (0, 0);
-    let mut details = Vec::new();
-    for path in paths {
-        let metadata = std::fs::symlink_metadata(path)
-            .with_context(|| format!("{} no longer exists.", path.display()))?;
-        let attributes = metadata.file_attributes();
-        if attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
-            folders += 1;
-            if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
-                measure(path, &mut contents, progress)?;
-            }
-        } else {
-            files += 1;
-            contents.bytes += metadata.len();
-        }
-        details.push((metadata, attributes));
-    }
-    let mut lines = Vec::new();
-    let title = if let ([path], [(metadata, attributes)]) = (paths, details.as_slice()) {
-        let directory = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-        lines.push(format!("Type:\t{}", shell_info(path, directory).0));
-        if let Some(parent) = path.parent() {
-            lines.push(format!("Location:\t{}", parent.display()));
-        }
-        lines.push(format!("Size:\t{}", size(contents.bytes)));
-        if directory {
-            lines.push(format!(
-                "Contains:\t{}, {}",
-                count(contents.files, "file", "files"),
-                count(contents.folders, "folder", "folders")
-            ));
-        }
-        lines.push(String::new());
-        for (label, time) in [
-            ("Created", metadata.creation_time()),
-            ("Modified", metadata.last_write_time()),
-            ("Accessed", metadata.last_access_time()),
-        ] {
-            lines.push(format!("{label}:\t{}", modified_text(time)));
-        }
-        lines.push(String::new());
-        lines.push(format!("Attributes:\t{}", attribute_names(*attributes)));
-        format!("{} Properties", file_name(path))
-    } else {
-        lines.push(format!(
-            "Selected:\t{}, {}",
-            count(files, "file", "files"),
-            count(folders, "folder", "folders")
-        ));
-        let parents: std::collections::HashSet<_> =
-            paths.iter().filter_map(|path| path.parent()).collect();
-        lines.push(format!(
-            "Location:\t{}",
-            match parents.iter().next() {
-                Some(parent) if parents.len() == 1 => parent.display().to_string(),
-                _ => "Several folders".into(),
-            }
-        ));
-        lines.push(format!("Size:\t{}", size(contents.bytes)));
-        if folders > 0 {
-            lines.push(format!(
-                "Contains:\t{}, {}",
-                count(files + contents.files, "file", "files"),
-                count(folders + contents.folders, "folder", "folders")
-            ));
-        }
-        format!("{} Properties", count(paths.len(), "item", "items"))
-    };
-    Ok((title, lines.join("\r\n")))
 }

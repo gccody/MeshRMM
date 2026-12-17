@@ -7,6 +7,10 @@ impl State {
             self.cancel();
             return Ok(());
         }
+        // Windows' Properties dialogs need nothing from a running operation.
+        if command == PROPERTIES {
+            return self.show_properties();
+        }
         ensure!(
             self.receiver.is_none(),
             "An operation is still running. Please wait."
@@ -96,11 +100,6 @@ impl State {
                 let paths = std::mem::take(&mut self.pending_delete);
                 self.start(Work::Delete(self.path.clone(), paths))
             }
-            PROPERTIES => {
-                let paths: Vec<_> = self.selection().into_iter().map(|e| e.path).collect();
-                ensure!(!paths.is_empty(), "Select an item first.");
-                self.start(Work::Properties(paths))
-            }
             COPY_PATH => self.copy_paths(),
             SELECT_ALL | SELECT_NONE | INVERT => {
                 self.select(command == SELECT_ALL, command == INVERT);
@@ -132,6 +131,20 @@ impl State {
             }
             _ => Ok(()),
         }
+    }
+    /// Opens Windows' Properties for the selection or, with nothing selected, for the
+    /// folder shown, as Explorer does.
+    fn show_properties(&self) -> anyhow::Result<()> {
+        let mut paths: Vec<_> = self
+            .selection()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        if paths.is_empty() && !virtual_location(&self.path) {
+            paths.push(self.path.clone());
+        }
+        ensure!(!paths.is_empty(), "Select an item first.");
+        properties::show(self.hwnd, &paths)
     }
     fn cancel(&mut self) {
         if self.receiver.is_some() {
