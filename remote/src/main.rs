@@ -108,7 +108,8 @@ fn initialize_tracing(config: &config::Config) -> anyhow::Result<()> {
 
     tracing::info!(
         process_id = std::process::id(),
-        version = env!("CARGO_PKG_VERSION"),
+        release_version = meshrmm_self_update::CURRENT_VERSION,
+        package_version = env!("CARGO_PKG_VERSION"),
         log_path = %log_path.display(),
         "viewer logging initialized"
     );

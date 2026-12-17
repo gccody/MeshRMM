@@ -96,8 +96,9 @@ impl LocalScreen {
         }
     }
 
-    /// The active displays. A Mac without one gets a virtual display of
-    /// `headless`, which a later stream resizes to its own size.
+    /// The active displays, turned on if they have gone to sleep. A Mac
+    /// without one gets a virtual display of `headless`, which a later stream
+    /// resizes to its own size.
     fn displays(&mut self, headless: HeadlessResolution) -> anyhow::Result<Vec<Display>> {
         match &mut self.virtual_display {
             Some(virtual_display) => virtual_display
@@ -113,6 +114,10 @@ impl LocalScreen {
                     Some(VirtualDisplay::add(headless).context(
                         "the Mac has no display, and a virtual display could not be added",
                     )?);
+            }
+            None if display::active_ids()?.is_empty() => {
+                tracing::info!("the Mac's displays are asleep; turning them on");
+                keep_awake::wake_displays()?;
             }
             None => {}
         }

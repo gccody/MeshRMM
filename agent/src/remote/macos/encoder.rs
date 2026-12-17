@@ -1,7 +1,8 @@
 //! VideoToolbox H.264/HEVC encoding of captured frames into Annex-B access
 //! units, configured like the Windows hardware encoders: real time, low
 //! latency, no frame reordering, keyframes only on request, and an
-//! approximately one-frame rate-control buffer. VideoToolbox picks the
+//! approximately one-frame rate-control buffer. H.264 frames reference only
+//! the frame before them. VideoToolbox picks the
 //! hardware encoder and falls back to its software encoder by itself.
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -21,11 +22,11 @@ use objc2_core_video::CVPixelBuffer;
 use objc2_video_toolbox::{
     VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty,
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
-    kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_ExpectedFrameRate,
-    kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel,
-    kVTCompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame,
-    kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
-    kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+    kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_EnableLTR,
+    kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
+    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
+    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
+    kVTProfileLevel_HEVC_Main_AutoLevel, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
 };
 
 use meshrmm_protocol::Codec;
@@ -148,8 +149,32 @@ impl Encoder {
                 &CFNumber::new_i32(frames_per_second as i32),
             )?;
         }
+        if codec == Codec::H264 {
+            encoder.reference_only_the_previous_frame();
+        }
         encoder.set_bitrate(bits_per_second)?;
         Ok(encoder)
+    }
+
+    /// Makes each H.264 frame reference only the frame before it. Otherwise,
+    /// with low-latency rate control, VideoToolbox keeps up to 11 references
+    /// and marks some frames as long-term references. OpenH264, the Linux
+    /// viewer's decoder, then decodes from the wrong frame and shows old parts
+    /// of the screen.
+    fn reference_only_the_previous_frame(&self) {
+        // SAFETY: the key is a valid static VideoToolbox constant.
+        if let Err(error) = self.set(
+            unsafe { kVTCompressionPropertyKey_EnableLTR },
+            CFBoolean::new(false),
+        ) {
+            tracing::debug!(%error, "encoder may mark long-term references");
+        }
+        // The key is created from its name instead of linked because macOS 12
+        // lacks it.
+        let reference_buffer_count = CFString::from_static_str("ReferenceBufferCount");
+        if let Err(error) = self.set(&reference_buffer_count, &CFNumber::new_i32(1)) {
+            tracing::debug!(%error, "encoder keeps its default number of references");
+        }
     }
 
     fn set(&self, key: &CFString, value: &CFType) -> anyhow::Result<()> {
@@ -401,5 +426,145 @@ mod tests {
         // HEVC IDR_W_RADL is type 19, a trailing picture type 1.
         assert!(contains_keyframe(Codec::H265, &[0, 0, 0, 1, 19 << 1, 1]));
         assert!(!contains_keyframe(Codec::H265, &[0, 0, 0, 1, 1 << 1, 1]));
+    }
+
+    #[test]
+    #[ignore = "needs a Mac that can encode H.264 with VideoToolbox"]
+    fn h264_frames_reference_only_the_frame_before_them() {
+        let units = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&units);
+        let encoder = Encoder::new(
+            Codec::H264,
+            640,
+            360,
+            30,
+            2_000_000,
+            Arc::new(move |unit| sink.lock().unwrap().push(unit)),
+        )
+        .unwrap();
+        for index in 0..10 {
+            let frame = gray_frame(640, 360, 16 + index * 20);
+            encoder
+                .encode(&frame, u64::from(index) * 33_333, index == 0)
+                .unwrap();
+        }
+        // Dropping the encoder waits for the frames it still holds.
+        drop(encoder);
+        let units = units.lock().unwrap();
+        assert_eq!(units.len(), 10);
+        // The parameter sets are the sequence and then the picture parameter
+        // set, each after a start code.
+        let config = units[0].codec_config.as_deref().unwrap();
+        let end = config[4..]
+            .windows(4)
+            .position(|window| window == START_CODE)
+            .unwrap();
+        let sps = &config[4..4 + end];
+        assert_eq!(sps[0] & 0x1f, 7);
+        assert_eq!(reference_frames(sps), 1);
+    }
+
+    /// A 4:2:0 bi-planar frame of one gray level.
+    fn gray_frame(width: usize, height: usize, luma: u8) -> CFRetained<CVPixelBuffer> {
+        use objc2_core_video::{
+            CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
+            CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeightOfPlane,
+            CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        };
+        let mut buffer = std::ptr::null_mut();
+        // SAFETY: `buffer` is a valid out pointer, and a created buffer is
+        // locked while its two planes are filled within their bounds.
+        unsafe {
+            let status = CVPixelBufferCreate(
+                None,
+                width,
+                height,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                None,
+                NonNull::from(&mut buffer),
+            );
+            assert_eq!(status, 0);
+            let buffer = CFRetained::from_raw(NonNull::new(buffer).unwrap());
+            assert_eq!(
+                CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags(0)),
+                0
+            );
+            for (plane, value) in [(0, luma), (1, 128)] {
+                std::ptr::write_bytes(
+                    CVPixelBufferGetBaseAddressOfPlane(&buffer, plane).cast::<u8>(),
+                    value,
+                    CVPixelBufferGetBytesPerRowOfPlane(&buffer, plane)
+                        * CVPixelBufferGetHeightOfPlane(&buffer, plane),
+                );
+            }
+            CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags(0));
+            buffer
+        }
+    }
+
+    /// `max_num_ref_frames` of an H.264 sequence parameter set NAL unit: how
+    /// many earlier frames each frame may reference.
+    fn reference_frames(sps: &[u8]) -> u32 {
+        // The payload, without the header and emulation prevention bytes.
+        let mut data = Vec::new();
+        let mut zeros = 0;
+        for &byte in &sps[1..] {
+            if zeros >= 2 && byte == 3 {
+                zeros = 0;
+                continue;
+            }
+            zeros = if byte == 0 { zeros + 1 } else { 0 };
+            data.push(byte);
+        }
+        let mut bits = Bits { data, position: 0 };
+        let profile = bits.read(8);
+        bits.read(16); // constraint flags and level_idc
+        bits.unsigned(); // seq_parameter_set_id
+        if matches!(
+            profile,
+            100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+        ) {
+            if bits.unsigned() == 3 {
+                bits.read(1); // separate_colour_plane_flag
+            }
+            bits.unsigned(); // bit_depth_luma_minus8
+            bits.unsigned(); // bit_depth_chroma_minus8
+            bits.read(1); // qpprime_y_zero_transform_bypass_flag
+            assert_eq!(bits.read(1), 0, "scaling matrices are not read");
+        }
+        bits.unsigned(); // log2_max_frame_num_minus4
+        match bits.unsigned() {
+            0 => {
+                bits.unsigned(); // log2_max_pic_order_cnt_lsb_minus4
+            }
+            2 => {}
+            other => panic!("picture order count type {other} is not read"),
+        }
+        bits.unsigned()
+    }
+
+    struct Bits {
+        data: Vec<u8>,
+        position: usize,
+    }
+
+    impl Bits {
+        fn read(&mut self, count: u32) -> u32 {
+            (0..count).fold(0, |value, _| {
+                let bit = self.data[self.position / 8] >> (7 - self.position % 8) & 1;
+                self.position += 1;
+                value << 1 | u32::from(bit)
+            })
+        }
+
+        /// An unsigned Exp-Golomb value.
+        fn unsigned(&mut self) -> u32 {
+            let mut zeros = 0;
+            while self.read(1) == 0 {
+                zeros += 1;
+            }
+            (1 << zeros) - 1 + self.read(zeros)
+        }
     }
 }

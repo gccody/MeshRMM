@@ -26,7 +26,7 @@ yet.
 | Credential rotation | Yes | Yes | Yes |
 | Self-update with rollback | Yes | Yes | Yes |
 | Console mode for development (`--console`) | Yes | Yes | Yes |
-| Privacy permissions the user must grant | None | Screen & System Audio Recording, Accessibility, Input Monitoring | None |
+| Privacy permissions the user must grant | None | Screen & System Audio Recording, Accessibility (Device Control and Data Access on macOS 27) | None |
 
 - **Windows on ARM64** gets its own Agent, built natively on an ARM64
   runner (`agent-windows-arm64`), and the website offers its installer. It
@@ -43,6 +43,10 @@ yet.
   ad-hoc signed Agent loses them on every update, because macOS ties them to
   the code signature; a Developer ID signed Agent keeps them. See
   [macOS Agent](macos-agent.md#privacy-permissions).
+- **macOS 27's login window** turns the session helper away, and its Local
+  Network privacy kept a Mac from reaching a server on its own network
+  between a sign-out and the next sign-in; see
+  [macOS Agent](macos-agent.md#what-doesnt-work-yet).
 - **No local uninstall on Windows.** `meshrmm-agent.exe --uninstall` is
   meant for the copy the Agent stages outside its install directory when
   its device is deleted. Run by hand from the install directory, it can't
@@ -62,7 +66,7 @@ yet.
 | Uptime | Yes | Yes | Yes |
 | Volumes | Fixed drives with a letter | Local writable volumes and `/` | Local block devices, once each |
 | Screen thumbnail | Yes | Yes | Partly: none without a graphical session, none of GNOME's Wayland login or lock screen |
-| Thumbnail of the sign-in and lock screens | Yes, UAC prompts too | Login window yes; lock screen not verified | X11 yes; GNOME Wayland no |
+| Thumbnail of the sign-in and lock screens | Yes, UAC prompts too | Lock screen yes, while its display is on; not the login window on macOS 27 | X11 yes; GNOME Wayland no |
 | [Alerts](alerts.md) | Yes | Yes | Yes |
 | [Service monitors and restarts](monitors.md) | Service Control Manager, by name or display name | launchd system domain only | systemd units |
 | Process monitors and ending processes | Yes | Yes | Yes |
@@ -254,9 +258,10 @@ yet.
   protected by System Integrity Protection, on the read-only system volume,
   signed by Apple as part of macOS, or installed by Apple's packages are
   refused, and so is MeshRMM's Agent. A bundle with no cask and no receipt
-  is removed alone: macOS records nothing else it installed. Not run on a
-  Mac yet: removing another developer's application may need the Agent to
-  have the App Management or Full Disk Access permission.
+  is removed alone: macOS records nothing else it installed. On macOS 27 the
+  Agent needed neither App Management nor Full Disk Access to remove a cask
+  through Homebrew, an unsigned bundle in `~/Applications`, or another
+  developer's signed application copied into `/Applications`.
 - **Linux:** Flatpak and Snap install their current version, unless the
   library pins one they can install: snapd installs what a channel offers
   (an older revision needs the publisher's access to the store), so a snap
@@ -405,7 +410,7 @@ yet.
 | Choose a monitor | Yes | Yes | Yes |
 | All displays in one view | Yes | Yes | X11 only |
 | Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, another seat's |
-| Follows the user to sign-in, lock and UAC screens | Yes | Login window yes; lock screen not verified | X11 yes; GNOME Wayland by unlocking; KDE and wlroots greeters not handled |
+| Follows the user to sign-in, lock and UAC screens | Yes | Lock screen yes; not the login window on macOS 27 | X11 yes; GNOME Wayland by unlocking; KDE and wlroots greeters not handled |
 | Follows a switch of user at the console | Yes | Yes | Yes |
 | Virtual monitor when none is connected | Yes (SudoVDA), x64 only | Yes (`CGVirtualDisplay`), not run on a Mac | Partly: GNOME, KDE and sway; not X11 |
 | Cursor shape shown in the viewer | Yes | Partly: standard AppKit cursors | Partly: theme cursors; none on wlroots |
@@ -520,7 +525,7 @@ yet.
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | Keyboard, mouse and wheel | Yes (`SendInput`) | Yes (Quartz events) | Yes (uinput virtual devices) |
-| Input at the sign-in and lock screens | Yes | Yes | Yes |
+| Input at the sign-in and lock screens | Yes | Lock screen not tried; not the login window on macOS 27 | Yes |
 | Windows key | Windows | Command | Super |
 | Type clipboard | Yes, any character, about 40 a second | Yes, any character | X11: Yes, any character. Wayland: Partly, the characters of the session's layout |
 | Send Ctrl+Alt+Del | Yes | No | No |
@@ -618,7 +623,7 @@ yet.
 | Border on the viewed monitor | Yes | Yes | No |
 | Annotations | Yes | Yes | No |
 | Black out the screens | Yes, Windows 10 2004 or newer | Yes | No |
-| Block the user's keyboard and mouse | Yes | Yes, needs Accessibility | Yes |
+| Block the user's keyboard and mouse | Yes | Yes, needs Accessibility; the pointer still moves on screen | Yes |
 | Prevent idle lock | Yes | Yes | Yes |
 | Hide wallpaper | Yes | Yes | Partly: GNOME, KDE Plasma, Unity and Xfce |
 | On close: lock | Yes | Yes | Partly: needs the desktop's screen locker |
@@ -654,7 +659,9 @@ yet.
   locker; a desktop without one, such as Xfce without light-locker or
   xfce4-screensaver, stays unlocked.
 - **Block input on macOS** uses an event tap, which can block only with
-  Accessibility; with Input Monitoring alone it can listen but not block.
+  Accessibility. Apps get none of the user's movement, clicks or keys, but
+  macOS still moves the pointer on screen. A helper that started before the
+  user allowed control blocks as soon as they do.
 
 ## Local administrator passwords
 

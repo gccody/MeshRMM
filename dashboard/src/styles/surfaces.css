@@ -152,8 +152,9 @@ td.row-actions > * + * { margin-left: 4px; }
 .led.offline { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-subtle); }
 .led.stale { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
 
-/* A bar that fills with load or fullness, amber then red near the top. */
-.usage-bar { width: 100%; height: 6px; display: block; }
+/* A bar that fills with load or fullness, amber then red near the top. Unlike
+   an icon, it gives way to the text beside it in a row. */
+.usage-bar { width: 100%; min-width: 0; height: 6px; display: block; flex-shrink: 1; }
 .usage-track { fill: var(--surface-3); }
 .usage-fill { fill: var(--accent); }
 .usage-bar.high .usage-fill { fill: var(--warn); }

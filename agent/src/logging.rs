@@ -7,6 +7,9 @@ pub use meshrmm_log_file::AsyncLog;
 
 /// Records queued for the log before new ones are dropped.
 pub const QUEUE_RECORDS: usize = 1024;
+/// The log a session helper keeps in its user's home folder.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub const HELPER_LOG_FILE: &str = "agent-session-helper.log";
 /// How long exit paths wait for queued records to reach the log.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 

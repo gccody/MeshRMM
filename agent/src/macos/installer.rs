@@ -128,7 +128,8 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
     }
     crate::enrollment::finish(&config_directory);
     println!(
-        "MeshRMM Agent installed. Allow \"MeshRMM Agent\" under Screen & System Audio Recording, Accessibility and Input Monitoring in System Settings > Privacy & Security so technicians can see and control this Mac."
+        "MeshRMM Agent installed. Allow \"MeshRMM Agent\" under Screen & System Audio Recording and under {} in System Settings > Privacy & Security so technicians can see and control this Mac.",
+        crate::remote::macos::ACCESSIBILITY_SETTING
     );
     Ok(())
 }
@@ -148,13 +149,80 @@ pub fn uninstall() -> anyhow::Result<()> {
             _ => {}
         }
     }
+    // A later installation may be another build, which they wouldn't apply
+    // to. The bundle must still be there: when the website deletes the
+    // device, tccd takes the coordinator as the program asking, and ignores
+    // the request once the coordinator's executable is gone.
+    let _ = forget_permissions();
     let _ = std::fs::remove_dir_all(SUPPORT_DIRECTORY);
     let _ = std::fs::remove_dir_all("/Library/Logs/MeshRMM");
-    // A later installation may be another build, which they wouldn't apply to.
-    let _ = forget_permissions();
+    forget_user_files(Path::new("/Users"));
     let _ = launchctl(&["bootout", &format!("system/{DAEMON_LABEL}")]);
     let _ = std::fs::remove_file(HELPER_SOCKET);
     Ok(())
+}
+
+/// Removes what session helpers leave in the users' homes under `homes`:
+/// the helper's log, the preferences macOS keeps for the helper (where its
+/// file panels remember a folder), and then, if nothing else is in them, the
+/// folders holding the log and received files on their way to Documents.
+/// Received files and the viewer's files stay. The removals run as each
+/// home's owner, so a link in a home can't lead them anywhere its owner
+/// couldn't go.
+fn forget_user_files(homes: &Path) {
+    use std::ffi::OsString;
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt;
+
+    let Ok(homes) = std::fs::read_dir(homes) else {
+        return;
+    };
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
+    for home in homes.flatten() {
+        // A home owned by root, such as /Users/Shared, is no user's.
+        let Ok(owner) = std::fs::symlink_metadata(home.path()) else {
+            continue;
+        };
+        if !owner.is_dir() || owner.uid() == 0 {
+            continue;
+        }
+        let library = home.path().join("Library");
+        let logs = library.join("Logs/MeshRMM");
+        let log = logs.join(crate::logging::HELPER_LOG_FILE);
+        let caches = library.join("Caches/MeshRMM");
+        let mut files: Vec<OsString> = vec!["-f".into(), "--".into()];
+        files.push(
+            library
+                .join(format!("Preferences/{BUNDLE_IDENTIFIER}.plist"))
+                .into(),
+        );
+        files.extend(
+            (1..=meshrmm_log_file::KEEP_ROTATED)
+                .map(|number| meshrmm_log_file::rotated_path(&log, number).into()),
+        );
+        files.push(log.into());
+        // In order: the transfer folder is in the cache folder.
+        let folders: Vec<OsString> = vec![
+            "--".into(),
+            logs.into(),
+            caches.join(meshrmm_file_transfer::TRANSFER_FOLDER).into(),
+            caches.into(),
+        ];
+        for (program, arguments) in [("/bin/rm", files), ("/bin/rmdir", folders)] {
+            let mut command = std::process::Command::new(program);
+            command
+                .args(arguments)
+                .current_dir("/")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if owner.uid() != user {
+                command.uid(owner.uid()).gid(owner.gid());
+            }
+            let _ = command.status();
+        }
+    }
 }
 
 /// Uninstalls from a separate process, which outlives the coordinator that
@@ -254,9 +322,8 @@ fn install_app() -> anyhow::Result<()> {
 /// signature's designated requirement. Developer ID builds share their team's,
 /// so updates keep the permissions. An ad-hoc build's is its own hash: the
 /// permissions of the build it replaces would stay switched on in System
-/// Settings without applying to it, and macOS would ask for them again every
-/// time the Agent tried to capture the screen. The permissions still apply to
-/// `previous`, so an update only forgets them once it keeps its replacement.
+/// Settings without applying to it, and macOS doesn't ask the user about an
+/// app while it holds a permission for another build of it.
 pub(crate) fn forget_lost_permissions(previous: &Path, replacement: &Path) -> anyhow::Result<()> {
     use meshrmm_self_update::macos::designated_requirement;
 
@@ -506,6 +573,73 @@ mod tests {
                 .unwrap();
             assert!(status.success(), "{plist}");
         }
+    }
+
+    #[test]
+    fn forgets_what_session_helpers_leave_in_homes() {
+        use meshrmm_file_transfer::TRANSFER_FOLDER;
+
+        let root = std::env::temp_dir().join(format!("meshrmm-homes-{}", uuid::Uuid::new_v4()));
+        let homes = root.join("Users");
+        let write = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "contents").unwrap();
+        };
+        let names = |folder: &Path| {
+            let mut names = std::fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        // Alice uses the viewer too, and was sent a file.
+        let alice = homes.join("alice/Library");
+        let log = alice
+            .join("Logs/MeshRMM")
+            .join(crate::logging::HELPER_LOG_FILE);
+        write(&log);
+        write(&meshrmm_log_file::rotated_path(&log, 1));
+        write(&alice.join("Logs/MeshRMM/remote.log"));
+        write(&alice.join("Preferences/com.meshrmm.agent.plist"));
+        write(&alice.join("Preferences/com.meshrmm.remote.plist"));
+        std::fs::create_dir_all(alice.join("Caches/MeshRMM").join(TRANSFER_FOLDER)).unwrap();
+        let received = homes
+            .join("alice/Documents")
+            .join(TRANSFER_FOLDER)
+            .join("report.pdf");
+        write(&received);
+        // Bob is being sent a file.
+        let bob = homes.join("bob/Library");
+        write(
+            &bob.join("Logs/MeshRMM")
+                .join(crate::logging::HELPER_LOG_FILE),
+        );
+        let arriving = bob
+            .join("Caches/MeshRMM")
+            .join(TRANSFER_FOLDER)
+            .join("batch/report.pdf");
+        write(&arriving);
+        // A home that is a link isn't followed.
+        let elsewhere = root
+            .join("elsewhere/Library/Logs/MeshRMM")
+            .join(crate::logging::HELPER_LOG_FILE);
+        write(&elsewhere);
+        std::os::unix::fs::symlink(root.join("elsewhere"), homes.join("carol")).unwrap();
+
+        forget_user_files(&homes);
+
+        assert_eq!(names(&alice.join("Logs/MeshRMM")), ["remote.log"]);
+        assert_eq!(
+            names(&alice.join("Preferences")),
+            ["com.meshrmm.remote.plist"]
+        );
+        assert!(names(&alice.join("Caches")).is_empty());
+        assert!(received.exists());
+        assert!(names(&bob.join("Logs")).is_empty());
+        assert!(arriving.exists());
+        assert!(elsewhere.exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

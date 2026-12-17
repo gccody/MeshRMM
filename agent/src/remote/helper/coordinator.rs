@@ -60,6 +60,9 @@ pub(crate) struct Registry {
     /// The restart the Agent set, which helpers that connect before it are
     /// told of.
     restart: Mutex<Option<RestartNotice>>,
+    /// How many remote sessions were made: the newest is the Agent's one
+    /// remote session, and any older one was replaced.
+    sessions: AtomicU64,
 }
 
 impl Default for Registry {
@@ -70,6 +73,7 @@ impl Default for Registry {
             #[cfg(target_os = "linux")]
             inject: uinput_injector(),
             restart: Mutex::default(),
+            sessions: AtomicU64::new(0),
         }
     }
 }
@@ -694,6 +698,15 @@ impl Connection {
         self.closed.load(Ordering::SeqCst)
     }
 
+    /// Whether the helper serves the remote session that receives `events`.
+    fn serves(&self, events: &Arc<SessionEvents>) -> bool {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|session| Arc::ptr_eq(session, events))
+    }
+
     /// Runs `request` and waits for the helper to finish it.
     pub(crate) fn run(&self, request: Request) -> anyhow::Result<()> {
         self.call(request).map(|_| ())
@@ -919,8 +932,18 @@ struct Desired {
 /// may pick a display of a session with a display server of its own, such
 /// as an xrdp session; the session then uses that session's helper until
 /// the viewer picks a console display or the session ends.
+///
+/// A helper serves one remote session: the one that began there last. A
+/// session that replaced another can begin while the replaced one is still
+/// shutting down, since threads of the replaced session outlive its task.
+/// The replaced session then has no say in the helper any more: it cannot
+/// begin there again, and stopping its capture or ending it neither stops
+/// nor ends the session that replaced it, which receives the helper's frames.
 pub(crate) struct Remote {
     registry: Arc<Registry>,
+    /// Which of the registry's sessions this is; only the newest may begin
+    /// in a helper.
+    number: u64,
     current: Mutex<Option<Arc<Connection>>>,
     /// The helper capture last started on, until it stops. While paused,
     /// the helper the session waits in, whose console is still watched.
@@ -1029,6 +1052,7 @@ impl Remote {
 
     fn with_registry(registry: Arc<Registry>, ui: SessionUi) -> Self {
         Self {
+            number: registry.sessions.fetch_add(1, Ordering::SeqCst) + 1,
             registry,
             current: Mutex::default(),
             capturing: Mutex::default(),
@@ -1086,11 +1110,26 @@ impl Remote {
             .as_ref()
             .filter(|helper| !helper.closed.load(Ordering::SeqCst))
         {
+            self.ensure_served_by(helper)?;
             return Ok(Arc::clone(helper));
         }
         let target = self.target();
         self.leave(current.take(), &target);
         self.attach(&mut current, target)
+    }
+
+    /// Fails when another remote session took `helper` over: this one was
+    /// replaced, and nothing it asks may reach the session that replaced it.
+    fn ensure_served_by(&self, helper: &Connection) -> anyhow::Result<()> {
+        if !helper.serves(&self.events) {
+            bail!("a newer remote session uses the session helper");
+        }
+        Ok(())
+    }
+
+    /// Whether a newer remote session replaced this one.
+    fn replaced(&self) -> bool {
+        self.registry.sessions.load(Ordering::SeqCst) != self.number
     }
 
     /// The target's helper, leaving the one the session uses when its
@@ -1103,6 +1142,7 @@ impl Remote {
             .as_ref()
             .filter(|helper| !helper.closed.load(Ordering::SeqCst) && target.served_by(helper))
         {
+            self.ensure_served_by(helper)?;
             return Ok(Arc::clone(helper));
         }
         self.leave(current.take(), &target);
@@ -1116,6 +1156,9 @@ impl Remote {
         current: &mut Option<Arc<Connection>>,
         target: Target,
     ) -> anyhow::Result<Arc<Connection>> {
+        if self.replaced() {
+            bail!("a newer remote session replaced this one");
+        }
         let Some(helper) = self.registry.helper_for(&target) else {
             let error = target.no_helper();
             let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
@@ -1134,7 +1177,27 @@ impl Remote {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        *helper.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&self.events));
+        let replaced = helper
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(Arc::clone(&self.events))
+            .filter(|session| !Arc::ptr_eq(session, &self.events));
+        if replaced.is_some() {
+            // The session this one replaced is still shutting down: end it
+            // here, so that nothing it changed carries over, before this one
+            // begins. It cannot end this one any more.
+            tracing::info!(
+                uid = helper.uid,
+                "a remote session took over a session helper from the session it replaced"
+            );
+            // On Linux the keys and buttons it holds are the coordinator's.
+            #[cfg(target_os = "linux")]
+            self.release_injected();
+            if let Err(error) = helper.call(Request::EndSession) {
+                tracing::warn!(error = ?error, "could not end the replaced session in its helper");
+            }
+        }
         let ui = {
             let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
             let shown = ui.clone();
@@ -1225,16 +1288,25 @@ impl Remote {
     }
 
     fn detach(&self, helper: &Connection) {
+        // A newer session that took the helper over ended this one there.
+        let served = {
+            let mut session = helper.session.lock().unwrap_or_else(|e| e.into_inner());
+            let served = session
+                .as_ref()
+                .is_some_and(|session| Arc::ptr_eq(session, &self.events));
+            if served {
+                *session = None;
+            }
+            served
+        };
+        if !served {
+            return;
+        }
         // The coordinator holds the injected keys and buttons for this helper
         // on Linux, so it releases them as the session stops using the helper,
         // whether the helper left, lost the console, or the session ended.
         #[cfg(target_os = "linux")]
         self.release_injected();
-        let _ = helper
-            .session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
         if !helper.closed.load(Ordering::SeqCst) {
             let _ = helper.call(Request::EndSession);
         }
@@ -1400,7 +1472,9 @@ impl Remote {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         match current {
-            Some(helper) if !helper.closed.load(Ordering::SeqCst) => {
+            Some(helper)
+                if !helper.closed.load(Ordering::SeqCst) && helper.serves(&self.events) =>
+            {
                 helper.call(Request::StopCapture).map(|_| ())
             }
             _ => Ok(()),
@@ -1421,7 +1495,9 @@ impl Remote {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         match capturing {
-            Some(helper) if !helper.closed.load(Ordering::SeqCst) => {
+            Some(helper)
+                if !helper.closed.load(Ordering::SeqCst) && helper.serves(&self.events) =>
+            {
                 helper.call(Request::PauseCapture).map(|_| ())
             }
             _ => Ok(()),
@@ -1461,6 +1537,12 @@ impl Remote {
         if capturing.closed.load(Ordering::SeqCst) {
             forget();
             return Some(anyhow::anyhow!("the session helper disconnected"));
+        }
+        if !capturing.serves(&self.events) {
+            forget();
+            return Some(anyhow::anyhow!(
+                "a newer remote session uses the session helper"
+            ));
         }
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         if !current
@@ -1669,7 +1751,11 @@ impl Remote {
             .clone();
         let target = self.target();
         match current {
-            Some(helper) if !helper.closed.load(Ordering::SeqCst) && target.served_by(&helper) => {
+            Some(helper)
+                if !helper.closed.load(Ordering::SeqCst)
+                    && target.served_by(&helper)
+                    && helper.serves(&self.events) =>
+            {
                 if helper.offered.is_some() {
                     return helper.run(Request::Input(input));
                 }
@@ -1724,15 +1810,21 @@ impl Remote {
     /// Releases every key and button the session holds: the coordinator's,
     /// and those an offered session's helper injected.
     fn release_input(&self) {
+        // A newer session holds whatever the coordinator injects now.
+        if self.replaced() {
+            return;
+        }
         self.release_injected();
         let current = self
             .current
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(helper) = current
-            .filter(|helper| helper.offered.is_some() && !helper.closed.load(Ordering::SeqCst))
-            && let Err(error) = helper.run(Request::ReleaseInput)
+        if let Some(helper) = current.filter(|helper| {
+            helper.offered.is_some()
+                && !helper.closed.load(Ordering::SeqCst)
+                && helper.serves(&self.events)
+        }) && let Err(error) = helper.run(Request::ReleaseInput)
         {
             tracing::warn!(error = ?error, "could not release the session's keys and buttons");
         }
@@ -1823,6 +1915,7 @@ struct HelperAudio {
 impl crate::remote::platform::AudioStream for HelperAudio {
     fn healthy(&self) -> bool {
         !self.helper.closed.load(Ordering::SeqCst)
+            && self.helper.serves(&self.remote.events)
             && !self.remote.events.audio_ended.load(Ordering::SeqCst)
             && self
                 .remote
@@ -1842,7 +1935,7 @@ impl Drop for HelperAudio {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if !self.helper.closed.load(Ordering::SeqCst) {
+        if !self.helper.closed.load(Ordering::SeqCst) && self.helper.serves(&self.remote.events) {
             let _ = self.helper.call(Request::StopAudio);
         }
     }
@@ -2327,6 +2420,7 @@ mod tests {
                 Ok(())
             }),
             restart: Mutex::default(),
+            sessions: AtomicU64::new(0),
         });
         (registry, recorder)
     }
@@ -2338,6 +2432,7 @@ mod tests {
             helpers: Mutex::default(),
             console: Box::new(move || console.lock().unwrap().clone()),
             restart: Mutex::default(),
+            sessions: AtomicU64::new(0),
         });
         (registry, ())
     }
@@ -2635,6 +2730,86 @@ mod tests {
         assert_eq!(names(&b.received()), ["Input", "Chat"]);
         assert!(a.received().is_empty());
         assert!(remote.poll_ended().is_none());
+    }
+
+    #[test]
+    fn a_replaced_session_that_shuts_down_late_leaves_the_helper_to_the_new_one() {
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, _injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let replaced = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        start(&replaced, None).unwrap();
+        assert_eq!(names(&a.received()), ["BeginSession", "Start"]);
+
+        // The next session begins while the replaced one still has the
+        // helper, as when the replaced session's threads outlive its task.
+        // The replaced session is ended there first.
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let (frames, published) = mpsc::channel();
+        remote
+            .start(None, settings(), move |frame| {
+                let _ = frames.send(frame.keyframe);
+            })
+            .unwrap();
+        assert_eq!(
+            names(&a.received()),
+            ["EndSession", "BeginSession", "Start"]
+        );
+
+        // What the replaced session still does never reaches the helper: it
+        // neither stops nor ends the new session there, nor begins again.
+        assert!(replaced.poll_ended().is_some());
+        assert!(replaced.request_keyframe().is_err());
+        replaced.pause().unwrap();
+        replaced.stop().unwrap();
+        assert!(start(&replaced, None).is_err());
+        drop(replaced);
+        assert!(a.received().is_empty());
+
+        // The helper's frames reach the new session.
+        send(
+            &a.socket,
+            &Event::Frame(
+                0,
+                Frame {
+                    data: vec![0, 0, 0, 1, 0x65],
+                    keyframe: true,
+                    capture_timestamp_us: 1,
+                    encode_complete_timestamp_us: 2,
+                },
+            ),
+        );
+        assert_eq!(published.recv_timeout(PROMPTLY), Ok(true));
+        assert!(remote.poll_ended().is_none());
+        remote.request_keyframe().unwrap();
+        assert_eq!(names(&a.received()), ["Keyframe"]);
+    }
+
+    #[test]
+    fn a_replaced_session_that_shuts_down_before_the_new_one_begins_ends_itself() {
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, _injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let replaced = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        start(&replaced, None).unwrap();
+        a.received();
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        drop(replaced);
+        assert_eq!(names(&a.received()), ["EndSession"]);
+        start(&remote, None).unwrap();
+        assert_eq!(names(&a.received()), ["BeginSession", "Start"]);
     }
 
     #[test]

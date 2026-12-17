@@ -81,24 +81,30 @@ pub fn run_started(stream: UnixStream, login_window: bool) -> anyhow::Result<()>
     result
 }
 
-/// Asks the user for the permissions the helper needs, once: macOS shows each
-/// prompt only until the user answers it.
+/// Asks the user for the two permissions the helper needs: Screen Recording,
+/// then Accessibility. Accessibility also lets the helper watch local input,
+/// so the helper doesn't need Input Monitoring. macOS shows each prompt only
+/// until the user answers it, and two prompts shown together cover each
+/// other, so Accessibility is asked for only once Screen Recording is
+/// allowed. Quartz answers a process's later checks of a permission it asked
+/// for with what that request was told, so the helper learns that Screen
+/// Recording was allowed after the restart System Settings offers, and asks
+/// for Accessibility then.
 #[cfg(target_os = "macos")]
 fn request_permissions() {
-    use objc2_core_graphics::{
-        CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess,
-        CGRequestListenEventAccess, CGRequestPostEventAccess, CGRequestScreenCaptureAccess,
-    };
+    use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 
-    let screen = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess();
-    let control = CGPreflightPostEventAccess() || CGRequestPostEventAccess();
-    let monitor = CGPreflightListenEventAccess() || CGRequestListenEventAccess();
-    if !(screen && control && monitor) {
+    use crate::remote::macos::{ACCESSIBILITY_SETTING, control_allowed, request_control};
+
+    if !(CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()) {
         tracing::warn!(
-            screen_recording = screen,
-            accessibility = control,
-            input_monitoring = monitor,
-            "the MeshRMM Agent is missing permissions; allow it in System Settings > Privacy & Security"
+            "the MeshRMM Agent can't see this Mac's screen; allow it under Screen & System Audio Recording in System Settings > Privacy & Security"
+        );
+        return;
+    }
+    if !(control_allowed() || request_control()) {
+        tracing::warn!(
+            "the MeshRMM Agent can't control this Mac; allow it under {ACCESSIBILITY_SETTING} in System Settings > Privacy & Security"
         );
     }
 }

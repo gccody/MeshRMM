@@ -24,12 +24,49 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use meshrmm_protocol::{
     ChromaMode, Codec, DisplayId, EncodedFrame, HeadlessResolution, QualityPreset, VideoStreamId,
 };
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFType};
+use objc2_core_graphics::CGPreflightPostEventAccess;
 
 use super::platform;
 use super::platform::{ScreenInput, ScreenStreamer, StartedScreen};
 use super::video::{LatestFrameSlot, with_codec_config};
 pub(crate) use crate::remote::helper::protocol::SessionUi;
 use crate::remote::helper::protocol::StreamSettings;
+
+/// Where System Settings > Privacy & Security lists the permission to control
+/// the Mac, which macOS 27 renamed.
+pub(crate) const ACCESSIBILITY_SETTING: &str =
+    "Accessibility (Device Control and Data Access since macOS 27)";
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    static kAXTrustedCheckOptionPrompt: &'static CFString;
+    fn AXIsProcessTrustedWithOptions(options: &CFDictionary) -> bool;
+}
+
+/// Whether the user allows the Agent to control this Mac, as it stands now.
+///
+/// Quartz answers, not Accessibility: asking Accessibility
+/// (`AXIsProcessTrusted`) about an app macOS hasn't asked the user about
+/// lists the app there switched off, and macOS then never asks. Once a
+/// process asks for the permission through Quartz
+/// (`CGRequestPostEventAccess`), Quartz answers its checks with what that
+/// request was told, so [`request_control`] asks through Accessibility.
+pub(crate) fn control_allowed() -> bool {
+    CGPreflightPostEventAccess()
+}
+
+/// Asks the user to let the Agent control this Mac, which macOS does only
+/// until the user has answered, and says whether they allow it.
+pub(crate) fn request_control() -> bool {
+    let options = CFDictionary::<CFString, CFType>::from_slices(
+        // SAFETY: the key is a valid static Accessibility constant.
+        &[unsafe { kAXTrustedCheckOptionPrompt }],
+        &[CFBoolean::new(true)],
+    );
+    // SAFETY: the options are a valid dictionary.
+    unsafe { AXIsProcessTrustedWithOptions(options.as_opaque()) }
+}
 
 /// Microseconds of the host clock ScreenCaptureKit stamps frames with.
 pub fn monotonic_timestamp_us() -> u64 {
