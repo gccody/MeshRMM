@@ -2,12 +2,12 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -100,29 +100,51 @@ fn from_file_time(time: FILETIME) -> u64 {
 }
 
 /// Builds a windowless `cmd.exe` that waits about two seconds for `helper` to exit, then deletes it
-/// and its now-empty directory. `working_directory` must be outside `helper_directory`.
-pub fn helper_cleanup_command(
-    helper: &Path,
-    helper_directory: &Path,
-    working_directory: &Path,
-) -> Command {
+/// and its now-empty directory.
+///
+/// cmd looks for a program named without a path in its current directory before PATH, and the
+/// helpers run elevated or as LocalSystem, often from under %ProgramData%, where standard users
+/// can create files. So the command runs from the system directory and names `cmd.exe` and
+/// `ping.exe` by their full paths there.
+pub fn helper_cleanup_command(helper: &Path, helper_directory: &Path) -> std::io::Result<Command> {
+    let system = system_directory()?;
     let cleanup = format!(
-        "ping.exe 127.0.0.1 -n 3 >NUL & del /f /q \"{}\" & rmdir /q \"{}\"",
+        "\"{}\" 127.0.0.1 -n 3 >NUL & del /f /q \"{}\" & rmdir /q \"{}\"",
+        system.join("ping.exe").display(),
         helper.display(),
         helper_directory.display()
     );
-    let mut command = Command::new("cmd.exe");
+    let mut command = Command::new(system.join("cmd.exe"));
     command
         .args(["/D", "/S", "/C"])
         // `arg` would escape the inner quotes as \", which cmd does not understand. With /S, cmd
         // removes only the outer pair of quotes.
         .raw_arg(format!("\"{cleanup}\""))
-        .current_dir(working_directory)
+        // Outside the helper directory, so cmd doesn't keep it open while removing it.
+        .current_dir(&system)
         // Not DETACHED_PROCESS: Windows ignores CREATE_NO_WINDOW alongside it, and cmd, left
         // without a console, would open a visible one for ping. This gives cmd a hidden console
         // that ping inherits.
         .creation_flags(CREATE_NO_WINDOW);
-    command
+    Ok(command)
+}
+
+/// The Windows system directory, normally C:\Windows\System32, as Windows reports it rather than
+/// as the environment names it.
+fn system_directory() -> std::io::Result<PathBuf> {
+    let mut buffer = vec![0_u16; 260];
+    loop {
+        let length = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+        if length == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if length < buffer.len() {
+            buffer.truncate(length);
+            return Ok(PathBuf::from(OsString::from_wide(&buffer)));
+        }
+        // The buffer was too small; `length` is the size needed, with the terminating null.
+        buffer.resize(length, 0);
+    }
 }
 
 #[cfg(test)]
@@ -138,10 +160,16 @@ mod tests {
         let helper = helper_directory.join("update-helper.exe");
         std::fs::write(&helper, b"MZ helper").unwrap();
 
-        let mut command = helper_cleanup_command(&helper, &helper_directory, &parent);
+        let mut command = helper_cleanup_command(&helper, &helper_directory).unwrap();
+        // cmd and ping come from the system directory, never from the current directory or PATH.
+        let system = system_directory().unwrap();
+        assert!(system.join("ping.exe").is_file(), "{}", system.display());
+        assert_eq!(command.get_program(), system.join("cmd.exe").as_os_str());
+        assert_eq!(command.get_current_dir(), Some(system.as_path()));
         // cmd receives the quoted paths unescaped inside one outer pair of quotes.
         let cleanup = format!(
-            "\"ping.exe 127.0.0.1 -n 3 >NUL & del /f /q \"{}\" & rmdir /q \"{}\"\"",
+            "\"\"{}\" 127.0.0.1 -n 3 >NUL & del /f /q \"{}\" & rmdir /q \"{}\"\"",
+            system.join("ping.exe").display(),
             helper.display(),
             helper_directory.display()
         );

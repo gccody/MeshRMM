@@ -227,12 +227,9 @@ pub fn uninstall() -> anyhow::Result<Option<Command>> {
         })?;
     }
     if running_installed {
-        let parent = directory
-            .parent()
-            .context("the viewer install folder has no parent directory")?;
-        return Ok(Some(meshrmm_self_update::windows::helper_cleanup_command(
-            &current, &directory, parent,
-        )));
+        let cleanup = meshrmm_self_update::windows::helper_cleanup_command(&current, &directory)
+            .context("could not prepare the removal of the viewer's folder")?;
+        return Ok(Some(cleanup));
     }
     std::fs::remove_dir(&directory)
         .with_context(|| format!("could not remove {}", directory.display()))?;

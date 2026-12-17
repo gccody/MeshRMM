@@ -508,17 +508,9 @@ fn schedule_helper_cleanup() -> anyhow::Result<()> {
     let helper_directory = helper
         .parent()
         .context("the uninstall helper has no parent directory")?;
-    let cleanup_working_directory = helper_directory
-        .parent()
-        .context("the uninstall helper directory has no parent directory")?;
-    // The cleanup process must not keep the helper directory open while removing it.
-    meshrmm_self_update::windows::helper_cleanup_command(
-        &helper,
-        helper_directory,
-        cleanup_working_directory,
-    )
-    .spawn()
-    .context("failed to schedule uninstall helper cleanup")?;
+    meshrmm_self_update::windows::helper_cleanup_command(&helper, helper_directory)
+        .and_then(|mut command| command.spawn())
+        .context("failed to schedule uninstall helper cleanup")?;
     Ok(())
 }
 

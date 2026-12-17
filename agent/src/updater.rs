@@ -639,11 +639,8 @@ fn stage_executable(
 }
 
 fn schedule_cleanup(helper: &Path, helper_directory: &Path) -> anyhow::Result<()> {
-    let working_directory = helper_directory
-        .parent()
-        .context("Agent update directory has no parent directory")?;
-    helper_cleanup_command(helper, helper_directory, working_directory)
-        .spawn()
+    helper_cleanup_command(helper, helper_directory)
+        .and_then(|mut command| command.spawn())
         .context("failed to schedule Agent update cleanup")?;
     Ok(())
 }
