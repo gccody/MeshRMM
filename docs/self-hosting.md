@@ -717,8 +717,12 @@ docker run --rm -v meshrmm-data:/data -v "$PWD":/backup:ro alpine sh -c '
 (Leave out the `cp` line with PostgreSQL.)
 
 Devices enrolled after the backup was taken, and Agents whose credentials
-were rotated since, can't sign in with the restored database. Delete their
-old entries and enroll them again with a new installer from **Add device**.
+were rotated since, can't sign in with the restored database, and the server
+can't tell them to uninstall. On each of those computers, uninstall the Agent
+by hand ([removal](devices.md#removal) says how), delete any entry the
+website still lists for it, and enroll it again with a new installer from
+**Add device**. A new installer doesn't replace an Agent that is still
+installed: it keeps the enrollment it finds for the same server.
 
 ## Upgrades
 
@@ -730,9 +734,22 @@ Before 1.0.0 the database's layout isn't settled, and a release can change it
 without a migration. The new server then refuses to start on the older
 release's database, logs `database migration failed`, and leaves the database
 as it was. Either go back to the old release, or start the new one on an
-empty database, create the first administrator again, and enroll every device
-again with a new installer from **Add device**. From 1.0.0 on, each release
-migrates the database of the one before it.
+empty database:
+
+- Before upgrading, delete every device on the old release's website while
+  its Agent is online, so that each Agent uninstalls itself. A new installer
+  doesn't enroll a computer whose old Agent is still installed: it keeps the
+  enrollment it finds for the same server, which the empty database doesn't
+  know. Uninstall the Agent of a device that was offline by hand, as
+  [removal](devices.md#removal) describes.
+- Start the new release on an empty database: with SQLite, move
+  `meshrmm.db` and its `-wal` and `-shm` files out of the data directory;
+  with PostgreSQL, point `database.url` at a new, empty database.
+- Create the first administrator again from the link the server logs, and
+  enroll every device again with a new installer from **Add device**, or a
+  [deployment token](devices.md#deployment-tokens) for many at once.
+
+From 1.0.0 on, each release migrates the database of the one before it.
 
 1. Back up the database and data directory.
 2. Install the new release:

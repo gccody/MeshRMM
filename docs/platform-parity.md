@@ -21,7 +21,7 @@ yet.
 | Install | Setup executable with the authorization appended | One-time Terminal command (`install-agent-macos.sh`) | One-time shell command (`install-agent-linux.sh`) |
 | Runs as | LocalSystem service, plus helpers per session | launchd daemon (root), plus a launchd agent per graphical session | systemd service (root), plus a helper per graphical session |
 | Re-running the installer repairs and keeps the identity | Yes | Yes | Yes |
-| Local uninstall | Yes | Yes | Yes |
+| Local uninstall | No | Yes | Yes |
 | Uninstall when the device is deleted on the website | Yes | Yes | Yes |
 | Credential rotation | Yes | Yes | Yes |
 | Self-update with rollback | Yes | Yes | Yes |
@@ -43,6 +43,11 @@ yet.
   ad-hoc signed Agent loses them on every update, because macOS ties them to
   the code signature; a Developer ID signed Agent keeps them. See
   [macOS Agent](macos-agent.md#privacy-permissions).
+- **No local uninstall on Windows.** `meshrmm-agent.exe --uninstall` is
+  meant for the copy the Agent stages outside its install directory when
+  its device is deleted. Run by hand from the install directory, it can't
+  delete its own running executable and stops part-way. Delete a Windows
+  device while its Agent is online instead; see [removal](devices.md#removal).
 - **Linux needs systemd** for the service, for logind (which finds the
   graphical sessions) and for `systemd-run`, which runs updates and the
   uninstall outside the service.

@@ -16,7 +16,7 @@ it, limits a leaked password to one computer for a short time.
 
 ## Policies
 
-**Companies → Local admin passwords** lists the policies, in order. A
+**Manage → Local admin passwords** lists the policies, in order. A
 policy says:
 
 - **which devices** it covers: every device, those of chosen companies, or
