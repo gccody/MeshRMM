@@ -693,8 +693,8 @@ fn remove_empty_parent(path: &Path) {
 /// exited: the helper at once, and a person's `--uninstall` as soon as it has reported. It tries
 /// for about half a minute.
 fn schedule_helper_cleanup(helper_directory: &Path) -> anyhow::Result<()> {
-    meshrmm_self_update::windows::directory_cleanup_command(helper_directory)
-        .and_then(|mut command| command.spawn())
+    meshrmm_self_update::windows::directory_cleanup(helper_directory)
+        .and_then(meshrmm_self_update::windows::Cleanup::start)
         .context("failed to schedule uninstall helper cleanup")?;
     Ok(())
 }

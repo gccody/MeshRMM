@@ -484,8 +484,8 @@ fn main() -> std::process::ExitCode {
                 platform::show_notice("MeshRMM Remote", "MeshRMM Remote was uninstalled.");
                 // It waits briefly for this process to exit, so it starts
                 // only once the notice is closed.
-                if let Some(mut removal) = removal
-                    && let Err(error) = removal.spawn()
+                if let Some(removal) = removal
+                    && let Err(error) = removal.start()
                 {
                     platform::show_fatal_error(&format!(
                         "MeshRMM Remote could not remove its program file:\n\n{error}"

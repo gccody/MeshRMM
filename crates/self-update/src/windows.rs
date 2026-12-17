@@ -6,7 +6,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -28,6 +28,9 @@ use windows::Win32::System::Threading::{
 use windows::core::{HRESULT, PCWSTR, PWSTR};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+/// What CreateProcess fails with when the job a process is in doesn't let its children leave it.
+const ERROR_ACCESS_DENIED: i32 = 5;
 
 /// A process an update helper waits for, and terminates if it does not exit in time.
 pub struct PreviousProcess(HANDLE);
@@ -202,10 +205,35 @@ unsafe fn signer_subject(state: HANDLE) -> Option<Vec<u8>> {
     }
 }
 
-/// Builds a windowless `cmd.exe` that waits about two seconds for `helper` to exit, then deletes it
-/// and its now-empty directory.
-pub fn helper_cleanup_command(helper: &Path, helper_directory: &Path) -> std::io::Result<Command> {
-    cleanup_command(
+/// A windowless `cmd.exe` that deletes a folder once the programs running from it have exited:
+/// [`helper_cleanup`] or [`directory_cleanup`].
+pub struct Cleanup(Command);
+
+impl Cleanup {
+    /// Starts the cleanup, outside the job this process is in if the job allows it. An SSH or
+    /// PowerShell remoting session ends the processes in its job when it closes, which would end
+    /// the cleanup after a person's `--uninstall` before it deleted anything.
+    pub fn start(mut self) -> std::io::Result<Child> {
+        // Not DETACHED_PROCESS: Windows ignores CREATE_NO_WINDOW alongside it, and cmd, left
+        // without a console, would open a visible one for ping. This gives cmd a hidden console
+        // that ping inherits.
+        match self
+            .0
+            .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+            .spawn()
+        {
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                self.0.creation_flags(CREATE_NO_WINDOW).spawn()
+            }
+            started => started,
+        }
+    }
+}
+
+/// A cleanup that waits about two seconds for `helper` to exit, then deletes it and its now-empty
+/// directory.
+pub fn helper_cleanup(helper: &Path, helper_directory: &Path) -> std::io::Result<Cleanup> {
+    cleanup(
         helper_directory,
         &format!(
             "del /f /q \"{}\" 2>NUL & rmdir /q \"{}\" 2>NUL",
@@ -215,28 +243,28 @@ pub fn helper_cleanup_command(helper: &Path, helper_directory: &Path) -> std::io
     )
 }
 
-/// Builds a windowless `cmd.exe` that waits about two seconds for the programs running from
-/// `directory` to exit, then deletes it with everything in it.
-pub fn directory_cleanup_command(directory: &Path) -> std::io::Result<Command> {
-    cleanup_command(
+/// A cleanup that waits about two seconds for the programs running from `directory` to exit, then
+/// deletes it with everything in it.
+pub fn directory_cleanup(directory: &Path) -> std::io::Result<Cleanup> {
+    cleanup(
         directory,
         &format!("rmdir /s /q \"{}\" 2>NUL", directory.display()),
     )
 }
 
-/// How often a cleanup command tries to delete its directory, about two seconds apart.
+/// How often a cleanup tries to delete its directory, about two seconds apart.
 const CLEANUP_ATTEMPTS: u32 = 15;
 
-/// A windowless `cmd.exe` that runs `commands`, which delete `directory`, after about two
-/// seconds, and again every two seconds while the directory is still there, for about half a
-/// minute: a program that has just exited, or an antivirus scan, can hold a file a little longer.
-/// It prints nothing, so it doesn't write into the console of a person who ran `--uninstall`.
+/// A cleanup that runs `commands`, which delete `directory`, after about two seconds, and again
+/// every two seconds while the directory is still there, for about half a minute: a program that
+/// has just exited, or an antivirus scan, can hold a file a little longer. It prints nothing, so
+/// it doesn't write into the console of a person who ran `--uninstall`.
 ///
 /// cmd looks for a program named without a path in its current directory before PATH, and the
 /// helpers run elevated or as LocalSystem, often from under %ProgramData%, where standard users
 /// can create files. So the command runs from the system directory and names `cmd.exe` and
 /// `ping.exe` by their full paths there.
-fn cleanup_command(directory: &Path, commands: &str) -> std::io::Result<Command> {
+fn cleanup(directory: &Path, commands: &str) -> std::io::Result<Cleanup> {
     let system = system_directory()?;
     let wait = format!(
         "\"{}\" 127.0.0.1 -n 3 >NUL",
@@ -256,12 +284,8 @@ fn cleanup_command(directory: &Path, commands: &str) -> std::io::Result<Command>
         .current_dir(&system)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // Not DETACHED_PROCESS: Windows ignores CREATE_NO_WINDOW alongside it, and cmd, left
-        // without a console, would open a visible one for ping. This gives cmd a hidden console
-        // that ping inherits.
-        .creation_flags(CREATE_NO_WINDOW);
-    Ok(command)
+        .stderr(Stdio::null());
+    Ok(Cleanup(command))
 }
 
 /// The Windows system directory, normally C:\Windows\System32, as Windows reports it rather than
@@ -334,7 +358,8 @@ mod tests {
         let helper = helper_directory.join("update-helper.exe");
         std::fs::write(&helper, b"MZ helper").unwrap();
 
-        let mut command = helper_cleanup_command(&helper, &helper_directory).unwrap();
+        let cleanup = helper_cleanup(&helper, &helper_directory).unwrap();
+        let command = &cleanup.0;
         // cmd and ping come from the system directory, never from the current directory or PATH.
         let system = system_directory().unwrap();
         assert!(system.join("ping.exe").is_file(), "{}", system.display());
@@ -345,16 +370,16 @@ mod tests {
             "\"{}\" 127.0.0.1 -n 3 >NUL",
             system.join("ping.exe").display()
         );
-        let cleanup = format!(
+        let expected = format!(
             "\"{wait} & for /l %i in (1,1,15) do @if exist \"{directory}\" (del /f /q \"{helper}\" 2>NUL & rmdir /q \"{directory}\" 2>NUL & if exist \"{directory}\" {wait})\"",
             helper = helper.display(),
             directory = helper_directory.display()
         );
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            ["/D", "/S", "/C", cleanup.as_str()].map(std::ffi::OsStr::new)
+            ["/D", "/S", "/C", expected.as_str()].map(std::ffi::OsStr::new)
         );
-        let status = command.spawn().unwrap().wait().unwrap();
+        let status = cleanup.start().unwrap().wait().unwrap();
         assert!(status.success());
         assert!(!helper_directory.exists());
         std::fs::remove_dir(&parent).unwrap();
@@ -373,7 +398,8 @@ mod tests {
         std::fs::write(directory.join("uninstall-helper.exe"), b"MZ helper").unwrap();
         std::fs::write(directory.join("nested").join("moved.exe"), b"MZ moved").unwrap();
 
-        let mut command = directory_cleanup_command(&directory).unwrap();
+        let cleanup = directory_cleanup(&directory).unwrap();
+        let command = &cleanup.0;
         let system = system_directory().unwrap();
         assert_eq!(command.get_program(), system.join("cmd.exe").as_os_str());
         assert_eq!(command.get_current_dir(), Some(system.as_path()));
@@ -381,15 +407,15 @@ mod tests {
             "\"{}\" 127.0.0.1 -n 3 >NUL",
             system.join("ping.exe").display()
         );
-        let cleanup = format!(
+        let expected = format!(
             "\"{wait} & for /l %i in (1,1,15) do @if exist \"{directory}\" (rmdir /s /q \"{directory}\" 2>NUL & if exist \"{directory}\" {wait})\"",
             directory = directory.display()
         );
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            ["/D", "/S", "/C", cleanup.as_str()].map(std::ffi::OsStr::new)
+            ["/D", "/S", "/C", expected.as_str()].map(std::ffi::OsStr::new)
         );
-        let status = command.spawn().unwrap().wait().unwrap();
+        let status = cleanup.start().unwrap().wait().unwrap();
         assert!(status.success());
         assert!(!directory.exists());
         std::fs::remove_dir(&parent).unwrap();
@@ -415,10 +441,7 @@ mod tests {
             .unwrap();
 
         let started = std::time::Instant::now();
-        let mut cleanup = directory_cleanup_command(&directory)
-            .unwrap()
-            .spawn()
-            .unwrap();
+        let mut cleanup = directory_cleanup(&directory).unwrap().start().unwrap();
         std::thread::sleep(Duration::from_secs(6));
         assert!(held.exists());
         drop(file);

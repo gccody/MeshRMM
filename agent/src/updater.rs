@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use meshrmm_self_update::windows::{
-    PreviousProcess, current_process_created, helper_cleanup_command,
+    Cleanup, PreviousProcess, current_process_created, helper_cleanup,
 };
 use meshrmm_self_update::{CURRENT_VERSION, WindowsApp};
 use tracing_subscriber::EnvFilter;
@@ -665,8 +665,8 @@ fn stage_executable(
 }
 
 fn schedule_cleanup(helper: &Path, helper_directory: &Path) -> anyhow::Result<()> {
-    helper_cleanup_command(helper, helper_directory)
-        .and_then(|mut command| command.spawn())
+    helper_cleanup(helper, helper_directory)
+        .and_then(Cleanup::start)
         .context("failed to schedule Agent update cleanup")?;
     Ok(())
 }
