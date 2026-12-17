@@ -97,10 +97,7 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
     ));
     let helper_directory = helpers_directory().join(format!("{HELPER_DIRECTORY_PREFIX}{suffix}"));
     let scheduled = write_new_file(&staged, &executable)
-        .and_then(|()| match signature {
-            Some(_) => trusted(&staged).and_then(|subject| app.check_trusted_signer(&subject)),
-            None => Ok(()),
-        })
+        .and_then(|()| app.check_trust(signature.as_ref(), || trusted(&staged)))
         .and_then(|()| start_helper(config, &current, &staged, &helper_directory));
     if let Err(error) = scheduled {
         remove_if_present(&staged);

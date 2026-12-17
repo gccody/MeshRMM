@@ -115,12 +115,23 @@ impl WindowsApp<'_> {
         }
     }
 
-    /// Checks the subject of the certificate Windows found an update signed
-    /// with, once it trusts the signature (see `windows::verify_trust`): a
-    /// signed viewer takes only its own subject's. Windows may pick another
-    /// certificate than [`Release::verify_windows_build`] read when the
-    /// signature is ambiguous, so this checks the one it shows.
-    pub fn check_trusted_signer(&self, subject: &[u8]) -> anyhow::Result<()> {
+    /// What Windows must make of a build [`Release::verify_windows_build`]
+    /// took, which returned its `signature`: a signed build must be one
+    /// Windows trusts, and a signed viewer takes it only if the certificate
+    /// Windows found it signed with has the viewer's own subject. `trust`
+    /// asks Windows (see `windows::verify_trust`) and returns that
+    /// certificate's subject; it runs only for a signed build. Windows may
+    /// pick another certificate than this crate read, should a signature
+    /// name two, so this checks the one Windows shows.
+    pub fn check_trust(
+        &self,
+        signature: Option<&meshrmm_authenticode::Signature>,
+        trust: impl FnOnce() -> anyhow::Result<Vec<u8>>,
+    ) -> anyhow::Result<()> {
+        if signature.is_none() {
+            return Ok(());
+        }
+        let subject = trust()?;
         match self {
             Self::Viewer { signer: Some(own) } if *own != subject => bail!(
                 "Windows finds the update signed by another certificate subject than this viewer's"
@@ -299,8 +310,7 @@ impl Release {
     /// SHA-256 has matched: that its Authenticode digest is the one the
     /// release key signed, and that it is signed as `app` takes it (see
     /// [`WindowsApp`]). Returns its signature, if it has one, which Windows
-    /// must then also trust (see `windows::verify_trust` and
-    /// [`WindowsApp::check_trusted_signer`]).
+    /// must then also trust (see [`WindowsApp::check_trust`]).
     pub fn verify_windows_build(
         &self,
         file: &mut (impl Read + Seek),
@@ -895,22 +905,60 @@ mod tests {
             let error = check(&resigned, None).unwrap_err();
             assert!(error.to_string().contains("isn't signed"), "{error}");
         }
+    }
 
-        // After Windows trusts the signature, the certificate it shows must be the viewer's too.
+    #[test]
+    fn windows_must_trust_a_signed_build_as_signed_by_the_viewer_s_subject() {
+        let release = windows_release();
+        let company = testing::TestSigner::new("Contoso Ltd");
+        let signed = company_signed(&company, Some(ORIGIN));
+        let subject = signed_by(&signed).subject;
         let viewer = WindowsApp::Viewer {
-            signer: Some(subject),
+            signer: Some(&subject),
         };
-        viewer.check_trusted_signer(subject).unwrap();
-        assert!(viewer.check_trusted_signer(b"another subject").is_err());
-        // An Agent and an unsigned viewer take any subject Windows trusts.
+        let agent = WindowsApp::Agent {
+            origin: ORIGIN,
+            signed: true,
+        };
+        // What the viewer and the Agent do after the crate's checks: `windows` is what Windows
+        // says, the subject of the certificate it found the build signed with, or that it
+        // doesn't trust the signature.
+        let decide = |app: &WindowsApp, file: &[u8], windows: anyhow::Result<Vec<u8>>| {
+            let signature = release.verify_windows_build(&mut std::io::Cursor::new(file), app)?;
+            let mut asked = false;
+            let decided = app.check_trust(signature.as_ref(), || {
+                asked = true;
+                windows
+            });
+            decided.map(|()| asked)
+        };
+
+        // Windows is asked about a signed build, and a signed viewer takes it only as signed by
+        // its own subject, whatever the crate read.
+        assert!(decide(&viewer, &signed, Ok(subject.clone())).unwrap());
+        for app in [&viewer, &agent] {
+            let error = decide(app, &signed, Err(anyhow::anyhow!("not trusted"))).unwrap_err();
+            assert_eq!(error.to_string(), "not trusted");
+        }
+        let error = decide(&viewer, &signed, Ok(b"another subject".to_vec())).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("another certificate subject than this viewer's"),
+            "{error}"
+        );
+        // Whose certificate Windows found doesn't matter to an Agent, which its server controls.
+        assert!(decide(&agent, &signed, Ok(b"another subject".to_vec())).unwrap());
+
+        // An unsigned build, which an unsigned viewer or Agent takes, isn't Windows' to trust.
         for app in [
+            WindowsApp::Viewer { signer: None },
             WindowsApp::Agent {
                 origin: ORIGIN,
-                signed: true,
+                signed: false,
             },
-            WindowsApp::Viewer { signer: None },
         ] {
-            app.check_trusted_signer(b"another subject").unwrap();
+            assert!(!decide(&app, &windows_build(), Err(anyhow::anyhow!("not asked"))).unwrap());
         }
     }
 

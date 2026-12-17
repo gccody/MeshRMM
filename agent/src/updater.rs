@@ -657,10 +657,9 @@ fn stage_executable(
         bail!("downloaded Agent update is not a Windows executable");
     }
     let signature = build.release.verify_windows_build(&mut file, &build.app)?;
-    if signature.is_some() {
-        let subject = meshrmm_self_update::windows::verify_trust(staged, verified.file())?;
-        build.app.check_trusted_signer(&subject)?;
-    }
+    build.app.check_trust(signature.as_ref(), || {
+        meshrmm_self_update::windows::verify_trust(staged, verified.file())
+    })?;
     Ok(verified)
 }
 
