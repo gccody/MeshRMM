@@ -2,6 +2,7 @@
 //! wherever it lives, makes over [`ToBeSigned::message`].
 use sha2::{Digest, Sha256};
 
+use crate::cms::Hash;
 use crate::der;
 use crate::x509::{self, Certificate, PublicKey};
 use crate::{Error, enrollment, oid};
@@ -34,6 +35,16 @@ impl ToBeSigned {
     /// Describes a signature of the PE image whose Authenticode digest is
     /// `image_digest` (see [`crate::image_digest`]).
     pub fn new(image_digest: &[u8; 32], statement: &Statement<'_>) -> Self {
+        Self::naming(image_digest, statement, oid::SPC_INDIRECT_DATA)
+    }
+
+    /// [`ToBeSigned::new`] with a contentType attribute naming
+    /// `content_type`, which only tests name wrongly.
+    pub(crate) fn naming(
+        image_digest: &[u8; 32],
+        statement: &Statement<'_>,
+        content_type: &[u8],
+    ) -> Self {
         // SpcPeImageData with no flags and the file link every signing tool
         // writes, which Windows ignores.
         let obsolete = der::tlv(
@@ -66,7 +77,7 @@ impl ToBeSigned {
             None => der::sequence(&[]),
         };
         let mut attributes = vec![
-            attribute(oid::CONTENT_TYPE, &der::oid(oid::SPC_INDIRECT_DATA)),
+            attribute(oid::CONTENT_TYPE, &der::oid(content_type)),
             attribute(
                 oid::SPC_STATEMENT_TYPE,
                 &der::sequence(&[&der::oid(oid::SPC_INDIVIDUAL_CODE_SIGNING)]),
@@ -110,21 +121,27 @@ impl ToBeSigned {
     /// The signer is the certificate whose key made `signature`, and it must
     /// allow code signing, so a key and certificate that don't belong
     /// together fail here rather than on the computers running the build.
+    /// The rest of the chain goes in as it is, for Windows to check, even
+    /// certificates this crate can't read.
     pub fn finish(
         &self,
         certificates: &[Vec<u8>],
         signature: &[u8],
         timestamp: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {
-        let parsed = certificates
+        for certificate in certificates {
+            if der::single(certificate).is_ok_and(|element| element.tag == der::SEQUENCE) {
+                continue;
+            }
+            return Err(Error::Malformed("a certificate of the chain is not DER"));
+        }
+        let signer = certificates
             .iter()
-            .map(|certificate| Certificate::parse(certificate))
-            .collect::<Result<Vec<_>, _>>()?;
-        let signer = parsed
-            .iter()
+            .filter_map(|certificate| Certificate::parse(certificate).ok())
             .find(|certificate| {
                 x509::verify(
                     certificate.key,
+                    Hash::Sha256,
                     signature_algorithm(certificate.key),
                     &self.attributes,
                     signature,
@@ -134,16 +151,28 @@ impl ToBeSigned {
             .ok_or(Error::BadSignature(
                 "no certificate given has the key that made the signature",
             ))?;
-        if !signer.code_signing {
+        if !signer.signs_code() {
             return Err(Error::BadSignature(
                 "the signing certificate does not allow code signing",
             ));
         }
+        let content_info = self.assemble(&signer, certificates, signature, timestamp);
+        crate::cms::Authenticode::parse(&content_info, 0)?.verify_signer()?;
+        Ok(content_info)
+    }
+
+    /// The SignedData that `signer`, one of `certificates`, signs with
+    /// `signature`, unchecked.
+    pub(crate) fn assemble(
+        &self,
+        signer: &Certificate<'_>,
+        certificates: &[Vec<u8>],
+        signature: &[u8],
+        timestamp: Option<&[u8]>,
+    ) -> Vec<u8> {
         let algorithm = match signer.key {
             PublicKey::Rsa(_) => der::algorithm_with_null(oid::RSA_ENCRYPTION),
-            PublicKey::P256(_) | PublicKey::P384(_) => {
-                der::algorithm_without_parameters(oid::ECDSA_WITH_SHA256)
-            }
+            _ => der::algorithm_without_parameters(oid::ECDSA_WITH_SHA256),
         };
         let mut authenticated = self.attributes.clone();
         authenticated[0] = der::context(0);
@@ -182,12 +211,10 @@ impl ToBeSigned {
             &der::set_of(der::context(0), certificates.to_vec()),
             &der::tlv(der::SET, &signer_info),
         ]);
-        let content_info = der::sequence(&[
+        der::sequence(&[
             &der::oid(oid::SIGNED_DATA),
             &der::tlv(der::context(0), &signed_data),
-        ]);
-        crate::cms::Parsed::parse(&content_info, 0)?.verify_signer()?;
-        Ok(content_info)
+        ])
     }
 }
 
@@ -195,6 +222,6 @@ impl ToBeSigned {
 fn signature_algorithm(key: PublicKey<'_>) -> &'static [u8] {
     match key {
         PublicKey::Rsa(_) => oid::RSA_ENCRYPTION,
-        PublicKey::P256(_) | PublicKey::P384(_) => oid::ECDSA_WITH_SHA256,
+        _ => oid::ECDSA_WITH_SHA256,
     }
 }

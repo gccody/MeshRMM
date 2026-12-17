@@ -291,10 +291,7 @@ pub async fn check(config: Config) -> anyhow::Result<()> {
     }
     if let Some(signing) = &config.downloads.windows_signing {
         let description = downloads::authenticode::check(signing).await?;
-        println!(
-            "the Windows builds will be signed with {description}, and dated by {}",
-            signing.timestamp_url
-        );
+        println!("the Windows builds will be signed with {description}");
         if let Some(status) = downloads.windows_signing() {
             match status {
                 downloads::SigningStatus::Signing => {

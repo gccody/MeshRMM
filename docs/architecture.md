@@ -42,7 +42,7 @@ One Cargo workspace. `cargo build` builds the Agent and the viewer
 | `crates/session-transport/` | WebRTC data-channel plumbing shared by both peers: service channels, backpressure, and the persistent DTLS identity. |
 | `crates/audio/`, `chat/`, `clipboard/`, `file-transfer/` | One session service each, with its native parts for Windows, macOS and Linux. |
 | `crates/self-update/` | Update manifest checks, release signatures and the platform updaters. |
-| `crates/authenticode/` | Authenticode in Rust, with no Windows SDK: a PE file's Authenticode digest, the signature the server makes with a company's certificate (with its RFC 3161 timestamp, its server's origin and the Agent's enrollment slot), and the check of one. |
+| `crates/authenticode/` | Authenticode in Rust, with no Windows SDK: a PE file's Authenticode digest, the signature the server makes with a company's certificate (with its RFC 3161 timestamp, its server's origin and the Agent's enrollment slot), and the checks of such a signature and of a time-stamping service's answer. |
 | `crates/log-file/` | The rotating log file writer. |
 | `crates/turn-stream/` | How the server's TURN over TLS frames TURN's messages on the stream; a crate of its own so that it is fuzzed without building the server. |
 | `vendor/dtls/`, `vendor/turn/` | Patched copies of two webrtc-rs crates. Each has a `MESHRMM.md` that says what changed and when to drop the patch. |

@@ -275,11 +275,15 @@ impl Release {
             }
             Some(signature) => {
                 if let Some(origin) = origin
-                    && signature.origin.as_deref() != Some(origin)
+                    && signature.signer.origin.as_deref() != Some(origin)
                 {
                     bail!(
                         "the update is signed for {}, not for this build's server {origin}",
-                        signature.origin.as_deref().unwrap_or("no MeshRMM server")
+                        signature
+                            .signer
+                            .origin
+                            .as_deref()
+                            .unwrap_or("no MeshRMM server")
                     );
                 }
             }
@@ -712,7 +716,10 @@ mod tests {
         let signed = company_signed(&signer, Some(ORIGIN));
         let signature = check(&signed, true, Some(ORIGIN)).unwrap().unwrap();
         assert_eq!(
-            (signature.origin.as_deref(), signature.signer.as_str()),
+            (
+                signature.signer.origin.as_deref(),
+                signature.signer.name.as_str()
+            ),
             (Some(ORIGIN), "Contoso Ltd")
         );
         check(&signed, false, Some(ORIGIN)).unwrap().unwrap();

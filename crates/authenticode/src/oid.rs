@@ -1,6 +1,9 @@
 //! The object identifiers an Authenticode signature uses, as the contents of
 //! their DER encodings.
 
+/// 1.2.840.113549.1.7.1, PKCS #7 data, which tests call what isn't.
+#[cfg(test)]
+pub(crate) const DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
 /// 1.2.840.113549.1.7.2, PKCS #7 signedData.
 pub(crate) const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
 /// 1.3.6.1.4.1.311.2.1.4, SPC_INDIRECT_DATA_OBJID: what an Authenticode
@@ -33,14 +36,26 @@ pub(crate) const TST_INFO: &[u8] = &[
 ];
 /// 2.16.840.1.101.3.4.2.1, SHA-256.
 pub(crate) const SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+/// 2.16.840.1.101.3.4.2.2, SHA-384.
+pub(crate) const SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
+/// 2.16.840.1.101.3.4.2.3, SHA-512.
+pub(crate) const SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
 /// 1.2.840.113549.1.1.1, rsaEncryption.
 pub(crate) const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 /// 1.2.840.113549.1.1.11, sha256WithRSAEncryption.
 pub(crate) const SHA256_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+/// 1.2.840.113549.1.1.12, sha384WithRSAEncryption.
+pub(crate) const SHA384_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c];
+/// 1.2.840.113549.1.1.13, sha512WithRSAEncryption.
+pub(crate) const SHA512_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d];
 /// 1.2.840.10045.2.1, id-ecPublicKey.
 pub(crate) const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 /// 1.2.840.10045.4.3.2, ecdsa-with-SHA256.
 pub(crate) const ECDSA_WITH_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+/// 1.2.840.10045.4.3.3, ecdsa-with-SHA384.
+pub(crate) const ECDSA_WITH_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
+/// 1.2.840.10045.4.3.4, ecdsa-with-SHA512.
+pub(crate) const ECDSA_WITH_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04];
 /// 1.2.840.10045.3.1.7, the P-256 curve.
 pub(crate) const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 /// 1.3.132.0.34, the P-384 curve.
@@ -49,6 +64,8 @@ pub(crate) const P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 pub(crate) const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
 /// 1.3.6.1.5.5.7.3.3, code signing.
 pub(crate) const CODE_SIGNING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03];
+/// 1.3.6.1.5.5.7.3.8, time stamping.
+pub(crate) const TIME_STAMPING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08];
 /// 2.5.4.3, commonName.
 pub(crate) const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 /// 2.5.4.10, organizationName.
@@ -108,6 +125,7 @@ mod tests {
         let origin = format!("{MESHRMM_ARC}.1");
         let enrollment = format!("{MESHRMM_ARC}.2");
         for (oid, dotted) in [
+            (DATA, "1.2.840.113549.1.7.1"),
             (SIGNED_DATA, "1.2.840.113549.1.7.2"),
             (SPC_INDIRECT_DATA, "1.3.6.1.4.1.311.2.1.4"),
             (SPC_PE_IMAGE_DATA, "1.3.6.1.4.1.311.2.1.15"),
@@ -119,14 +137,21 @@ mod tests {
             (MESSAGE_DIGEST, "1.2.840.113549.1.9.4"),
             (TST_INFO, "1.2.840.113549.1.9.16.1.4"),
             (SHA256, "2.16.840.1.101.3.4.2.1"),
+            (SHA384, "2.16.840.1.101.3.4.2.2"),
+            (SHA512, "2.16.840.1.101.3.4.2.3"),
             (RSA_ENCRYPTION, "1.2.840.113549.1.1.1"),
             (SHA256_WITH_RSA, "1.2.840.113549.1.1.11"),
+            (SHA384_WITH_RSA, "1.2.840.113549.1.1.12"),
+            (SHA512_WITH_RSA, "1.2.840.113549.1.1.13"),
             (EC_PUBLIC_KEY, "1.2.840.10045.2.1"),
             (ECDSA_WITH_SHA256, "1.2.840.10045.4.3.2"),
+            (ECDSA_WITH_SHA384, "1.2.840.10045.4.3.3"),
+            (ECDSA_WITH_SHA512, "1.2.840.10045.4.3.4"),
             (P256, "1.2.840.10045.3.1.7"),
             (P384, "1.3.132.0.34"),
             (EXTENDED_KEY_USAGE, "2.5.29.37"),
             (CODE_SIGNING, "1.3.6.1.5.5.7.3.3"),
+            (TIME_STAMPING, "1.3.6.1.5.5.7.3.8"),
             (COMMON_NAME, "2.5.4.3"),
             (ORGANIZATION, "2.5.4.10"),
             (MESHRMM_ORIGIN, origin.as_str()),

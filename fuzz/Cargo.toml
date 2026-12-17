@@ -46,6 +46,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "authenticode_timestamp"
+path = "fuzz_targets/authenticode_timestamp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "clipboard"
 path = "fuzz_targets/clipboard.rs"
 test = false

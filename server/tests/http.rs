@@ -732,8 +732,8 @@ async fn the_server_signs_windows_builds_with_the_company_certificate() {
         let (status, _, signed) = get(&router, &format!("/downloads/{file}")).await;
         assert_eq!(status, StatusCode::OK, "{file}");
         let signature = meshrmm_authenticode::verify(&signed).unwrap().unwrap();
-        assert_eq!(signature.origin.as_deref(), Some(common::ORIGIN));
-        assert_eq!(signature.signer, "Contoso Ltd");
+        assert_eq!(signature.signer.origin.as_deref(), Some(common::ORIGIN));
+        assert_eq!(signature.signer.name, "Contoso Ltd");
         assert_eq!(
             signature.enrollment_slot.is_some(),
             program_has_slot,
@@ -882,7 +882,7 @@ async fn the_server_signs_with_a_password_protected_pkcs12_rsa_key() {
     let (status, _, signed) = get(&router, "/downloads/meshrmm-agent-windows-x64.exe").await;
     assert_eq!(status, StatusCode::OK);
     let signature = meshrmm_authenticode::verify(&signed).unwrap().unwrap();
-    assert_eq!(signature.signer, "Fabrikam Inc");
+    assert_eq!(signature.signer.name, "Fabrikam Inc");
     assert_eq!(
         meshrmm_authenticode::hex(&signature.image_digest),
         authenticode_sha256(&agent)
@@ -1118,8 +1118,8 @@ async fn the_server_signs_with_azure_trusted_signing() {
     let (status, _, signed) = get(&router, "/downloads/meshrmm-agent-windows-x64.exe").await;
     assert_eq!(status, StatusCode::OK);
     let signature = meshrmm_authenticode::verify(&signed).unwrap().unwrap();
-    assert_eq!(signature.signer, "Contoso Ltd");
-    assert_eq!(signature.origin.as_deref(), Some(common::ORIGIN));
+    assert_eq!(signature.signer.name, "Contoso Ltd");
+    assert_eq!(signature.signer.origin.as_deref(), Some(common::ORIGIN));
     assert_eq!(
         meshrmm_authenticode::hex(&signature.image_digest),
         authenticode_sha256(&agent)

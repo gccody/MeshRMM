@@ -152,6 +152,10 @@ impl Layout {
 /// as signing pads it. MeshRMM's release key signs this hash of each
 /// Windows build, so the signature still covers a build after a company
 /// signs it.
+///
+/// So unsigned files that differ only in up to 7 zero bytes at their end
+/// share a hash, as they share their signed form. That's harmless: Windows
+/// doesn't load bytes past the image, and signing makes them the same file.
 pub fn image_digest(file: &[u8]) -> Result<[u8; 32], Error> {
     let layout = Layout::parse(file, file.len() as u64)?;
     let (ranges, padding) = layout.hashed();

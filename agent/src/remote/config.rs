@@ -132,7 +132,8 @@ impl Config {
     #[cfg(windows)]
     pub fn check_signer(&self) -> anyhow::Result<()> {
         signed_for(
-            meshrmm_self_update::windows::own_signature()?.and_then(|signature| signature.origin),
+            meshrmm_self_update::windows::own_signature()?
+                .and_then(|signature| signature.signer.origin),
             &self.server,
         )
     }

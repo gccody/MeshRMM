@@ -919,6 +919,7 @@ fn parse_embedded(bytes: &[u8]) -> anyhow::Result<Option<EmbeddedInstaller<'_>>>
         return Ok(None);
     };
     let origin = signature
+        .signer
         .origin
         .context("this installer's signature names no MeshRMM server")?;
     let mut executable = bytes.to_vec();

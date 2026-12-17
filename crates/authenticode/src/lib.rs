@@ -65,13 +65,32 @@ pub enum Error {
 pub struct Signature {
     /// The Authenticode digest of the file, which the signature covers.
     pub image_digest: [u8; 32],
+    pub signer: Signer,
+    /// Where in the file the enrollment slot is, if it has one.
+    pub enrollment_slot: Option<Range<u64>>,
+}
+
+/// Who signed a PE file, as its signature says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signer {
     /// The origin of the MeshRMM server that signed the file, if a MeshRMM
     /// server signed it.
     pub origin: Option<String>,
     /// The signer's name, from its certificate.
-    pub signer: String,
-    /// Where in the file the enrollment slot is, if it has one.
-    pub enrollment_slot: Option<Range<u64>>,
+    pub name: String,
+    /// The subject of the signer's certificate, as it encodes the Name:
+    /// whom the certificate authority vouches for.
+    pub subject: Vec<u8>,
+}
+
+impl Signer {
+    fn new(origin: Option<&str>, certificate: &x509::Certificate<'_>) -> Self {
+        Self {
+            origin: origin.map(str::to_owned),
+            name: certificate.subject_name(),
+            subject: certificate.subject.to_vec(),
+        }
+    }
 }
 
 /// Checks the Authenticode signature of the PE file `file`: that it covers
@@ -101,21 +120,37 @@ pub fn verify_file(reader: &mut (impl Read + Seek)) -> Result<Option<Signature>,
     checked(&table, range.start, image_digest_of(reader)?).map(Some)
 }
 
+/// Who signed the PE file `reader` reads, as its signature says, or `None`
+/// when it isn't signed. Unlike [`verify_file`] it reads only the headers
+/// and the signature, not the whole file, and doesn't check that the
+/// signature covers the file or that the signer made it: it's for a program
+/// asking who it is, which only an administrator can change, and whose
+/// signature, when a policy asks, Windows checks before running it.
+pub fn read_signer(reader: &mut (impl Read + Seek)) -> Result<Option<Signer>, Error> {
+    let (layout, table) = pe::read_layout(reader)?;
+    if layout.certificate_table.is_none() {
+        return Ok(None);
+    }
+    let (signed_data, offset) = pe::signed_data(&table)?;
+    let parsed = cms::Authenticode::parse(signed_data, offset)?;
+    let certificate = parsed.signer_certificate()?;
+    Ok(Some(Signer::new(parsed.origin, &certificate)))
+}
+
 /// Checks the signature in the certificate table `table`, which starts at
 /// `table_offset` in a file whose Authenticode digest is `digest`.
 fn checked(table: &[u8], table_offset: u64, digest: [u8; 32]) -> Result<Signature, Error> {
     let (signed_data, offset) = pe::signed_data(table)?;
-    let parsed = cms::Parsed::parse(signed_data, offset)?;
+    let parsed = cms::Authenticode::parse(signed_data, offset)?;
     if parsed.image_digest != digest {
         return Err(Error::BadSignature(
             "the file was changed after it was signed",
         ));
     }
-    let signer = parsed.verify_signer()?;
+    let certificate = parsed.verify_signer()?;
     Ok(Signature {
         image_digest: digest,
-        origin: parsed.origin.map(str::to_owned),
-        signer: signer.subject_name(),
+        signer: Signer::new(parsed.origin, &certificate),
         enrollment_slot: parsed
             .enrollment_slot
             .map(|slot| table_offset + slot.start as u64..table_offset + slot.end as u64),
@@ -150,8 +185,10 @@ mod tests {
         let signed = signer.sign(&unsigned, &statement(true));
         let signature = verify(&signed).unwrap().unwrap();
         assert_eq!(signature.image_digest, image_digest(&unsigned).unwrap());
-        assert_eq!(signature.origin.as_deref(), Some(ORIGIN));
-        assert_eq!(signature.signer, "Contoso Ltd");
+        assert_eq!(signature.signer.origin.as_deref(), Some(ORIGIN));
+        assert_eq!(signature.signer.name, "Contoso Ltd");
+        let leaf = x509::Certificate::parse(&signer.certificates()[0]).unwrap();
+        assert_eq!(signature.signer.subject, leaf.subject);
         let slot = signature.enrollment_slot.clone().unwrap();
         assert_eq!(slot.end - slot.start, enrollment::SLOT_BYTES as u64);
         let slot = slot.start as usize..slot.end as usize;
@@ -180,7 +217,7 @@ mod tests {
         let mut enrolled = signed.clone();
         enrollment::write(&mut enrolled[slot.clone()], br#"{"server":"x"}"#).unwrap();
         let signature = verify(&enrolled).unwrap().unwrap();
-        assert_eq!(signature.origin.as_deref(), Some(ORIGIN));
+        assert_eq!(signature.signer.origin.as_deref(), Some(ORIGIN));
         assert_eq!(
             enrollment::read(&enrolled[slot.clone()]).unwrap(),
             Some(&br#"{"server":"x"}"#[..])
@@ -257,7 +294,7 @@ mod tests {
             &to_be_signed.finish(&chain, &signature, None).unwrap(),
         )
         .unwrap();
-        assert_eq!(verify(&signed).unwrap().unwrap().signer, "Contoso Ltd");
+        assert_eq!(verify(&signed).unwrap().unwrap().signer.name, "Contoso Ltd");
         // Without the signer's certificate there is no signer.
         assert!(matches!(
             to_be_signed.finish(&chain[..1], &signature, None),
@@ -275,6 +312,241 @@ mod tests {
             to_be_signed.finish(signer.certificates(), &signature, None),
             Err(Error::BadSignature(_))
         ));
+
+        // One that names no extended key usage may sign anything.
+        let signer = TestSigner::without_extended_key_usage("Contoso Ltd");
+        let signed = signer.sign(&unsigned, &statement(true));
+        assert_eq!(verify(&signed).unwrap().unwrap().signer.name, "Contoso Ltd");
+    }
+
+    #[test]
+    fn the_signature_covers_the_image_digest_it_claims() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let unsigned = testing::pe(b"agent code");
+        let signed = signer.sign(&unsigned, &statement(true));
+        let table = Layout::parse(&signed, signed.len() as u64)
+            .unwrap()
+            .certificate_table
+            .unwrap()
+            .start as usize;
+        let (signed_data, _) = pe::signed_data(&signed[table..]).unwrap();
+
+        // Changing the code and writing the changed code's digest into the
+        // signed content leaves a signature whose messageDigest attribute,
+        // which the signer signed, is of the content as it was.
+        let mut changed = unsigned.clone();
+        changed[0x200] ^= 1;
+        let old = image_digest(&unsigned).unwrap();
+        let new = image_digest(&changed).unwrap();
+        let at = signed_data
+            .windows(old.len())
+            .position(|window| window == old)
+            .unwrap();
+        let mut rewritten = signed_data.to_vec();
+        rewritten[at..at + 32].copy_from_slice(&new);
+        let error = verify(&embed(&changed, &rewritten).unwrap()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::BadSignature("the signed attributes do not match the signed content")
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_signed_attributes_must_name_the_signed_content() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let unsigned = testing::pe(b"agent code");
+        let digest = image_digest(&unsigned).unwrap();
+        // Signed by the right key, but calling what it signs plain data.
+        let to_be_signed = ToBeSigned::naming(&digest, &statement(false), oid::DATA);
+        let signature = signer.signature(to_be_signed.message());
+        let leaf = x509::Certificate::parse(&signer.certificates()[0]).unwrap();
+        let signed_data = to_be_signed.assemble(&leaf, signer.certificates(), &signature, None);
+        let error = verify(&embed(&unsigned, &signed_data).unwrap()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::BadSignature("the signed attributes name another content type")
+            ),
+            "{error}"
+        );
+        assert!(
+            to_be_signed
+                .finish(signer.certificates(), &signature, None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_signer_is_the_certificate_the_signer_info_names() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let unsigned = testing::pe(b"agent code");
+        let to_be_signed = ToBeSigned::new(&image_digest(&unsigned).unwrap(), &statement(false));
+        let signature = signer.signature(to_be_signed.message());
+
+        // Naming the CA, whose key didn't sign, though the leaf's did.
+        let ca = x509::Certificate::parse(&signer.ca).unwrap();
+        let signed_data = to_be_signed.assemble(&ca, signer.certificates(), &signature, None);
+        let error = verify(&embed(&unsigned, &signed_data).unwrap()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::BadSignature("the signer's signature does not verify")
+            ),
+            "{error}"
+        );
+
+        // Another certificate with the signer's issuer and serial number,
+        // which could be anyone's: which one signed is ambiguous.
+        let leaf = x509::Certificate::parse(&signer.certificates()[0]).unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.distinguished_name = rcgen::DistinguishedName::new();
+        ca_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "MeshRMM test CA");
+        let issuer = rcgen::Issuer::new(ca_params, rcgen::KeyPair::generate().unwrap());
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Fabrikam");
+        params.serial_number = Some(rcgen::SerialNumber::from_slice(leaf.serial));
+        let impostor = params
+            .signed_by(&rcgen::KeyPair::generate().unwrap(), &issuer)
+            .unwrap()
+            .der()
+            .to_vec();
+        let parsed = x509::Certificate::parse(&impostor).unwrap();
+        assert_eq!((parsed.issuer, parsed.serial), (leaf.issuer, leaf.serial));
+        let mut chain = signer.certificates().to_vec();
+        chain.push(impostor);
+        let signed_data = to_be_signed.assemble(&leaf, &chain, &signature, None);
+        let error = verify(&embed(&unsigned, &signed_data).unwrap()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Malformed("two certificates have the signer's issuer and serial number")
+            ),
+            "{error}"
+        );
+        // The same certificate twice is still one.
+        let mut chain = signer.certificates().to_vec();
+        chain.push(signer.certificates()[0].clone());
+        let signed_data = to_be_signed.assemble(&leaf, &chain, &signature, None);
+        verify(&embed(&unsigned, &signed_data).unwrap())
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_chain_may_hold_certificates_this_crate_cannot_read() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let unsigned = testing::pe(b"agent code");
+        let to_be_signed = ToBeSigned::new(&image_digest(&unsigned).unwrap(), &statement(true));
+        let signature = signer.signature(to_be_signed.message());
+
+        // An Ed25519 root, and a certificate whose serial number has a
+        // redundant leading zero, as some authorities issued them.
+        let ed25519 = rcgen::CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .self_signed(&rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap())
+            .unwrap()
+            .der()
+            .to_vec();
+        let leaf = &signer.certificates()[0];
+        let mut tbs = der::single(leaf).unwrap().contents();
+        let tbs = tbs.expect(der::SEQUENCE).unwrap();
+        let mut fields = tbs.contents();
+        let version = fields.expect(der::context(0)).unwrap().raw;
+        let serial = fields.expect(der::INTEGER).unwrap().value;
+        let rest = &tbs.value[tbs.value.len() - fields_remaining(&fields)..];
+        let padded_serial = der::tlv(der::INTEGER, &[&[0, 0][..], serial].concat());
+        let padded = der::sequence(&[
+            &der::sequence(&[version, &padded_serial, rest]),
+            &der::algorithm_without_parameters(oid::ECDSA_WITH_SHA256),
+            &[der::BIT_STRING, 1, 0],
+        ]);
+        let mut chain = signer.certificates().to_vec();
+        chain.extend([ed25519.clone(), padded.clone()]);
+        let signed = embed(
+            &unsigned,
+            &to_be_signed.finish(&chain, &signature, None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(verify(&signed).unwrap().unwrap().signer.name, "Contoso Ltd");
+        for certificate in [&ed25519, &padded] {
+            assert!(
+                signed
+                    .windows(certificate.len())
+                    .any(|window| window == &certificate[..])
+            );
+        }
+        // But not what isn't a certificate at all.
+        chain.push(b"not DER".to_vec());
+        assert!(matches!(
+            to_be_signed.finish(&chain, &signature, None),
+            Err(Error::Malformed(_))
+        ));
+    }
+
+    /// How many bytes `reader` has left.
+    fn fields_remaining(reader: &der::Reader<'_>) -> usize {
+        let mut reader = reader.clone();
+        let mut length = 0;
+        while !reader.is_empty() {
+            length += reader.read().unwrap().raw.len();
+        }
+        length
+    }
+
+    #[test]
+    fn reads_who_signed_without_reading_the_whole_file() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let unsigned = testing::pe(b"agent code");
+        assert_eq!(
+            read_signer(&mut std::io::Cursor::new(&unsigned)).unwrap(),
+            None
+        );
+        let signed = signer.sign(&unsigned, &statement(true));
+        let expected = verify(&signed).unwrap().unwrap().signer;
+        assert_eq!(
+            read_signer(&mut std::io::Cursor::new(&signed)).unwrap(),
+            Some(expected.clone())
+        );
+        // It doesn't hash the image, so a changed one reads the same; the
+        // file's signature is for Windows to check.
+        let mut changed = signed.clone();
+        changed[0x200] ^= 1;
+        assert!(verify(&changed).is_err());
+        assert_eq!(
+            read_signer(&mut std::io::Cursor::new(&changed)).unwrap(),
+            Some(expected)
+        );
+        // A signature it can't read is an error, not a missing signature:
+        // here one with a SHA-384 image digest. The first SHA-256 in the
+        // signature is SignedData's digest algorithm, the next the image
+        // digest's.
+        let find = |bytes: &[u8], from: usize| {
+            bytes[from..]
+                .windows(oid::SHA256.len())
+                .position(|window| window == oid::SHA256)
+                .unwrap()
+                + from
+        };
+        let table = Layout::parse(&signed, signed.len() as u64)
+            .unwrap()
+            .certificate_table
+            .unwrap()
+            .start as usize;
+        let image = find(&signed, find(&signed, table) + 1);
+        let mut sha384 = signed.clone();
+        sha384[image + oid::SHA256.len() - 1] = 0x02;
+        assert!(matches!(
+            read_signer(&mut std::io::Cursor::new(&sha384)),
+            Err(Error::Unsupported(_))
+        ));
     }
 
     #[test]
@@ -288,6 +560,7 @@ mod tests {
             &testing::timestamp_response(&timestamp::request(&signature, 7)),
             &signature,
             7,
+            std::time::SystemTime::now(),
         )
         .unwrap();
         let signed_data = to_be_signed

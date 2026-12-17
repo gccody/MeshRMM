@@ -668,7 +668,12 @@ server doesn't sign again when the certificate is renewed.
 
 `timestamp_url` names the RFC 3161 time-stamping service that dates each
 signature; it's `http://timestamp.digicert.com` unless you set another, such
-as your certificate authority's.
+as your certificate authority's. The server keeps a timestamp only if it
+dates that signature, answers the server's request, was signed by a
+time-stamping authority's certificate that came with it, and is within a day
+of the server's clock. Whether that authority is one Windows trusts, the
+server can't tell, since it doesn't know which roots Windows trusts: Windows
+checks that when it checks the signature, so name a service Windows trusts.
 
 With Docker, mount the files read-only and name them with
 `MESHRMM_DOWNLOADS__WINDOWS_SIGNING__CERTIFICATE`,
@@ -679,7 +684,8 @@ for Trusted Signing `MESHRMM_DOWNLOADS__WINDOWS_SIGNING__TRUSTED_SIGNING__ENDPOI
 
 Run `meshrmm-server check-config`. It signs a test value with the
 certificate, checks that the certificate is for code signing and when it
-expires, and gets a timestamp.
+expires, and gets a timestamp for it, checked as the server checks every
+timestamp.
 
 The first time the server starts a release, it signs the Agent and viewer
 builds in the background, which takes a few seconds (longer with Trusted

@@ -320,7 +320,7 @@ impl Signer {
             let checked = meshrmm_authenticode::verify(&signed)?
                 .context("the signed build has no signature")?;
             if checked.image_digest != digest
-                || checked.origin.as_deref() != Some(origin.as_str())
+                || checked.signer.origin.as_deref() != Some(origin.as_str())
                 || checked.enrollment_slot.is_some() != enrollment_slot
             {
                 bail!("the signed build's signature isn't the one made for it");
@@ -647,7 +647,10 @@ fn trusted_signing_certificates(encoded: &str) -> anyhow::Result<Vec<Vec<u8>>> {
     Ok(certificates)
 }
 
-/// Has the time-stamping service at `url` date `signature` (RFC 3161).
+/// Has the time-stamping service at `url` date `signature` (RFC 3161), and
+/// checks that a time-stamping authority signed the token it answers with.
+/// Whether Windows trusts that authority, nothing here can tell: the server
+/// doesn't know which roots Windows trusts.
 async fn time_stamp(
     http: &reqwest::Client,
     url: &Url,
@@ -664,7 +667,7 @@ async fn time_stamp(
     })
     .await
     .with_context(|| format!("the time-stamping service {url} did not answer"))?;
-    timestamp::token(&response, signature, nonce)
+    timestamp::token(&response, signature, nonce, std::time::SystemTime::now())
         .with_context(|| format!("the time-stamping service {url} did not date the signature"))
 }
 
@@ -769,8 +772,8 @@ fn remove_dir_if_present(path: &Path) -> anyhow::Result<()> {
 
 /// Checks that the configured key signs as a code signing certificate whose
 /// signatures Windows can check, and that the time-stamping service dates
-/// them; returns a description of the certificate. With Trusted Signing this
-/// makes one signature.
+/// them with a timestamp its authority signed; returns a description of
+/// both. With Trusted Signing this makes one signature.
 pub async fn check(config: &WindowsSigningConfig) -> anyhow::Result<String> {
     let http = http_client()?;
     let key = Key::load(config, &http)?;
@@ -816,8 +819,11 @@ pub async fn check(config: &WindowsSigningConfig) -> anyhow::Result<String> {
             )
         }
     };
-    time_stamp(&http, &config.timestamp_url, &signature).await?;
-    Ok(description)
+    let token = time_stamp(&http, &config.timestamp_url, &signature).await?;
+    Ok(format!(
+        "{description}, and dated by {} as \"{}\"",
+        config.timestamp_url, token.authority
+    ))
 }
 
 fn common_name(name: &X509NameRef) -> String {
