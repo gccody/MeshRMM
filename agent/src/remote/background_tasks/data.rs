@@ -18,7 +18,8 @@ use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::ExtractIconExW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, EnumWindows, GetWindowThreadProcessId, HICON, IsHungAppWindow, IsWindowVisible,
+    DestroyIcon, EnumWindows, GetClassNameW, GetWindowThreadProcessId, HICON, IsHungAppWindow,
+    IsWindowVisible,
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -241,9 +242,29 @@ fn description(path: &str) -> Option<String> {
     }
 }
 
+/// The Agent's windowed tools, by window class: the name each process shows and the Windows
+/// program, relative to the Windows folder, whose icon it shows.
+const TOOLS: [(&str, &str, &str); 2] = [
+    (
+        "MeshRMMBackgroundTasks",
+        "Task Manager",
+        "System32\\Taskmgr.exe",
+    ),
+    ("MeshRMMBackgroundFiles", "File Explorer", "explorer.exe"),
+];
+
+fn icon(path: &Path) -> Option<Arc<Icon>> {
+    let path = wide(path);
+    let mut icon = HICON::default();
+    unsafe {
+        ExtractIconExW(PCWSTR(path.as_ptr()), 0, None, Some(&mut icon), 1);
+    }
+    (!icon.is_invalid()).then(|| Arc::new(Icon(icon.0 as usize)))
+}
+
 pub fn processes(previous: &[Process]) -> anyhow::Result<Vec<Process>> {
     let prior: HashMap<_, _> = previous.iter().map(|p| ((p.pid, p.created), p)).collect();
-    let hung = hung_processes();
+    let (hung, tools) = window_processes();
     let snapshot = OwnedHandle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? });
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -273,8 +294,14 @@ pub fn processes(previous: &[Process]) -> anyhow::Result<Vec<Process>> {
         {
             query_process(&mut row, &OwnedHandle(handle), &prior);
         }
-        if row.pid == std::process::id() {
-            row.description = "Task Manager".into();
+        // A tool's window can appear after its process was first listed.
+        if let Some((_, name, program)) = tools.get(&row.pid)
+            && row.description != *name
+        {
+            row.description = (*name).into();
+            row.icon = crate::win32::windows_directory()
+                .ok()
+                .and_then(|windows| icon(&windows.join(program)));
         }
         if row.description.is_empty() {
             row.description.clone_from(&row.name);
@@ -291,25 +318,35 @@ pub fn processes(previous: &[Process]) -> anyhow::Result<Vec<Process>> {
     Ok(rows)
 }
 
-fn hung_processes() -> HashSet<u32> {
-    unsafe extern "system" fn hung_window(hwnd: HWND, context: LPARAM) -> windows::core::BOOL {
+type Tool = (&'static str, &'static str, &'static str);
+
+/// Processes with a hung window, and the Agent's tools by process.
+fn window_processes() -> (HashSet<u32>, HashMap<u32, Tool>) {
+    unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> windows::core::BOOL {
         unsafe {
+            let (hung, tools) = &mut *(context.0 as *mut (HashSet<u32>, HashMap<u32, Tool>));
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
             if IsWindowVisible(hwnd).as_bool() && IsHungAppWindow(hwnd).as_bool() {
-                let mut pid = 0;
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                (&mut *(context.0 as *mut std::collections::HashSet<u32>)).insert(pid);
+                hung.insert(pid);
+            }
+            let mut class = [0_u16; 64];
+            let length = GetClassNameW(hwnd, &mut class).max(0) as usize;
+            let class = String::from_utf16_lossy(&class[..length]);
+            if let Some(tool) = TOOLS.iter().find(|tool| tool.0 == class) {
+                tools.insert(pid, *tool);
             }
         }
         windows::core::BOOL(1)
     }
-    let mut hung = std::collections::HashSet::<u32>::new();
+    let mut found = (HashSet::new(), HashMap::new());
     let _ = unsafe {
         EnumWindows(
-            Some(hung_window),
-            LPARAM((&mut hung as *mut std::collections::HashSet<u32>) as isize),
+            Some(visit),
+            LPARAM((&mut found as *mut (HashSet<u32>, HashMap<u32, Tool>)) as isize),
         )
     };
-    hung
+    found
 }
 
 fn query_process(
@@ -343,14 +380,7 @@ fn query_process(
         {
             row.path = String::from_utf16_lossy(&path[..len as usize]);
             row.description = description(&row.path).unwrap_or_else(|| row.name.clone());
-            let path = wide(&row.path);
-            let mut icon = HICON::default();
-            unsafe {
-                ExtractIconExW(PCWSTR(path.as_ptr()), 0, None, Some(&mut icon), 1);
-            }
-            if !icon.is_invalid() {
-                row.icon = Some(Arc::new(Icon(icon.0 as usize)));
-            }
+            row.icon = icon(Path::new(&row.path));
         }
         row.user = owner(handle.0).unwrap_or_default();
     }
@@ -498,7 +528,16 @@ pub fn service_action(name: &str, action: ServiceAction) -> anyhow::Result<()> {
 pub struct User {
     pub id: u32,
     pub name: String,
-    pub status: String,
+    pub active: bool,
+}
+impl User {
+    pub fn status(&self) -> &'static str {
+        if self.active {
+            "Active"
+        } else {
+            "Disconnected"
+        }
+    }
 }
 fn users() -> anyhow::Result<Vec<User>> {
     unsafe {
@@ -524,12 +563,7 @@ fn users() -> anyhow::Result<Vec<User>> {
                     rows.push(User {
                         id: session.SessionId,
                         name,
-                        status: if session.State == WTSActive {
-                            "Active"
-                        } else {
-                            "Disconnected"
-                        }
-                        .into(),
+                        active: session.State == WTSActive,
                     });
                 }
             }

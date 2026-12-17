@@ -5,7 +5,7 @@ use anyhow::{Context, bail, ensure};
 use windows::Win32::Storage::FileSystem::SearchPathW;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Threading::{
-    CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CreateProcessW, PROCESS_CREATION_FLAGS,
+    CREATE_NEW_CONSOLE, CreateProcessW, DETACHED_PROCESS, PROCESS_CREATION_FLAGS,
     PROCESS_INFORMATION, STARTF_USEPOSITION, STARTF_USESIZE, STARTUPINFOW,
 };
 use windows::Win32::UI::Shell::{
@@ -138,18 +138,33 @@ pub(crate) fn start(
             flags: flags | CREATE_NEW_CONSOLE,
             ..Default::default()
         }),
-        Target::Folder(folder) => launch(Launch {
-            executable: Some(agent),
-            command: &format!(
-                "{} --background-file-browser {}",
-                quote(agent),
-                quote(folder)
-            ),
-            flags: flags | CREATE_NO_WINDOW,
-            ..Default::default()
-        }),
+        Target::Folder(folder) => explore(folder, agent, flags),
         Target::TaskManager => bail!("Task Manager opens from the taskbar."),
     }
+}
+
+/// Opens a built-in File Explorer, which is `agent` run with `--background-file-browser`, at
+/// `path`: a folder, or a file to select in its folder. `flags` are added to the process's
+/// creation flags. The Explorer gets no console, so no console host starts with it.
+pub(crate) fn explore(
+    path: &Path,
+    agent: &Path,
+    flags: PROCESS_CREATION_FLAGS,
+) -> anyhow::Result<DesktopProcess> {
+    launch(Launch {
+        executable: Some(agent),
+        command: &format!("{} --background-file-browser {}", quote(agent), quote(path)),
+        flags: flags | DETACHED_PROCESS,
+        ..Default::default()
+    })
+}
+
+/// The program file a command line starts, found the way Run finds it.
+pub(crate) fn program_file(command: &str) -> Option<PathBuf> {
+    let input = expand(command.trim()).ok()?;
+    candidates(&input)
+        .into_iter()
+        .find_map(|(name, _)| find(name))
 }
 
 /// The program that opens `path` and its command line, with `arguments`
@@ -295,26 +310,26 @@ fn expand(input: &str) -> anyhow::Result<String> {
 }
 
 fn association(extension: &str, kind: ASSOCSTR) -> anyhow::Result<String> {
-    let extension = crate::win32::wide(extension);
+    let query = crate::win32::wide(extension);
     let mut length = 0;
     unsafe {
         let _ = AssocQueryStringW(
             ASSOCF_INIT_IGNOREUNKNOWN,
             kind,
-            PCWSTR(extension.as_ptr()),
+            PCWSTR(query.as_ptr()),
             PCWSTR::null(),
             None,
             &mut length,
         );
         ensure!(
             length > 0 && length <= 32768,
-            "No desktop application is associated with this file type."
+            "No program is associated with {extension} files."
         );
         let mut value = vec![0u16; length as usize];
         AssocQueryStringW(
             ASSOCF_INIT_IGNOREUNKNOWN,
             kind,
-            PCWSTR(extension.as_ptr()),
+            PCWSTR(query.as_ptr()),
             PCWSTR::null(),
             Some(PWSTR(value.as_mut_ptr())),
             &mut length,

@@ -128,20 +128,26 @@ unsafe extern "system" fn drag_proc(
         if message == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(hwnd, Some(drag_proc), id);
         }
-        // File Explorer captures the pointer when a drag starts, so the drop
-        // arrives here wherever the button is released.
-        if message == WM_LBUTTONUP && GetCapture() == hwnd {
-            let _ = ReleaseCapture();
-            let mut point = POINT {
-                x: lparam.0 as i16 as i32,
-                y: (lparam.0 >> 16) as i16 as i32,
-            };
-            let _ = ClientToScreen(hwnd, &mut point);
+        // File Explorer captures the pointer when a drag starts, so the pointer
+        // and the drop arrive here wherever they are. Pressing or releasing Ctrl
+        // switches between moving and copying.
+        let drag = match message {
+            WM_MOUSEMOVE | WM_KEYDOWN | WM_KEYUP => DRAG_OVER,
+            WM_LBUTTONUP => DROP_FILES,
+            _ => 0,
+        };
+        if drag != 0 && GetCapture() == hwnd {
+            if drag == DROP_FILES {
+                let _ = ReleaseCapture();
+            }
+            let copy = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
+            // The pointer's screen position, packed as in a mouse message.
+            let point = GetMessagePos();
             let _ = PostMessageW(
                 Some(GetAncestor(hwnd, GA_ROOT)),
-                DROP_FILES,
-                WPARAM(0),
-                LPARAM((point.x as u16 as u32 | (point.y as u16 as u32) << 16) as isize),
+                drag,
+                WPARAM(usize::from(copy)),
+                LPARAM(point as i32 as isize),
             );
         }
         DefSubclassProc(hwnd, message, wparam, lparam)

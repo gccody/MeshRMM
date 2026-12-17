@@ -330,6 +330,8 @@ impl Workspace {
         self.starting
             .retain(|(_, started)| started.elapsed() < START_FOREGROUND);
         let visible = task_windows::task_windows(self.shell, self.tooltip)?;
+        let mut foreground = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut foreground)) };
         unsafe {
             self.tasks.retain(|task| {
                 let exists = visible
@@ -378,6 +380,10 @@ impl Workspace {
                         || Some(*process) == task_windows::parent_process(window.process)
                 }) {
                     self.starting.swap_remove(index);
+                    self.bring_forward(window.window);
+                } else if task_windows::opened_by(window.process, foreground, START_FOREGROUND) {
+                    // A program that Task Manager or File Explorer starts comes to the
+                    // front too, as it would when its opener is in the foreground.
                     self.bring_forward(window.window);
                 }
                 self.tasks.push(TaskButton {
@@ -473,7 +479,8 @@ impl Workspace {
             command: &format!("\"{}\" {}", executable.display(), pin.arguments),
             flags: CREATE_SUSPENDED
                 | match pin.kind {
-                    Kind::TaskManager | Kind::FileExplorer => CREATE_NO_WINDOW,
+                    // The tools have no console, so no console host starts with them.
+                    Kind::TaskManager | Kind::FileExplorer => DETACHED_PROCESS,
                     _ => CREATE_NEW_CONSOLE,
                 },
             window: Some((40, 24, 1100, (HEIGHT as i32 - TASKBAR_HEIGHT - 48) as u32)),
@@ -870,6 +877,67 @@ pub(super) fn frame_border(hwnd: HWND) -> i32 {
         1
     } else {
         RESIZE_BORDER
+    }
+}
+
+/// Whether a built-in tool's caption shows the window as active. `DefWindowProc`
+/// tracks this from `WM_NCACTIVATE`, even when told not to repaint.
+pub(super) fn frame_active(hwnd: HWND) -> bool {
+    let mut info = WINDOWINFO {
+        cbSize: size_of::<WINDOWINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetWindowInfo(hwnd, &mut info) }.is_ok()
+        && info.dwWindowStatus & WS_ACTIVECAPTION.0 != 0
+}
+
+/// What Windows does for a built-in tool's frame message, minus its classic frame:
+/// that frame is wider than the tools' flat one, so it would paint over the edges of
+/// the client area, which the capture keeps. It still paints a menu bar.
+pub(super) unsafe fn default_frame(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match message {
+            WM_NCPAINT if GetMenu(hwnd).is_invalid() => LRESULT(0),
+            WM_NCPAINT => {
+                let mut window = RECT::default();
+                let mut client = RECT::default();
+                let mut origin = POINT::default();
+                if GetWindowRect(hwnd, &mut window).is_err()
+                    || GetClientRect(hwnd, &mut client).is_err()
+                    || !ClientToScreen(hwnd, &mut origin).as_bool()
+                {
+                    return LRESULT(0);
+                }
+                let frame = CreateRectRgnIndirect(&window);
+                let inside = CreateRectRgn(
+                    origin.x,
+                    origin.y,
+                    origin.x + client.right,
+                    origin.y + client.bottom,
+                );
+                CombineRgn(Some(frame), Some(frame), Some(inside), RGN_DIFF);
+                if wparam.0 > 1 {
+                    CombineRgn(
+                        Some(frame),
+                        Some(frame),
+                        Some(HRGN(wparam.0 as *mut _)),
+                        RGN_AND,
+                    );
+                }
+                let result = DefWindowProcW(hwnd, message, WPARAM(frame.0 as usize), lparam);
+                let _ = DeleteObject(inside.into());
+                let _ = DeleteObject(frame.into());
+                result
+            }
+            // -1 keeps the classic caption from being repainted.
+            WM_NCACTIVATE => DefWindowProcW(hwnd, message, wparam, LPARAM(-1)),
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
     }
 }
 

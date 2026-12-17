@@ -33,7 +33,10 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SHGSI_ICON, SHGSI_SMALLICON, SHGetStockIconInfo,
+    SHSTOCKICONINFO, SIID_USERS, SetWindowSubclass,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -55,16 +58,21 @@ const SPEED_PAUSED: usize = 213;
 const GROUP: usize = 214;
 const GO_DETAILS: usize = 220;
 const END_TREE: usize = 221;
-const COPY: usize = 222;
-const PRIORITY_NORMAL: usize = 230;
-const PRIORITY_LOW: usize = 231;
-const PRIORITY_HIGH: usize = 232;
+const OPEN_LOCATION: usize = 222;
+const EXPAND: usize = 223;
+const GO_SERVICES: usize = 224;
+const PRIORITY_LOW: usize = 230;
+const PRIORITY_HIGH: usize = 234;
+/// Priority classes of the PRIORITY_LOW..=PRIORITY_HIGH commands, in order.
+const PRIORITIES: [u32; 5] = [0x40, 0x4000, 0x20, 0x8000, 0x80];
 const RESET_HISTORY: usize = 240;
 const SERVICE_START: usize = 241;
 const SERVICE_STOP: usize = 242;
 const SERVICE_RESTART: usize = 243;
 const GRAPH: usize = 250;
 const HEADER: usize = 251;
+/// Posted with a row index: selects that row in place of a section heading.
+const SELECT_ROW: u32 = WM_APP + 1;
 const TAB_NAMES: [&str; 7] = [
     "Processes",
     "Performance",
@@ -129,9 +137,8 @@ impl Tab {
             ],
             Self::Startup => vec![
                 ("Name", 230),
-                ("User / scope", 170),
-                ("Status", 100),
-                ("Startup impact", 110),
+                ("User", 140),
+                ("Status", 90),
                 ("Command line", 500),
             ],
             Self::Users => vec![
@@ -156,10 +163,10 @@ impl Tab {
                 ("Image path name", 450),
             ],
             Self::Services => vec![
-                ("Name", 190),
-                ("PID", 70),
-                ("Description", 350),
-                ("Status", 110),
+                ("Name", 170),
+                ("PID", 60),
+                ("Description", 260),
+                ("Status", 100),
             ],
             Self::Performance => vec![],
         }
@@ -199,6 +206,18 @@ impl Row {
         }
     }
 }
+/// The row the keyboard selects instead of the section heading at `heading` when it moves
+/// there from row `from`: the nearest row past the heading, or at either end of the list
+/// the nearest the other way.
+fn past_heading(rows: &[Row], heading: usize, from: Option<usize>) -> Option<usize> {
+    let below = (heading + 1..rows.len()).find(|i| !rows[*i].section);
+    let above = (0..heading).rev().find(|i| !rows[*i].section);
+    if from.is_some_and(|from| from > heading) {
+        above.or(below)
+    } else {
+        below.or(above)
+    }
+}
 #[derive(Clone, Default)]
 struct History {
     cpu: u64,
@@ -216,6 +235,10 @@ fn percent(value: Option<f64>) -> String {
             }
         },
     )
+}
+/// "1 process", "2 processes".
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 fn memory(value: Option<usize>) -> String {
     value.map_or_else(|| "—".into(), |v| format!("{:.1} MB", v as f64 / 1048576.0))
@@ -247,6 +270,9 @@ struct State {
     heading_font: HFONT,
     icon_indices: HashMap<String, i32>,
     rows: Vec<Row>,
+    /// The row that last lost the selection: the keyboard steps over a section heading
+    /// in the direction it came from.
+    deselected: std::cell::Cell<Option<usize>>,
     snapshot: Snapshot,
     receiver: Option<mpsc::Receiver<anyhow::Result<Snapshot>>>,
     action: Option<mpsc::Receiver<anyhow::Result<String>>>,
@@ -353,16 +379,9 @@ impl State {
         Ok(())
     }
     fn selected(&self) -> Option<&Row> {
-        let index = unsafe {
-            SendMessageW(
-                self.list,
-                LVM_GETNEXTITEM,
-                Some(WPARAM(usize::MAX)),
-                Some(LPARAM(LVNI_SELECTED as isize)),
-            )
-        }
-        .0;
-        self.rows.get(index as usize).filter(|r| !r.section)
+        self.selected_index()
+            .map(|i| &self.rows[i])
+            .filter(|r| !r.section)
     }
     fn rebuild(&mut self) {
         let rows = self.make_rows();
@@ -422,27 +441,48 @@ impl State {
             let _ = InvalidateRect(Some(self.graph), None, false);
         }
     }
-    /// The image list index of the row's process icon, adding the icon on first use.
+    /// The image list index of the row's process icon, adding the icon on first use. Icons
+    /// are shared by path and name: the Agent's tools run from one executable.
     fn row_image(&mut self, row: &Row) -> i32 {
         if row.section {
             return I_IMAGENONE;
         }
-        row.processes
-            .first()
-            .and_then(|i| {
-                self.snapshot.processes[*i]
-                    .icon
-                    .as_ref()
-                    .map(|icon| (&self.snapshot.processes[*i].path, icon))
-            })
-            .map(|(path, icon)| {
-                *self
-                    .icon_indices
-                    .entry(path.clone())
-                    .or_insert_with(|| unsafe { padded_icon(self.images, HICON(icon.0 as *mut _)) })
-            })
-            .filter(|i| *i >= 0)
-            .unwrap_or(0)
+        if matches!(row.key, Key::User(_)) {
+            return self.user_image();
+        }
+        let Some(process) = row.processes.first().map(|i| &self.snapshot.processes[*i]) else {
+            return 0;
+        };
+        let Some(icon) = &process.icon else {
+            return 0;
+        };
+        let images = self.images;
+        let index = *self
+            .icon_indices
+            .entry(format!("{}\n{}", process.path, process.description))
+            .or_insert_with(|| unsafe { padded_icon(images, HICON(icon.0 as *mut _)) });
+        index.max(0)
+    }
+    /// The image list index of the shell's user icon, adding it on first use.
+    fn user_image(&mut self) -> i32 {
+        let images = self.images;
+        let index = *self
+            .icon_indices
+            .entry("\nuser".into())
+            .or_insert_with(|| unsafe {
+                let mut info = SHSTOCKICONINFO {
+                    cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32,
+                    ..Default::default()
+                };
+                if SHGetStockIconInfo(SIID_USERS, SHGSI_ICON | SHGSI_SMALLICON, &mut info).is_err()
+                {
+                    return 0;
+                }
+                let index = padded_icon(images, info.hIcon);
+                let _ = DestroyIcon(info.hIcon);
+                index
+            });
+        index.max(0)
     }
     /// Writes `row` at `index`, inserting the item when the list is not that long yet.
     fn write_row(&self, index: usize, row: &Row, image: i32) {
@@ -564,6 +604,7 @@ impl State {
             );
             self.layout();
             self.rebuild();
+            self.sort_arrows();
         }
     }
     fn layout(&self) {
@@ -573,8 +614,12 @@ impl State {
             let (width, height) = (rect.right, rect.bottom);
             let _ = MoveWindow(self.tabs, 6, 1, width - 12, 25, true);
             let top = if self.compact { 0 } else { 27 };
-            let note = !self.notice.is_empty() || self.pending.is_some() || self.run_visible;
-            let footer = if note { 80 } else { 45 };
+            // The footer stacks, bottom up: the buttons, the Run row and the status row.
+            let status = !self.notice.is_empty() || self.pending.is_some();
+            let footer = 45 + 35 * i32::from(self.run_visible) + 35 * i32::from(status);
+            let run_top = height - 70;
+            let status_top = height - footer + 7;
+            let performance = self.tab == Tab::Performance && !self.compact;
             let header = if self.tab == Tab::Processes && !self.compact {
                 56
             } else {
@@ -607,65 +652,35 @@ impl State {
             );
             let _ = ShowWindow(self.tabs, if self.compact { SW_HIDE } else { SW_SHOW });
             let _ = ShowWindow(self.header, if header > 0 { SW_SHOW } else { SW_HIDE });
-            let _ = ShowWindow(
-                self.graph,
-                if self.tab == Tab::Performance && !self.compact {
-                    SW_SHOW
-                } else {
-                    SW_HIDE
-                },
-            );
-            let _ = ShowWindow(
-                self.list,
-                if self.tab == Tab::Performance && !self.compact {
-                    SW_HIDE
-                } else {
-                    SW_SHOW
-                },
-            );
-            let _ = MoveWindow(
-                self.status,
-                12,
-                height - footer + 7,
-                (width - 115).max(1),
-                30,
-                true,
-            );
-            let _ = ShowWindow(
-                self.status,
-                if note && !self.run_visible {
-                    SW_SHOW
-                } else {
-                    SW_HIDE
-                },
-            );
-            for (id, x, w) in [
-                (COMPACT, 10, 115),
-                (REFRESH, width - 220, 95),
-                (END_TASK, width - 115, 100),
-                (CANCEL, width - 100, 85),
+            let _ = ShowWindow(self.graph, if performance { SW_SHOW } else { SW_HIDE });
+            let _ = ShowWindow(self.list, if performance { SW_HIDE } else { SW_SHOW });
+            // Cancel closes the Run row when it is open, and otherwise dismisses the status.
+            let cancel_top = if self.run_visible {
+                run_top
+            } else {
+                status_top
+            };
+            let status_width = width - if self.run_visible { 24 } else { 124 };
+            let _ = MoveWindow(self.status, 12, status_top, status_width.max(1), 30, true);
+            let _ = ShowWindow(self.status, if status { SW_SHOW } else { SW_HIDE });
+            for (id, x, y, w, h, visible) in [
+                (COMPACT, 10, height - 34, 115, 24, true),
+                (END_TASK, width - 130, height - 34, 115, 24, !performance),
+                (
+                    CANCEL,
+                    width - 100,
+                    cancel_top,
+                    85,
+                    24,
+                    status || self.run_visible,
+                ),
+                (RUN_EDIT, 12, run_top, width - 218, 25, self.run_visible),
+                (RUN, width - 196, run_top, 85, 25, self.run_visible),
             ] {
                 if let Ok(control) = GetDlgItem(Some(self.hwnd), id as i32) {
-                    let _ = MoveWindow(
-                        control,
-                        x,
-                        height - if id == CANCEL { 74 } else { 34 },
-                        w,
-                        24,
-                        true,
-                    );
+                    let _ = MoveWindow(control, x, y, w, h, true);
+                    let _ = ShowWindow(control, if visible { SW_SHOW } else { SW_HIDE });
                 }
-            }
-            if let Ok(edit) = GetDlgItem(Some(self.hwnd), RUN_EDIT as i32) {
-                let _ = MoveWindow(edit, 12, height - 72, width - 218, 25, true);
-                let _ = ShowWindow(edit, if self.run_visible { SW_SHOW } else { SW_HIDE });
-            }
-            if let Ok(button) = GetDlgItem(Some(self.hwnd), RUN as i32) {
-                let _ = MoveWindow(button, width - 196, height - 72, 85, 25, true);
-                let _ = ShowWindow(button, if self.run_visible { SW_SHOW } else { SW_HIDE });
-            }
-            if let Ok(button) = GetDlgItem(Some(self.hwnd), CANCEL as i32) {
-                let _ = ShowWindow(button, if note { SW_SHOW } else { SW_HIDE });
             }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
@@ -683,41 +698,59 @@ impl State {
                     },
                 );
             }
+            let selected = self.selected();
             if let Ok(button) = GetDlgItem(Some(self.hwnd), END_TASK as i32) {
-                let label = if self.pending.is_some() {
-                    "Confirm"
-                } else {
-                    match self.tab {
-                        Tab::Startup => self
-                            .selected()
+                let label = match &self.pending {
+                    Some(pending) => pending.verb(),
+                    None => match self.tab {
+                        Tab::Startup => selected
                             .and_then(|r| self.startup(&r.key))
                             .map_or("Enable", |s| if s.enabled { "Disable" } else { "Enable" }),
-                        Tab::Services => self
-                            .selected()
+                        Tab::Services => selected
                             .and_then(|r| self.service(&r.key))
                             .map_or("Start", |s| if s.state == 1 { "Start" } else { "Stop" }),
-                        Tab::Users => {
-                            if self
-                                .selected()
-                                .is_some_and(|r| matches!(r.key, Key::Process(..)))
-                            {
-                                "End task"
-                            } else {
-                                "Disconnect"
-                            }
+                        Tab::Users
+                            if !selected.is_some_and(|r| matches!(r.key, Key::Process(..))) =>
+                        {
+                            "Disconnect"
                         }
                         Tab::History => "Delete history",
                         _ => "End task",
-                    }
+                    },
                 };
                 let _ = set_text_if_changed(button, label);
                 let enabled = self.action.is_none()
                     && (self.pending.is_some()
                         || self.tab == Tab::History
-                        || (self.selected().is_some() && self.tab != Tab::Performance));
+                        || selected.is_some_and(|r| self.can_activate(r)));
                 let _ = EnableWindow(button, enabled);
             }
+            if let Ok(button) = GetDlgItem(Some(self.hwnd), CANCEL as i32) {
+                let _ = set_text_if_changed(
+                    button,
+                    if self.pending.is_some() || self.run_visible {
+                        "Cancel"
+                    } else {
+                        "Dismiss"
+                    },
+                );
+            }
         }
+    }
+    /// Whether the footer's action button can act on `row`.
+    fn can_activate(&self, row: &Row) -> bool {
+        match (self.tab, &row.key) {
+            (Tab::Performance, _) => false,
+            (Tab::Startup, _) => true,
+            (Tab::Services, key) => self.service(key).is_some_and(|s| {
+                matches!(s.state, 1 | 4 | 7) && !crate::service::is_agent_service(&s.name)
+            }),
+            (Tab::Users, Key::User(id)) => self.user(*id).is_some_and(|u| u.active),
+            _ => !row.processes.is_empty(),
+        }
+    }
+    fn user(&self, id: u32) -> Option<&data::User> {
+        self.snapshot.users.iter().find(|u| u.id == id)
     }
     fn startup(&self, key: &Key) -> Option<&data::startup::Startup> {
         if let Key::Startup(root, path, name) = key {
@@ -743,14 +776,31 @@ impl State {
         self.pending = None;
         self.run_visible = false;
         self.notice = match tab {
-            Tab::History => "Resource usage since this Task Manager opened. I/O includes disk, network and device transfers.".into(),
-            Tab::Startup => "Run and Startup-folder entries for all users and loaded profiles. Packaged-app entries and impact history are unavailable in Session 0.".into(),
-            Tab::Performance => String::new(),
+            Tab::History => {
+                "Usage since this Task Manager opened. I/O counts disk, network and device transfers."
+                    .into()
+            }
+            Tab::Startup => {
+                "Run keys and Startup folders of every user with a loaded profile. Store apps aren't listed."
+                    .into()
+            }
             _ => String::new(),
         };
         self.configure();
         self.tick = 0;
         self.refresh();
+    }
+    fn selected_index(&self) -> Option<usize> {
+        let index = unsafe {
+            SendMessageW(
+                self.list,
+                LVM_GETNEXTITEM,
+                Some(WPARAM(usize::MAX)),
+                Some(LPARAM(LVNI_SELECTED as isize)),
+            )
+        }
+        .0;
+        usize::try_from(index).ok().filter(|i| *i < self.rows.len())
     }
     fn select(&self, index: usize) {
         unsafe {
@@ -768,13 +818,111 @@ impl State {
             SendMessageW(self.list, LVM_ENSUREVISIBLE, Some(WPARAM(index)), None);
         }
     }
-    fn expand(&mut self) {
-        if let Some(row) = self.selected().filter(|r| r.expandable) {
-            let key = row.key.clone();
-            if !self.expanded.remove(&key) {
-                self.expanded.insert(key);
+    /// Expands or collapses the selected group; `None` toggles it.
+    fn expand(&mut self, expand: Option<bool>) {
+        let Some(key) = self
+            .selected()
+            .filter(|r| r.expandable)
+            .map(|r| r.key.clone())
+        else {
+            return;
+        };
+        let expanded = self.expanded.contains(&key);
+        if expand.unwrap_or(!expanded) == expanded {
+            return;
+        }
+        if expanded {
+            self.expanded.remove(&key);
+        } else {
+            self.expanded.insert(key);
+        }
+        self.rebuild();
+    }
+    /// The Right arrow: expands the selected group, or moves into it when it is open.
+    /// Returns false when the selection has no members, so the list scrolls instead.
+    fn expand_or_enter_group(&mut self) -> bool {
+        let Some(index) = self.selected_index() else {
+            return false;
+        };
+        let row = &self.rows[index];
+        if row.section || !row.expandable {
+            return false;
+        }
+        if !self.expanded.contains(&row.key) {
+            self.expand(Some(true));
+        } else if self.rows.get(index + 1).is_some_and(|r| r.indent > 0) {
+            self.select(index + 1);
+        }
+        true
+    }
+    /// The Left arrow: collapses the selected group, or selects the group of the selected
+    /// member. Returns false when neither applies, so the list scrolls instead.
+    fn collapse_or_select_group(&mut self) -> bool {
+        let Some(index) = self.selected_index() else {
+            return false;
+        };
+        let row = &self.rows[index];
+        if row.indent > 0 {
+            if let Some(group) = self.rows[..index].iter().rposition(|r| r.indent == 0) {
+                self.select(group);
             }
-            self.rebuild();
+            return true;
+        }
+        if row.section || !self.expanded.contains(&row.key) {
+            return false;
+        }
+        self.expand(Some(false));
+        true
+    }
+    /// Sorts by `column`, reversing the order when the list already sorts by it, then shows
+    /// the top of the list with the selection still in view.
+    fn sort_by(&mut self, column: usize, descending: bool) {
+        if self.sort == column {
+            self.descending = !self.descending;
+        } else {
+            self.sort = column;
+            self.descending = descending;
+        }
+        self.rebuild();
+        unsafe {
+            SendMessageW(self.list, LVM_ENSUREVISIBLE, Some(WPARAM(0)), None);
+            if let Some(index) = self.selected_index() {
+                SendMessageW(self.list, LVM_ENSUREVISIBLE, Some(WPARAM(index)), None);
+            }
+        }
+        self.sort_arrows();
+    }
+    /// Marks the sorted column in the list's own header. The Processes tab draws its own.
+    fn sort_arrows(&self) {
+        unsafe {
+            let header = HWND(SendMessageW(self.list, LVM_GETHEADER, None, None).0 as *mut _);
+            let columns = SendMessageW(header, HDM_GETITEMCOUNT, None, None).0.max(0) as usize;
+            for index in 0..columns {
+                let mut item = HDITEMW {
+                    mask: HDI_FORMAT,
+                    ..Default::default()
+                };
+                SendMessageW(
+                    header,
+                    HDM_GETITEMW,
+                    Some(WPARAM(index)),
+                    Some(LPARAM((&mut item as *mut HDITEMW) as isize)),
+                );
+                item.fmt.0 &= !(HDF_SORTUP.0 | HDF_SORTDOWN.0);
+                if index == self.sort {
+                    item.fmt.0 |= if self.descending {
+                        HDF_SORTDOWN.0
+                    } else {
+                        HDF_SORTUP.0
+                    };
+                }
+                SendMessageW(
+                    header,
+                    HDM_SETITEMW,
+                    Some(WPARAM(index)),
+                    Some(LPARAM((&mut item as *mut HDITEMW) as isize)),
+                );
+            }
         }
     }
 }
@@ -817,9 +965,41 @@ pub fn run() -> anyhow::Result<()> {
                     let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(CANCEL), LPARAM(0));
                     continue;
                 }
-                if message.wParam.0 == 0x0d && state.borrow().run_visible {
-                    let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(RUN), LPARAM(0));
-                    continue;
+                // The dialog manager would turn Enter into IDOK: it presses the focused
+                // button, runs the typed task, or expands and collapses the selected group.
+                if message.wParam.0 == 0x0d {
+                    let focus = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+                    if crate::win32::is_push_button(focus) {
+                        SendMessageW(focus, BM_CLICK, None, None);
+                        continue;
+                    }
+                    let command = {
+                        let s = state.borrow();
+                        if focus == s.list {
+                            Some(EXPAND)
+                        } else {
+                            s.run_visible.then_some(RUN)
+                        }
+                    };
+                    if let Some(command) = command {
+                        let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(command), LPARAM(0));
+                        continue;
+                    }
+                }
+                // The arrows open and close groups; the list would scroll sideways instead.
+                if matches!(message.wParam.0, 0x25 | 0x27) {
+                    let handled = {
+                        let mut s = state.borrow_mut();
+                        windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == s.list
+                            && if message.wParam.0 == 0x27 {
+                                s.expand_or_enter_group()
+                            } else {
+                                s.collapse_or_select_group()
+                            }
+                    };
+                    if handled {
+                        continue;
+                    }
                 }
                 if message.wParam.0 == 0x09
                     && windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) < 0

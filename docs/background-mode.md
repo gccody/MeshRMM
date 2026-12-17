@@ -78,7 +78,9 @@ Things to know when changing this code:
 - The thread that sends input can't own a window with a modal loop, so the
   Run dialog has its own thread.
 - A newly started program does not take the foreground by itself. The
-  workspace brings its first window forward.
+  workspace brings its first window forward, and that of a program the
+  application in front starts, such as one opened from Task Manager or File
+  Explorer.
 - Session 0 has no shell, so Windows-key shortcuts do nothing: the Windows
   key, and keys pressed while it is held, never reach applications. Win+R is
   handled by the workspace and opens Run. The Apps key opens the selected
@@ -107,6 +109,9 @@ The workspace composes one from its windows:
   separately and laid over the window.
 - The taskbar uses `WS_EX_COMPOSITED`, so its buttons paint into a complete
   buffer before a capture.
+- Task Manager and File Explorer are not composited. Printing them for every
+  capture kept them busy while idle and made their lists flicker, so their
+  layered image is copied like any other window's.
 - The capture helper is disposable. A ten-second frame watchdog restarts it
   if a window stalls Windows' synchronous capture call. Input lives in
   another helper and keeps working.
@@ -150,7 +155,16 @@ workspace's capture and input work on it. It is not a claim of full parity.
   and restart. The MeshRMM service is protected.
 
 **File → Run new task** starts a program under SYSTEM on the background
-desktop, in the workspace's cleanup job.
+desktop, in the workspace's cleanup job, and brings it to the front. A
+command that fails stays in the box, selected, and the error is shown. The
+**Options** and **View** menus check the current settings.
+
+From the keyboard, Ctrl+Tab and Ctrl+Shift+Tab change tabs, F5 refreshes,
+Delete runs the bottom-right button's action, such as End task, and the Apps
+key opens the context menu. Up and Down skip the section headings; Right and
+Left open and close groups. Enter presses the focused button, or opens or
+closes the selected group. A confirmation focuses its action: Enter
+confirms, Tab reaches Cancel, and Esc cancels.
 
 Implementation notes:
 
@@ -161,6 +175,9 @@ Implementation notes:
   background capture.
 - Sampling, service commands and other slow actions run off the UI thread.
   Refreshes keep the selection by identity, not PID.
+- Names sort in natural order, so numbers in them sort by value.
+- The window draws its own frame, caption and menu bar titles. The caption
+  is blue while the window is active and white when it is not.
 - Measurements that are unavailable or denied say so instead of showing
   zero.
 - Per-process disk and network rates come from a private, bounded, real-time
@@ -187,22 +204,33 @@ already open. **File → Open new window** opens another.
 - **Places.** This PC lists drives and public folders. Quick access uses the
   public folders, because the desktop runs as SYSTEM and does not
   impersonate the signed-in user.
-- **Navigation.** Breadcrumbs, an editable address bar taking drive and UNC
-  paths, Back, Forward and Up. A navigation that fails keeps the current
-  folder and history.
-- **Views.** Details, small icons and large icons; hidden items and file
-  extensions; sortable, resizable columns. Folders sort ahead of files.
+- **Navigation.** Breadcrumbs, an editable address bar taking drive, UNC and
+  file paths, Back, Forward and Up. A file's path opens its folder with the
+  file selected. Esc, or clicking elsewhere, leaves the address bar. A
+  navigation that fails keeps the current folder and history, and leaves the
+  typed address selected for correction. Going up selects the folder it came
+  from.
+- **Views.** Details, small icons and large icons; hidden items, shown faded,
+  and file extensions; sortable, resizable columns. Folders sort ahead of
+  files, and numbers in names sort by value. An empty folder or search says
+  so.
 - **Search.** Recursive, by case-insensitive name or `*` and `?` wildcards.
   Folders it can't read are counted in the status.
 - **File operations.** New folder and text document, inline rename, copy,
-  cut and paste of files and folder trees, drag to move and Ctrl-drag to
-  copy, and delete. Copying into the same folder picks a new name. An
-  existing destination is never overwritten or merged.
+  cut and paste of files and folder trees, drag and drop, and delete.
+  Copying into the same folder picks a new name. An existing destination is
+  never overwritten or merged. Moving a folder to another drive copies it,
+  then deletes the original. A folder can't be moved into itself.
+- **Drag and drop.** Dropping onto a folder in the list or the navigation
+  pane moves items on the same drive and copies them to another; holding
+  Ctrl copies. The target is highlighted and the status line says what a
+  drop will do. Dropping items onto themselves, or moving them to the folder
+  they are in, does nothing, and Esc cancels a drag.
 - **Delete is permanent.** There is no Recycle Bin here. It asks for
-  confirmation inline.
+  confirmation inline: Enter deletes and Esc keeps the items.
 - **Undo.** Ctrl+Z reverses up to 20 recent copies, creations, renames and
-  moves. It checks file identities first and refuses to remove a copy that
-  has changed since.
+  moves, and selects what it restores. It checks file identities first and
+  refuses to remove a copy that has changed since.
 - **Open** starts the file's associated program on the background desktop
   under SYSTEM, in the workspace's job. It does not use `ShellExecute` or
   DDE, which could redirect the launch into an interactive session.
@@ -230,13 +258,17 @@ target.
 | Ctrl+Shift+N | New folder |
 | Delete | Delete permanently, after confirming |
 | Alt+Enter | Properties |
-| Escape | Cancel a pending delete, drag or rename; clear the search |
+| Ctrl+Shift+C | Copy path |
+| Ctrl+N / Ctrl+W | Open a new window / Close the window |
+| Enter | Open the selected item, or press the focused button |
+| Escape | Cancel a pending delete, drag or rename; clear the search; leave the address bar |
 
 Not provided: the Recycle Bin, shell extensions, indexed search, thumbnails,
 editable ACLs and property sheets, archive folders, and OLE dragging into
-other applications. Associations that need UWP activation, DDE or an
-interactive user session may not work. Moving a folder across volumes can
-fail; copy it and delete the original.
+other applications. Each File Explorer window is its own process, so items
+can't be dragged between windows; cut and paste work between them.
+Associations that need UWP activation, DDE or an interactive user session
+may not work.
 
 ## Processes and cleanup
 
@@ -244,8 +276,9 @@ Every program the workspace starts, the built-in tools included, runs with
 the SYSTEM token on the background desktop, with no inherited handles, and is
 assigned to a kill-on-close job before it resumes. Ending the workspace
 closes the job, which ends them all. The built-in tools are the Agent
-executable in another role, and turn on version 6 common controls only for
-their own UI thread; nothing changes a global theme or desktop setting.
+executable in another role, started without a console, so no console host
+runs beside them. They turn on version 6 common controls only for their own
+UI thread; nothing changes a global theme or desktop setting.
 
 ## Tests
 

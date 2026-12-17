@@ -315,8 +315,12 @@ The [background mode](background-mode.md) tests are in
 `agent/src/remote/background/tests`, `agent/src/remote/background/input_tests`
 and `agent/windows/remote-screen/src/background.rs`. Each must run in its own
 SYSTEM process in Session 0, with no background workspace open, for example
-from a scheduled task that runs the test executable as SYSTEM. They write
-their screenshots as `.bmp` files to that process's temporary directory.
+from a scheduled task that runs the test executable as SYSTEM. Stop the
+MeshRMM service first if the device runs one. The tests start the built-in
+tools from the Agent executable named by `MESHRMM_BACKGROUND_TEST_AGENT`, such
+as `target\release\meshrmm-agent.exe`. They write their screenshots as `.bmp`
+files to `MESHRMM_BACKGROUND_PROOF_DIR`, or else to that process's temporary
+directory.
 
 - `remote::background::tests::session_zero_gui`: the launcher, text and
   PowerShell keyboard input, Registry Editor rendering, H.264 output, and
