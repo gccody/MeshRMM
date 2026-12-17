@@ -3526,6 +3526,7 @@ dependencies = [
  "libc",
  "libloading",
  "meshrmm-audio",
+ "meshrmm-authenticode",
  "meshrmm-chat",
  "meshrmm-clipboard",
  "meshrmm-file-transfer",

@@ -280,6 +280,13 @@ async fn run_agent() -> anyhow::Result<()> {
         config_path = %config.config_path.display(),
         "MeshRMM Agent process started"
     );
+    // Checked once logging has started, so the log says why the service won't start.
+    #[cfg(windows)]
+    if let Err(error) = config.check_signer() {
+        tracing::error!(error = format!("{error:#}"), "the Agent can't start");
+        logging::flush();
+        return Err(error);
+    }
     match mode {
         #[cfg(windows)]
         ExecutionMode::Service => service::run(config),

@@ -17,7 +17,8 @@ const LENGTH_BYTES: usize = 4;
 
 /// How the signature encodes the slot's attribute up to the slot itself: a
 /// browser finds the slot in a signed build by searching its certificate
-/// table for these bytes, which occur exactly once.
+/// table for these bytes, which occur exactly once. The website has a copy
+/// (`dashboard/features/enrollment/installer.ts`).
 pub const SLOT_HEADER: [u8; 34] = [
     0x30, 0x82, 0x08, 0x1e, // the attribute, a SEQUENCE
     0x06, 0x14, // its type

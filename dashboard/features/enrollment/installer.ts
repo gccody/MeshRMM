@@ -1,7 +1,10 @@
-// Builds an enrolled Agent installer: for Windows, the published binary
-// followed by the bootstrap JSON and a trailer the Agent reads from the end of
-// its own file; for macOS and Linux, a terminal command, since appending to a
-// signed Mac app would break its signature.
+// Builds an enrolled Agent installer. For Windows, the build the server
+// publishes with the enrollment written into it: into the enrollment slot of
+// its signature when the server signs the Windows builds with its company's
+// certificate, which keeps that signature valid, or else after the build,
+// with a trailer the Agent reads from the end of its own file. For macOS and
+// Linux, a terminal command, since appending to a signed Mac app would break
+// its signature.
 export type AgentPlatform = WindowsPlatform | "macos" | "linux";
 // Windows installs from a downloaded installer, one for each architecture.
 export type WindowsPlatform = "windows-x64" | "windows-arm64";
@@ -65,11 +68,16 @@ function installArguments(origin: string, bootstrap: AgentInstallerBootstrap) {
   return { base: origin.replace(/\/+$/, ""), authorization };
 }
 
-// The SHA-256 the update manifest gives `target`'s build, or null when it
-// lists none.
+type ManifestRelease = { sha256?: unknown; authenticode?: { sha256?: unknown } | null };
+
+// The SHA-256 the update manifest gives the build the server publishes for
+// `target`, or null when it lists none: the build the server signed with its
+// company's certificate, which it serves in place of the release's, if it
+// lists one.
 export function publishedChecksum(manifest: unknown, target: string): string | null {
-  const releases = (manifest as { releases?: Record<string, { sha256?: unknown }> } | null)?.releases;
-  const checksum = releases?.[target]?.sha256;
+  const releases = (manifest as { releases?: Record<string, ManifestRelease> } | null)?.releases;
+  const release = releases?.[target];
+  const checksum = release?.authenticode ? release.authenticode.sha256 : release?.sha256;
   return typeof checksum === "string" && /^[a-fA-F0-9]{64}$/.test(checksum) ? checksum.toLowerCase() : null;
 }
 
@@ -78,24 +86,102 @@ export async function sha256Hex(data: ArrayBuffer): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// How a signed build's signature encodes its enrollment slot, up to the slot
+// itself, which follows: the bytes crates/authenticode/src/enrollment.rs
+// writes. They occur once in the signature.
+export const ENROLLMENT_SLOT_HEADER = new Uint8Array([
+  0x30, 0x82, 0x08, 0x1e, 0x06, 0x14, 0x69, 0xe4, 0x90, 0xb6, 0x9c, 0x9d, 0xdc, 0xf2, 0x9a, 0xe7, 0x88, 0xf0, 0xaf,
+  0xc7, 0xf8, 0xf6, 0xe5, 0x8b, 0x70, 0x02, 0x31, 0x82, 0x08, 0x04, 0x04, 0x82, 0x08, 0x00,
+]);
+export const ENROLLMENT_SLOT_BYTES = 2048;
+
+const NOT_AN_INSTALLER = "The published Agent installer is not a valid Windows executable.";
+
+// Where the Windows executable `bytes` keeps its Authenticode signature, its
+// certificate table, or null when it is unsigned.
+export function certificateTable(bytes: Uint8Array): { start: number; end: number } | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u16 = (offset: number) => (offset + 2 <= bytes.length ? view.getUint16(offset, true) : -1);
+  const u32 = (offset: number) => (offset + 4 <= bytes.length ? view.getUint32(offset, true) : -1);
+  const pe = u32(0x3c);
+  if (u16(0) !== 0x5a4d || pe < 0 || u32(pe) !== 0x4550) throw new Error(NOT_AN_INSTALLER);
+  const optional = pe + 24;
+  const magic = u16(optional);
+  // Where the data directories start, for PE32 and PE32+.
+  const directories = magic === 0x10b ? optional + 96 : magic === 0x20b ? optional + 112 : -1;
+  if (directories < 0) throw new Error(NOT_AN_INSTALLER);
+  // The fifth directory, the certificate table, must be in the optional header.
+  if (u32(directories - 4) < 5 || u16(pe + 20) < directories + 40 - optional) return null;
+  const start = u32(directories + 32);
+  const size = u32(directories + 36);
+  if (start < 0 || size < 0) throw new Error(NOT_AN_INSTALLER);
+  if (size === 0) return null;
+  if (start + size !== bytes.length) throw new Error("The published Agent installer's signature is malformed.");
+  return { start, end: start + size };
+}
+
+// The offset of the only `needle` in `bytes` from `start` to `end`, or null
+// when there is none or more than one.
+function findOnce(bytes: Uint8Array, needle: Uint8Array, start: number, end: number): number | null {
+  let found: number | null = null;
+  for (let at = bytes.indexOf(needle[0], start); at >= 0 && at + needle.length <= end; at = bytes.indexOf(needle[0], at + 1)) {
+    if (needle.every((byte, index) => bytes[at + index] === byte)) {
+      if (found !== null) return null;
+      found = at;
+    }
+  }
+  return found;
+}
+
+// Writes `config` into the empty enrollment slot of `bytes`, a build the
+// server signed: its length as a big-endian u32, the config, then zeros. The
+// signature doesn't cover the slot, so it stays valid.
+function writeEnrollmentSlot(bytes: Uint8Array, table: { start: number; end: number }, config: Uint8Array) {
+  const header = findOnce(bytes, ENROLLMENT_SLOT_HEADER, table.start, table.end);
+  const slot = header === null ? -1 : header + ENROLLMENT_SLOT_HEADER.length;
+  if (slot < 0 || slot + ENROLLMENT_SLOT_BYTES > table.end || bytes.subarray(slot, slot + ENROLLMENT_SLOT_BYTES).some((byte) => byte !== 0)) {
+    throw new Error("The published Agent installer is signed, but not by this server.");
+  }
+  if (config.length > ENROLLMENT_SLOT_BYTES - 4) {
+    throw new Error("The Agent installer authorization is too large.");
+  }
+  new DataView(bytes.buffer, bytes.byteOffset).setUint32(slot, config.length, false);
+  bytes.set(config, slot + 4);
+}
+
+// The build `binary` enrolled with `bootstrap`: written into its enrollment
+// slot when the server signed it, or else
 // binary || config JSON || u64 little-endian config length || magic
 export function enrolledInstaller(binary: ArrayBuffer, bootstrap: AgentInstallerBootstrap): Blob {
   const config = new TextEncoder().encode(JSON.stringify(bootstrap));
+  const type = "application/vnd.microsoft.portable-executable";
+  const bytes = new Uint8Array(binary.slice(0));
+  const table = certificateTable(bytes);
+  if (table) {
+    writeEnrollmentSlot(bytes, table, config);
+    return new Blob([bytes], { type });
+  }
   const magic = new TextEncoder().encode(ENROLLMENT_MAGIC);
   const trailer = new Uint8Array(8 + magic.length);
   new DataView(trailer.buffer).setBigUint64(0, BigInt(config.length), true);
   trailer.set(magic, 8);
-  return new Blob([binary, config, trailer], { type: "application/vnd.microsoft.portable-executable" });
+  return new Blob([bytes, config, trailer], { type });
 }
 
-// Fetches the published Windows installer for `platform`, checks it against
-// the update manifest's SHA-256, and saves it with `bootstrap` appended.
-export async function downloadEnrolledInstaller(platform: WindowsPlatform, bootstrap: AgentInstallerBootstrap) {
+// Fetches the Windows build the server publishes for `platform` and checks
+// it against the update manifest's SHA-256. While the server is signing its
+// Windows builds with its company's certificate, or when it could not, it
+// says so instead, and that is the error.
+export async function fetchInstallerBuild(platform: WindowsPlatform): Promise<ArrayBuffer> {
   const asset = INSTALLER_ASSETS[platform];
   const [binaryResponse, manifestResponse] = await Promise.all([
     fetch(asset.binary, { cache: "no-store" }),
     fetch(UPDATE_MANIFEST, { cache: "no-store" }),
   ]);
+  if (binaryResponse.status === 503) {
+    const answer = (await binaryResponse.json().catch(() => null)) as { error?: unknown } | null;
+    throw new Error(typeof answer?.error === "string" ? answer.error : "The Agent installer is not available yet. Try again in a few minutes.");
+  }
   if (!binaryResponse.ok || !manifestResponse.ok) {
     throw new Error("The selected Agent installer has not been published yet.");
   }
@@ -107,6 +193,17 @@ export async function downloadEnrolledInstaller(platform: WindowsPlatform, boots
   if ((await sha256Hex(binary)) !== expectedChecksum) {
     throw new Error("The Agent installer failed its SHA-256 integrity check.");
   }
+  return binary;
+}
+
+// Fetches the build for `platform` and saves it enrolled with `bootstrap`.
+export async function downloadEnrolledInstaller(platform: WindowsPlatform, bootstrap: AgentInstallerBootstrap) {
+  saveEnrolledInstaller(platform, await fetchInstallerBuild(platform), bootstrap);
+}
+
+// Saves `binary`, from fetchInstallerBuild, enrolled with `bootstrap`.
+export function saveEnrolledInstaller(platform: WindowsPlatform, binary: ArrayBuffer, bootstrap: AgentInstallerBootstrap) {
+  const asset = INSTALLER_ASSETS[platform];
   const downloadUrl = URL.createObjectURL(enrolledInstaller(binary, bootstrap));
   const link = document.createElement("a");
   link.href = downloadUrl;

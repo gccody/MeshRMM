@@ -175,8 +175,9 @@ fn is_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The origin of `url`, as `scheme://host[:port]`.
-fn origin_of(url: &str) -> Option<String> {
+/// The origin of `url`, as `scheme://host[:port]`, which is how a MeshRMM
+/// server's signature names it.
+pub fn origin_of(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
     url.has_host().then(|| url.origin().ascii_serialization())
 }

@@ -4,15 +4,17 @@ import { type AuthorizedFetch, errorMessage } from "../../lib/http";
 import {
   type AgentInstallerBootstrap,
   type AgentPlatform,
-  downloadEnrolledInstaller,
+  fetchInstallerBuild,
   isWindowsPlatform,
   linuxInstallCommand,
   macInstallCommand,
+  saveEnrolledInstaller,
 } from "./installer";
 
 // Authorizes a one-time enrollment. For Windows it verifies the published
-// installer and downloads it with the enrollment appended; for macOS and Linux
-// it shows the terminal command that installs the Agent.
+// installer first, so one the server can't serve yet costs no authorization,
+// and downloads it with the enrollment written in; for macOS and Linux it
+// shows the terminal command that installs the Agent.
 export function useInstallerDownload(authorizedFetch: AuthorizedFetch) {
   const [platform, setPlatform] = useState<AgentPlatform>("windows-x64");
   const [isDownloading, setIsDownloading] = useState(false);
@@ -50,7 +52,7 @@ export function useInstallerDownload(authorizedFetch: AuthorizedFetch) {
     event.preventDefault();
     setIsDownloading(true);
     setError(null);
-    try {
+    const authorize = async () => {
       const bootstrapResponse = await authorizedFetch("/v1/agent-installers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -59,13 +61,17 @@ export function useInstallerDownload(authorizedFetch: AuthorizedFetch) {
       if (!bootstrapResponse.ok) {
         throw new Error(await errorMessage(bootstrapResponse, "The Agent installer could not be authorized."));
       }
-      const bootstrap = (await bootstrapResponse.json()) as AgentInstallerBootstrap;
+      return (await bootstrapResponse.json()) as AgentInstallerBootstrap;
+    };
+    try {
       if (!isWindowsPlatform(platform)) {
+        const bootstrap = await authorize();
         setCommand((platform === "macos" ? macInstallCommand : linuxInstallCommand)(bootstrap.server, bootstrap));
         setDownloaded(true);
         return;
       }
-      await downloadEnrolledInstaller(platform, bootstrap);
+      const binary = await fetchInstallerBuild(platform);
+      saveEnrolledInstaller(platform, binary, await authorize());
       setDownloaded(true);
     } catch (downloadError) {
       setError(downloadError instanceof Error ? downloadError.message : "The Agent installer could not be created.");

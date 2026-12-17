@@ -107,6 +107,12 @@ pub fn check_and_stage(config: &Config) -> anyhow::Result<Option<StagedUpdate>> 
     let Some(release) = manifest.newer_release(TARGET, CURRENT_VERSION)? else {
         return Ok(None);
     };
+    // An Agent signed with its company's certificate takes only the build its server signed, so
+    // it stays signed; an unsigned one takes that build too once its own server offers it.
+    let signed = meshrmm_self_update::windows::own_signature()?.is_some();
+    let origin = meshrmm_self_update::origin_of(&config.server)
+        .context("the Agent's server URL has no origin")?;
+    let release = release.windows_download(signed, Some(&origin))?;
 
     let update_directory = prepare_update_directory(config_directory)
         .context("failed to prepare a private Agent update directory")?;
@@ -139,7 +145,12 @@ pub fn check_and_stage(config: &Config) -> anyhow::Result<Option<StagedUpdate>> 
         .context("failed to download the Agent update")?
         .into_body()
         .into_reader();
-    let verified = stage_executable(body, &staged, &release, || {
+    let build = Build {
+        release: &release,
+        signed,
+        origin: &origin,
+    };
+    let verified = stage_executable(body, &staged, &build, || {
         // Only a complete download uses an attempt, so one cut short is retried on the backoff.
         crate::installer::replace_file(&attempts_path, &serde_json::to_vec(&attempt)?)
             .context("failed to record the Agent update attempt")
@@ -619,14 +630,24 @@ fn http_agent() -> ureq::Agent {
 /// Downloads the Agent update from `body` into `staged`, a new file in the private update
 /// directory, and checks that it is the release and a Windows executable; see
 /// [`crate::update_download`]. `complete` runs once the whole of it has arrived.
+/// The build of a release an Agent downloads (see `Release::windows_download`), for an Agent
+/// that is `signed` with its company's certificate or not, and whose server is at `origin`.
+struct Build<'a> {
+    release: &'a meshrmm_self_update::Release,
+    signed: bool,
+    origin: &'a str,
+}
+
+/// Downloads `build` to `staged` and checks it: its SHA-256, then its Authenticode digest, which
+/// the release key signed, and its signature, which Windows must trust if it has one.
 fn stage_executable(
     body: impl std::io::Read,
     staged: &Path,
-    release: &meshrmm_self_update::Release,
+    build: &Build,
     complete: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<crate::update_download::Verified> {
     let verified =
-        crate::update_download::download(body, staged, MAX_UPDATE_BYTES, release, complete)?;
+        crate::update_download::download(body, staged, MAX_UPDATE_BYTES, build.release, complete)?;
     let mut header = [0; 2];
     let mut file = verified.file();
     file.seek(std::io::SeekFrom::Start(0))
@@ -634,6 +655,13 @@ fn stage_executable(
         .context("failed to read the downloaded Agent update")?;
     if header != *b"MZ" {
         bail!("downloaded Agent update is not a Windows executable");
+    }
+    let signature =
+        build
+            .release
+            .verify_windows_build(&mut file, build.signed, Some(build.origin))?;
+    if signature.is_some() {
+        meshrmm_self_update::windows::verify_trust(staged, verified.file())?;
     }
     Ok(verified)
 }
@@ -729,24 +757,99 @@ mod tests {
         assert!(std::fs::read_dir(&updates).unwrap().next().is_none());
     }
 
+    use meshrmm_authenticode::testing::{self, TestSigner};
+    use meshrmm_authenticode::{Statement, hex, image_digest};
+    use meshrmm_self_update::Release;
+
+    const ORIGIN: &str = "https://rmm.example.com";
+
+    /// A release whose build is `bytes`, an Agent built from `code`.
+    fn release_of_build(code: &[u8], bytes: &[u8]) -> Release {
+        Release {
+            authenticode_sha256: Some(hex(&image_digest(&testing::pe(code)).unwrap())),
+            ..release_of_bytes(bytes)
+        }
+    }
+
+    /// Stages `bytes`, an Agent built from `code`, for an Agent of the server at [`ORIGIN`].
+    fn stage(
+        path: &Path,
+        code: &[u8],
+        bytes: &[u8],
+        signed: bool,
+    ) -> anyhow::Result<crate::update_download::Verified> {
+        let release = release_of_build(code, bytes);
+        let build = Build {
+            release: &release,
+            signed,
+            origin: ORIGIN,
+        };
+        stage_executable(bytes, path, &build, || Ok(()))
+    }
+
+    fn signed_for(origin: &str, code: &[u8]) -> Vec<u8> {
+        TestSigner::new("Contoso Ltd").sign(
+            &testing::pe(code),
+            &Statement {
+                origin: Some(origin),
+                program_name: Some("MeshRMM Agent"),
+                enrollment_slot: true,
+            },
+        )
+    }
+
     #[test]
     fn stages_only_a_verified_windows_executable() {
         let staging = Staging::new();
-        let build = b"MZ a Windows build".repeat(10_000);
+        let code = b"a Windows build".repeat(10_000);
+        let build = testing::pe(&code);
         let path = staging
             .0
             .join(format!("agent-1.2.3-{}.exe", unique_suffix()));
-        let verified =
-            stage_executable(&build[..], &path, &release_of_bytes(&build), || Ok(())).unwrap();
+        let verified = stage(&path, &code, &build, false).unwrap();
         assert_eq!(verified.keep(), path);
         assert_eq!(std::fs::read(&path).unwrap(), build);
         std::fs::remove_file(&path).unwrap();
         // A signed build that is not an executable is refused, and removed.
         let script = b"#!/bin/sh".repeat(10_000);
-        let error = stage_executable(&script[..], &path, &release_of_bytes(&script), || Ok(()))
-            .err()
-            .unwrap();
-        assert!(format!("{error:#}").contains("not a Windows executable"));
+        let error = format!("{:#}", stage(&path, &code, &script, false).err().unwrap());
+        assert!(error.contains("not a Windows executable"), "{error}");
+        // So is one whose Authenticode digest the release key didn't sign, though the server
+        // vouched for its SHA-256.
+        let other = testing::pe(b"another build");
+        let error = format!("{:#}", stage(&path, &code, &other, false).err().unwrap());
+        assert!(error.contains("Authenticode digest"), "{error}");
+        assert!(staging.names().is_empty(), "{:?}", staging.names());
+    }
+
+    #[test]
+    fn a_signed_build_must_be_the_server_s_and_trusted_by_windows() {
+        let staging = Staging::new();
+        let path = staging
+            .0
+            .join(format!("agent-1.2.3-{}.exe", unique_suffix()));
+        let code = b"agent";
+        // An Agent signed with its company's certificate refuses an unsigned build.
+        let error = format!(
+            "{:#}",
+            stage(&path, code, &testing::pe(code), true).err().unwrap()
+        );
+        assert!(error.contains("not signed"), "{error}");
+        // And a build signed for another server.
+        let other = signed_for("https://rmm.example.net", code);
+        let error = format!("{:#}", stage(&path, code, &other, true).err().unwrap());
+        assert!(
+            error.contains("signed for https://rmm.example.net"),
+            "{error}"
+        );
+        // Its server's build is checked by Windows too, which doesn't trust the test
+        // certificate authority.
+        let build = signed_for(ORIGIN, code);
+        for signed in [true, false] {
+            let error = format!("{:#}", stage(&path, code, &build, signed).err().unwrap());
+            assert!(error.contains("Windows does not trust"), "{error}");
+            assert!(error.contains("0x800b0109"), "{error}");
+        }
         assert!(staging.names().is_empty(), "{:?}", staging.names());
     }
 
@@ -757,11 +860,9 @@ mod tests {
         }
         let config = private_directory::test_support::scratch("staged-update");
         let updates = prepare_update_directory(&config).unwrap();
-        let build = b"MZ a Windows build".to_vec();
+        let build = testing::pe(b"agent");
         let path = updates.join(format!("agent-1.2.3-{}.exe", unique_suffix()));
-        let staged = stage_executable(&build[..], &path, &release_of_bytes(&build), || Ok(()))
-            .unwrap()
-            .keep();
+        let staged = stage(&path, b"agent", &build, false).unwrap().keep();
         assert_eq!(
             private_directory::test_support::sddl_of(&staged),
             private_directory::test_support::INHERITED_FILE

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
@@ -66,8 +67,22 @@ impl Invocation {
 pub fn launch_if_embedded() -> anyhow::Result<bool> {
     let executable = std::env::current_exe().context("could not locate the Agent installer")?;
     let bytes = std::fs::read(&executable).context("could not read the Agent installer")?;
-    if parse_embedded(&bytes)?.is_none() {
-        return Ok(false);
+    // An installer that can't be used is refused before Windows asks for approval.
+    let usable = parse_embedded(&bytes).and_then(|embedded| {
+        embedded
+            .map(|embedded| embedded.bootstrap().map(drop))
+            .transpose()
+    });
+    match usable {
+        Ok(Some(())) => {}
+        Ok(None) => return Ok(false),
+        Err(error) => {
+            message(
+                &format!("MeshRMM Agent installation failed:\n\n{error:#}"),
+                true,
+            );
+            return Err(error);
+        }
     }
 
     let operation = wide(OsStr::new("runas"));
@@ -252,7 +267,7 @@ fn install(keep_installed: bool) -> anyhow::Result<Installed> {
     {
         return Ok(Installed::Already);
     }
-    let bootstrap = enrollment::validate_bootstrap(embedded.bootstrap)?;
+    let bootstrap = embedded.bootstrap()?;
     std::fs::create_dir_all(&install_directory)
         .with_context(|| format!("failed to create {}", install_directory.display()))?;
     // The credential and the SYSTEM update helper live here, and standard users may create
@@ -304,7 +319,7 @@ fn install(keep_installed: bool) -> anyhow::Result<Installed> {
         stop_service(service)?;
     }
 
-    replace_file(&agent_path, embedded.executable)?;
+    replace_file(&agent_path, &embedded.executable)?;
     replace_file(&config_path, &config_bytes)?;
 
     let service = register_service(
@@ -724,11 +739,68 @@ fn machine_name() -> anyhow::Result<String> {
 }
 
 struct EmbeddedInstaller<'a> {
-    executable: &'a [u8],
+    /// The Agent it installs: the installer without its enrollment.
+    executable: Cow<'a, [u8]>,
     bootstrap: &'a [u8],
+    /// The origin of the MeshRMM server that signed the installer with its company's
+    /// certificate, the only server it enrolls with.
+    signed_for: Option<String>,
 }
 
+impl EmbeddedInstaller<'_> {
+    /// The enrollment, checked.
+    fn bootstrap(&self) -> anyhow::Result<enrollment::InstallerBootstrap> {
+        let bootstrap = enrollment::validate_bootstrap(self.bootstrap)?;
+        if let Some(origin) = &self.signed_for
+            && meshrmm_self_update::origin_of(&bootstrap.server).as_ref() != Some(origin)
+        {
+            bail!(
+                "this installer was changed after it was downloaded: it is signed for the MeshRMM server at {origin}, but its enrollment is for {}. Download the installer again from your MeshRMM website",
+                bootstrap.server
+            );
+        }
+        Ok(bootstrap)
+    }
+}
+
+/// The enrollment in the installer `bytes`, and the Agent it installs; `None` for a plain Agent.
+///
+/// A build the company's MeshRMM server signed carries the enrollment in its signature's
+/// enrollment slot, which the signature doesn't cover, so the website writes each device's
+/// enrollment there without invalidating it (see `meshrmm_authenticode::enrollment`). It enrolls
+/// only with the server the signature names, and installs itself with the slot emptied, which
+/// is the build the server signed. An unsigned build carries its enrollment appended instead.
 fn parse_embedded(bytes: &[u8]) -> anyhow::Result<Option<EmbeddedInstaller<'_>>> {
+    let signature = meshrmm_authenticode::verify(bytes).context(
+        "this installer's code signature is not valid, so it was changed or damaged after it was downloaded. Download the installer again from your MeshRMM website",
+    )?;
+    let Some(signature) = signature else {
+        return parse_appended(bytes);
+    };
+    let Some(slot) = signature.enrollment_slot else {
+        return Ok(None);
+    };
+    // The slot is inside `bytes`, whose length is a `usize`.
+    let slot = slot.start as usize..slot.end as usize;
+    let Some(bootstrap) = meshrmm_authenticode::enrollment::read(&bytes[slot.clone()])
+        .context("this installer's enrollment is damaged; download the installer again")?
+    else {
+        return Ok(None);
+    };
+    let origin = signature
+        .origin
+        .context("this installer's signature names no MeshRMM server")?;
+    let mut executable = bytes.to_vec();
+    executable[slot].fill(0);
+    Ok(Some(EmbeddedInstaller {
+        executable: Cow::Owned(executable),
+        bootstrap,
+        signed_for: Some(origin),
+    }))
+}
+
+/// An unsigned build's enrollment, appended with its length and [`ENROLLMENT_MAGIC`].
+fn parse_appended(bytes: &[u8]) -> anyhow::Result<Option<EmbeddedInstaller<'_>>> {
     let trailer_size = CONFIG_LENGTH_BYTES + ENROLLMENT_MAGIC.len();
     if bytes.len() < trailer_size || !bytes.ends_with(ENROLLMENT_MAGIC) {
         return Ok(None);
@@ -746,8 +818,9 @@ fn parse_embedded(bytes: &[u8]) -> anyhow::Result<Option<EmbeddedInstaller<'_>>>
     }
     let config_offset = length_offset - config_length;
     Ok(Some(EmbeddedInstaller {
-        executable: &bytes[..config_offset],
+        executable: Cow::Borrowed(&bytes[..config_offset]),
         bootstrap: &bytes[config_offset..length_offset],
+        signed_for: None,
     }))
 }
 
@@ -769,20 +842,123 @@ fn message(text: &str, error: bool) {
 mod tests {
     use super::*;
 
+    use meshrmm_authenticode::testing::{self, TestSigner};
+    use meshrmm_authenticode::{Statement, enrollment as slot};
+
+    const ORIGIN: &str = "https://rmm.example.com";
+
+    fn bootstrap_for(server: &str) -> Vec<u8> {
+        format!(
+            r#"{{"server":"{server}","install_token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_unix_ms":4102444800000}}"#
+        )
+        .into_bytes()
+    }
+
+    /// The Agent build a company's server signed for [`ORIGIN`], with an empty enrollment slot.
+    fn signed_build(signer: &TestSigner) -> Vec<u8> {
+        signer.sign(
+            &testing::pe(b"agent"),
+            &Statement {
+                origin: Some(ORIGIN),
+                program_name: Some("MeshRMM Agent"),
+                enrollment_slot: true,
+            },
+        )
+    }
+
+    /// `build` with `bootstrap` written into its enrollment slot, as the website does.
+    fn enrolled(build: &[u8], bootstrap: &[u8]) -> Vec<u8> {
+        let slot = meshrmm_authenticode::verify(build)
+            .unwrap()
+            .unwrap()
+            .enrollment_slot
+            .unwrap();
+        let mut installer = build.to_vec();
+        slot::write(
+            &mut installer[slot.start as usize..slot.end as usize],
+            bootstrap,
+        )
+        .unwrap();
+        installer
+    }
+
     #[test]
     fn extracts_appended_enrollment_without_copying_it_into_installed_binary() {
-        let executable = b"mock-pe-image";
-        let config = br#"{"server":"https://example.com","install_token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at_unix_ms":4102444800000}"#;
-        let mut bytes = executable.to_vec();
-        bytes.extend_from_slice(config);
+        let executable = testing::pe(b"agent");
+        let config = bootstrap_for("https://example.com");
+        let mut bytes = executable.clone();
+        bytes.extend_from_slice(&config);
         bytes.extend_from_slice(&(config.len() as u64).to_le_bytes());
         bytes.extend_from_slice(ENROLLMENT_MAGIC);
 
         let parsed = parse_embedded(&bytes).unwrap().unwrap();
         assert_eq!(parsed.executable, executable);
         assert_eq!(parsed.bootstrap, config);
-        let bootstrap = crate::enrollment::validate_bootstrap(parsed.bootstrap).unwrap();
-        assert_eq!(bootstrap.server, "https://example.com");
+        assert_eq!(parsed.signed_for, None);
+        assert_eq!(parsed.bootstrap().unwrap().server, "https://example.com");
+    }
+
+    #[test]
+    fn a_signed_installer_installs_the_build_its_server_signed() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let build = signed_build(&signer);
+        for server in [
+            ORIGIN,
+            "https://rmm.example.com/",
+            "https://RMM.example.com:443",
+        ] {
+            let config = bootstrap_for(server);
+            let installer = enrolled(&build, &config);
+            let parsed = parse_embedded(&installer).unwrap().unwrap();
+            assert_eq!(parsed.signed_for.as_deref(), Some(ORIGIN));
+            assert_eq!(parsed.bootstrap, config);
+            assert_eq!(parsed.bootstrap().unwrap().server, server);
+            // Byte for byte the build the server signed, with its slot empty.
+            assert_eq!(parsed.executable, build);
+        }
+    }
+
+    #[test]
+    fn a_signed_installer_refuses_another_server_or_a_change() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let build = signed_build(&signer);
+
+        // Re-pointed: its slot names another server. Its signature still holds, since the
+        // slot isn't signed, but the enrollment is refused.
+        for server in [
+            "https://rmm.example.net",
+            "https://rmm.example.com:8443",
+            "https://evil.example/rmm.example.com",
+        ] {
+            let installer = enrolled(&build, &bootstrap_for(server));
+            let parsed = parse_embedded(&installer).unwrap().unwrap();
+            let error = format!("{:#}", parsed.bootstrap().err().unwrap());
+            assert!(error.contains("changed after it was downloaded"), "{error}");
+        }
+
+        let installer = enrolled(&build, &bootstrap_for(ORIGIN));
+        // Changed code.
+        let mut changed = installer.clone();
+        changed[0x200] ^= 1;
+        let error = format!("{:#}", parse_embedded(&changed).err().unwrap());
+        assert!(error.contains("code signature is not valid"), "{error}");
+        // An enrollment appended to a signed build, as to an unsigned one.
+        let mut appended = build.clone();
+        let config = bootstrap_for("https://rmm.example.net");
+        appended.extend_from_slice(&config);
+        appended.extend_from_slice(&(config.len() as u64).to_le_bytes());
+        appended.extend_from_slice(ENROLLMENT_MAGIC);
+        assert!(parse_embedded(&appended).is_err());
+        // A damaged slot.
+        let slot = meshrmm_authenticode::verify(&installer)
+            .unwrap()
+            .unwrap()
+            .enrollment_slot
+            .unwrap();
+        let mut damaged = installer.clone();
+        damaged[slot.end as usize - 1] = 1;
+        let error = format!("{:#}", parse_embedded(&damaged).err().unwrap());
+        assert!(error.contains("enrollment is damaged"), "{error}");
     }
 
     #[test]
@@ -814,7 +990,19 @@ mod tests {
 
     #[test]
     fn ignores_regular_agent_binary() {
-        assert!(parse_embedded(b"mock-pe-image").unwrap().is_none());
+        assert!(parse_embedded(&testing::pe(b"agent")).unwrap().is_none());
+        // A signed build with its slot empty is a plain Agent too, as is one with no slot.
+        let signer = TestSigner::new("Contoso Ltd");
+        assert!(parse_embedded(&signed_build(&signer)).unwrap().is_none());
+        let viewer = signer.sign(
+            &testing::pe(b"agent"),
+            &Statement {
+                origin: Some(ORIGIN),
+                program_name: None,
+                enrollment_slot: false,
+            },
+        );
+        assert!(parse_embedded(&viewer).unwrap().is_none());
     }
 
     #[test]

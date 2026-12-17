@@ -52,6 +52,11 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
     let Some(release) = manifest.newer_release(CLIENT_WINDOWS_X64, CURRENT_VERSION)? else {
         return Ok(false);
     };
+    // A viewer signed with a company's certificate takes only a build a server signed, so it
+    // stays signed; an unsigned one takes that build too when the server offers it. The viewer
+    // connects to whichever server a technician opens it for, so it isn't bound to one.
+    let signed = meshrmm_self_update::windows::own_signature()?.is_some();
+    let release = release.windows_download(signed, None)?;
 
     tracing::info!(
         current_version = CURRENT_VERSION,
@@ -67,6 +72,8 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
     if !executable.starts_with(b"MZ") {
         bail!("downloaded client update is not a Windows executable");
     }
+    let signature =
+        release.verify_windows_build(&mut std::io::Cursor::new(&executable), signed, None)?;
     launch_status::report(LaunchStatus::InstallingUpdate {
         version: release.version.clone(),
     });
@@ -82,6 +89,10 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
     ));
     let helper_directory = helpers_directory().join(format!("{HELPER_DIRECTORY_PREFIX}{suffix}"));
     let scheduled = write_new_file(&staged, &executable)
+        .and_then(|()| match signature {
+            Some(_) => trusted(&staged),
+            None => Ok(()),
+        })
         .and_then(|()| start_helper(config, &current, &staged, &helper_directory));
     if let Err(error) = scheduled {
         remove_if_present(&staged);
@@ -279,6 +290,13 @@ fn install_update(
     remove_if_present(&backup);
     tracing::info!(target = %target.display(), "installed and launched the client update");
     Ok(())
+}
+
+/// Checks that Windows trusts the signature of the staged update at `path`.
+fn trusted(path: &Path) -> anyhow::Result<()> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("failed to read staged client update {}", path.display()))?;
+    meshrmm_self_update::windows::verify_trust(path, &file)
 }
 
 fn write_new_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
