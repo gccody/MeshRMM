@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use rcgen::{
     BasicConstraints, CertificateParams, CustomExtension, DistinguishedName, DnType,
-    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SerialNumber, date_time_ymd,
 };
 use ring::rand::SystemRandom;
 use ring::signature::{
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 
 use crate::der::{self, Reader};
 use crate::x509::Certificate;
-use crate::{Statement, ToBeSigned, embed, image_digest, oid, timestamp};
+use crate::{Statement, ToBeSigned, embed, image_digest, oid, time, timestamp};
 
 /// A minimal PE32+ executable: its headers, then one section holding `code`.
 /// Windows reads it as an image, though it doesn't run.
@@ -255,6 +255,38 @@ pub enum Chain {
     /// As [`Chain::Intermediate`], but the intermediate's extended key usage
     /// is code signing only.
     CodeSigningIntermediate,
+    /// As [`Chain::Intermediate`], but the intermediate's certificate was
+    /// valid only in 2001.
+    ExpiredIntermediate,
+    /// This many time-stamping certificate authorities in a row:
+    /// [`timestamp_root`] issued the first's certificate, each issued the
+    /// next's, and the last issued the authority's. The token includes them
+    /// all.
+    Intermediates(usize),
+    /// As [`Chain::Intermediates`] with two, but the first's certificate
+    /// allows no certificate authority below it (`pathLenConstraint` 0).
+    LimitedIntermediate,
+    /// Two certificate authorities that issued each other's certificates, one
+    /// of which issued the authority's. Neither is [`timestamp_root`]'s, and
+    /// the token includes both.
+    Cycle,
+    /// This many certificate authorities' certificates named as
+    /// [`timestamp_root`] is, with one key that isn't the root's, so that each
+    /// issued every other and the authority's. The token includes them all:
+    /// what anyone between a server and its time-stamping service could send
+    /// to make the chain as slow as possible to check.
+    SameNameAuthorities(usize),
+}
+
+/// When the stand-in authority's certificate is valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Validity {
+    /// From 1975 to 4096.
+    Always,
+    /// Only in 2001.
+    Expired,
+    /// From 2100.
+    NotYet,
 }
 
 /// The ESS signing certificate attributes the authority signs, which name
@@ -291,6 +323,7 @@ pub struct Stamp {
     /// The time it stamps, as a GeneralizedTime.
     pub time: String,
     pub usage: Usage,
+    pub validity: Validity,
     pub chain: Chain,
     pub named: Named,
     pub algorithm: Algorithm,
@@ -317,8 +350,9 @@ impl Default for Stamp {
             .unwrap()
             .as_secs();
         Self {
-            time: timestamp::generalized(i64::try_from(now).unwrap()),
+            time: time::generalized(i64::try_from(now).unwrap()),
             usage: Usage::TimeStamping,
+            validity: Validity::Always,
             chain: Chain::Root,
             named: Named::V2,
             algorithm: Algorithm::P256Sha256,
@@ -532,6 +566,14 @@ fn timestamp_authority(stamp: &Stamp, key: &KeyPair) -> (Vec<u8>, Vec<Vec<u8>>) 
         Usage::CodeSigning => params.custom_extensions.push(critical(oid::CODE_SIGNING)),
         Usage::None => {}
     }
+    match stamp.validity {
+        Validity::Always => {}
+        Validity::Expired => in_2001(&mut params),
+        Validity::NotYet => {
+            params.not_before = date_time_ymd(2100, 1, 1);
+            params.not_after = date_time_ymd(2101, 1, 1);
+        }
+    }
 
     let root = &*TIMESTAMP_ROOT;
     let issue = |issuer: &Authority| {
@@ -542,8 +584,7 @@ fn timestamp_authority(stamp: &Stamp, key: &KeyPair) -> (Vec<u8>, Vec<Vec<u8>>) 
             .to_vec()
     };
     let intermediate = |change: fn(&mut CertificateParams)| {
-        let mut params = authority_params("MeshRMM test timestamp CA");
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::TimeStamping];
+        let mut params = time_stamping_authority_params("MeshRMM test timestamp CA");
         change(&mut params);
         Authority::issued(params, root)
     };
@@ -561,7 +602,8 @@ fn timestamp_authority(stamp: &Stamp, key: &KeyPair) -> (Vec<u8>, Vec<Vec<u8>>) 
         | Chain::MissingIntermediate
         | Chain::NotAuthority
         | Chain::NoCertificateSigning
-        | Chain::CodeSigningIntermediate => {
+        | Chain::CodeSigningIntermediate
+        | Chain::ExpiredIntermediate => {
             let ca = intermediate(match stamp.chain {
                 Chain::NotAuthority => |params| params.is_ca = IsCa::ExplicitNoCa,
                 Chain::NoCertificateSigning => {
@@ -570,6 +612,7 @@ fn timestamp_authority(stamp: &Stamp, key: &KeyPair) -> (Vec<u8>, Vec<Vec<u8>>) 
                 Chain::CodeSigningIntermediate => {
                     |params| params.extended_key_usages = vec![ExtendedKeyUsagePurpose::CodeSigning]
                 }
+                Chain::ExpiredIntermediate => in_2001,
                 _ => |_| {},
             });
             let included = if stamp.chain == Chain::MissingIntermediate {
@@ -579,7 +622,79 @@ fn timestamp_authority(stamp: &Stamp, key: &KeyPair) -> (Vec<u8>, Vec<Vec<u8>>) 
             };
             (issue(&ca), included)
         }
+        Chain::Intermediates(count) => {
+            let mut issued: Vec<Authority> = Vec::new();
+            for number in 1..=count {
+                let params =
+                    time_stamping_authority_params(&format!("MeshRMM test timestamp CA {number}"));
+                let next = Authority::issued(params, issued.last().unwrap_or(root));
+                issued.push(next);
+            }
+            let included = issued.iter().map(|ca| ca.certificate.clone()).collect();
+            (issue(issued.last().unwrap_or(root)), included)
+        }
+        Chain::LimitedIntermediate => {
+            let mut params = time_stamping_authority_params("MeshRMM test timestamp CA 1");
+            params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+            let first = Authority::issued(params, root);
+            let params = time_stamping_authority_params("MeshRMM test timestamp CA 2");
+            let second = Authority::issued(params, &first);
+            let included = vec![first.certificate.clone(), second.certificate.clone()];
+            (issue(&second), included)
+        }
+        Chain::Cycle => {
+            let (first, second) = (
+                time_stamping_authority_params("MeshRMM test timestamp CA A"),
+                time_stamping_authority_params("MeshRMM test timestamp CA B"),
+            );
+            let (first_key, second_key) =
+                (KeyPair::generate().unwrap(), KeyPair::generate().unwrap());
+            let (by_first, by_second) = (
+                Issuer::from_params(&first, &first_key),
+                Issuer::from_params(&second, &second_key),
+            );
+            let certificate =
+                |params: &CertificateParams, key: &KeyPair, issuer: &Issuer<'_, &KeyPair>| {
+                    params.signed_by(key, issuer).unwrap().der().to_vec()
+                };
+            let included = vec![
+                certificate(&first, &first_key, &by_second),
+                certificate(&second, &second_key, &by_first),
+            ];
+            (certificate(&params, key, &by_first), included)
+        }
+        Chain::SameNameAuthorities(count) => {
+            let copies_key = KeyPair::generate().unwrap();
+            let included = (1..=count)
+                .map(|serial| {
+                    let mut params = authority_params(TIMESTAMP_ROOT_NAME);
+                    params.serial_number = Some(SerialNumber::from(serial as u64));
+                    params.self_signed(&copies_key).unwrap().der().to_vec()
+                })
+                .collect();
+            let copy = authority_params(TIMESTAMP_ROOT_NAME);
+            let authority = params
+                .signed_by(key, &Issuer::from_params(&copy, &copies_key))
+                .unwrap()
+                .der()
+                .to_vec();
+            (authority, included)
+        }
     }
+}
+
+/// The parameters of a certificate authority named `name` that may issue
+/// time-stamping authorities' certificates.
+fn time_stamping_authority_params(name: &str) -> CertificateParams {
+    let mut params = authority_params(name);
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::TimeStamping];
+    params
+}
+
+/// Makes `params` a certificate valid only in 2001.
+fn in_2001(params: &mut CertificateParams) {
+    params.not_before = date_time_ymd(2001, 1, 1);
+    params.not_after = date_time_ymd(2001, 12, 31);
 }
 
 /// The nonce in the TimeStampReq `request`, for a stand-in authority that

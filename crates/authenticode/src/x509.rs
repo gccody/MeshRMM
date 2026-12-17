@@ -1,12 +1,20 @@
 //! What an Authenticode check needs from an X.509 certificate: who issued it,
-//! its serial number, whom it names, its public key, what it may sign, and
-//! its issuer's signature of it.
+//! its serial number, whom it names, when it's valid, its public key, what it
+//! may sign, and its issuer's signature of it.
 use ring::signature::{self, UnparsedPublicKey};
 
 use crate::Error;
 use crate::cms::Hash;
-use crate::der::{self, Reader};
+use crate::der::{self, Reader, Tlv};
 use crate::oid;
+use crate::time;
+
+#[cfg(test)]
+thread_local! {
+    /// How many signatures this thread has checked, for tests of how much
+    /// work a check does.
+    pub(crate) static SIGNATURE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Debug)]
 pub(crate) struct Certificate<'a> {
@@ -22,6 +30,10 @@ pub(crate) struct Certificate<'a> {
     pub(crate) serial: &'a [u8],
     /// The subject's Name, encoded.
     pub(crate) subject: &'a [u8],
+    /// When it starts and stops being valid, in seconds since the Unix
+    /// epoch, if its times are written as RFC 5280 has them. A chain may
+    /// hold a certificate with other times, for Windows to check.
+    validity: Option<(i64, i64)>,
     pub(crate) key: PublicKey<'a>,
     /// The algorithm of the issuer's signature, and the signature.
     signature_algorithm: &'a [u8],
@@ -30,6 +42,9 @@ pub(crate) struct Certificate<'a> {
     usage: Option<ExtendedKeyUsage<'a>>,
     /// Whether its basic constraints make it a certificate authority.
     authority: bool,
+    /// How many certificate authorities its basic constraints allow below
+    /// it in a chain, if they limit them (`pathLenConstraint`).
+    pub(crate) path_length: Option<u64>,
     /// Whether its key usage extension allows signing certificates, if it
     /// has one.
     signs_certificates: Option<bool>,
@@ -106,7 +121,9 @@ impl<'a> Certificate<'a> {
         }
         tbs.expect(der::SEQUENCE)?; // signature
         let issuer = tbs.expect(der::SEQUENCE)?.raw;
-        tbs.expect(der::SEQUENCE)?; // validity
+        let mut validity = tbs.expect(der::SEQUENCE)?.contents();
+        let (not_before, not_after) = (validity.read()?, validity.read()?);
+        validity.finish()?;
         let subject = tbs.expect(der::SEQUENCE)?.raw;
         let key = public_key(tbs.expect(der::SEQUENCE)?.contents())?;
         tbs.optional(der::context_primitive(1))?;
@@ -122,13 +139,34 @@ impl<'a> Certificate<'a> {
             issuer,
             serial,
             subject,
+            validity: read_time(not_before).zip(read_time(not_after)),
             key,
             signature_algorithm,
             signature,
             usage: extensions.usage,
             authority: extensions.authority,
+            path_length: extensions.path_length,
             signs_certificates: extensions.signs_certificates,
         })
+    }
+
+    /// Whether the certificate is valid at `time`, in seconds since the Unix
+    /// epoch: not if its times can't be read.
+    pub(crate) fn valid_at(&self, time: i64) -> bool {
+        self.validity
+            .is_some_and(|(from, until)| (from..=until).contains(&time))
+    }
+
+    /// When the certificate is valid, for messages.
+    pub(crate) fn dates(&self) -> String {
+        match self.validity {
+            Some((from, until)) => format!(
+                "valid from {} until {}",
+                time::readable(from),
+                time::readable(until)
+            ),
+            None => "valid at times this check can't read".to_owned(),
+        }
     }
 
     /// Checks that `issuer` issued this certificate: that it's the issuer
@@ -208,6 +246,7 @@ impl<'a> Certificate<'a> {
 struct Extensions<'a> {
     usage: Option<ExtendedKeyUsage<'a>>,
     authority: bool,
+    path_length: Option<u64>,
     signs_certificates: Option<bool>,
 }
 
@@ -241,7 +280,9 @@ impl<'a> Extensions<'a> {
                     read.authority = constraints
                         .optional(der::BOOLEAN)?
                         .is_some_and(|flag| flag.value.iter().any(|&byte| byte != 0));
-                    constraints.optional(der::INTEGER)?; // pathLenConstraint
+                    read.path_length = constraints
+                        .optional(der::INTEGER)?
+                        .map(|limit| path_length(limit.value));
                     constraints.finish()?;
                     &mut constraints_seen
                 }
@@ -260,6 +301,33 @@ impl<'a> Extensions<'a> {
             }
         }
         Ok(read)
+    }
+}
+
+/// A pathLenConstraint's value, the INTEGER's contents. One larger than a
+/// `u64` allows as many as a `u64` counts; a negative one, which RFC 5280
+/// doesn't allow, allows none.
+fn path_length(value: &[u8]) -> u64 {
+    if value.first().is_none_or(|first| first & 0x80 != 0) {
+        return 0;
+    }
+    let significant = &value[value.iter().take_while(|&&byte| byte == 0).count()..];
+    if significant.len() > 8 {
+        return u64::MAX;
+    }
+    significant
+        .iter()
+        .fold(0, |limit, &byte| (limit << 8) | u64::from(byte))
+}
+
+/// The time a certificate's validity holds, `time`, in seconds since the
+/// Unix epoch, if it's a UTCTime or GeneralizedTime as RFC 5280 writes them.
+fn read_time(time: Tlv<'_>) -> Option<i64> {
+    let text = std::str::from_utf8(time.value).ok()?;
+    match time.tag {
+        der::UTC_TIME => time::utc_time(text),
+        der::GENERALIZED_TIME => time::generalized_time(text),
+        _ => None,
     }
 }
 
@@ -364,6 +432,8 @@ pub(crate) fn verify(
             ));
         }
     };
+    #[cfg(test)]
+    SIGNATURE_CHECKS.with(|checks| checks.set(checks.get() + 1));
     UnparsedPublicKey::new(scheme, bytes)
         .verify(message, signature)
         .map_err(|_| Error::BadSignature("the signer's signature does not verify"))
@@ -372,6 +442,28 @@ pub(crate) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_path_length_constraints() {
+        for (value, limit) in [
+            (&[0x00][..], 0),
+            (&[0x02], 2),
+            (&[0x00, 0x80], 128),
+            (&[0x00, 0x00, 0x01], 1),
+            (&[0x01, 0x02], 258),
+            (
+                &[0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+                i64::MAX as u64,
+            ),
+            (&[0x01, 0, 0, 0, 0, 0, 0, 0, 0], u64::MAX),
+            // Negative, and empty: neither allows any.
+            (&[0xff], 0),
+            (&[0x80, 0x01], 0),
+            (&[], 0),
+        ] {
+            assert_eq!(path_length(value), limit, "{value:02x?}");
+        }
+    }
 
     #[test]
     fn serial_numbers_are_the_same_as_numbers() {

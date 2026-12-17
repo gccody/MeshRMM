@@ -6,16 +6,18 @@
 //! `application/timestamp-query`) and passes the answer to [`token`], which
 //! checks that the authority signed it, and that the authority's
 //! certificate chains to one of the roots the server trusts for timestamps,
-//! such as [`DIGICERT_ROOT`] and [`MICROSOFT_ROOT`]. A token from anyone
-//! else, such as one between the server and the authority, would be kept in
-//! every signed build, and Windows would refuse them all. Windows still
-//! checks the chain as it does, with its revocation and validity.
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+//! such as [`DIGICERT_ROOT`] and [`MICROSOFT_ROOT`], through certificates
+//! valid when the authority dated it. A token from anyone else, such as one
+//! between the server and the authority, would be kept in every signed
+//! build, and Windows would refuse them all. Windows still checks the chain
+//! as it does, with its revocation.
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
 use crate::cms::{Hash, SignedData, SignerInfo};
 use crate::der::{self, Reader};
+use crate::time::{generalized_time, readable, seconds};
 use crate::x509::{self, Certificate};
 use crate::{Error, oid};
 
@@ -25,13 +27,18 @@ use crate::{Error, oid};
 pub const DIGICERT_ROOT: &[u8] = include_bytes!("timestamp/digicert-trusted-root-g4.der");
 /// Microsoft Identity Verification Root Certificate Authority 2020, DER, the
 /// root of Azure Trusted Signing's time-stamping service
-/// (`http://timestamp.acs.microsoft.com`), which Windows trusts. SHA-256
+/// (`https://timestamp.acs.microsoft.com`), which Windows trusts. SHA-256
 /// fingerprint 5367F20C7ADE0E2BCA790915056D086B720C33C1FA2A2661ACF787E3292E1270.
 pub const MICROSOFT_ROOT: &[u8] =
     include_bytes!("timestamp/microsoft-identity-verification-root-2020.der");
 /// How many certificate authorities a timestamp's chain may have between its
 /// authority's certificate and the root.
 const MAX_INTERMEDIATES: usize = 4;
+/// How many certificates a token may carry. A time-stamping service sends
+/// its own and those of the certificate authorities above it, two or three:
+/// DigiCert's tokens carry three, Microsoft's two. More would only make the
+/// chain slower to check.
+pub const MAX_CERTIFICATES: usize = 8;
 
 /// The media type of a request.
 pub const REQUEST_TYPE: &str = "application/timestamp-query";
@@ -82,7 +89,8 @@ pub struct Token {
 /// [`MAX_CLOCK_DIFFERENCE`] of `now`. The authority's certificate must chain
 /// to one of `roots`, DER certificates, through certificate authorities the
 /// token includes, each signing the next and allowed to sign certificates
-/// for time stamping.
+/// for time stamping, all of them valid when the token is dated. The token
+/// may carry at most [`MAX_CERTIFICATES`].
 pub fn token(
     response: &[u8],
     signature: &[u8],
@@ -130,6 +138,30 @@ pub fn token(
     })
 }
 
+/// Reads the DER certificate `root` as [`token`] reads the roots it's given,
+/// and returns its name. One it can't read makes every timestamp fail, so
+/// whoever trusts a root for timestamps should check it with this first.
+pub fn read_root(root: &[u8]) -> Result<String, Error> {
+    Certificate::parse(root)
+        .map(|root| root.subject_name())
+        .map_err(|error| {
+            Error::Timestamp(format!(
+                "MeshRMM can't read it as a DER certificate: {}",
+                reason(&error)
+            ))
+        })
+}
+
+/// What went wrong, without the words about files and signatures the
+/// errors of a signature check start with.
+fn reason(error: &Error) -> String {
+    match error {
+        Error::Malformed(reason) | Error::BadSignature(reason) => (*reason).to_owned(),
+        Error::Unsupported(what) => format!("it uses {what}, which MeshRMM does not support"),
+        other => other.to_string(),
+    }
+}
+
 /// Checks the TimeStampToken `token`; see [`token`].
 fn check(
     token: &[u8],
@@ -140,12 +172,25 @@ fn check(
 ) -> Result<Token, Error> {
     let roots = roots
         .iter()
-        .map(|root| Certificate::parse(root))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| {
-            Error::Timestamp("a root certificate trusted for timestamps can't be read".to_owned())
-        })?;
+        .enumerate()
+        .map(|(index, root)| {
+            Certificate::parse(root).map_err(|error| {
+                Error::Timestamp(format!(
+                    "root certificate {} of the {} trusted for timestamps can't be read: {}",
+                    index + 1,
+                    roots.len(),
+                    reason(&error)
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let signed_data = SignedData::parse(token, 0)?;
+    if signed_data.certificates.len() > MAX_CERTIFICATES {
+        return Err(Error::Timestamp(format!(
+            "the timestamp carries {} certificates; a time-stamping service sends its own and its certificate authorities', and MeshRMM reads at most {MAX_CERTIFICATES}",
+            signed_data.certificates.len()
+        )));
+    }
     if signed_data.content_type != oid::TST_INFO {
         return Err(Error::Timestamp(
             "the timestamp holds no TSTInfo".to_owned(),
@@ -160,8 +205,28 @@ fn check(
         )));
     }
     check_signing_certificate(&signed_data.signer, authority.raw)?;
-    let root = chain_root(&authority, &signed_data.certificates, &roots)?;
+    let (time, stamped) = read_tst_info(tst_info, signature, nonce)?;
+    let now = seconds(now);
+    if stamped.abs_diff(now) > MAX_CLOCK_DIFFERENCE.as_secs() {
+        return Err(Error::Timestamp(format!(
+            "the timestamp's time, {}, is more than a day from this computer's clock, {}; check the clock, or the time-stamping service",
+            readable(stamped),
+            readable(now)
+        )));
+    }
+    let root = chain_root(&authority, &signed_data.certificates, &roots, stamped)?;
+    Ok(Token {
+        der: token.to_vec(),
+        time,
+        authority: authority.subject_name(),
+        root: root.subject_name(),
+    })
+}
 
+/// The time the TSTInfo `tst_info` stamps, as it's written and in seconds
+/// since the Unix epoch, once it's checked to be a timestamp of `signature`
+/// answering the request with `nonce`.
+fn read_tst_info(tst_info: &[u8], signature: &[u8], nonce: u64) -> Result<(String, i64), Error> {
     let mut info = der::single(tst_info)?.expect_tag(der::SEQUENCE)?.contents();
     info.small_integer()?;
     info.expect(der::OID)?; // policy
@@ -191,19 +256,7 @@ fn check(
     let stamped = generalized_time(&time).ok_or_else(|| {
         Error::Timestamp(format!("the timestamp's time {time:?} is not a valid time"))
     })?;
-    let now = seconds(now);
-    if stamped.abs_diff(now) > MAX_CLOCK_DIFFERENCE.as_secs() {
-        return Err(Error::Timestamp(format!(
-            "the timestamp's time, {time}, is more than a day from this computer's clock, {}; check the clock, or the time-stamping service",
-            generalized(now)
-        )));
-    }
-    Ok(Token {
-        der: token.to_vec(),
-        time,
-        authority: authority.subject_name(),
-        root: root.subject_name(),
-    })
+    Ok((time, stamped))
 }
 
 /// Checks that the signer's ESS signing certificate attributes name the
@@ -255,155 +308,143 @@ fn first_certificate_id(value: der::Tlv<'_>) -> Result<Reader<'_>, Error> {
     Ok(ids.expect(der::SEQUENCE)?.contents())
 }
 
-/// The root among `roots` that the timestamp authority's certificate
-/// `authority` chains to through `certificates`, the token's.
-fn chain_root<'r>(
-    authority: &Certificate<'_>,
-    certificates: &[&[u8]],
+/// The root among `roots` that vouches for the timestamp authority's
+/// certificate `authority` through `certificates`, the token's: certificate
+/// authorities, each issuing the next and allowed to issue certificates for
+/// time stamping, at most [`MAX_INTERMEDIATES`] of them between the root and
+/// the authority, and no more below any than it allows. Every certificate in
+/// the chain, the root's included, must be valid at `stamped`, when the
+/// authority dated the token.
+///
+/// The search goes breadth first, from the authority's certificate up, so
+/// the first root it finds is the nearest, and it looks for each
+/// certificate's issuers once. However the token's certificates issue one
+/// another, it checks at most a signature for each pair of them, and one for
+/// each of them and each root.
+fn chain_root<'a, 'r>(
+    authority: &Certificate<'a>,
+    certificates: &[&'a [u8]],
     roots: &'r [Certificate<'r>],
+    stamped: i64,
 ) -> Result<&'r Certificate<'r>, Error> {
-    // A certificate this crate can't read can't be checked, so it can't be in the chain.
-    let authorities = certificates
-        .iter()
-        .filter_map(|raw| Certificate::parse(raw).ok())
-        .filter(Certificate::may_stamp_time)
-        .collect::<Vec<_>>();
-    if let Some(root) = issuing_root(authority, &authorities, roots, 0) {
+    let refused = |reason: String| {
+        Error::Timestamp(format!(
+            "the timestamp's authority, {}, {reason}",
+            authority.subject_name()
+        ))
+    };
+    if !authority.valid_at(stamped) {
+        return Err(refused(format!(
+            "has a certificate {}, and the timestamp is dated {}",
+            authority.dates(),
+            readable(stamped)
+        )));
+    }
+    let roots = roots.iter().filter(|root| root.may_stamp_time());
+    // Trusted itself.
+    if let Some(root) = roots.clone().find(|root| root.raw == authority.raw) {
         return Ok(root);
     }
-    // Say where the chain stops, for whoever has to trust the service's root.
-    let mut top = authority;
-    for _ in 0..=MAX_INTERMEDIATES {
-        match authorities
-            .iter()
-            .find(|issuer| issuer.raw != top.raw && top.check_issued_by(issuer).is_ok())
+    // A certificate this crate can't read can't be checked, so it can't be in the chain.
+    let mut authorities: Vec<Certificate<'a>> = Vec::new();
+    for raw in certificates {
+        if let Ok(certificate) = Certificate::parse(raw)
+            && certificate.may_stamp_time()
+            && !authorities.iter().any(|known| known.raw == certificate.raw)
         {
-            Some(issuer) => top = issuer,
-            None => break,
+            authorities.push(certificate);
         }
     }
-    Err(Error::Timestamp(format!(
-        "the timestamp's authority, {}, isn't vouched for by a root trusted for timestamps: its certificate chain leads to {}, and no trusted root by that name signed it",
-        authority.subject_name(),
-        x509::name(top.issuer).unwrap_or_else(|| "an unnamed issuer".to_owned())
+    let mut seen: Vec<bool> = authorities
+        .iter()
+        .map(|known| known.raw == authority.raw)
+        .collect();
+    // Why the first certificate that issued one in the chain can't vouch for it, if one can't.
+    let mut unusable = None;
+    let mut level = vec![authority];
+    // The level's certificates are `depth` above the authority's; a certificate isn't seen twice,
+    // so a chain can't be longer than the token's certificates.
+    for depth in 0..=authorities.len() {
+        // A root that issued one of them ends a chain with `depth` certificate authorities.
+        for certificate in &level {
+            for root in roots.clone() {
+                if certificate.check_issued_by(root).is_err() {
+                    continue;
+                }
+                if depth > MAX_INTERMEDIATES {
+                    return Err(refused(format!(
+                        "is vouched for by the root {} only through {depth} certificate authorities, and MeshRMM accepts at most {MAX_INTERMEDIATES}",
+                        root.subject_name()
+                    )));
+                }
+                match why_unusable(root, depth, stamped) {
+                    Some(reason) => {
+                        unusable.get_or_insert(reason);
+                    }
+                    None => return Ok(root),
+                }
+            }
+        }
+        // The certificate authorities that issued them, which have `depth` below them.
+        let mut next = Vec::new();
+        for certificate in &level {
+            for (issuer, seen) in authorities.iter().zip(&mut seen) {
+                if *seen || certificate.check_issued_by(issuer).is_err() {
+                    continue;
+                }
+                *seen = true;
+                match why_unusable(issuer, depth, stamped) {
+                    Some(reason) => {
+                        unusable.get_or_insert(reason);
+                    }
+                    None => next.push(issuer),
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    let leads_to = unusable.unwrap_or_else(|| {
+        format!(
+            "{}, and no trusted root by that name signed it",
+            x509::name(level[0].issuer).unwrap_or_else(|| "an unnamed issuer".to_owned())
+        )
+    });
+    Err(refused(format!(
+        "isn't vouched for by a root trusted for timestamps: its certificate chain leads to {leads_to}"
     )))
 }
 
-/// The root among `roots` that issued `certificate`, or one of the
-/// `authorities` that leads to one, with at most [`MAX_INTERMEDIATES`] from
-/// here, `depth` deep.
-fn issuing_root<'r>(
-    certificate: &Certificate<'_>,
-    authorities: &[Certificate<'_>],
-    roots: &'r [Certificate<'r>],
-    depth: usize,
-) -> Option<&'r Certificate<'r>> {
-    let root = roots.iter().find(|root| {
-        root.may_stamp_time()
-            && (root.raw == certificate.raw || certificate.check_issued_by(root).is_ok())
-    });
-    if root.is_some() || depth == MAX_INTERMEDIATES {
-        return root;
+/// Why `issuer`, which issued a certificate in a timestamp's chain with
+/// `below` certificate authorities between it and the timestamp authority's
+/// certificate, can't vouch for the chain of a timestamp dated `stamped`, if
+/// it can't: it isn't valid then, or allows fewer below it.
+fn why_unusable(issuer: &Certificate<'_>, below: usize, stamped: i64) -> Option<String> {
+    if !issuer.valid_at(stamped) {
+        return Some(format!(
+            "{}, whose certificate is {}, and the timestamp is dated {}",
+            issuer.subject_name(),
+            issuer.dates(),
+            readable(stamped)
+        ));
     }
-    authorities
-        .iter()
-        .filter(|issuer| {
-            issuer.raw != certificate.raw && certificate.check_issued_by(issuer).is_ok()
-        })
-        .find_map(|issuer| issuing_root(issuer, authorities, roots, depth + 1))
-}
-
-/// Seconds since the Unix epoch, negative before it.
-fn seconds(time: SystemTime) -> i64 {
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
-        Err(before) => i64::try_from(before.duration().as_secs()).map_or(i64::MIN, |s| -s),
+    match issuer.path_length {
+        Some(limit) if below as u64 > limit => Some(format!(
+            "{}, whose certificate allows at most {limit} certificate authorities below it, and the chain has {below}",
+            issuer.subject_name()
+        )),
+        _ => None,
     }
-}
-
-/// The time the GeneralizedTime `text` (`YYYYMMDDhhmmss[.s]Z`) names, in
-/// seconds since the Unix epoch.
-fn generalized_time(text: &str) -> Option<i64> {
-    let (whole, rest) = text.split_at_checked(14)?;
-    if !whole.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let number = |start: usize, end: usize| whole[start..end].parse::<i64>().ok();
-    let (year, month, day) = (number(0, 4)?, number(4, 6)?, number(6, 8)?);
-    let (hour, minute, second) = (number(8, 10)?, number(10, 12)?, number(12, 14)?);
-    let zone = match rest.strip_prefix('.') {
-        Some(fraction) => {
-            let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 {
-                return None;
-            }
-            &fraction[digits..]
-        }
-        None => rest,
-    };
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let days_in_month = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => 0,
-    };
-    let valid = zone == "Z"
-        && (1..=days_in_month).contains(&day)
-        && hour < 24
-        && minute < 60
-        // A leap second.
-        && second <= 60;
-    valid.then(|| days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
-/// `seconds` since the Unix epoch as a GeneralizedTime.
-pub(crate) fn generalized(seconds: i64) -> String {
-    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
-    let second = seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}{month:02}{day:02}{:02}{:02}{:02}Z",
-        second / 3600,
-        second % 3600 / 60,
-        second % 60
-    )
-}
-
-/// Days since 1970-01-01 of a date in the proleptic Gregorian calendar
-/// (Howard Hinnant's `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// The date `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{self, Algorithm, Chain, Named, Stamp, Usage};
+    use crate::testing::{self, Algorithm, Chain, Named, Stamp, Usage, Validity};
+    use crate::time::generalized;
+    use std::time::UNIX_EPOCH;
 
     fn stamped(stamp: &Stamp) -> Result<Token, Error> {
         let request = request(b"signature", 42);
@@ -419,6 +460,24 @@ mod tests {
     fn refused(stamp: &Stamp, reason: &str) {
         let error = stamped(stamp).unwrap_err().to_string();
         assert!(error.contains(reason), "{stamp:?}: {error}");
+    }
+
+    fn chained(chain: Chain) -> Stamp {
+        Stamp {
+            chain,
+            ..Stamp::default()
+        }
+    }
+
+    /// What checking the token `stamp` describes says, and how many
+    /// signatures that checked.
+    fn stamped_counting(stamp: &Stamp) -> (Result<Token, Error>, usize) {
+        let request = request(b"signature", 42);
+        let response = testing::timestamp_response_with(&request, stamp);
+        let roots = [testing::timestamp_root()];
+        x509::SIGNATURE_CHECKS.with(|checks| checks.set(0));
+        let checked = token(&response, b"signature", 42, SystemTime::now(), &roots);
+        (checked, x509::SIGNATURE_CHECKS.with(std::cell::Cell::get))
     }
 
     #[test]
@@ -536,10 +595,6 @@ mod tests {
 
     #[test]
     fn only_an_authority_a_trusted_root_vouches_for_dates_a_signature() {
-        let chained = |chain: Chain| Stamp {
-            chain,
-            ..Stamp::default()
-        };
         for stamp in [
             chained(Chain::Root),
             chained(Chain::Intermediate),
@@ -603,6 +658,183 @@ mod tests {
     }
 
     #[test]
+    fn a_token_s_certificates_cost_a_signature_check_for_each_pair_at_most() {
+        // Copies of a certificate authority, each issuing every other: a search that followed
+        // every chain they make would check thousands of signatures, and with a few more copies,
+        // millions.
+        let copies = MAX_CERTIFICATES - 1;
+        let (checked, checks) = stamped_counting(&chained(Chain::SameNameAuthorities(copies)));
+        let error = checked.unwrap_err().to_string();
+        assert!(
+            error.contains("isn't vouched for by a root trusted for timestamps"),
+            "{error}"
+        );
+        assert!(
+            checks <= MAX_CERTIFICATES * MAX_CERTIFICATES,
+            "{checks} signature checks"
+        );
+        // One more, and the token is refused before a signature is checked.
+        let (checked, checks) = stamped_counting(&chained(Chain::SameNameAuthorities(copies + 1)));
+        let error = checked.unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("carries {} certificates", MAX_CERTIFICATES + 1)),
+            "{error}"
+        );
+        assert_eq!(checks, 0);
+    }
+
+    #[test]
+    fn a_chain_has_at_most_four_certificate_authorities() {
+        let longest = stamped(&chained(Chain::Intermediates(MAX_INTERMEDIATES))).unwrap();
+        assert_eq!(longest.root, "MeshRMM test timestamp root");
+        refused(
+            &chained(Chain::Intermediates(MAX_INTERMEDIATES + 1)),
+            "is vouched for by the root MeshRMM test timestamp root only through 5 certificate authorities, and MeshRMM accepts at most 4",
+        );
+    }
+
+    #[test]
+    fn certificate_authorities_that_issued_each_other_end_the_search() {
+        let (checked, checks) = stamped_counting(&chained(Chain::Cycle));
+        let error = checked.unwrap_err().to_string();
+        assert!(
+            error.contains(
+                "its certificate chain leads to MeshRMM test timestamp CA A, and no trusted root by that name signed it"
+            ),
+            "{error}"
+        );
+        // The token's signature, A's of the authority's certificate, and B's of A's.
+        assert_eq!(checks, 3);
+    }
+
+    #[test]
+    fn a_certificate_authority_allows_only_so_many_below_it() {
+        refused(
+            &chained(Chain::LimitedIntermediate),
+            "its certificate chain leads to MeshRMM test timestamp CA 1, whose certificate allows at most 0 certificate authorities below it, and the chain has 1",
+        );
+    }
+
+    #[test]
+    fn every_certificate_in_the_chain_is_valid_when_the_timestamp_is_dated() {
+        refused(
+            &Stamp {
+                validity: Validity::Expired,
+                ..Stamp::default()
+            },
+            "MeshRMM test timestamps, has a certificate valid from 2001-01-01 00:00:00 UTC until 2001-12-31 00:00:00 UTC, and the timestamp is dated",
+        );
+        refused(
+            &Stamp {
+                validity: Validity::NotYet,
+                ..Stamp::default()
+            },
+            "has a certificate valid from 2100-01-01 00:00:00 UTC until 2101-01-01 00:00:00 UTC",
+        );
+        refused(
+            &chained(Chain::ExpiredIntermediate),
+            "its certificate chain leads to MeshRMM test timestamp CA, whose certificate is valid from 2001-01-01 00:00:00 UTC until 2001-12-31 00:00:00 UTC, and the timestamp is dated",
+        );
+    }
+
+    /// A root named "A root", made as `root` has it, a certificate
+    /// authority it issued, and a time-stamping authority that one issued:
+    /// their DER certificates.
+    fn chain_under(root: impl FnOnce(&mut rcgen::CertificateParams)) -> [Vec<u8>; 3] {
+        let authority = |name: &str| {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.distinguished_name = rcgen::DistinguishedName::new();
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, name);
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+            params
+        };
+        let mut root_params = authority("A root");
+        root(&mut root_params);
+        let root_key = rcgen::KeyPair::generate().unwrap();
+        let ca_params = authority("A certificate authority");
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut leaf = authority("A timestamp authority");
+        leaf.is_ca = rcgen::IsCa::ExplicitNoCa;
+        [
+            root_params.self_signed(&root_key).unwrap(),
+            ca_params
+                .signed_by(
+                    &ca_key,
+                    &rcgen::Issuer::from_params(&root_params, &root_key),
+                )
+                .unwrap(),
+            leaf.signed_by(
+                &rcgen::KeyPair::generate().unwrap(),
+                &rcgen::Issuer::from_params(&ca_params, &ca_key),
+            )
+            .unwrap(),
+        ]
+        .map(|certificate| certificate.der().to_vec())
+    }
+
+    #[test]
+    fn a_trusted_root_must_be_valid_and_allow_the_chain_below_it() {
+        let check = |[root, ca, authority]: &[Vec<u8>; 3], stamped: i64| {
+            let roots = [Certificate::parse(root).unwrap()];
+            let authority = Certificate::parse(authority).unwrap();
+            chain_root(&authority, &[ca.as_slice()], &roots, stamped)
+                .map(|root| root.subject_name())
+                .map_err(|error| error.to_string())
+        };
+        let now = seconds(SystemTime::now());
+        // 2001-06-01.
+        let in_2001 = 991_353_600;
+        let expired = chain_under(|root| {
+            root.not_before = rcgen::date_time_ymd(2001, 1, 1);
+            root.not_after = rcgen::date_time_ymd(2001, 12, 31);
+        });
+        assert_eq!(check(&expired, in_2001).unwrap(), "A root");
+        let error = check(&expired, now).unwrap_err();
+        assert!(
+            error.contains(
+                "leads to A root, whose certificate is valid from 2001-01-01 00:00:00 UTC until 2001-12-31 00:00:00 UTC"
+            ),
+            "{error}"
+        );
+        let limited = chain_under(|root| {
+            root.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        });
+        let error = check(&limited, now).unwrap_err();
+        assert!(
+            error.contains(
+                "leads to A root, whose certificate allows at most 0 certificate authorities below it, and the chain has 1"
+            ),
+            "{error}"
+        );
+        let allowing = chain_under(|root| {
+            root.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(1));
+        });
+        assert_eq!(check(&allowing, now).unwrap(), "A root");
+    }
+
+    #[test]
+    fn reads_a_root_as_a_token_s_check_does() {
+        assert_eq!(
+            read_root(DIGICERT_ROOT).unwrap(),
+            "DigiCert Trusted Root G4"
+        );
+        // A length in a longer form than DER allows, as BER does.
+        let root = MICROSOFT_ROOT;
+        let mut ber = vec![root[0], 0x83, 0x00];
+        ber.extend_from_slice(&root[2..]);
+        for unreadable in [&b"not a certificate"[..], &ber] {
+            let error = read_root(unreadable).unwrap_err().to_string();
+            assert!(
+                error.contains("MeshRMM can't read it as a DER certificate"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_trusted_root_must_allow_time_stamping() {
         use rcgen::ExtendedKeyUsagePurpose as Purpose;
         let name = |params: &mut rcgen::CertificateParams, name: &str| {
@@ -635,7 +867,7 @@ mod tests {
             let roots = [Certificate::parse(&root).unwrap()];
             let authority = Certificate::parse(&authority).unwrap();
             assert_eq!(
-                chain_root(&authority, &[], &roots).is_ok(),
+                chain_root(&authority, &[], &roots, seconds(SystemTime::now())).is_ok(),
                 trusted,
                 "{usages:?}"
             );
@@ -758,42 +990,5 @@ mod tests {
             },
             "not a valid time",
         );
-    }
-
-    #[test]
-    fn reads_generalized_times() {
-        assert_eq!(generalized_time("19700101000000Z"), Some(0));
-        assert_eq!(generalized_time("20261217120000Z"), Some(1_797_508_800));
-        assert_eq!(generalized_time("20261217120000.123Z"), Some(1_797_508_800));
-        assert_eq!(generalized_time("20240229235960Z"), Some(1_709_251_200));
-        assert_eq!(generalized_time("20000229000000Z"), Some(951_782_400));
-        assert_eq!(generalized_time("20261231000000Z"), Some(1_798_675_200));
-        for wrong in [
-            "",
-            "20261217120000",
-            "20261217120000+0100",
-            "2026121712000Z",
-            "20261217120000.Z",
-            "20261317120000Z",
-            "20261200120000Z",
-            "20261217240000Z",
-            "2026121712x000Z",
-            // Days the month doesn't have.
-            "20261131120000Z",
-            "20260431120000Z",
-            "20260230120000Z",
-            "20260229120000Z",
-            "19000229120000Z",
-            "20261232120000Z",
-        ] {
-            assert_eq!(generalized_time(wrong), None, "{wrong}");
-        }
-        for seconds in [0, 1_797_508_800, 951_782_400, -86_400, 4_102_444_799] {
-            assert_eq!(
-                generalized_time(&generalized(seconds)),
-                Some(seconds),
-                "{seconds}"
-            );
-        }
     }
 }

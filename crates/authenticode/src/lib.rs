@@ -28,6 +28,7 @@ mod pe;
 mod sign;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod time;
 pub mod timestamp;
 mod x509;
 
