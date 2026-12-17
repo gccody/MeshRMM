@@ -194,7 +194,8 @@ MeshRMM is in heavy development and not production ready.
 - SQLite or PostgreSQL.
 - TLS from Let's Encrypt, from certificate files, or from a reverse proxy.
 - Optional signing and notarization of the macOS builds with the company's
-  own Developer ID.
+  own Developer ID, and optional Authenticode signing of the Windows builds
+  with its own code signing certificate or Azure Trusted Signing.
 
 ## Supported platforms
 

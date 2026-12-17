@@ -43,6 +43,8 @@ uuid = { version = "1.24.1", features = ["v4"] }
 zip = { version = "9.5.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target."cfg(windows)".dependencies]
+# For the Agent's own code signature and its installer's enrollment slot.
+meshrmm-authenticode.workspace = true
 meshrmm-remote-screen = { version = "0.2.0", path = "windows/remote-screen" }
 windows-service = "0.8.1"
 # For Microsoft Store apps' manifests (`system_info/windows/store_apps.rs`).
@@ -161,3 +163,6 @@ zbus = "5"
 meshrmm-session-transport = { path = "../crates/session-transport", features = ["test-support"] }
 meshrmm-signaling-client = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
+
+[target."cfg(windows)".dev-dependencies]
+meshrmm-authenticode = { workspace = true, features = ["testing"] }

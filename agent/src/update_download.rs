@@ -279,8 +279,10 @@ pub(crate) mod tests {
             version: "1.2.3".to_owned(),
             url: "https://downloads.example.com/agent".to_owned(),
             sha256: format!("{:x}", hasher.finalize()),
+            authenticode_sha256: None,
             signature: None,
             developer_id: None,
+            authenticode: None,
         }
     }
 

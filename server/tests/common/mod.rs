@@ -364,7 +364,8 @@ pub const RELEASE_TARGETS: [&str; 3] =
     ["agent-linux-x64", "agent-windows-x64", "client-windows-x64"];
 
 /// Downloads in `dir` for release `version`: a build of each of
-/// [`RELEASE_TARGETS`], unsigned, listed in its artifacts.json.
+/// [`RELEASE_TARGETS`], unsigned, listed in its artifacts.json. The Windows
+/// builds are executables, with their Authenticode digests.
 pub fn write_release(dir: &Path, version: &str) {
     use sha2::Digest;
     let downloads = dir.join("downloads");
@@ -373,21 +374,22 @@ pub fn write_release(dir: &Path, version: &str) {
     let mut artifacts = serde_json::Map::new();
     for target in RELEASE_TARGETS {
         let file = format!("meshrmm-{target}");
-        let contents = format!("{target} {version}");
+        let mut contents = format!("{target} {version}").into_bytes();
+        let mut artifact = serde_json::json!({ "file": file, "signature": null });
+        if meshrmm_self_update::is_windows_target(target) {
+            contents = meshrmm_authenticode::testing::pe(&contents);
+            artifact["authenticode_sha256"] =
+                meshrmm_authenticode::hex(&meshrmm_authenticode::image_digest(&contents).unwrap())
+                    .into();
+        }
         std::fs::write(downloads.join(&file), &contents).unwrap();
-        artifacts.insert(
-            target.to_owned(),
-            serde_json::json!({
-                "file": file,
-                "sha256": format!("{:x}", sha2::Sha256::digest(contents.as_bytes())),
-                "signature": null,
-            }),
-        );
+        artifact["sha256"] = format!("{:x}", sha2::Sha256::digest(&contents)).into();
+        artifacts.insert(target.to_owned(), artifact);
     }
     std::fs::write(
         downloads.join("artifacts.json"),
         serde_json::to_vec(&serde_json::json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "version": version,
             "artifacts": artifacts,
         }))

@@ -562,9 +562,235 @@ wait for their update. Later starts reuse the signed builds in
 server needs outbound access to Apple: `http://timestamp.apple.com` for the
 signature's timestamp, and HTTPS to Apple's notary service to notarize.
 
+Your Developer ID vouches only for MeshRMM's own builds: the server signs a
+build only if the MeshRMM release key signed it, and signs a copy it has
+checked is still that build. A build without that signature, such as one
+you built yourself without a release key of your own (see
+[releases](releases.md#local-and-development-builds)), stays unsigned, the
+server logs why, and its download answers 503.
+
 A Mac signed with your Developer ID only takes updates signed by the same
 team. A renewed certificate from the same team works; a different team's
 means reinstalling the Macs and viewers.
+
+## Sign the Windows builds
+
+Releases ship the Windows Agent and viewer unsigned. They work, with two
+drawbacks:
+
+- SmartScreen warns about the downloaded installer and viewer, and the
+  administrator approval prompt names an unknown publisher.
+- Security software that trusts programs by their publisher can't tell your
+  Agent from anyone else's copy of MeshRMM.
+
+To avoid both, have the server sign them with your company's code signing
+certificate. The server signs them itself, in process, so it needs no
+Windows, signtool or Java. Set this up before you enroll Windows computers:
+an unsigned Agent moves to the signed build at its next update, but the
+viewers and installers people already downloaded stay unsigned.
+
+The server signs with one of:
+
+- **Azure Trusted Signing**, Microsoft's signing service. Code signing
+  certificates that public certificate authorities issued since June 2023
+  keep their private key in a hardware token or a cloud HSM, which won't
+  export it to a file. The server can't use a hardware token either: it's a
+  static binary, which can't load the PKCS #11 module a token needs. So for a
+  publicly trusted signature, use Trusted Signing.
+- **A certificate file**, PKCS #12 or PEM, with its private key: one from your
+  company's own certificate authority, which your computers trust through
+  Group Policy or Intune, or an older certificate whose key you have.
+
+### With Azure Trusted Signing
+
+1. In the Azure portal, create a Trusted Signing account, validate your
+   organization's identity, and create a **Public Trust** certificate
+   profile.
+2. In Microsoft Entra ID, register an application for the server, and add a
+   client secret to it. Give the application the **Trusted Signing
+   Certificate Profile Signer** role on the certificate profile (or on the
+   account).
+3. Put the client secret in a file of its own, copy it to the server where
+   only it can read it, and configure the profile:
+
+   ```sh
+   sudo install -m 0640 -g meshrmm trusted-signing.secret /etc/meshrmm/
+   ```
+
+   ```toml
+   [downloads.windows_signing.trusted_signing]
+   # The account's regional endpoint, from its Overview page.
+   endpoint = "https://eus.codesigning.azure.net"
+   account = "contoso"
+   certificate_profile = "contoso-public"
+   # The application's directory (tenant) ID and application (client) ID.
+   tenant_id = "00000000-0000-0000-0000-000000000000"
+   client_id = "00000000-0000-0000-0000-000000000000"
+   client_secret_file = "/etc/meshrmm/trusted-signing.secret"
+   ```
+
+   For an account in another cloud than Azure's public one, also set
+   `authority` to that cloud's Microsoft Entra sign-in service, such as
+   `https://login.microsoftonline.us`.
+
+Trusted Signing's certificates last three days. That's fine: each signature
+carries a timestamp, so it stays valid after its certificate expires, and the
+server doesn't sign again when the certificate is renewed.
+
+### With a certificate file
+
+1. Export the certificate with its private key, as a PKCS #12 (`.pfx`) file
+   with a password, or as PEM. Put the password in a file of its own, such as
+   `code-signing.password`.
+
+   The server opens PKCS #12 files encrypted with AES or Triple DES, as
+   Windows and OpenSSL 3 export them, but not the legacy RC2 encryption of
+   OpenSSL 1.1 and older. Convert such a file with OpenSSL 3:
+
+   ```sh
+   openssl pkcs12 -legacy -in old.pfx -nodes -out identity.pem
+   openssl pkcs12 -export -in identity.pem -out code-signing.pfx
+   rm identity.pem
+   ```
+
+2. Copy the files to the server where only it can read them, and configure
+   them:
+
+   ```sh
+   sudo install -m 0640 -g meshrmm code-signing.pfx code-signing.password \
+     /etc/meshrmm/
+   ```
+
+   ```toml
+   [downloads.windows_signing]
+   certificate = "/etc/meshrmm/code-signing.pfx"
+   certificate_password_file = "/etc/meshrmm/code-signing.password"
+   ```
+
+   A PEM `certificate` holds the certificate, then any intermediate
+   certificates, and the private key, or `private_key` names the key's file.
+   `certificate_password_file` is then the password of an encrypted key.
+
+### Then
+
+`timestamp_url` names the RFC 3161 time-stamping service that dates each
+signature. Unless you set another, it's DigiCert's,
+`http://timestamp.digicert.com`, for a certificate file, and Microsoft's,
+`https://timestamp.acs.microsoft.com`, for Trusted Signing. DigiCert's
+service has no HTTPS address, so anyone between the server and it could
+answer in its place. The server keeps a timestamp only if it dates that
+signature, answers the server's request, is within a day of the server's
+clock, and is signed by a time-stamping authority whose certificate the
+signed timestamp names, and which chains, through at most four certificate
+authorities whose certificates the timestamp includes, to a root the server
+trusts for timestamps: DigiCert Trusted Root G4 or Microsoft Identity
+Verification Root Certificate Authority 2020, which Windows trusts too. Every
+certificate in that chain, the root's included, must be valid at the time the
+timestamp gives, and allow as many certificate authorities below it as the
+chain has. The service's answer may be at most 64 KB and carry at most eight
+certificates; DigiCert's carries three, and Microsoft's two.
+
+To use another service, such as your certificate authority's, also set
+`timestamp_roots` to a PEM file of the root certificates that vouch for it;
+the server refuses the configuration without it. The server reads that file
+when it starts, as `check-config` does, and if it can't read a certificate in
+it, it names that certificate and doesn't start. Windows must trust those
+roots too: it checks each timestamp again, with its own roots, when it checks
+the signature.
+
+```toml
+[downloads.windows_signing]
+timestamp_url = "http://timestamp.sectigo.com"
+timestamp_roots = "/etc/meshrmm/timestamp-roots.pem"
+```
+
+With Docker, mount the files read-only and name them with
+`MESHRMM_DOWNLOADS__WINDOWS_SIGNING__CERTIFICATE`,
+`MESHRMM_DOWNLOADS__WINDOWS_SIGNING__CERTIFICATE_PASSWORD_FILE` and so on, or
+for Trusted Signing `MESHRMM_DOWNLOADS__WINDOWS_SIGNING__TRUSTED_SIGNING__ENDPOINT`,
+`..._ACCOUNT`, `..._CERTIFICATE_PROFILE`, `..._TENANT_ID`, `..._CLIENT_ID` and
+`..._CLIENT_SECRET_FILE`. The files must be readable by UID 65532.
+
+Run `meshrmm-server check-config`. It signs a test value with the
+certificate, checks that the certificate is for code signing and valid now,
+says when it expires, and gets a timestamp for it, checked as the server
+checks every timestamp: it names the time-stamping authority that signed it
+and the root its certificate chains to.
+
+The first time the server starts a release, it signs the Agent and viewer
+builds in the background, which takes a few seconds (longer with Trusted
+Signing), and logs when it's done. Until then the Windows installers and
+viewer answer "still signing", and signed Agents wait for their update. If
+signing fails, the server logs why and tries again after a minute, then
+twice as long each time, up to an hour, and meanwhile the downloads say so.
+Later starts reuse the signed builds in `<data_dir>/authenticode` until the
+release, the certificate file, the Trusted Signing profile or `public_url`
+changes. The server needs outbound access to the time-stamping service (HTTP
+to DigiCert's, HTTPS to Microsoft's), and HTTPS to Microsoft Entra and the
+Trusted Signing endpoint if it uses them.
+
+The server signs only while the certificate is valid. From 30 days before a
+certificate file's certificate expires, it logs a warning when it starts and
+when it signs, at most once a day: renew it and replace the file, and the
+server signs its builds again with the new one. Builds signed before it expired stay valid, since their
+signatures are timestamped, but a new release can't be signed until then.
+
+Your certificate vouches only for MeshRMM's own builds: the server signs a
+build only if the MeshRMM release key signed it, and checks again just before
+signing that the file is still that build. A build without that signature,
+such as one you built yourself without a release key of your own (see
+[releases](releases.md#local-and-development-builds)), stays unsigned, the
+server logs why, and its download answers 503.
+
+What signing changes:
+
+- **Installers stay signed.** The website writes each installer's enrollment
+  into an unsigned part of its signature, made for it, so the installer
+  people download keeps a valid signature. It installs the Agent without its
+  enrollment, byte for byte the build the server signed.
+- **Your signed Agent works only with your server.** The server's address,
+  from `public_url`, is part of what the certificate signs. A signed
+  installer enrolls only with that server, and a signed Agent refuses to
+  start with a configuration that names another, so nobody can point your
+  signed Agent at their own server by changing its configuration. That's a
+  check the Agent makes, not something the signature enforces: someone who
+  can change the executable can get around it.
+- **Changing `public_url` means enrolling the Windows devices again.** The
+  server then signs its builds for the new address, but Agents installed
+  before stay bound to the old one, and stay on their version, since they
+  take only builds signed for it. Keep the old address working, and move
+  each device: delete it on the website while it's online, which uninstalls
+  its Agent (or [uninstall it on the computer](devices.md#removal)), then
+  enroll it again from the new address.
+- **Signed stays signed.** A signed Agent or viewer updates only to a build
+  its server signed, and only if Windows trusts its signature, so every
+  computer must trust your certificate. Revocation isn't checked, so a
+  computer that can't reach the certificate authority still updates. With
+  signing turned off, signed Agents and viewers stay on their version until
+  it's turned on again or you reinstall them. An unsigned Agent moves to
+  your signed build at its next update.
+- **A viewer keeps its signer.** Technicians open the viewer from whichever
+  MeshRMM server they use, so the viewer takes an update only if it's signed
+  with a certificate for the same subject as its own (the name the
+  certificate is issued to, such as `CN=Contoso Ltd, O=Contoso Ltd`), and an
+  unsigned viewer takes only MeshRMM's own unsigned build. No server can make
+  it another publisher's. The subject must match field for field, as the
+  certificate encodes it: a renewal that keeps every field, in the same order
+  and encoded the same way, is fine, as your certificate authority's renewals
+  usually are. A certificate from another certificate authority, or one with
+  a field added, dropped, reordered or encoded differently, is another
+  publisher's, even with the same company name, and so is one issued to a new
+  name when your company is renamed: viewers stay on their version and log
+  why, so download the viewer again from the website. Compare the subjects
+  before you switch, for example with `openssl x509 -noout -subject -nameopt
+  RFC2253,show_type` on both certificates. Viewers installed before you turned
+  signing on also need downloading again, to become signed. Agents don't
+  check the subject: their server controls them anyway.
+
+The release's own signature still covers every signed build: the release key
+signs what Authenticode signs, which signing doesn't change, so an Agent
+checks that a signed update is the code MeshRMM released whichever
+certificate signed it.
 
 ## First run
 

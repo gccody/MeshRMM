@@ -57,11 +57,7 @@ mkdir -- "$WORK/downloads"
 if [ -n "$DOWNLOADS" ]; then
     cp -- "$DOWNLOADS"/* "$WORK/downloads/"
 else
-    (cd "$ROOT_DIR" && node --input-type=module -e '
-        import { writeFileSync } from "node:fs";
-        import { ARTIFACTS } from "./scripts/release-artifacts.mjs";
-        for (const file of Object.values(ARTIFACTS)) writeFileSync(`${process.argv[1]}/${file}`, `${file} stand-in`);
-    ' "$WORK/downloads")
+    node "$ROOT_DIR/scripts/stand-in-builds.mjs" "$WORK/downloads"
     node "$ROOT_DIR/scripts/release-artifacts.mjs" write "$WORK/downloads"
 fi
 

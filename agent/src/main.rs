@@ -239,7 +239,11 @@ async fn run_agent() -> anyhow::Result<()> {
         .nth(1)
         .is_some_and(|argument| argument == "--uninstall")
     {
-        return installer::uninstall();
+        return installer::uninstall(
+            std::env::args_os()
+                .nth(2)
+                .is_some_and(|argument| argument == installer::STAGED_HELPER),
+        );
     }
 
     #[cfg(windows)]
@@ -280,6 +284,13 @@ async fn run_agent() -> anyhow::Result<()> {
         config_path = %config.config_path.display(),
         "MeshRMM Agent process started"
     );
+    // Checked once logging has started, so the log says why the service won't start.
+    #[cfg(windows)]
+    if let Err(error) = config.check_signer() {
+        tracing::error!(error = format!("{error:#}"), "the Agent can't start");
+        logging::flush();
+        return Err(error);
+    }
     match mode {
         #[cfg(windows)]
         ExecutionMode::Service => service::run(config),

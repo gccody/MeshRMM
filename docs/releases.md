@@ -14,7 +14,8 @@ GitHub Releases or GHCR. No running server contacts either.
   - `share/meshrmm/downloads/`: the Windows Agent and viewer, the macOS Agent
     (universal) and viewer (Apple silicon), the Linux Agent and viewer for
     x64 and arm64, and `artifacts.json`, which lists
-    each build with its SHA-256 and release signature;
+    each build with its SHA-256 (and for Windows its Authenticode digest) and
+    release signature;
   - `libexec/meshrmm/rcodesign`, which signs the macOS builds with the
     company's Developer ID when its server is set up to (see
     [Code signing](#code-signing)), and its license in
@@ -29,7 +30,9 @@ GitHub Releases or GHCR. No running server contacts either.
 The server serves each build at `/downloads/release/<file>` exactly as the
 release shipped it, and at `/downloads/<file>` as the build to install, which
 for macOS is the company's Developer ID build when the server signs them
-(`/downloads/developer-id/<file>`). It writes
+(`/downloads/developer-id/<file>`), and for Windows the build signed with the
+company's certificate when the server signs those
+(`/downloads/authenticode/<file>`). It writes
 `/downloads/update-manifest.json` from `artifacts.json` and the signed builds,
 with every URL on its own `public_url`. Upgrading the server therefore
 upgrades its Agents and viewers: Agents ask the server for their update at
@@ -37,9 +40,9 @@ startup and every six hours, and viewers check the manifest when a session
 starts. An Agent gets the manifest from an update check that authenticates
 it, so the server can offer a new release to some devices before others; see
 [staged rollouts](devices.md#staged-rollouts). The server
-refuses to start if a listed build is missing or doesn't match its SHA-256,
-and logs a warning if a build isn't signed with the release key it was built
-with.
+refuses to start if a listed build is missing or doesn't match its SHA-256
+(or its Authenticode digest), and logs a warning if a build isn't signed with
+the release key it was built with.
 
 ## Code signing
 
@@ -56,14 +59,38 @@ notarizes the macOS builds with the company's Developer ID when it first
 starts a release, using the bundled rcodesign, and keeps them in
 `<data_dir>/developer-id`. Until it finishes, the macOS installers answer 503.
 
+With `downloads.windows_signing` set (see
+[self-hosting](self-hosting.md#sign-the-windows-builds)), the server signs the
+Windows Agent and viewer with the company's code signing certificate the same
+way, in process with `crates/authenticode`, and keeps them in
+`<data_dir>/authenticode`. It signs with a certificate file or Azure Trusted
+Signing, and time-stamps each signature. Two attributes of the signature are
+MeshRMM's own:
+
+- the server's origin, which the certificate signs: a signed installer
+  enrolls only with that server, and a signed Agent refuses a configuration
+  that names another, so a company's signed Agent can't be pointed at
+  another server by changing its configuration;
+- in the Agent, an empty 2048-byte enrollment slot outside what the
+  certificate signs. The website writes each installer's enrollment there
+  instead of appending it, so the installer people download keeps a valid
+  signature, and the installer installs itself with the slot emptied again,
+  byte for byte the build the server signed.
+
+Their OIDs are under 1.2.840.113556.1.8000.2554.12816.27760.60878.18099.35040.12468110.14239216,
+derived from a UUID of MeshRMM's as Microsoft describes for private OIDs (`.1`
+the origin, `.2` the slot): Windows takes a signature with an OID whose
+numbers don't fit 32 bits, such as a UUID's under 2.25, for no signature.
+
 ## Release signatures
 
 Every Agent and viewer build embeds the release public key from
 `release.json`'s `signing_public_key`. Before installing an update, it checks
 that the manifest entry carries a valid signature from that key over
-`meshrmm-release-v1\n<target>\n<version>\n<sha256>\n` (see `signed_message` in
-`crates/self-update`). Each server writes its own manifest, but no server can
-sign one, so:
+`meshrmm-release-v1\n<target>\n<version>\n<sha256>\n`, or for a Windows build
+`meshrmm-release-authenticode-v1\n<target>\n<version>\n<authenticode-sha256>\n`
+(see `signed_message` in `crates/self-update`). Each server writes its own
+manifest, but no server can sign one, so:
 
 - a viewer can take updates from whichever server its dashboard link names,
   including one an attacker controls, without risk of running the attacker's
@@ -71,6 +98,26 @@ sign one, so:
 - the signature covers the version, so an old build can't be offered as a new
   one;
 - Agents refuse updates that were changed in a server's downloads directory.
+
+A Windows build's release signature covers its Authenticode digest: the
+SHA-256 of the file without its checksum, its certificate table and the
+table's entry in the header, with an unsigned file padded with zeros to a
+multiple of 8 bytes, as Authenticode signs it. Adding a signature doesn't
+change that digest, so the release signature covers a company's signed build
+as well as the release's, however often the company's certificate changes. A
+Windows Agent or viewer checks that its update has the digest the release key
+signed, and that Windows trusts the signature of a signed update
+(`WinVerifyTrust`, without revocation checks). An Agent is signed when its
+signature names a MeshRMM server; one that is takes only the build its server
+signed, signed for its server, so it stays signed, and an unsigned one takes
+that build too, once its own server offers it. The viewer connects to any
+server, so it keeps its signer instead: a signed viewer takes only a build
+signed with a certificate for its own certificate's subject, as both MeshRMM
+and Windows read the signature, and an unsigned one only the release's
+unsigned build. A signature the Agent or viewer can't read counts as none, so
+that it doesn't stop the app or its updates.
+`scripts/release-artifacts.mjs` computes the digest as `crates/authenticode`
+does.
 
 Signing a macOS build changes it, so the release signature doesn't cover a
 company's Developer ID builds. A macOS Agent or viewer signed with a
@@ -116,7 +163,8 @@ The workflow:
 2. builds the Windows Agent and viewer, the ad-hoc signed macOS Agent and
    viewer, the Linux Agent and viewer, and the server for x86_64 and aarch64
    Linux, in parallel;
-3. signs the Agent and viewer builds and writes `artifacts.json`;
+3. signs the Agent and viewer builds (the Windows builds by their
+   Authenticode digest) and writes `artifacts.json`;
 4. packs both tarballs with rcodesign (a pinned release, checked against its
    SHA-256), installs the x86_64 one on the runner and runs it under systemd,
    and runs the Docker image, checking that each serves every build;

@@ -10,9 +10,15 @@ description = "MeshRMM release manifest and update integrity checks"
 [lints]
 workspace = true
 
+[features]
+# For tests of programs that check release signatures: a release key of their own (see
+# `testing`). Never in a build that ships.
+testing = []
+
 [dependencies]
 anyhow.workspace = true
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
+meshrmm-authenticode.workspace = true
 semver = "1.0.27"
 serde.workspace = true
 serde_json.workspace = true
@@ -20,7 +26,10 @@ sha2.workspace = true
 url.workspace = true
 
 [target."cfg(windows)".dependencies]
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+[dev-dependencies]
+meshrmm-authenticode = { workspace = true, features = ["testing"] }
 
 [build-dependencies]
 semver = "1.0.27"

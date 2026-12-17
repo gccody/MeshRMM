@@ -5,6 +5,7 @@ import {
   VIEWER_DOWNLOADS,
   VIEWER_PLATFORMS,
   detectViewerPlatform,
+  viewerDownloadProblem,
 } from "../features/session/viewer-downloads.ts";
 import {
   LAUNCH_DETECT_MS,
@@ -155,4 +156,47 @@ test("leave-page guards can tell an external link from leaving", () => {
   assert.equal(isOpeningExternalLink(), false);
   assert.throws(() => openExternalLink("meshrmm://x", { assign: () => { throw new Error("blocked"); } }), /blocked/);
   assert.equal(isOpeningExternalLink(), false);
+});
+
+test("a viewer download the server can't serve yet shows the server's reason", async () => {
+  const href = VIEWER_DOWNLOADS["windows-x64"].href;
+  const signing = "The server is still signing the Windows builds with your code signing certificate. Try again in a few minutes.";
+  // The server's answers, in turn, and the requests it got.
+  const server = (...answers) => {
+    const requests = [];
+    const fetcher = async (url, init) => {
+      requests.push([url, init?.method ?? "GET"]);
+      return answers.shift()();
+    };
+    return { requests, fetcher };
+  };
+  const unavailable = () => Response.json({ error: signing }, { status: 503 });
+  const build = () => new Response("MZ viewer");
+
+  let { requests, fetcher } = server(unavailable, unavailable);
+  assert.equal(await viewerDownloadProblem(href, fetcher), signing);
+  assert.deepEqual(requests, [[href, "HEAD"], [href, "GET"]]);
+
+  // Ready: only the HEAD request, and the browser downloads it.
+  ({ requests, fetcher } = server(build));
+  assert.equal(await viewerDownloadProblem(href, fetcher), null);
+  assert.deepEqual(requests, [[href, "HEAD"]]);
+
+  // Ready by the time it asked why not.
+  ({ fetcher } = server(unavailable, build));
+  assert.equal(await viewerDownloadProblem(href, fetcher), null);
+
+  // A 503 without the server's message.
+  ({ fetcher } = server(unavailable, () => new Response("busy", { status: 503 })));
+  assert.match(await viewerDownloadProblem(href, fetcher), /isn't available yet/);
+
+  // Any other answer that isn't the build: the server's message, or its status.
+  const missing = () => Response.json({ error: "no such download" }, { status: 404 });
+  ({ requests, fetcher } = server(missing, missing));
+  assert.equal(await viewerDownloadProblem(href, fetcher), "no such download");
+  assert.deepEqual(requests, [[href, "HEAD"], [href, "GET"]]);
+  ({ fetcher } = server(missing, () => new Response("<html>Bad gateway</html>", { status: 502 })));
+  assert.equal(await viewerDownloadProblem(href, fetcher), "This download isn't available: the server answered 502.");
+  ({ fetcher } = server(missing, build));
+  assert.equal(await viewerDownloadProblem(href, fetcher), null);
 });

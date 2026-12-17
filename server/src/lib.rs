@@ -289,6 +289,30 @@ pub async fn check(config: Config) -> anyhow::Result<()> {
             println!("macOS builds: {status}");
         }
     }
+    if let Some(signing) = &config.downloads.windows_signing {
+        let description = downloads::authenticode::check(signing).await?;
+        println!("the Windows builds will be signed with {description}");
+        if let Some(status) = downloads.windows_signing() {
+            match status {
+                downloads::SigningStatus::Signing => {
+                    println!("Windows builds: not signed yet; the server signs them when it starts")
+                }
+                downloads::SigningStatus::Signed => {
+                    println!("Windows builds: signed with your code signing certificate")
+                }
+                downloads::SigningStatus::Failed(error) => {
+                    println!("Windows builds: signing failed: {error}")
+                }
+            }
+        }
+    }
+    let refused = downloads.refused_for_signing();
+    if !refused.is_empty() {
+        println!(
+            "these builds aren't signed with the release key, so the server won't sign them with your certificate: {}",
+            refused.join(", ")
+        );
+    }
     if config.turn.enabled && config.turn.public_ip.is_none() {
         let host = config.turn_host();
         let ip = turn::resolve(&host).await?;

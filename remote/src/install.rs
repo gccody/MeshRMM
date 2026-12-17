@@ -194,8 +194,8 @@ pub fn register(executable: &Path) -> anyhow::Result<()> {
 /// Removes the link handler, the Apps & features entry and the installed
 /// files. The user's settings, identity and logs stay. A running executable
 /// can't delete itself, so when this is the installed viewer it returns the
-/// command that removes it and its folder, to start just before exiting.
-pub fn uninstall() -> anyhow::Result<Option<Command>> {
+/// cleanup that removes it and its folder, to start just before exiting.
+pub fn uninstall() -> anyhow::Result<Option<meshrmm_self_update::windows::Cleanup>> {
     let directory = install_directory()?;
     for key in [CLASS_KEY, UNINSTALL_KEY] {
         delete_tree(key)?;
@@ -227,7 +227,7 @@ pub fn uninstall() -> anyhow::Result<Option<Command>> {
         })?;
     }
     if running_installed {
-        let cleanup = meshrmm_self_update::windows::helper_cleanup_command(&current, &directory)
+        let cleanup = meshrmm_self_update::windows::helper_cleanup(&current, &directory)
             .context("could not prepare the removal of the viewer's folder")?;
         return Ok(Some(cleanup));
     }

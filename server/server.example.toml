@@ -74,6 +74,38 @@ dir = "/usr/share/meshrmm/downloads"
 # notary_api_key = "/etc/meshrmm/notary-api-key.json"
 # rcodesign = "/usr/libexec/meshrmm/rcodesign"
 
+# Releases ship the Windows Agent and viewer unsigned. To sign them with your
+# company's code signing certificate, so Windows names your company when they
+# run and SmartScreen doesn't warn, set one of the two below. The server signs
+# each release's Windows builds once, in the background, in process; a signed
+# Agent works only with this server. See "Sign the Windows builds" in
+# docs/self-hosting.md.
+# [downloads.windows_signing]
+# A PKCS #12 (.pfx) file with the certificate and its key, and a file holding
+# only its password.
+# certificate = "/etc/meshrmm/code-signing.pfx"
+# certificate_password_file = "/etc/meshrmm/code-signing.password"
+# Or a PEM file with the certificate, its intermediates and the key, or with
+# the key in a file of its own (and the password of an encrypted key).
+# certificate = "/etc/meshrmm/code-signing.pem"
+# private_key = "/etc/meshrmm/code-signing.key"
+# The RFC 3161 time-stamping service that dates each signature: by default
+# DigiCert's for a certificate file and Microsoft's for Trusted Signing.
+# timestamp_url = "http://timestamp.digicert.com"
+# For another service, a PEM file of the root certificates that vouch for it.
+# The server trusts DigiCert's and Microsoft's already.
+# timestamp_roots = "/etc/meshrmm/timestamp-roots.pem"
+#
+# Or a certificate profile of Azure Trusted Signing, as a Microsoft Entra
+# application with its "Trusted Signing Certificate Profile Signer" role:
+# [downloads.windows_signing.trusted_signing]
+# endpoint = "https://eus.codesigning.azure.net"
+# account = "contoso"
+# certificate_profile = "contoso-public"
+# tenant_id = "00000000-0000-0000-0000-000000000000"
+# client_id = "00000000-0000-0000-0000-000000000000"
+# client_secret_file = "/etc/meshrmm/trusted-signing.secret"
+
 [toolbox]
 # The largest file users may upload to the toolbox library, in bytes. Keep it
 # under any request body limit of a proxy in front of the server (Cloudflare's

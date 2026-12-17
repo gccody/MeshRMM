@@ -79,16 +79,19 @@ import hashlib, json, sys, urllib.request
 server, artifacts_path, manifest_path = sys.argv[1:]
 artifacts = json.load(open(artifacts_path))
 manifest = json.load(open(manifest_path))
-assert manifest["schema_version"] == 3, manifest
+assert manifest["schema_version"] == 4, manifest
 assert manifest["releases"].keys() == artifacts["artifacts"].keys(), manifest
 for target, artifact in artifacts["artifacts"].items():
     release = manifest["releases"][target]
     assert release["version"] == artifacts["version"], release
     assert release["url"] == f"https://rmm.example.com/downloads/release/{artifact['file']}", release
     assert release["sha256"] == artifact["sha256"], release
+    # Only a Windows build has an Authenticode digest.
+    assert release.get("authenticode_sha256") == artifact.get("authenticode_sha256"), release
     assert release.get("signature") == artifact.get("signature"), release
     assert "developer_id" not in release, release
-    # Without macOS signing, the installer is the release build.
+    assert "authenticode" not in release, release
+    # Without macOS or Windows signing, the installer is the release build.
     for path in (f"release/{artifact['file']}", artifact["file"]):
         body = urllib.request.urlopen(f"{server}/downloads/{path}").read()
         assert hashlib.sha256(body).hexdigest() == artifact["sha256"], path

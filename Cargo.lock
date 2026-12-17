@@ -3526,6 +3526,7 @@ dependencies = [
  "libc",
  "libloading",
  "meshrmm-audio",
+ "meshrmm-authenticode",
  "meshrmm-chat",
  "meshrmm-clipboard",
  "meshrmm-file-transfer",
@@ -3594,6 +3595,16 @@ dependencies = [
  "objc2-screen-capture-kit",
  "opus",
  "tracing",
+]
+
+[[package]]
+name = "meshrmm-authenticode"
+version = "0.2.0"
+dependencies = [
+ "rcgen 0.14.10",
+ "ring",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -3741,6 +3752,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
+ "meshrmm-authenticode",
  "semver",
  "serde",
  "serde_json",
@@ -3777,6 +3789,7 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "lettre",
+ "meshrmm-authenticode",
  "meshrmm-log-file",
  "meshrmm-protocol-types",
  "meshrmm-self-update",

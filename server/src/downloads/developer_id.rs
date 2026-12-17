@@ -34,11 +34,12 @@ const WORK: &str = ".work";
 const NOTARY_WAIT_SECONDS: &str = "3600";
 const DEVELOPER_ID_PROFILE: &str = "DeveloperIdApplication";
 
-/// A release build to sign.
+/// A release build to sign, one the release key signed.
 #[derive(Debug)]
 pub struct Source {
     pub path: PathBuf,
     pub file: String,
+    /// Its SHA-256, which the release key signed.
     pub sha256: String,
 }
 
@@ -214,7 +215,18 @@ impl Signer {
             .with_context(|| format!("could not create {}", work.display()))?;
         let mut builds = BTreeMap::new();
         for (target, source) in &self.sources {
-            let app = unpack(&source.path, &work.join(target))
+            // What's signed is a copy of what the release key signed, even if the file changed
+            // since the server checked it.
+            let copy = work.join(format!("{target}.release.zip"));
+            fs::copy(&source.path, &copy)
+                .with_context(|| format!("could not copy {}", source.path.display()))?;
+            if !sha256_file(&copy)?.eq_ignore_ascii_case(&source.sha256) {
+                bail!(
+                    "{} is no longer the build the release key signed; reinstall this release's downloads",
+                    source.file
+                );
+            }
+            let app = unpack(&copy, &work.join(target))
                 .with_context(|| format!("could not unpack {}", source.file))?;
             tracing::info!(target, "signing");
             rcodesign(

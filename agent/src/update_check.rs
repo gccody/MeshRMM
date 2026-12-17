@@ -81,7 +81,7 @@ mod tests {
     use super::*;
 
     const DEVICE_ID: &str = "3f2b8c4e-1d6a-4e7b-9c3d-5a8f2e1b7c90";
-    const EMPTY_MANIFEST: &str = r#"{"schema_version":3,"releases":{}}"#;
+    const EMPTY_MANIFEST: &str = r#"{"schema_version":4,"releases":{}}"#;
 
     fn response(status: &str, body: &str) -> Vec<u8> {
         format!(

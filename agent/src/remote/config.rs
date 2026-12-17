@@ -126,6 +126,46 @@ impl Config {
             },
         ))
     }
+
+    /// Fails if a MeshRMM server signed this Agent with its company's certificate and the
+    /// configured server is another.
+    #[cfg(windows)]
+    pub fn check_signer(&self) -> anyhow::Result<()> {
+        signed_for(own_origin(), &self.server)
+    }
+}
+
+/// The origin of the MeshRMM server that signed this Agent with its company's certificate, if one
+/// did, from the signature's signed attributes. It reads only the signature, not the whole
+/// executable, and doesn't check it: whether the signature is valid is for Windows to say. A
+/// signature it can't read is logged and counts as none, so that it doesn't stop the Agent.
+#[cfg(windows)]
+pub fn own_origin() -> Option<String> {
+    match meshrmm_self_update::windows::own_signer() {
+        Ok(signer) => signer.and_then(|signer| signer.origin),
+        Err(error) => {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "the Agent can't read its own code signature, so it counts as unsigned"
+            );
+            None
+        }
+    }
+}
+
+/// Checks that `server` is the one at `origin`, the MeshRMM server that signed this Agent with
+/// its company's certificate, if one did. Windows shows a signed Agent as the company's, so it
+/// works only with that company's server and can't be pointed at another.
+#[cfg(windows)]
+fn signed_for(origin: Option<String>, server: &str) -> anyhow::Result<()> {
+    match origin {
+        Some(origin) if meshrmm_self_update::origin_of(server).as_ref() != Some(&origin) => {
+            anyhow::bail!(
+                "this Agent is signed for the MeshRMM server at {origin} and works only with it, not with {server}"
+            )
+        }
+        _ => Ok(()),
+    }
 }
 
 fn resolve_path(explicit: Option<&Path>, default_name: &str) -> anyhow::Result<PathBuf> {
@@ -147,4 +187,32 @@ fn load_file(path: &Path, explicit: bool) -> anyhow::Result<FileConfig> {
         .with_context(|| format!("failed to read {}", path.display()))?;
     serde_json::from_str(contents.trim_start_matches('\u{feff}'))
         .with_context(|| format!("invalid JSON in {}", path.display()))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_signed_agent_works_only_with_the_server_that_signed_it() {
+        let origin = || Some("https://rmm.example.com".to_owned());
+        for server in [
+            "https://rmm.example.com",
+            "https://rmm.example.com/",
+            "https://RMM.example.com:443/",
+        ] {
+            signed_for(origin(), server).unwrap();
+        }
+        for server in [
+            "https://rmm.example.net",
+            "https://rmm.example.com:8443",
+            "http://rmm.example.com",
+            "not a URL",
+        ] {
+            let error = signed_for(origin(), server).unwrap_err().to_string();
+            assert!(error.contains("works only with it"), "{error}");
+        }
+        // An unsigned Agent, or one no MeshRMM server signed, works with any.
+        signed_for(None, "https://rmm.example.net").unwrap();
+    }
 }
