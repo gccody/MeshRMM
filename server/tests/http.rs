@@ -729,9 +729,23 @@ fn windows_signing_config_at(
     signing: &str,
     public_url: &str,
 ) -> meshrmm_server::config::Config {
+    // The stand-in time-stamping service's root, which vouches for its certificates.
+    let roots = dir.join("timestamp-roots.pem");
+    let root = meshrmm_authenticode::testing::timestamp_root();
+    std::fs::write(
+        &roots,
+        openssl::x509::X509::from_der(&root)
+            .unwrap()
+            .to_pem()
+            .unwrap(),
+    )
+    .unwrap();
     let mut config = common::config(
         dir,
-        &format!("tls.mode = \"proxy\"\n[downloads.windows_signing]\n{signing}"),
+        &format!(
+            "tls.mode = \"proxy\"\n[downloads.windows_signing]\ntimestamp_roots = \"{}\"\n{signing}",
+            roots.display()
+        ),
     );
     config.public_url = public_url.parse().unwrap();
     config
@@ -1008,6 +1022,12 @@ async fn the_server_signs_with_a_password_protected_pkcs12_rsa_key() {
     .await
     .unwrap();
     assert!(checked.contains("\"Fabrikam Inc\""), "{checked}");
+    assert!(
+        checked.ends_with(
+            "signed by \"MeshRMM test timestamps\", whose certificate chains to the root \"MeshRMM test timestamp root\""
+        ),
+        "{checked}"
+    );
 
     // A wrong password fails, and says how.
     std::fs::write(&password, "wrong").unwrap();

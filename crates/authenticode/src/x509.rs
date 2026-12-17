@@ -1,5 +1,6 @@
 //! What an Authenticode check needs from an X.509 certificate: who issued it,
-//! its serial number, whom it names, its public key, and what it may sign.
+//! its serial number, whom it names, its public key, what it may sign, and
+//! its issuer's signature of it.
 use ring::signature::{self, UnparsedPublicKey};
 
 use crate::Error;
@@ -9,16 +10,52 @@ use crate::oid;
 
 #[derive(Debug)]
 pub(crate) struct Certificate<'a> {
+    /// The whole certificate, encoded.
+    pub(crate) raw: &'a [u8],
+    /// The TBSCertificate, encoded: what its issuer signed.
+    tbs: &'a [u8],
     /// The issuer's Name, encoded.
     pub(crate) issuer: &'a [u8],
     /// The serialNumber INTEGER's contents, as the certificate encodes them,
-    /// which some certificate authorities didn't make minimal.
+    /// which some certificate authorities didn't make minimal: compare them
+    /// with [`same_serial`].
     pub(crate) serial: &'a [u8],
     /// The subject's Name, encoded.
     pub(crate) subject: &'a [u8],
     pub(crate) key: PublicKey<'a>,
+    /// The algorithm of the issuer's signature, and the signature.
+    signature_algorithm: &'a [u8],
+    signature: &'a [u8],
     /// The extended key usage extension, if the certificate has one.
     usage: Option<ExtendedKeyUsage<'a>>,
+    /// Whether its basic constraints make it a certificate authority.
+    authority: bool,
+    /// Whether its key usage extension allows signing certificates, if it
+    /// has one.
+    signs_certificates: Option<bool>,
+}
+
+/// Whether the serial numbers `left` and `right`, INTEGER contents, are the
+/// same number. Windows finds a signer's certificate by comparing them as
+/// numbers (`CertCompareIntegerBlob`), so this does too: two certificates
+/// whose serials differ only in redundant leading bytes are the same
+/// signer's to both, and a signature with both is refused.
+pub(crate) fn same_serial(left: &[u8], right: &[u8]) -> bool {
+    minimal(left) == minimal(right)
+}
+
+/// The INTEGER contents `value` without the leading bytes a minimal
+/// encoding leaves out: a 0x00 before a byte below 0x80, or a 0xFF before
+/// one of 0x80 or more.
+fn minimal(mut value: &[u8]) -> &[u8] {
+    while let [first, second, ..] = value {
+        if (*first == 0x00 && *second < 0x80) || (*first == 0xff && *second >= 0x80) {
+            value = &value[1..];
+        } else {
+            break;
+        }
+    }
+    value
 }
 
 #[derive(Debug)]
@@ -45,11 +82,23 @@ impl<'a> Certificate<'a> {
     pub(crate) fn parse(raw: &'a [u8]) -> Result<Self, Error> {
         let certificate = der::single(raw)?.expect_tag(der::SEQUENCE)?;
         let mut certificate_fields = certificate.contents();
-        let mut tbs = certificate_fields.expect(der::SEQUENCE)?.contents();
-        certificate_fields.read()?; // signatureAlgorithm
-        certificate_fields.expect(der::BIT_STRING)?;
+        let tbs_element = certificate_fields.expect(der::SEQUENCE)?;
+        let signature_algorithm = certificate_fields
+            .expect(der::SEQUENCE)?
+            .contents()
+            .expect(der::OID)?
+            .value;
+        let signature = match certificate_fields.expect(der::BIT_STRING)?.value {
+            [0, signature @ ..] => signature,
+            _ => {
+                return Err(Error::Malformed(
+                    "a certificate's signature has unused bits",
+                ));
+            }
+        };
         certificate_fields.finish()?;
 
+        let mut tbs = tbs_element.contents();
         tbs.optional(der::context(0))?; // version
         let serial = tbs.expect(der::INTEGER)?.value;
         if serial.is_empty() {
@@ -62,17 +111,61 @@ impl<'a> Certificate<'a> {
         let key = public_key(tbs.expect(der::SEQUENCE)?.contents())?;
         tbs.optional(der::context_primitive(1))?;
         tbs.optional(der::context_primitive(2))?;
-        let usage = match tbs.optional(der::context(3))? {
-            Some(extensions) => extended_key_usage(extensions.contents())?,
-            None => None,
+        let extensions = match tbs.optional(der::context(3))? {
+            Some(extensions) => Extensions::parse(extensions.contents())?,
+            None => Extensions::default(),
         };
         tbs.finish()?;
         Ok(Self {
+            raw,
+            tbs: tbs_element.raw,
             issuer,
             serial,
             subject,
             key,
-            usage,
+            signature_algorithm,
+            signature,
+            usage: extensions.usage,
+            authority: extensions.authority,
+            signs_certificates: extensions.signs_certificates,
+        })
+    }
+
+    /// Checks that `issuer` issued this certificate: that it's the issuer
+    /// this certificate names, a certificate authority that may sign
+    /// certificates, and that its key made this certificate's signature.
+    /// Whether the issuer is trusted is for its caller to decide.
+    pub(crate) fn check_issued_by(&self, issuer: &Certificate<'_>) -> Result<(), Error> {
+        if self.issuer != issuer.subject {
+            return Err(Error::BadSignature(
+                "a certificate names another issuer than the one checked",
+            ));
+        }
+        if !issuer.authority || issuer.signs_certificates == Some(false) {
+            return Err(Error::BadSignature(
+                "a certificate's issuer is not a certificate authority",
+            ));
+        }
+        let hash = match self.signature_algorithm {
+            oid::SHA256_WITH_RSA | oid::ECDSA_WITH_SHA256 => Hash::Sha256,
+            oid::SHA384_WITH_RSA | oid::ECDSA_WITH_SHA384 => Hash::Sha384,
+            oid::SHA512_WITH_RSA | oid::ECDSA_WITH_SHA512 => Hash::Sha512,
+            _ => {
+                return Err(Error::Unsupported(
+                    "a certificate signature algorithm other than RSA or ECDSA with SHA-2",
+                ));
+            }
+        };
+        verify(
+            issuer.key,
+            hash,
+            self.signature_algorithm,
+            self.tbs,
+            self.signature,
+        )
+        .map_err(|error| match error {
+            Error::BadSignature(_) => Error::BadSignature("a certificate's issuer did not sign it"),
+            other => other,
         })
     }
 
@@ -96,6 +189,77 @@ impl<'a> Certificate<'a> {
         self.usage
             .as_ref()
             .is_some_and(|usage| usage.critical && usage.purposes.contains(&oid::TIME_STAMPING))
+    }
+
+    /// Whether a certificate authority's extended key usage, if it has one,
+    /// lets what it issues stamp time, as Windows requires of every authority
+    /// in a timestamp's chain.
+    pub(crate) fn may_stamp_time(&self) -> bool {
+        self.usage.as_ref().is_none_or(|usage| {
+            usage.purposes.iter().any(|&purpose| {
+                purpose == oid::TIME_STAMPING || purpose == oid::ANY_EXTENDED_KEY_USAGE
+            })
+        })
+    }
+}
+
+/// What a certificate's extensions say, of what this crate reads.
+#[derive(Default)]
+struct Extensions<'a> {
+    usage: Option<ExtendedKeyUsage<'a>>,
+    authority: bool,
+    signs_certificates: Option<bool>,
+}
+
+impl<'a> Extensions<'a> {
+    fn parse(mut wrapper: Reader<'a>) -> Result<Self, Error> {
+        let mut extensions = wrapper.expect(der::SEQUENCE)?.contents();
+        wrapper.finish()?;
+        let mut read = Self::default();
+        let (mut usage_seen, mut constraints_seen, mut key_usage_seen) = (false, false, false);
+        while !extensions.is_empty() {
+            let mut extension = extensions.expect(der::SEQUENCE)?.contents();
+            let id = extension.expect(der::OID)?.value;
+            let critical = extension
+                .optional(der::BOOLEAN)?
+                .is_some_and(|flag| flag.value.iter().any(|&byte| byte != 0));
+            let value = extension.expect(der::OCTET_STRING)?.value;
+            extension.finish()?;
+            // Only these are read: a chain may hold certificates with others this crate can't.
+            let seen = match id {
+                oid::EXTENDED_KEY_USAGE => {
+                    let mut purposes = Vec::new();
+                    let mut list = der::single(value)?.expect_tag(der::SEQUENCE)?.contents();
+                    while !list.is_empty() {
+                        purposes.push(list.expect(der::OID)?.value);
+                    }
+                    read.usage = Some(ExtendedKeyUsage { critical, purposes });
+                    &mut usage_seen
+                }
+                oid::BASIC_CONSTRAINTS => {
+                    let mut constraints = der::single(value)?.expect_tag(der::SEQUENCE)?.contents();
+                    read.authority = constraints
+                        .optional(der::BOOLEAN)?
+                        .is_some_and(|flag| flag.value.iter().any(|&byte| byte != 0));
+                    constraints.optional(der::INTEGER)?; // pathLenConstraint
+                    constraints.finish()?;
+                    &mut constraints_seen
+                }
+                oid::KEY_USAGE => {
+                    // keyCertSign is bit 5, counting from the most significant bit of the byte
+                    // after the count of unused bits.
+                    let bits = der::single(value)?.expect_tag(der::BIT_STRING)?.value;
+                    read.signs_certificates =
+                        Some(bits.get(1).is_some_and(|byte| byte & 0x04 != 0));
+                    &mut key_usage_seen
+                }
+                _ => continue,
+            };
+            if std::mem::replace(seen, true) {
+                return Err(Error::Malformed("a certificate has an extension twice"));
+            }
+        }
+        Ok(read)
     }
 }
 
@@ -123,37 +287,6 @@ fn public_key(mut info: Reader<'_>) -> Result<PublicKey<'_>, Error> {
         (oid::EC_PUBLIC_KEY, Some(oid::P384)) => PublicKey::P384(key),
         _ => PublicKey::Unsupported,
     })
-}
-
-/// The extended key usage extension among `extensions`, if there is one.
-fn extended_key_usage(mut wrapper: Reader<'_>) -> Result<Option<ExtendedKeyUsage<'_>>, Error> {
-    let mut extensions = wrapper.expect(der::SEQUENCE)?.contents();
-    wrapper.finish()?;
-    let mut usage = None;
-    while !extensions.is_empty() {
-        let mut extension = extensions.expect(der::SEQUENCE)?.contents();
-        let id = extension.expect(der::OID)?.value;
-        let critical = extension
-            .optional(der::BOOLEAN)?
-            .is_some_and(|flag| flag.value.iter().any(|&byte| byte != 0));
-        let value = extension.expect(der::OCTET_STRING)?.value;
-        extension.finish()?;
-        if id != oid::EXTENDED_KEY_USAGE {
-            continue;
-        }
-        if usage.is_some() {
-            return Err(Error::Malformed(
-                "a certificate has two extended key usage extensions",
-            ));
-        }
-        let mut purposes = Vec::new();
-        let mut list = der::single(value)?.expect_tag(der::SEQUENCE)?.contents();
-        while !list.is_empty() {
-            purposes.push(list.expect(der::OID)?.value);
-        }
-        usage = Some(ExtendedKeyUsage { critical, purposes });
-    }
-    Ok(usage)
 }
 
 /// The common name in the encoded Name `name`, or else its organization.
@@ -234,4 +367,36 @@ pub(crate) fn verify(
     UnparsedPublicKey::new(scheme, bytes)
         .verify(message, signature)
         .map_err(|_| Error::BadSignature("the signer's signature does not verify"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serial_numbers_are_the_same_as_numbers() {
+        for (left, right) in [
+            (&[0x12][..], &[0x12][..]),
+            (&[0x00, 0x12], &[0x12]),
+            (&[0x00, 0x00, 0x12], &[0x00, 0x12]),
+            (&[0x00, 0x80], &[0x00, 0x80]),
+            (&[0xff, 0x80], &[0x80]),
+            (&[0xff, 0xff, 0x80, 0x01], &[0x80, 0x01]),
+            (&[0x00], &[0x00, 0x00]),
+        ] {
+            assert!(same_serial(left, right), "{left:02x?} {right:02x?}");
+            assert!(same_serial(right, left), "{right:02x?} {left:02x?}");
+        }
+        for (left, right) in [
+            // 128 and -128.
+            (&[0x00, 0x80][..], &[0x80][..]),
+            // 255 and -1.
+            (&[0x00, 0xff], &[0xff]),
+            (&[0x12], &[0x13]),
+            (&[0x01, 0x12], &[0x12]),
+            (&[0xff, 0x12], &[0x12]),
+        ] {
+            assert!(!same_serial(left, right), "{left:02x?} {right:02x?}");
+        }
+    }
 }

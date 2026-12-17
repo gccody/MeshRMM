@@ -18,7 +18,7 @@ pub(crate) enum Hash {
 }
 
 impl Hash {
-    fn of(algorithm: &[u8]) -> Result<Self, Error> {
+    pub(crate) fn of(algorithm: &[u8]) -> Result<Self, Error> {
         match algorithm {
             oid::SHA256 => Ok(Self::Sha256),
             oid::SHA384 => Ok(Self::Sha384),
@@ -27,7 +27,7 @@ impl Hash {
         }
     }
 
-    fn digest(self, data: &[u8]) -> Vec<u8> {
+    pub(crate) fn digest(self, data: &[u8]) -> Vec<u8> {
         match self {
             Self::Sha256 => Sha256::digest(data).to_vec(),
             Self::Sha384 => Sha384::digest(data).to_vec(),
@@ -158,11 +158,17 @@ impl<'a> SignedData<'a> {
     }
 
     /// The certificate the SignerInfo names by its issuer and serial number:
-    /// one certificate, though it may appear more than once. Unchecked.
+    /// one certificate, though it may appear more than once. Serial numbers
+    /// are compared as numbers, as Windows compares them, so this finds the
+    /// certificate Windows finds, and refuses a signature where Windows
+    /// could pick another. Unchecked.
     pub(crate) fn signer_certificate(&self) -> Result<Certificate<'a>, Error> {
         let mut found: Option<&[u8]> = None;
         for &raw in &self.certificates {
-            if issuer_and_serial(raw) != Some((self.signer.issuer, self.signer.serial)) {
+            let Some((issuer, serial)) = issuer_and_serial(raw) else {
+                continue;
+            };
+            if issuer != self.signer.issuer || !x509::same_serial(serial, self.signer.serial) {
                 continue;
             }
             if found.is_some_and(|found| found != raw) {

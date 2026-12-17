@@ -455,19 +455,14 @@ mod tests {
             .unwrap()
             .der()
             .to_vec();
-        let leaf = &signer.certificates()[0];
-        let mut tbs = der::single(leaf).unwrap().contents();
-        let tbs = tbs.expect(der::SEQUENCE).unwrap();
-        let mut fields = tbs.contents();
-        let version = fields.expect(der::context(0)).unwrap().raw;
-        let serial = fields.expect(der::INTEGER).unwrap().value;
-        let rest = &tbs.value[tbs.value.len() - fields_remaining(&fields)..];
-        let padded_serial = der::tlv(der::INTEGER, &[&[0, 0][..], serial].concat());
-        let padded = der::sequence(&[
-            &der::sequence(&[version, &padded_serial, rest]),
-            &der::algorithm_without_parameters(oid::ECDSA_WITH_SHA256),
-            &[der::BIT_STRING, 1, 0],
-        ]);
+        let leaf = x509::Certificate::parse(&signer.certificates()[0]).unwrap();
+        let mut serial = leaf.serial.to_vec();
+        *serial.last_mut().unwrap() ^= 1;
+        let padded = reissued(
+            &signer.certificates()[0],
+            &[&[0, 0][..], &serial].concat(),
+            None,
+        );
         let mut chain = signer.certificates().to_vec();
         chain.extend([ed25519.clone(), padded.clone()]);
         let signed = embed(
@@ -491,14 +486,109 @@ mod tests {
         ));
     }
 
-    /// How many bytes `reader` has left.
-    fn fields_remaining(reader: &der::Reader<'_>) -> usize {
-        let mut reader = reader.clone();
-        let mut length = 0;
-        while !reader.is_empty() {
-            length += reader.read().unwrap().raw.len();
+    /// `certificate` with the serial number whose INTEGER contents are
+    /// `serial` and, if given, the encoded Name `subject`, its signature
+    /// left empty.
+    fn reissued(certificate: &[u8], serial: &[u8], subject: Option<&[u8]>) -> Vec<u8> {
+        let mut outer = der::single(certificate).unwrap().contents();
+        let mut tbs = outer.expect(der::SEQUENCE).unwrap().contents();
+        let version = tbs.expect(der::context(0)).unwrap().raw;
+        tbs.expect(der::INTEGER).unwrap();
+        let algorithm = tbs.expect(der::SEQUENCE).unwrap().raw;
+        let issuer = tbs.expect(der::SEQUENCE).unwrap().raw;
+        let validity = tbs.expect(der::SEQUENCE).unwrap().raw;
+        let named = tbs.expect(der::SEQUENCE).unwrap().raw;
+        let mut rest = Vec::new();
+        while !tbs.is_empty() {
+            rest.extend_from_slice(tbs.read().unwrap().raw);
         }
-        length
+        der::sequence(&[
+            &der::sequence(&[
+                version,
+                &der::tlv(der::INTEGER, serial),
+                algorithm,
+                issuer,
+                validity,
+                subject.unwrap_or(named),
+                &rest,
+            ]),
+            &der::algorithm_without_parameters(oid::ECDSA_WITH_SHA256),
+            &[der::BIT_STRING, 1, 0],
+        ])
+    }
+
+    #[test]
+    fn serial_numbers_are_compared_as_numbers() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let unsigned = testing::pe(b"agent code");
+        let to_be_signed = ToBeSigned::new(&image_digest(&unsigned).unwrap(), &statement(false));
+        let signature = signer.signature(to_be_signed.message());
+        let real = signer.certificates()[0].clone();
+        let leaf = x509::Certificate::parse(&real).unwrap();
+
+        // A certificate for the signer's key, with its issuer and its serial
+        // number written with a redundant leading byte, that names someone
+        // else. Windows compares serial numbers as numbers
+        // (CertCompareIntegerBlob), so may take either for the signer's.
+        let redundant = if leaf.serial[0] & 0x80 == 0 {
+            0x00
+        } else {
+            0xff
+        };
+        let padded_serial = [&[redundant][..], leaf.serial].concat();
+        let fabrikam = der::sequence(&[&der::tlv(
+            der::SET,
+            &der::sequence(&[
+                &der::oid(oid::COMMON_NAME),
+                &der::tlv(der::UTF8_STRING, b"Fabrikam"),
+            ]),
+        )]);
+        let forged = reissued(&real, &padded_serial, Some(&fabrikam));
+        let named_padded = x509::Certificate::parse(&forged).unwrap();
+        assert_eq!(named_padded.issuer, leaf.issuer);
+        assert_eq!(named_padded.subject_name(), "Fabrikam");
+        let ca = signer.ca.clone();
+        for (named, chain) in [
+            (
+                &named_padded,
+                vec![forged.clone(), real.clone(), ca.clone()],
+            ),
+            (
+                &named_padded,
+                vec![real.clone(), forged.clone(), ca.clone()],
+            ),
+            (&leaf, vec![real.clone(), forged.clone(), ca.clone()]),
+            (&leaf, vec![forged.clone(), real.clone(), ca.clone()]),
+        ] {
+            let signed = embed(
+                &unsigned,
+                &to_be_signed.assemble(named, &chain, &signature, None),
+            )
+            .unwrap();
+            for error in [
+                verify(&signed).unwrap_err(),
+                read_signer(&mut std::io::Cursor::new(&signed)).unwrap_err(),
+            ] {
+                assert!(
+                    matches!(
+                        error,
+                        Error::Malformed(
+                            "two certificates have the signer's issuer and serial number"
+                        )
+                    ),
+                    "{error}"
+                );
+            }
+        }
+
+        // A SignerInfo that writes the signer's serial number with a
+        // redundant byte still names its certificate, as Windows reads it.
+        let signed = embed(
+            &unsigned,
+            &to_be_signed.assemble(&named_padded, &[real.clone(), ca], &signature, None),
+        )
+        .unwrap();
+        assert_eq!(verify(&signed).unwrap().unwrap().signer.name, "Contoso Ltd");
     }
 
     #[test]
@@ -561,6 +651,7 @@ mod tests {
             &signature,
             7,
             std::time::SystemTime::now(),
+            &[testing::timestamp_root()],
         )
         .unwrap();
         let signed_data = to_be_signed

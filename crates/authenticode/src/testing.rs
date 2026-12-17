@@ -1,6 +1,8 @@
 //! Test fixtures made at test time: a minimal PE file, a code signing
-//! certificate from a throwaway CA, and a stand-in timestamp authority.
+//! certificate from a throwaway CA, and a stand-in timestamp authority
+//! whose certificates a throwaway root issues ([`timestamp_root`]).
 //! Nothing here is for production use.
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use rcgen::{
@@ -8,8 +10,10 @@ use rcgen::{
     ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
 };
 use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
-use sha2::{Digest, Sha256};
+use ring::signature::{
+    ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair,
+};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 
 use crate::der::{self, Reader};
 use crate::x509::Certificate;
@@ -141,6 +145,7 @@ impl TestSigner {
             &signature,
             nonce,
             SystemTime::now(),
+            &[timestamp_root()],
         )
         .unwrap();
         let signed_data = to_be_signed
@@ -151,15 +156,69 @@ impl TestSigner {
 }
 
 /// A timestamp authority's answer to the TimeStampReq `request`: a granted
-/// timestamp of now, signed by a throwaway authority.
+/// timestamp of now, signed by a throwaway authority whose certificate
+/// [`timestamp_root`] issued.
 pub fn timestamp_response(request: &[u8]) -> Vec<u8> {
     timestamp_response_with(request, &Stamp::default())
 }
 
+/// The root certificate, DER, that issues the stand-in authority's
+/// certificates: made once per process, for tests to trust for timestamps.
+pub fn timestamp_root() -> Vec<u8> {
+    TIMESTAMP_ROOT.certificate.clone()
+}
+
+const TIMESTAMP_ROOT_NAME: &str = "MeshRMM test timestamp root";
+
+static TIMESTAMP_ROOT: LazyLock<Authority> = LazyLock::new(|| Authority::root(TIMESTAMP_ROOT_NAME));
+
+/// A certificate authority made at test time: its certificate, and what
+/// issues certificates with its key.
+struct Authority {
+    certificate: Vec<u8>,
+    issuer: Issuer<'static, KeyPair>,
+}
+
+impl Authority {
+    /// A self-signed root named `name`.
+    fn root(name: &str) -> Self {
+        let params = authority_params(name);
+        let key = KeyPair::generate().unwrap();
+        let certificate = params.self_signed(&key).unwrap().der().to_vec();
+        Self {
+            certificate,
+            issuer: Issuer::new(params, key),
+        }
+    }
+
+    /// An authority with `params` and a P-384 key, which `parent` issues.
+    fn issued(params: CertificateParams, parent: &Authority) -> Self {
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let certificate = params
+            .signed_by(&key, &parent.issuer)
+            .unwrap()
+            .der()
+            .to_vec();
+        Self {
+            certificate,
+            issuer: Issuer::new(params, key),
+        }
+    }
+}
+
+/// A certificate authority's certificate parameters, naming it `name`.
+fn authority_params(name: &str) -> CertificateParams {
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.distinguished_name = DistinguishedName::new();
+    params.distinguished_name.push(DnType::CommonName, name);
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    params
+}
+
 /// What the stand-in authority's certificate says it may sign.
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) enum Usage {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Usage {
     /// Time stamping, critical, as RFC 3161 has it.
     TimeStamping,
     /// Time stamping, not critical.
@@ -170,26 +229,85 @@ pub(crate) enum Usage {
     None,
 }
 
+/// How the stand-in authority's certificate chains to a root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chain {
+    /// [`timestamp_root`] issued it.
+    Root,
+    /// A time-stamping certificate authority with a P-384 key issued it, and
+    /// [`timestamp_root`] issued that authority's certificate, which the
+    /// token includes.
+    Intermediate,
+    /// As [`Chain::Intermediate`], but the token leaves out the
+    /// intermediate authority's certificate.
+    MissingIntermediate,
+    /// Another root issued it, whose certificate the token includes.
+    OtherRoot,
+    /// A root named as [`timestamp_root`] is, with another key, issued it; the
+    /// token includes that root's certificate.
+    ForgedRoot,
+    /// As [`Chain::Intermediate`], but the intermediate's certificate says
+    /// it's no certificate authority.
+    NotAuthority,
+    /// As [`Chain::Intermediate`], but the intermediate's key usage doesn't
+    /// allow signing certificates.
+    NoCertificateSigning,
+    /// As [`Chain::Intermediate`], but the intermediate's extended key usage
+    /// is code signing only.
+    CodeSigningIntermediate,
+}
+
+/// The ESS signing certificate attributes the authority signs, which name
+/// its certificate by its hash (RFC 3161 and RFC 5816).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// SigningCertificateV2, with the SHA-256 hash it has by default.
+    V2,
+    /// SigningCertificateV2 with a SHA-512 hash, which it names.
+    V2Sha512,
+    /// SigningCertificate, with a SHA-1 hash.
+    V1,
+    /// Both, as DigiCert's service signs.
+    Both,
+    /// Neither.
+    Neither,
+    /// SigningCertificateV2 naming another certificate.
+    Other,
+    /// SigningCertificateV2 naming the authority's certificate, and
+    /// SigningCertificate another.
+    OtherV1,
+}
+
+/// The authority's key, and the hash it signs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Algorithm {
+    P256Sha256,
+    P384Sha384,
+}
+
 /// How the stand-in authority answers, for tests of what a token must be.
 #[derive(Clone, Debug)]
-pub(crate) struct Stamp {
+pub struct Stamp {
     /// The time it stamps, as a GeneralizedTime.
-    pub(crate) time: String,
-    pub(crate) usage: Usage,
+    pub time: String,
+    pub usage: Usage,
+    pub chain: Chain,
+    pub named: Named,
+    pub algorithm: Algorithm,
     /// A token nobody signed: no signer and no certificates.
-    pub(crate) unsigned: bool,
+    pub unsigned: bool,
     /// Signed with a key other than its certificate's.
-    pub(crate) other_key: bool,
+    pub other_key: bool,
     /// Whether the token includes the authority's certificate.
-    pub(crate) certificate: bool,
+    pub certificate: bool,
     /// The TSTInfo changed after the authority signed it.
-    pub(crate) changed_after_signing: bool,
+    pub changed_after_signing: bool,
     /// What the signed contentType attribute names.
-    pub(crate) content_type_attribute: &'static [u8],
+    pub content_type_attribute: &'static [u8],
     /// What the token says it holds.
-    pub(crate) content_type: &'static [u8],
+    pub content_type: &'static [u8],
     /// A second signer besides the authority.
-    pub(crate) second_signer: bool,
+    pub second_signer: bool,
 }
 
 impl Default for Stamp {
@@ -201,6 +319,9 @@ impl Default for Stamp {
         Self {
             time: timestamp::generalized(i64::try_from(now).unwrap()),
             usage: Usage::TimeStamping,
+            chain: Chain::Root,
+            named: Named::V2,
+            algorithm: Algorithm::P256Sha256,
             unsigned: false,
             other_key: false,
             certificate: true,
@@ -213,7 +334,7 @@ impl Default for Stamp {
 }
 
 /// The answer to `request` that `stamp` describes.
-pub(crate) fn timestamp_response_with(request: &[u8], stamp: &Stamp) -> Vec<u8> {
+pub fn timestamp_response_with(request: &[u8], stamp: &Stamp) -> Vec<u8> {
     let mut fields = der::single(request)
         .unwrap()
         .expect_tag(der::SEQUENCE)
@@ -248,34 +369,101 @@ pub(crate) fn timestamp_response_with(request: &[u8], stamp: &Stamp) -> Vec<u8> 
         signed.clone()
     };
 
-    let (authority, key) = timestamp_authority(stamp.usage);
+    let (key_algorithm, signing_algorithm, digest_algorithm, signature_algorithm) =
+        match stamp.algorithm {
+            Algorithm::P256Sha256 => (
+                &rcgen::PKCS_ECDSA_P256_SHA256,
+                &ECDSA_P256_SHA256_ASN1_SIGNING,
+                oid::SHA256,
+                oid::ECDSA_WITH_SHA256,
+            ),
+            Algorithm::P384Sha384 => (
+                &rcgen::PKCS_ECDSA_P384_SHA384,
+                &ECDSA_P384_SHA384_ASN1_SIGNING,
+                oid::SHA384,
+                oid::ECDSA_WITH_SHA384,
+            ),
+        };
+    let key = KeyPair::generate_for(key_algorithm).unwrap();
+    let (authority, chain) = timestamp_authority(stamp, &key);
+    let parsed = Certificate::parse(&authority).unwrap();
+    let digest = match stamp.algorithm {
+        Algorithm::P256Sha256 => Sha256::digest(&signed).to_vec(),
+        Algorithm::P384Sha384 => Sha384::digest(&signed).to_vec(),
+    };
+
     let attribute =
         |kind: &[u8], value: &[u8]| der::sequence(&[&der::oid(kind), &der::tlv(der::SET, value)]);
-    let attributes = der::set_of(
-        der::SET,
-        vec![
-            attribute(oid::CONTENT_TYPE, &der::oid(stamp.content_type_attribute)),
-            attribute(
-                oid::MESSAGE_DIGEST,
-                &der::tlv(der::OCTET_STRING, &Sha256::digest(&signed)),
-            ),
-        ],
-    );
+    // ESSCertID(v2) { [hashAlgorithm,] certHash, issuerSerial { issuer GeneralNames, serial } }
+    let issuer_serial = der::sequence(&[
+        &der::sequence(&[&der::tlv(der::context(4), parsed.issuer)]),
+        &der::tlv(der::INTEGER, parsed.serial),
+    ]);
+    let names = |kind: &[u8], id: &[&[u8]]| {
+        attribute(
+            kind,
+            &der::sequence(&[&der::sequence(&[&der::sequence(id)])]),
+        )
+    };
+    let v2 = |certificate: &[u8]| {
+        names(
+            oid::SIGNING_CERTIFICATE_V2,
+            &[
+                &der::tlv(der::OCTET_STRING, &Sha256::digest(certificate)),
+                &issuer_serial,
+            ],
+        )
+    };
+    let v1 = |certificate: &[u8]| {
+        let sha1 = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, certificate);
+        names(
+            oid::SIGNING_CERTIFICATE,
+            &[&der::tlv(der::OCTET_STRING, sha1.as_ref()), &issuer_serial],
+        )
+    };
+    let other = timestamp_root();
+    let mut attributes = vec![
+        attribute(oid::CONTENT_TYPE, &der::oid(stamp.content_type_attribute)),
+        attribute(oid::MESSAGE_DIGEST, &der::tlv(der::OCTET_STRING, &digest)),
+    ];
+    match stamp.named {
+        Named::V2 => attributes.push(v2(&authority)),
+        Named::V2Sha512 => attributes.push(names(
+            oid::SIGNING_CERTIFICATE_V2,
+            &[
+                &der::algorithm_with_null(oid::SHA512),
+                &der::tlv(der::OCTET_STRING, &Sha512::digest(&authority)),
+                &issuer_serial,
+            ],
+        )),
+        Named::V1 => attributes.push(v1(&authority)),
+        Named::Both => attributes.extend([v2(&authority), v1(&authority)]),
+        Named::Neither => {}
+        Named::Other => attributes.push(v2(&other)),
+        Named::OtherV1 => attributes.extend([v2(&authority), v1(&other)]),
+    }
+    let attributes = der::set_of(der::SET, attributes);
+
     let signing_key = if stamp.other_key {
-        timestamp_authority(stamp.usage).1
+        KeyPair::generate_for(key_algorithm).unwrap()
     } else {
         key
     };
+    let signing_key = EcdsaKeyPair::from_pkcs8(
+        signing_algorithm,
+        &signing_key.serialize_der(),
+        &SystemRandom::new(),
+    )
+    .unwrap();
     let signature = signing_key.sign(&SystemRandom::new(), &attributes).unwrap();
     let mut authenticated = attributes.clone();
     authenticated[0] = der::context(0);
-    let parsed = Certificate::parse(&authority).unwrap();
     let signer_info = der::sequence(&[
         &der::small_integer(1),
         &der::sequence(&[parsed.issuer, &der::tlv(der::INTEGER, parsed.serial)]),
-        &der::algorithm_with_null(oid::SHA256),
+        &der::algorithm_with_null(digest_algorithm),
         &authenticated,
-        &der::algorithm_without_parameters(oid::ECDSA_WITH_SHA256),
+        &der::algorithm_without_parameters(signature_algorithm),
         &der::tlv(der::OCTET_STRING, signature.as_ref()),
     ]);
     let mut signer_infos = Vec::new();
@@ -291,14 +479,20 @@ pub(crate) fn timestamp_response_with(request: &[u8], stamp: &Stamp) -> Vec<u8> 
     }
     let mut signed_data = vec![
         der::small_integer(3),
-        der::tlv(der::SET, &der::algorithm_with_null(oid::SHA256)),
+        der::tlv(der::SET, &der::algorithm_with_null(digest_algorithm)),
         der::sequence(&[
             &der::oid(stamp.content_type),
             &der::tlv(der::context(0), &der::tlv(der::OCTET_STRING, &carried)),
         ]),
     ];
-    if stamp.certificate && !stamp.unsigned {
-        signed_data.push(der::tlv(der::context(0), &authority));
+    if !stamp.unsigned {
+        let mut certificates = chain;
+        if stamp.certificate {
+            certificates.insert(0, authority);
+        }
+        if !certificates.is_empty() {
+            signed_data.push(der::tlv(der::context(0), &certificates.concat()));
+        }
     }
     signed_data.push(der::set_of(der::SET, signer_infos));
     let signed_data = der::constructed(
@@ -312,14 +506,16 @@ pub(crate) fn timestamp_response_with(request: &[u8], stamp: &Stamp) -> Vec<u8> 
     der::sequence(&[&der::sequence(&[&der::small_integer(0)]), &token])
 }
 
-/// A throwaway authority's certificate, saying it may sign `usage`, and its
-/// key.
-fn timestamp_authority(usage: Usage) -> (Vec<u8>, EcdsaKeyPair) {
+/// The stand-in authority's certificate for `key`, issued as `stamp.chain`
+/// has it and saying it may sign `stamp.usage`, and the other certificates
+/// the token includes.
+fn timestamp_authority(stamp: &Stamp, key: &KeyPair) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
     params.distinguished_name = DistinguishedName::new();
     params
         .distinguished_name
         .push(DnType::CommonName, "MeshRMM test timestamps");
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let critical = |purpose: &[u8]| {
         let mut extension = CustomExtension::from_oid_content(
             &[2, 5, 29, 37],
@@ -328,7 +524,7 @@ fn timestamp_authority(usage: Usage) -> (Vec<u8>, EcdsaKeyPair) {
         extension.set_criticality(true);
         extension
     };
-    match usage {
+    match stamp.usage {
         Usage::TimeStamping => params.custom_extensions.push(critical(oid::TIME_STAMPING)),
         Usage::NotCritical => {
             params.extended_key_usages = vec![ExtendedKeyUsagePurpose::TimeStamping];
@@ -336,15 +532,54 @@ fn timestamp_authority(usage: Usage) -> (Vec<u8>, EcdsaKeyPair) {
         Usage::CodeSigning => params.custom_extensions.push(critical(oid::CODE_SIGNING)),
         Usage::None => {}
     }
-    let key = KeyPair::generate().unwrap();
-    let certificate = params.self_signed(&key).unwrap().der().to_vec();
-    let key = EcdsaKeyPair::from_pkcs8(
-        &ECDSA_P256_SHA256_ASN1_SIGNING,
-        &key.serialize_der(),
-        &SystemRandom::new(),
-    )
-    .unwrap();
-    (certificate, key)
+
+    let root = &*TIMESTAMP_ROOT;
+    let issue = |issuer: &Authority| {
+        params
+            .signed_by(key, &issuer.issuer)
+            .unwrap()
+            .der()
+            .to_vec()
+    };
+    let intermediate = |change: fn(&mut CertificateParams)| {
+        let mut params = authority_params("MeshRMM test timestamp CA");
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::TimeStamping];
+        change(&mut params);
+        Authority::issued(params, root)
+    };
+    match stamp.chain {
+        Chain::Root => (issue(root), Vec::new()),
+        Chain::OtherRoot | Chain::ForgedRoot => {
+            let other = Authority::root(if stamp.chain == Chain::ForgedRoot {
+                TIMESTAMP_ROOT_NAME
+            } else {
+                "Someone else's timestamp root"
+            });
+            (issue(&other), vec![other.certificate])
+        }
+        Chain::Intermediate
+        | Chain::MissingIntermediate
+        | Chain::NotAuthority
+        | Chain::NoCertificateSigning
+        | Chain::CodeSigningIntermediate => {
+            let ca = intermediate(match stamp.chain {
+                Chain::NotAuthority => |params| params.is_ca = IsCa::ExplicitNoCa,
+                Chain::NoCertificateSigning => {
+                    |params| params.key_usages = vec![KeyUsagePurpose::DigitalSignature]
+                }
+                Chain::CodeSigningIntermediate => {
+                    |params| params.extended_key_usages = vec![ExtendedKeyUsagePurpose::CodeSigning]
+                }
+                _ => |_| {},
+            });
+            let included = if stamp.chain == Chain::MissingIntermediate {
+                Vec::new()
+            } else {
+                vec![ca.certificate.clone()]
+            };
+            (issue(&ca), included)
+        }
+    }
 }
 
 /// The nonce in the TimeStampReq `request`, for a stand-in authority that

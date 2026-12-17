@@ -24,8 +24,16 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/meshrmm/server.toml";
 const DEFAULT_DATA_DIR: &str = "/var/lib/meshrmm";
 const DEFAULT_DOWNLOADS_DIR: &str = "/usr/share/meshrmm/downloads";
 const DEFAULT_RCODESIGN: &str = "/usr/libexec/meshrmm/rcodesign";
-/// DigiCert's free RFC 3161 time-stamping service, which Windows trusts.
-const DEFAULT_TIMESTAMP_URL: &str = "http://timestamp.digicert.com";
+/// DigiCert's free RFC 3161 time-stamping service, which Windows trusts, and
+/// which dates signatures made with a certificate file by default. It has no
+/// HTTPS address: the server checks that DigiCert's root vouches for each
+/// timestamp instead.
+const DIGICERT_TIMESTAMP_URL: &str = "http://timestamp.digicert.com";
+/// Microsoft's, which dates Azure Trusted Signing's signatures by default.
+const MICROSOFT_TIMESTAMP_URL: &str = "https://timestamp.acs.microsoft.com";
+/// The hosts of the time-stamping services whose roots the server trusts
+/// without `timestamp_roots` (see `meshrmm_authenticode::timestamp`).
+const BUNDLED_TIMESTAMP_HOSTS: &[&str] = &["timestamp.digicert.com", "timestamp.acs.microsoft.com"];
 const DEFAULT_ENTRA_AUTHORITY: &str = "https://login.microsoftonline.com";
 const LETS_ENCRYPT_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
@@ -192,9 +200,15 @@ pub struct WindowsSigningConfig {
     /// Signs with a certificate profile of Azure Trusted Signing instead.
     pub trusted_signing: Option<TrustedSigningConfig>,
     /// The RFC 3161 time-stamping service that dates each signature, so it
-    /// stays valid after its certificate expires.
-    #[serde(default = "default_timestamp_url")]
-    pub timestamp_url: Url,
+    /// stays valid after its certificate expires: by default DigiCert's for a
+    /// certificate file, and Microsoft's for Trusted Signing. See
+    /// [`WindowsSigningConfig::timestamp_url`].
+    pub timestamp_url: Option<Url>,
+    /// A PEM file of the root certificates that may vouch for the
+    /// time-stamping service's certificate, besides DigiCert's and
+    /// Microsoft's, which the server trusts already. Required with a
+    /// `timestamp_url` of another service.
+    pub timestamp_roots: Option<PathBuf>,
 }
 
 /// An Azure Trusted Signing certificate profile, and the Microsoft Entra
@@ -238,12 +252,34 @@ impl WindowsSigningConfig {
                 "downloads.windows_signing needs either certificate or trusted_signing, not both"
             ),
         }
-        if !matches!(self.timestamp_url.scheme(), "http" | "https")
-            || !self.timestamp_url.has_host()
-        {
+        let url = self.timestamp_url();
+        if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
             bail!("downloads.windows_signing.timestamp_url must be an http:// or https:// URL");
         }
+        if self.timestamp_roots.is_none()
+            && !url
+                .host_str()
+                .is_some_and(|host| BUNDLED_TIMESTAMP_HOSTS.contains(&host))
+        {
+            bail!(
+                "downloads.windows_signing.timestamp_roots must name a PEM file of the root certificates that vouch for {url}'s time-stamping certificates: the server trusts only DigiCert's and Microsoft's without it"
+            );
+        }
         Ok(())
+    }
+
+    /// The time-stamping service: `timestamp_url`, or by default DigiCert's
+    /// for a certificate file and Microsoft's, over HTTPS, for Trusted
+    /// Signing.
+    pub fn timestamp_url(&self) -> Url {
+        self.timestamp_url.clone().unwrap_or_else(|| {
+            let default = if self.trusted_signing.is_some() {
+                MICROSOFT_TIMESTAMP_URL
+            } else {
+                DIGICERT_TIMESTAMP_URL
+            };
+            Url::parse(default).expect("the default timestamp URLs are valid")
+        })
     }
 }
 
@@ -419,10 +455,6 @@ fn default_downloads_dir() -> PathBuf {
 
 fn default_rcodesign() -> PathBuf {
     PathBuf::from(DEFAULT_RCODESIGN)
-}
-
-fn default_timestamp_url() -> Url {
-    Url::parse(DEFAULT_TIMESTAMP_URL).expect("the default timestamp URL is valid")
 }
 
 fn default_entra_authority() -> Url {
@@ -814,19 +846,52 @@ mod tests {
             .windows_signing
             .unwrap();
         assert_eq!(
-            signing.timestamp_url.as_str(),
+            signing.timestamp_url().as_str(),
             "http://timestamp.digicert.com/"
         );
         assert!(signing.trusted_signing.is_none());
 
         let trusted = "[downloads.windows_signing.trusted_signing]\nendpoint = \"https://eus.codesigning.azure.net\"\naccount = \"contoso\"\ncertificate_profile = \"contoso-public\"\ntenant_id = \"72f988bf-86f1-41af-91ab-2d7cd011db47\"\nclient_id = \"00000000-0000-0000-0000-000000000000\"\nclient_secret_file = \"/etc/meshrmm/signing.secret\"\n";
         let signing = config(trusted).unwrap().downloads.windows_signing.unwrap();
-        let trusted_signing = signing.trusted_signing.unwrap();
+        let trusted_signing = signing.trusted_signing.clone().unwrap();
         assert_eq!(
             trusted_signing.authority.as_str(),
             "https://login.microsoftonline.com/"
         );
         assert_eq!(trusted_signing.account, "contoso");
+        assert_eq!(
+            signing.timestamp_url().as_str(),
+            "https://timestamp.acs.microsoft.com/"
+        );
+
+        // Another time-stamping service needs the roots that vouch for it.
+        let certificate = "certificate = \"/etc/meshrmm/code-signing.pfx\"\n";
+        for url in [
+            "http://timestamp.digicert.com/",
+            "http://timestamp.acs.microsoft.com",
+            "https://timestamp.acs.microsoft.com",
+        ] {
+            let signing = config(&format!("{certificate}timestamp_url = \"{url}\"\n"))
+                .unwrap()
+                .downloads
+                .windows_signing
+                .unwrap();
+            assert_eq!(signing.timestamp_url, Some(Url::parse(url).unwrap()));
+        }
+        let other = format!("{certificate}timestamp_url = \"http://timestamp.sectigo.com\"\n");
+        let error = config(&other).unwrap_err().to_string();
+        assert!(error.contains("timestamp_roots"), "{error}");
+        let signing = config(&format!(
+            "{other}timestamp_roots = \"/etc/meshrmm/sectigo-roots.pem\"\n"
+        ))
+        .unwrap()
+        .downloads
+        .windows_signing
+        .unwrap();
+        assert_eq!(
+            signing.timestamp_roots,
+            Some(PathBuf::from("/etc/meshrmm/sectigo-roots.pem"))
+        );
 
         for wrong in [
             String::new(),

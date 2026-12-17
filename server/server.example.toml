@@ -89,8 +89,12 @@ dir = "/usr/share/meshrmm/downloads"
 # the key in a file of its own (and the password of an encrypted key).
 # certificate = "/etc/meshrmm/code-signing.pem"
 # private_key = "/etc/meshrmm/code-signing.key"
-# The RFC 3161 time-stamping service that dates each signature.
+# The RFC 3161 time-stamping service that dates each signature: by default
+# DigiCert's for a certificate file and Microsoft's for Trusted Signing.
 # timestamp_url = "http://timestamp.digicert.com"
+# For another service, a PEM file of the root certificates that vouch for it.
+# The server trusts DigiCert's and Microsoft's already.
+# timestamp_roots = "/etc/meshrmm/timestamp-roots.pem"
 #
 # Or a certificate profile of Azure Trusted Signing, as a Microsoft Entra
 # application with its "Trusted Signing Certificate Profile Signer" role:

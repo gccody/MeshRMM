@@ -22,7 +22,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
 
@@ -71,6 +71,9 @@ const RETRY: Backoff = Backoff {
 /// How many days before a certificate file's certificate expires the server
 /// starts warning about it.
 const EXPIRY_WARNING_DAYS: u32 = 30;
+/// How often the server warns about it: signing may run every hour while it
+/// fails, and each run reads the certificate.
+const EXPIRY_WARNING_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A release build to sign, one the release key signed.
 #[derive(Debug)]
@@ -119,12 +122,42 @@ enum State {
 #[derive(Debug)]
 pub struct Signer {
     config: WindowsSigningConfig,
+    /// The DER root certificates trusted to vouch for the time-stamping
+    /// service; see [`timestamp_roots`].
+    timestamp_roots: Vec<Vec<u8>>,
     dir: PathBuf,
     origin: String,
     signer: String,
     sources: BTreeMap<String, Source>,
     state: RwLock<State>,
     retry: Backoff,
+    expiry_warning: Reminder,
+}
+
+/// Says when something is due again: at most once per `interval`.
+#[derive(Debug)]
+struct Reminder {
+    interval: Duration,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Reminder {
+    fn every(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Whether it's due now, which it then isn't until `interval` passes.
+    fn due(&self) -> bool {
+        let mut last = self.last.lock().expect("lock poisoned");
+        if last.is_some_and(|last| last.elapsed() < self.interval) {
+            return false;
+        }
+        *last = Some(Instant::now());
+        true
+    }
 }
 
 /// How long to wait before trying again after failures.
@@ -152,14 +185,17 @@ impl Signer {
         sources: BTreeMap<String, Source>,
     ) -> anyhow::Result<Self> {
         let signer = signer_identity(&config)?;
+        let timestamp_roots = timestamp_roots(&config)?;
         let signer = Self {
             config,
+            timestamp_roots,
             dir,
             origin,
             signer,
             sources,
             state: RwLock::new(State::Signing),
             retry: RETRY,
+            expiry_warning: Reminder::every(EXPIRY_WARNING_INTERVAL),
         };
         if let Some(builds) = signer.signed_already() {
             // Signing warns about a certificate that expires soon, but it won't run now. It reads
@@ -167,7 +203,7 @@ impl Signer {
             if signer.config.certificate.is_some()
                 && let Ok((_, certificates)) = load_certificate_file(&signer.config)
             {
-                let _ = warn_if_expiring(&certificates[0]);
+                let _ = signer.warn_if_expiring(&certificates[0]);
             }
             *signer.state.write().expect("lock poisoned") = State::Signed(Arc::new(builds));
         }
@@ -269,7 +305,7 @@ impl Signer {
         let key = Key::load(&self.config, &http).await?;
         if let Key::File { certificates, .. } = &key {
             let own = X509::from_der(&certificates[0])?;
-            warn_if_expiring(&own)?;
+            self.warn_if_expiring(&own)?;
         }
         let work = self.dir.join(WORK);
         let prepared = work.clone();
@@ -366,7 +402,13 @@ impl Signer {
         // Trusted Signing signs with whichever certificate it holds that day.
         let signer = signing_certificate(&certificates, &signature, to_be_signed.message())?;
         check_validity(&signer)?;
-        let token = time_stamp(http, &self.config.timestamp_url, &signature).await?;
+        let token = time_stamp(
+            http,
+            &self.config.timestamp_url(),
+            &signature,
+            &self.timestamp_roots,
+        )
+        .await?;
         let signed_data = to_be_signed
             .finish(&certificates, &signature, Some(&token.der))
             .context("the key's signature or certificates are not usable")?;
@@ -386,6 +428,54 @@ impl Signer {
         })
         .await
     }
+
+    /// Logs a warning when the certificate file's `certificate` expires
+    /// soon, at most once per [`EXPIRY_WARNING_INTERVAL`]. Signatures made
+    /// before then stay valid, since they're timestamped, but the next
+    /// release can't be signed with it.
+    fn warn_if_expiring(&self, certificate: &X509Ref) -> anyhow::Result<()> {
+        if let Some(days) = days_left_if_expiring(certificate)?
+            && self.expiry_warning.due()
+        {
+            tracing::warn!(
+                certificate = common_name(certificate.subject_name()),
+                expires = %certificate.not_after(),
+                days,
+                "your code signing certificate expires soon; renew it and replace the file, and the server signs again with the new one"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The DER root certificates that may vouch for the time-stamping service's
+/// certificate: DigiCert's and Microsoft's, and those in the PEM file
+/// `timestamp_roots` names.
+fn timestamp_roots(config: &WindowsSigningConfig) -> anyhow::Result<Vec<Vec<u8>>> {
+    let mut roots = vec![
+        timestamp::DIGICERT_ROOT.to_vec(),
+        timestamp::MICROSOFT_ROOT.to_vec(),
+    ];
+    if let Some(path) = &config.timestamp_roots {
+        let read = || -> anyhow::Result<Vec<Vec<u8>>> {
+            let pem = fs::read(path)?;
+            let certificates = X509::stack_from_pem(&pem)?;
+            if certificates.is_empty() {
+                bail!("it holds no PEM certificates");
+            }
+            Ok(certificates
+                .iter()
+                .map(|certificate| certificate.to_der())
+                .collect::<Result<_, _>>()?)
+        };
+        roots.extend(read().with_context(|| {
+            format!(
+                "could not read the certificates in downloads.windows_signing.timestamp_roots {}",
+                path.display()
+            )
+        })?);
+    }
+    Ok(roots)
 }
 
 /// Who signs, as the record of the signed builds keeps it: the certificate
@@ -727,13 +817,14 @@ fn trusted_signing_certificates(encoded: &str) -> anyhow::Result<Vec<Vec<u8>>> {
 }
 
 /// Has the time-stamping service at `url` date `signature` (RFC 3161), and
-/// checks that a time-stamping authority signed the token it answers with.
-/// Whether Windows trusts that authority, nothing here can tell: the server
-/// doesn't know which roots Windows trusts.
+/// checks that a time-stamping authority signed the token it answers with,
+/// whose certificate chains to one of the DER certificates `roots`. Windows
+/// checks the chain again with its own roots, and its revocation.
 async fn time_stamp(
     http: &reqwest::Client,
     url: &Url,
     signature: &[u8],
+    roots: &[Vec<u8>],
 ) -> anyhow::Result<timestamp::Token> {
     let mut nonce = [0; 8];
     openssl::rand::rand_bytes(&mut nonce)?;
@@ -746,8 +837,14 @@ async fn time_stamp(
     })
     .await
     .with_context(|| format!("the time-stamping service {url} did not answer"))?;
-    timestamp::token(&response, signature, nonce, std::time::SystemTime::now())
-        .with_context(|| format!("the time-stamping service {url} did not date the signature"))
+    timestamp::token(
+        &response,
+        signature,
+        nonce,
+        std::time::SystemTime::now(),
+        roots,
+    )
+    .with_context(|| format!("the time-stamping service {url} did not date the signature"))
 }
 
 /// Sends the request `make` makes until it succeeds, asking again a few
@@ -851,9 +948,11 @@ fn remove_dir_if_present(path: &Path) -> anyhow::Result<()> {
 
 /// Checks that the configured key signs as a code signing certificate whose
 /// signatures Windows can check, and that the time-stamping service dates
-/// them with a timestamp its authority signed; returns a description of
-/// both. With Trusted Signing this makes one signature.
+/// them with a timestamp its authority signed, which a trusted root vouches
+/// for; returns a description of both. With Trusted Signing this makes one
+/// signature.
 pub async fn check(config: &WindowsSigningConfig) -> anyhow::Result<String> {
+    let roots = timestamp_roots(config)?;
     let http = http_client()?;
     let key = Key::load(config, &http).await?;
     let to_be_signed = ToBeSigned::new(&[0; 32], &Statement::default());
@@ -885,10 +984,11 @@ pub async fn check(config: &WindowsSigningConfig) -> anyhow::Result<String> {
             common_name(signer.subject_name())
         ),
     };
-    let token = time_stamp(&http, &config.timestamp_url, &signature).await?;
+    let url = config.timestamp_url();
+    let token = time_stamp(&http, &url, &signature, &roots).await?;
     Ok(format!(
-        "{description}, and dated by {} as \"{}\"",
-        config.timestamp_url, token.authority
+        "{description}, and dated by {url}, signed by \"{}\", whose certificate chains to the root \"{}\"",
+        token.authority, token.root
     ))
 }
 
@@ -948,21 +1048,6 @@ fn days_left_if_expiring(certificate: &X509Ref) -> anyhow::Result<Option<i32>> {
     }
     let left = Asn1Time::days_from_now(0)?.diff(certificate.not_after())?;
     Ok(Some(left.days))
-}
-
-/// Logs a warning when the certificate file's `certificate` expires soon.
-/// Signatures made before then stay valid, since they're timestamped, but
-/// the next release can't be signed with it.
-fn warn_if_expiring(certificate: &X509Ref) -> anyhow::Result<()> {
-    if let Some(days) = days_left_if_expiring(certificate)? {
-        tracing::warn!(
-            certificate = common_name(certificate.subject_name()),
-            expires = %certificate.not_after(),
-            days,
-            "your code signing certificate expires soon; renew it and replace the file, and the server signs again with the new one"
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1064,7 +1149,8 @@ mod tests {
             certificate_password_file: Some(password.clone()),
             private_key: private_key.map(|key| directory.path().join(key)),
             trusted_signing: None,
-            timestamp_url: Url::parse("http://timestamp.example.com").unwrap(),
+            timestamp_url: None,
+            timestamp_roots: None,
         };
         let pkcs12 = |encryption: Option<Nid>| {
             let mut builder = Pkcs12::builder();
@@ -1284,12 +1370,15 @@ mod tests {
         let build = meshrmm_authenticode::testing::pe(b"agent");
         let release = directory.join("agent.exe");
         fs::write(&release, &build).unwrap();
+        let roots = directory.join("timestamp-roots.pem");
+        fs::write(&roots, test_timestamp_root_pem()).unwrap();
         let config = WindowsSigningConfig {
             certificate: Some(certificate),
             certificate_password_file: None,
             private_key: None,
             trusted_signing: None,
-            timestamp_url: Url::parse(tsa).unwrap(),
+            timestamp_url: Some(Url::parse(tsa).unwrap()),
+            timestamp_roots: Some(roots),
         };
         let sources = [(
             "agent-windows-x64".to_owned(),
@@ -1312,6 +1401,180 @@ mod tests {
             sources,
         )
         .unwrap()
+    }
+
+    /// The root of the stand-in time-stamping service's certificates, as PEM.
+    fn test_timestamp_root_pem() -> Vec<u8> {
+        X509::from_der(&meshrmm_authenticode::testing::timestamp_root())
+            .unwrap()
+            .to_pem()
+            .unwrap()
+    }
+
+    /// A stand-in time-stamping service on this computer; its URL.
+    async fn time_stamping_service() -> String {
+        let tsa = axum::Router::new().route(
+            "/",
+            axum::routing::post(|body: axum::body::Bytes| async move {
+                meshrmm_authenticode::testing::timestamp_response(&body)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, tsa).await.unwrap() });
+        format!("http://{address}/")
+    }
+
+    #[tokio::test]
+    async fn dates_signatures_only_with_authorities_a_trusted_root_vouches_for() {
+        let tsa = time_stamping_service().await;
+        let directory = tempfile::tempdir().unwrap();
+        let mut signer = signer_of_an_agent(
+            directory.path(),
+            &code_signing_pem("Contoso Ltd", None),
+            &tsa,
+        );
+        // DigiCert's and Microsoft's roots, and the stand-in's.
+        assert_eq!(signer.timestamp_roots.len(), 3);
+        let description = check(&signer.config).await.unwrap();
+        assert!(
+            description.ends_with(&format!(
+                "dated by {tsa}, signed by \"MeshRMM test timestamps\", whose certificate chains to the root \"MeshRMM test timestamp root\""
+            )),
+            "{description}"
+        );
+        signer.sign_all().await.unwrap();
+
+        // Without the stand-in's root, its timestamps date nothing.
+        signer.config.timestamp_roots = None;
+        signer.timestamp_roots = timestamp_roots(&signer.config).unwrap();
+        for error in [
+            signer.sign_all().await.unwrap_err(),
+            check(&signer.config).await.unwrap_err(),
+        ] {
+            let error = format!("{error:#}");
+            assert!(
+                error.contains(&format!("the time-stamping service {tsa} did not date the signature"))
+                    && error.contains(
+                        "the timestamp's authority, MeshRMM test timestamps, isn't vouched for by a root trusted for timestamps"
+                    ),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_timestamp_roots_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("roots.pem");
+        let config = WindowsSigningConfig {
+            certificate: Some(directory.path().join("code-signing.pfx")),
+            certificate_password_file: None,
+            private_key: None,
+            trusted_signing: None,
+            timestamp_url: Some(Url::parse("http://timestamp.example.com").unwrap()),
+            timestamp_roots: Some(path.clone()),
+        };
+        let root = test_timestamp_root_pem();
+        let other = certificate_valid("Another root", -1, 365).to_pem().unwrap();
+        fs::write(&path, [root, other.clone()].concat()).unwrap();
+        let roots = timestamp_roots(&config).unwrap();
+        assert_eq!(
+            roots,
+            [
+                timestamp::DIGICERT_ROOT.to_vec(),
+                timestamp::MICROSOFT_ROOT.to_vec(),
+                meshrmm_authenticode::testing::timestamp_root(),
+                X509::from_pem(&other).unwrap().to_der().unwrap(),
+            ]
+        );
+        for contents in [
+            &b""[..],
+            b"not PEM",
+            b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        ] {
+            fs::write(&path, contents).unwrap();
+            let error = format!("{:#}", timestamp_roots(&config).unwrap_err());
+            assert!(
+                error.contains(
+                    "could not read the certificates in downloads.windows_signing.timestamp_roots"
+                ),
+                "{error}"
+            );
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(timestamp_roots(&config).is_err());
+        assert_eq!(
+            timestamp_roots(&WindowsSigningConfig {
+                timestamp_roots: None,
+                ..config
+            })
+            .unwrap()
+            .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn warns_about_an_expiring_certificate_once_a_day() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut signer = signer_of_an_agent(
+            directory.path(),
+            &code_signing_pem("Contoso Ltd", None),
+            "http://127.0.0.1:9/",
+        );
+        let expiring = certificate_valid("Contoso Ltd", -1, 10);
+        let warnings = |signer: &Signer| {
+            logged(|| {
+                for _ in 0..3 {
+                    signer.warn_if_expiring(&expiring).unwrap();
+                }
+                signer
+                    .warn_if_expiring(&certificate_valid("Contoso Ltd", -1, 365))
+                    .unwrap();
+            })
+            .iter()
+            .filter(|line| line.contains("your code signing certificate expires soon"))
+            .count()
+        };
+        assert_eq!(warnings(&signer), 1);
+        assert_eq!(warnings(&signer), 0);
+        signer.expiry_warning = Reminder::every(Duration::ZERO);
+        assert_eq!(warnings(&signer), 3);
+    }
+
+    /// Log lines written while `f` runs.
+    fn logged(f: impl FnOnce()) -> Vec<String> {
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl tracing_subscriber::fmt::MakeWriter<'_> for Capture {
+            type Writer = Self;
+            fn make_writer(&self) -> Self {
+                self.clone()
+            }
+        }
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = capture.0.lock().unwrap().clone();
+        String::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// A date as (year, month, day).

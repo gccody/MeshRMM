@@ -674,13 +674,27 @@ server doesn't sign again when the certificate is renewed.
 ### Then
 
 `timestamp_url` names the RFC 3161 time-stamping service that dates each
-signature; it's `http://timestamp.digicert.com` unless you set another, such
-as your certificate authority's. The server keeps a timestamp only if it
-dates that signature, answers the server's request, was signed by a
-time-stamping authority's certificate that came with it, and is within a day
-of the server's clock. Whether that authority is one Windows trusts, the
-server can't tell, since it doesn't know which roots Windows trusts: Windows
-checks that when it checks the signature, so name a service Windows trusts.
+signature. Unless you set another, it's DigiCert's,
+`http://timestamp.digicert.com`, for a certificate file, and Microsoft's,
+`https://timestamp.acs.microsoft.com`, for Trusted Signing. DigiCert's
+service has no HTTPS address, so anyone between the server and it could
+answer in its place. The server keeps a timestamp only if it dates that
+signature, answers the server's request, is within a day of the server's
+clock, and is signed by a time-stamping authority whose certificate the
+signed timestamp names, and which chains, through certificates the timestamp
+includes, to a root the server trusts for timestamps: DigiCert Trusted Root
+G4 or Microsoft Identity Verification Root Certificate Authority 2020, which
+Windows trusts too. To use another service, such as your certificate
+authority's, also set `timestamp_roots` to a PEM file of the root
+certificates that vouch for it; the server refuses the configuration without
+it. Windows must trust those roots too: it checks each timestamp again, with
+its own roots, when it checks the signature.
+
+```toml
+[downloads.windows_signing]
+timestamp_url = "http://timestamp.sectigo.com"
+timestamp_roots = "/etc/meshrmm/timestamp-roots.pem"
+```
 
 With Docker, mount the files read-only and name them with
 `MESHRMM_DOWNLOADS__WINDOWS_SIGNING__CERTIFICATE`,
@@ -692,7 +706,8 @@ for Trusted Signing `MESHRMM_DOWNLOADS__WINDOWS_SIGNING__TRUSTED_SIGNING__ENDPOI
 Run `meshrmm-server check-config`. It signs a test value with the
 certificate, checks that the certificate is for code signing and valid now,
 says when it expires, and gets a timestamp for it, checked as the server
-checks every timestamp.
+checks every timestamp: it names the time-stamping authority that signed it
+and the root its certificate chains to.
 
 The first time the server starts a release, it signs the Agent and viewer
 builds in the background, which takes a few seconds (longer with Trusted
@@ -702,14 +717,14 @@ signing fails, the server logs why and tries again after a minute, then
 twice as long each time, up to an hour, and meanwhile the downloads say so.
 Later starts reuse the signed builds in `<data_dir>/authenticode` until the
 release, the certificate file, the Trusted Signing profile or `public_url`
-changes. The server needs outbound HTTP access to the time-stamping service,
-and HTTPS to Microsoft Entra and the Trusted Signing endpoint if it uses
-them.
+changes. The server needs outbound access to the time-stamping service (HTTP
+to DigiCert's, HTTPS to Microsoft's), and HTTPS to Microsoft Entra and the
+Trusted Signing endpoint if it uses them.
 
 The server signs only while the certificate is valid. From 30 days before a
 certificate file's certificate expires, it logs a warning when it starts and
-when it signs: renew it and replace the file, and the server signs its builds
-again with the new one. Builds signed before it expired stay valid, since their
+when it signs, at most once a day: renew it and replace the file, and the
+server signs its builds again with the new one. Builds signed before it expired stay valid, since their
 signatures are timestamped, but a new release can't be signed until then.
 
 Your certificate vouches only for MeshRMM's own builds: the server signs a
@@ -751,12 +766,18 @@ What signing changes:
   with a certificate for the same subject as its own (the name the
   certificate is issued to, such as `CN=Contoso Ltd, O=Contoso Ltd`), and an
   unsigned viewer takes only MeshRMM's own unsigned build. No server can make
-  it another publisher's. A new certificate for the same subject is fine,
-  but when your company is renamed or you move to a certificate issued to
-  another name, viewers stay on their version and log why: download the
-  viewer again from the website. So do viewers installed before you turned
-  signing on, to become signed. Agents don't check the subject: their server
-  controls them anyway.
+  it another publisher's. The subject must match field for field, as the
+  certificate encodes it: a renewal that keeps every field, in the same order
+  and encoded the same way, is fine, as your certificate authority's renewals
+  usually are. A certificate from another certificate authority, or one with
+  a field added, dropped, reordered or encoded differently, is another
+  publisher's, even with the same company name, and so is one issued to a new
+  name when your company is renamed: viewers stay on their version and log
+  why, so download the viewer again from the website. Compare the subjects
+  before you switch, for example with `openssl x509 -noout -subject -nameopt
+  RFC2253,show_type` on both certificates. Viewers installed before you turned
+  signing on also need downloading again, to become signed. Agents don't
+  check the subject: their server controls them anyway.
 
 The release's own signature still covers every signed build: the release key
 signs what Authenticode signs, which signing doesn't change, so an Agent

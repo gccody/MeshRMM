@@ -62,6 +62,22 @@ pub(crate) const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
 pub(crate) const P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 /// 2.5.29.37, the extended key usage extension.
 pub(crate) const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+/// 2.5.29.37.0, any extended key usage.
+pub(crate) const ANY_EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
+/// 2.5.29.19, the basic constraints extension.
+pub(crate) const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+/// 2.5.29.15, the key usage extension.
+pub(crate) const KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
+/// 1.2.840.113549.1.9.16.2.12, the ESS signing certificate attribute: the
+/// SHA-1 hash of the certificate the signer signs with (RFC 2634).
+pub(crate) const SIGNING_CERTIFICATE: &[u8] = &[
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x0c,
+];
+/// 1.2.840.113549.1.9.16.2.47, the ESS signing certificate attribute with
+/// another hash (RFC 5035).
+pub(crate) const SIGNING_CERTIFICATE_V2: &[u8] = &[
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x2f,
+];
 /// 1.3.6.1.5.5.7.3.3, code signing.
 pub(crate) const CODE_SIGNING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03];
 /// 1.3.6.1.5.5.7.3.8, time stamping.
@@ -150,6 +166,11 @@ mod tests {
             (P256, "1.2.840.10045.3.1.7"),
             (P384, "1.3.132.0.34"),
             (EXTENDED_KEY_USAGE, "2.5.29.37"),
+            (ANY_EXTENDED_KEY_USAGE, "2.5.29.37.0"),
+            (BASIC_CONSTRAINTS, "2.5.29.19"),
+            (KEY_USAGE, "2.5.29.15"),
+            (SIGNING_CERTIFICATE, "1.2.840.113549.1.9.16.2.12"),
+            (SIGNING_CERTIFICATE_V2, "1.2.840.113549.1.9.16.2.47"),
             (CODE_SIGNING, "1.3.6.1.5.5.7.3.3"),
             (TIME_STAMPING, "1.3.6.1.5.5.7.3.8"),
             (COMMON_NAME, "2.5.4.3"),

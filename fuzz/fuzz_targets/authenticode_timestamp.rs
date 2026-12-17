@@ -4,24 +4,51 @@
 //! between the two can answer, and the server keeps what it accepts in every
 //! signed build until it signs them again.
 //!
-//! The fuzzer edits an answer a stand-in authority signed (some bytes
-//! written over it, its end cut or extended) or makes up an answer of its
-//! own. Whatever the check accepts must answer the request, and must hold
-//! the TSTInfo the authority signed, since nothing but the authority's key
-//! can sign another: an edit may only have touched what its signature
-//! doesn't cover, such as the rest of its certificate. That includes the
-//! name the token reports, which only the authority's CA vouches for: the
-//! server can't check the CA's signature, but Windows does.
+//! The fuzzer edits an answer (some bytes written over it, its end cut or
+//! extended) or makes up an answer of its own, and checks it at a clock up to
+//! a day and a half either side of the time stamped. The answers are a
+//! stand-in authority's, with a P-256 key that a test root issued, or with a
+//! P-384 key that an intermediate issued, and DigiCert's and Microsoft's
+//! answers to a request, with RSA keys their roots vouch for. Whatever the
+//! check accepts must answer the request, must hold the TSTInfo the authority
+//! signed, and must name its authority and root: nothing but the authority's
+//! key can sign another TSTInfo, and nothing but the root's can vouch for
+//! another authority, so an edit may only have touched what no signature
+//! covers. It must also be dated within a day of the clock, and the answer as
+//! it came is accepted exactly when it is.
 #![no_main]
 
-use std::{sync::LazyLock, time::SystemTime};
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use meshrmm_authenticode::{testing, timestamp};
+use meshrmm_authenticode::testing::{self, Algorithm, Chain, Named, Stamp};
+use meshrmm_authenticode::timestamp::{self, MAX_CLOCK_DIFFERENCE};
 
+/// When the stand-in authority stamps: 2026-12-17 20:26:14 UTC.
+const STAMPED: u64 = 1_797_539_174;
 const SIGNATURE: &[u8] = b"the signature being dated";
 const NONCE: u64 = 0x0123_4567_89ab_cdef;
+/// What DigiCert's and Microsoft's services dated, and the nonce asked with.
+const REAL_SIGNATURE: &[u8] = include_bytes!("../../crates/authenticode/testdata/timestamped.bin");
+const REAL_NONCE: u64 = 0x0D08_8627_A4D1_2E20;
+
+#[derive(Arbitrary, Debug)]
+struct Input {
+    authority: Authority,
+    answer: Answer,
+    /// How far the clock is from the time stamped, if it is.
+    clock: Option<Clock>,
+}
+
+#[derive(Arbitrary, Debug, Clone, Copy)]
+enum Authority {
+    P256,
+    P384,
+    DigiCert,
+    Microsoft,
+}
 
 #[derive(Arbitrary, Debug)]
 enum Answer {
@@ -35,21 +62,108 @@ enum Answer {
     Own(Vec<u8>),
 }
 
-/// The authority's answer to the request for `SIGNATURE` with `NONCE`, when
-/// it was made, the token it holds, and the TSTInfo the authority signed.
-static ANSWERED: LazyLock<(Vec<u8>, SystemTime, timestamp::Token, Vec<u8>)> = LazyLock::new(|| {
-    let now = SystemTime::now();
-    let answer = testing::timestamp_response(&timestamp::request(SIGNATURE, NONCE));
-    let token = timestamp::token(&answer, SIGNATURE, NONCE, now).unwrap();
-    let tst_info = tst_info(&token.der).expect("the stand-in's token holds a TSTInfo");
-    (answer, now, token, tst_info)
+/// A clock `from_edge` seconds from a day after the time stamped, or before
+/// it if `earlier`.
+#[derive(Arbitrary, Debug)]
+struct Clock {
+    earlier: bool,
+    from_edge: i16,
+}
+
+/// An authority's answer, what it answers, when it stamped, and the token
+/// and TSTInfo it holds.
+struct Answered {
+    answer: Vec<u8>,
+    signature: &'static [u8],
+    nonce: u64,
+    stamped: u64,
+    token: timestamp::Token,
+    tst_info: Vec<u8>,
+}
+
+/// The roots trusted for timestamps: the stand-in's and the real services'.
+static ROOTS: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
+    vec![
+        testing::timestamp_root(),
+        timestamp::DIGICERT_ROOT.to_vec(),
+        timestamp::MICROSOFT_ROOT.to_vec(),
+    ]
 });
 
-fuzz_target!(|answer: Answer| {
-    let (original, now, signed, tst_info) = &*ANSWERED;
-    let answer = match answer {
+static ANSWERS: LazyLock<Vec<Answered>> = LazyLock::new(|| {
+    let stand_in = |stamp: Stamp| {
+        let request = timestamp::request(SIGNATURE, NONCE);
+        (
+            testing::timestamp_response_with(&request, &stamp),
+            SIGNATURE,
+            NONCE,
+            STAMPED,
+        )
+    };
+    let time = "20261217202614Z".to_owned();
+    [
+        stand_in(Stamp {
+            time: time.clone(),
+            ..Stamp::default()
+        }),
+        stand_in(Stamp {
+            time,
+            chain: Chain::Intermediate,
+            named: Named::Both,
+            algorithm: Algorithm::P384Sha384,
+            ..Stamp::default()
+        }),
+        (
+            include_bytes!("../../crates/authenticode/testdata/digicert.tsr").to_vec(),
+            REAL_SIGNATURE,
+            REAL_NONCE,
+            1_797_539_174,
+        ),
+        (
+            include_bytes!("../../crates/authenticode/testdata/microsoft.tsr").to_vec(),
+            REAL_SIGNATURE,
+            REAL_NONCE,
+            1_797_539_176,
+        ),
+    ]
+    .into_iter()
+    .map(|(answer, signature, nonce, stamped)| {
+        let token = timestamp::token(&answer, signature, nonce, at(stamped, 0), &ROOTS).unwrap();
+        let tst_info = tst_info(&token.der).expect("the authority's token holds a TSTInfo");
+        Answered {
+            answer,
+            signature,
+            nonce,
+            stamped,
+            token,
+            tst_info,
+        }
+    })
+    .collect()
+});
+
+/// `offset` seconds after `seconds` since the Unix epoch.
+fn at(seconds: u64, offset: i64) -> SystemTime {
+    let time = UNIX_EPOCH + Duration::from_secs(seconds);
+    if offset < 0 {
+        time - Duration::from_secs(offset.unsigned_abs())
+    } else {
+        time + Duration::from_secs(offset.unsigned_abs())
+    }
+}
+
+fuzz_target!(|input: Input| {
+    let answered = &ANSWERS[input.authority as usize];
+    let offset = input.clock.map_or(0, |clock| {
+        let day = MAX_CLOCK_DIFFERENCE.as_secs() as i64;
+        let from = day + i64::from(clock.from_edge);
+        if clock.earlier { -from } else { from }
+    });
+    let now = at(answered.stamped, offset);
+    let within_a_day = offset.unsigned_abs() <= MAX_CLOCK_DIFFERENCE.as_secs();
+    let (answer, unchanged) = match input.answer {
         Answer::Edited { edits, length } => {
-            let mut edited = original.clone();
+            let mut edited = answered.answer.clone();
             for (offset, bytes) in edits {
                 let start = usize::from(offset) % edited.len();
                 let end = (start + bytes.len()).min(edited.len());
@@ -58,22 +172,42 @@ fuzz_target!(|answer: Answer| {
             if let Some(length) = length {
                 edited.resize(usize::from(length), 0);
             }
-            edited
+            let unchanged = edited == answered.answer;
+            (edited, unchanged)
         }
-        Answer::Own(answer) => answer,
+        Answer::Own(answer) => {
+            let unchanged = answer == answered.answer;
+            (answer, unchanged)
+        }
     };
-    let Ok(token) = timestamp::token(&answer, SIGNATURE, NONCE, *now) else {
+    let checked = timestamp::token(&answer, answered.signature, answered.nonce, now, &ROOTS);
+    if unchanged {
+        assert_eq!(
+            checked.is_ok(),
+            within_a_day,
+            "the answer as it came, at {offset} s from its time: {checked:?}"
+        );
+    }
+    let Ok(token) = checked else {
         return;
     };
+    assert!(within_a_day, "a token dated {offset} s from the clock");
+    let signed = &answered.token;
     assert_eq!(token.time, signed.time, "the token dates another time");
     assert_eq!(
         self::tst_info(&token.der).as_ref(),
-        Some(tst_info),
+        Some(&answered.tst_info),
         "the token holds a TSTInfo the authority didn't sign"
     );
+    assert_eq!(token.authority, signed.authority, "another authority");
+    assert_eq!(token.root, signed.root, "another root");
     // It answers only this request.
-    assert!(timestamp::token(&answer, b"another signature", NONCE, *now).is_err());
-    assert!(timestamp::token(&answer, SIGNATURE, NONCE + 1, *now).is_err());
+    assert!(timestamp::token(&answer, b"another signature", answered.nonce, now, &ROOTS).is_err());
+    assert!(
+        timestamp::token(&answer, answered.signature, answered.nonce ^ 1, now, &ROOTS).is_err()
+    );
+    // And only a trusted root vouches for its authority.
+    assert!(timestamp::token(&answer, answered.signature, answered.nonce, now, &[]).is_err());
 });
 
 /// The TSTInfo in the token `der`, found by walking its encoding by hand
@@ -95,18 +229,23 @@ fn tst_info(der: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The contents of the element with `tag` at the start of `input`, and what
-/// follows the element.
+/// follows the element. Its length may take up to four bytes, as the parser
+/// under test allows.
 fn element(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     if *input.first()? != tag {
         return None;
     }
-    let (length, header) = match *input.get(1)? {
-        length @ 0..=0x7f => (usize::from(length), 2),
-        0x81 => (usize::from(*input.get(2)?), 3),
-        0x82 => (
-            usize::from(u16::from_be_bytes([*input.get(2)?, *input.get(3)?])),
-            4,
-        ),
+    let first = *input.get(1)?;
+    let (length, header) = match first {
+        0..=0x7f => (usize::from(first), 2),
+        0x81..=0x84 => {
+            let count = usize::from(first & 0x7f);
+            let bytes = input.get(2..2 + count)?;
+            let length = bytes
+                .iter()
+                .fold(0_usize, |length, &byte| (length << 8) | usize::from(byte));
+            (length, 2 + count)
+        }
         _ => return None,
     };
     let end = length.checked_add(header)?;

@@ -69,6 +69,7 @@ static SIGNED: LazyLock<(Vec<u8>, Vec<u8>)> = LazyLock::new(|| {
         &signature,
         7,
         SystemTime::now(),
+        &[testing::timestamp_root()],
     )
     .unwrap();
     let signed_data = to_be_signed
