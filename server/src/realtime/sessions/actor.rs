@@ -365,7 +365,7 @@ impl SessionActor {
             session_id = self.record.session_id,
             "remote session resumed"
         );
-        (Ok(self.record.bootstrap()), Next::Continue)
+        (Ok(self.record.bootstrap(&self.state.turn)), Next::Continue)
     }
 
     /// Why the session may no longer continue, if it can't: its device was

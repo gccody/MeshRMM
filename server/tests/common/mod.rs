@@ -8,6 +8,7 @@
 
 pub mod oidc_provider;
 pub mod passkey;
+pub mod relay;
 
 use std::path::Path;
 

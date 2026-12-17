@@ -53,7 +53,10 @@ sqlx = { version = "0.9.0", default-features = false, features = ["derive", "mac
 subtle = "2.6.1"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }
-tokio-util = { version = "0.7.19", features = ["io"] }
+# The TLS streams of certificate files (axum-server's) and of ACME
+# (rustls-acme's), for the protocol each connection agreed on.
+tokio-rustls = { version = "0.26.4", default-features = false }
+tokio-util = { version = "0.7.19", features = ["compat", "io"] }
 totp-rs = { version = "5", default-features = false, features = ["otpauth"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["compression-br", "compression-gzip", "fs", "limit", "set-header", "trace"] }
@@ -75,6 +78,8 @@ rustix = { version = "1.1.4", features = ["process"] }
 brotli-decompressor = "6.0.1"
 figment = { version = "0.10.19", features = ["env", "test", "toml"] }
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
+# An HTTP/2 client that chooses how it starts, for the TLS listener's tests.
+h2 = "0.4.20"
 http-body-util = "0.1"
 # WebRTC peers that connect through the relay tunnel, as the Agent and viewer do.
 meshrmm-signaling-client.workspace = true

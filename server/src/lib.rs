@@ -198,7 +198,13 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             handle.graceful_shutdown(Some(SHUTDOWN_GRACE));
         }
     });
-    let served = serve::serve(&state.config, http::router(state.clone()), handle).await;
+    let served = serve::serve(
+        &state.config,
+        http::router(state.clone()),
+        state.turn.clone(),
+        handle,
+    )
+    .await;
     maintenance.abort();
     alerting.abort();
     monitoring.abort();
