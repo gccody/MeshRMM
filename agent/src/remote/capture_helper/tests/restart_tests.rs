@@ -47,6 +47,7 @@ enum Sent {
     StartInput(DisplayId),
     Input(RemoteInput),
     ReleaseInput,
+    Files(meshrmm_protocol::FileMessage),
     Stop,
     Pause,
     Other,
@@ -64,6 +65,7 @@ impl Sent {
             ParentCommand::StartInput { display_id, .. } => Self::StartInput(*display_id),
             ParentCommand::Input(input) => Self::Input(input.clone()),
             ParentCommand::ReleaseInput => Self::ReleaseInput,
+            ParentCommand::Files(message) => Self::Files(message.clone()),
             ParentCommand::Stop => Self::Stop,
             ParentCommand::PauseCapture => Self::Pause,
             _ => Self::Other,
@@ -521,6 +523,70 @@ fn a_helper_that_does_not_restart_in_time_is_replaced_once_and_the_session_goes_
     assert_eq!(format.bitrate_bits_per_second, 1_000_000);
     assert_eq!(frames, opening(1_000_000));
     assert_eq!(helpers.launched(), expected);
+}
+
+#[test]
+fn every_file_helper_started_after_the_viewer_said_it_takes_files_hears_it() {
+    let helpers = Arc::new(Helpers::default());
+    let mut streamer = DesktopCaptureStreamer::default();
+    streamer.launcher = helpers.launcher();
+    streamer.rdp.set_source(FakeSessions::with(Vec::new()));
+    let input = streamer.input_controller();
+    let announced = Sent::Files(meshrmm_protocol::FileMessage::Available);
+    let told = |index: usize| {
+        helpers.wait(|log| {
+            log.commands
+                .contains(&(index, announced.clone()))
+                .then_some(())
+        });
+    };
+
+    // No file helper runs yet, as at the sign-in screen: the viewer's
+    // announcement has nowhere to go.
+    assert!(
+        input
+            .apply_files(meshrmm_protocol::FileMessage::Available)
+            .is_err()
+    );
+
+    // Somebody signs in, and the session's first file helper starts.
+    let (first, _received) = sink();
+    streamer
+        .start(config(8_000_000), Some(DISPLAY), first)
+        .unwrap();
+    let [files] = helpers.of_kind(Kind::Files)[..] else {
+        panic!("expected one file helper");
+    };
+    told(files);
+
+    // The helper that replaces it hears it too.
+    streamer.stop_file_helper();
+    restart(&mut streamer, 8_000_000);
+    let [_, next] = helpers.of_kind(Kind::Files)[..] else {
+        panic!("expected a second file helper");
+    };
+    told(next);
+}
+
+#[test]
+fn a_file_helper_hears_nothing_of_a_viewer_that_said_nothing() {
+    let helpers = Arc::new(Helpers::default());
+    let (mut streamer, _) = started(&helpers, 8_000_000);
+    streamer.stop_file_helper();
+    restart(&mut streamer, 8_000_000);
+    let files = helpers.of_kind(Kind::Files);
+    assert_eq!(files.len(), 2);
+    // A helper reads its commands in order, the Stop that ends it last.
+    drop(streamer);
+    for index in files {
+        helpers.wait(|log| log.commands.contains(&(index, Sent::Stop)).then_some(()));
+        assert!(
+            !helpers
+                .sent(index)
+                .iter()
+                .any(|sent| matches!(sent, Sent::Files(_)))
+        );
+    }
 }
 
 #[test]
