@@ -134,46 +134,55 @@ function findOnce(bytes: Uint8Array, needle: Uint8Array, start: number, end: num
   return found;
 }
 
-// Writes `config` into the empty enrollment slot of `bytes`, a build the
-// server signed: its length as a big-endian u32, the config, then zeros. The
-// signature doesn't cover the slot, so it stays valid.
-function writeEnrollmentSlot(bytes: Uint8Array, table: { start: number; end: number }, config: Uint8Array) {
+// A Windows build the server publishes, and where its enrollment goes: the
+// offset of the empty enrollment slot in its signature when the server signed
+// it, or null when it is unsigned and the enrollment follows it.
+export type InstallerBuild = { bytes: Uint8Array<ArrayBuffer>; slot: number | null };
+
+// `binary` as an InstallerBuild, if it can carry an enrollment: unsigned, or
+// signed by this server, with its enrollment slot empty.
+export function installerBuild(binary: ArrayBuffer): InstallerBuild {
+  const bytes = new Uint8Array(binary);
+  const table = certificateTable(bytes);
+  if (!table) return { bytes, slot: null };
   const header = findOnce(bytes, ENROLLMENT_SLOT_HEADER, table.start, table.end);
   const slot = header === null ? -1 : header + ENROLLMENT_SLOT_HEADER.length;
   if (slot < 0 || slot + ENROLLMENT_SLOT_BYTES > table.end || bytes.subarray(slot, slot + ENROLLMENT_SLOT_BYTES).some((byte) => byte !== 0)) {
     throw new Error("The published Agent installer is signed, but not by this server.");
   }
-  if (config.length > ENROLLMENT_SLOT_BYTES - 4) {
-    throw new Error("The Agent installer authorization is too large.");
-  }
-  new DataView(bytes.buffer, bytes.byteOffset).setUint32(slot, config.length, false);
-  bytes.set(config, slot + 4);
+  return { bytes, slot };
 }
 
-// The build `binary` enrolled with `bootstrap`: written into its enrollment
-// slot when the server signed it, or else
+// `build` enrolled with `bootstrap`. When the server signed it, the
+// enrollment goes into its enrollment slot: its length as a big-endian u32,
+// the config, then zeros; the signature doesn't cover the slot, so it stays
+// valid. Otherwise:
 // binary || config JSON || u64 little-endian config length || magic
-export function enrolledInstaller(binary: ArrayBuffer, bootstrap: AgentInstallerBootstrap): Blob {
+export function enrolledInstaller(build: InstallerBuild, bootstrap: AgentInstallerBootstrap): Blob {
   const config = new TextEncoder().encode(JSON.stringify(bootstrap));
   const type = "application/vnd.microsoft.portable-executable";
-  const bytes = new Uint8Array(binary.slice(0));
-  const table = certificateTable(bytes);
-  if (table) {
-    writeEnrollmentSlot(bytes, table, config);
+  if (build.slot !== null) {
+    if (config.length > ENROLLMENT_SLOT_BYTES - 4) {
+      throw new Error("The Agent installer authorization is too large.");
+    }
+    const bytes = build.bytes.slice();
+    new DataView(bytes.buffer).setUint32(build.slot, config.length, false);
+    bytes.set(config, build.slot + 4);
     return new Blob([bytes], { type });
   }
   const magic = new TextEncoder().encode(ENROLLMENT_MAGIC);
   const trailer = new Uint8Array(8 + magic.length);
   new DataView(trailer.buffer).setBigUint64(0, BigInt(config.length), true);
   trailer.set(magic, 8);
-  return new Blob([bytes, config, trailer], { type });
+  return new Blob([build.bytes, config, trailer], { type });
 }
 
-// Fetches the Windows build the server publishes for `platform` and checks
-// it against the update manifest's SHA-256. While the server is signing its
-// Windows builds with its company's certificate, or when it could not, it
-// says so instead, and that is the error.
-export async function fetchInstallerBuild(platform: WindowsPlatform): Promise<ArrayBuffer> {
+// Fetches the Windows build the server publishes for `platform`, and checks
+// it against the update manifest's SHA-256 and that it can carry an
+// enrollment, before the server authorizes one for it. While the server is
+// signing its Windows builds with its company's certificate, or when it could
+// not, it says so instead, and that is the error.
+export async function fetchInstallerBuild(platform: WindowsPlatform): Promise<InstallerBuild> {
   const asset = INSTALLER_ASSETS[platform];
   const [binaryResponse, manifestResponse] = await Promise.all([
     fetch(asset.binary, { cache: "no-store" }),
@@ -194,7 +203,7 @@ export async function fetchInstallerBuild(platform: WindowsPlatform): Promise<Ar
   if ((await sha256Hex(binary)) !== expectedChecksum) {
     throw new Error("The Agent installer failed its SHA-256 integrity check.");
   }
-  return binary;
+  return installerBuild(binary);
 }
 
 // Fetches the build for `platform` and saves it enrolled with `bootstrap`.
@@ -202,10 +211,10 @@ export async function downloadEnrolledInstaller(platform: WindowsPlatform, boots
   saveEnrolledInstaller(platform, await fetchInstallerBuild(platform), bootstrap);
 }
 
-// Saves `binary`, from fetchInstallerBuild, enrolled with `bootstrap`.
-export function saveEnrolledInstaller(platform: WindowsPlatform, binary: ArrayBuffer, bootstrap: AgentInstallerBootstrap) {
+// Saves `build`, from fetchInstallerBuild, enrolled with `bootstrap`.
+export function saveEnrolledInstaller(platform: WindowsPlatform, build: InstallerBuild, bootstrap: AgentInstallerBootstrap) {
   const asset = INSTALLER_ASSETS[platform];
-  const downloadUrl = URL.createObjectURL(enrolledInstaller(binary, bootstrap));
+  const downloadUrl = URL.createObjectURL(enrolledInstaller(build, bootstrap));
   const link = document.createElement("a");
   link.href = downloadUrl;
   link.download = asset.fileName;

@@ -12,9 +12,10 @@ import {
 } from "./installer";
 
 // Authorizes a one-time enrollment. For Windows it verifies the published
-// installer first, so one the server can't serve yet costs no authorization,
-// and downloads it with the enrollment written in; for macOS and Linux it
-// shows the terminal command that installs the Agent.
+// installer first, so one the server can't serve yet, or that can't carry an
+// enrollment, costs no authorization, and downloads it with the enrollment
+// written in; for macOS and Linux it shows the terminal command that installs
+// the Agent.
 export function useInstallerDownload(authorizedFetch: AuthorizedFetch) {
   const [platform, setPlatform] = useState<AgentPlatform>("windows-x64");
   const [isDownloading, setIsDownloading] = useState(false);
@@ -70,8 +71,8 @@ export function useInstallerDownload(authorizedFetch: AuthorizedFetch) {
         setDownloaded(true);
         return;
       }
-      const binary = await fetchInstallerBuild(platform);
-      saveEnrolledInstaller(platform, binary, await authorize());
+      const build = await fetchInstallerBuild(platform);
+      saveEnrolledInstaller(platform, build, await authorize());
       setDownloaded(true);
     } catch (downloadError) {
       setError(downloadError instanceof Error ? downloadError.message : "The Agent installer could not be created.");

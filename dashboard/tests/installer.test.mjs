@@ -6,8 +6,11 @@ import {
   ENROLLMENT_SLOT_BYTES,
   ENROLLMENT_SLOT_HEADER,
   INSTALLER_ASSETS,
+  UPDATE_MANIFEST,
   certificateTable,
   enrolledInstaller,
+  fetchInstallerBuild,
+  installerBuild,
   isWindowsPlatform,
   linuxInstallCommand,
   macInstallCommand,
@@ -69,6 +72,8 @@ function serverSigned(code = "agent") {
 }
 
 const bytesOf = async (blob) => Buffer.from(await blob.arrayBuffer());
+// The ArrayBuffer of exactly `bytes`, as fetch gives one.
+const bufferOf = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length);
 
 test("Windows installs from an installer for its architecture; macOS and Linux from a command", () => {
   assert.ok(isWindowsPlatform("windows-x64"));
@@ -105,7 +110,9 @@ test("the digest is lowercase hex SHA-256", async () => {
 test("an unsigned build's enrollment follows it with its length and magic at the end", async () => {
   const binary = new Uint8Array(pe("agent"));
   assert.equal(certificateTable(binary), null);
-  const installer = enrolledInstaller(binary.buffer, bootstrap);
+  const build = installerBuild(binary.buffer);
+  assert.equal(build.slot, null);
+  const installer = enrolledInstaller(build, bootstrap);
   assert.equal(installer.type, "application/vnd.microsoft.portable-executable");
 
   const bytes = new Uint8Array(await installer.arrayBuffer());
@@ -126,11 +133,13 @@ test("a signed build's enrollment goes in its signature's enrollment slot", asyn
   const build = serverSigned();
   const table = certificateTable(build);
   assert.deepEqual(table, { start: build.readUInt32LE(0x84 + 20 + 144), end: build.length });
-  const installer = await bytesOf(enrolledInstaller(build.buffer.slice(build.byteOffset, build.byteOffset + build.length), bootstrap));
+  const checked = installerBuild(bufferOf(build));
+  const slot = build.indexOf(Buffer.from(ENROLLMENT_SLOT_HEADER)) + ENROLLMENT_SLOT_HEADER.length;
+  assert.equal(checked.slot, slot);
+  const installer = await bytesOf(enrolledInstaller(checked, bootstrap));
   // Nothing moves: the slot holds the enrollment's length, then the
   // enrollment, then zeros.
   assert.equal(installer.length, build.length);
-  const slot = build.indexOf(Buffer.from(ENROLLMENT_SLOT_HEADER)) + ENROLLMENT_SLOT_HEADER.length;
   const config = Buffer.from(JSON.stringify(bootstrap));
   assert.equal(installer.readUInt32BE(slot), config.length);
   assert.deepEqual(installer.subarray(slot + 4, slot + 4 + config.length), config);
@@ -138,12 +147,14 @@ test("a signed build's enrollment goes in its signature's enrollment slot", asyn
   assert.deepEqual(installer.subarray(0, slot), build.subarray(0, slot));
   assert.deepEqual(installer.subarray(slot + ENROLLMENT_SLOT_BYTES), build.subarray(slot + ENROLLMENT_SLOT_BYTES));
   // The build it was made from is unchanged.
-  assert.ok(build.subarray(slot, slot + ENROLLMENT_SLOT_BYTES).every((byte) => byte === 0));
+  assert.ok(checked.bytes.subarray(slot, slot + ENROLLMENT_SLOT_BYTES).every((byte) => byte === 0));
+  // An enrollment the slot can't hold.
+  const large = { ...bootstrap, server: `https://${"a".repeat(ENROLLMENT_SLOT_BYTES)}.example.com` };
+  assert.throws(() => enrolledInstaller(checked, large), /authorization is too large/);
 });
 
 test("a build signed some other way, or damaged, is refused", () => {
-  const refused = (bytes, message) =>
-    assert.throws(() => enrolledInstaller(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), bootstrap), message);
+  const refused = (bytes, message) => assert.throws(() => installerBuild(bufferOf(bytes)), message);
   // Signed, but with no slot, or two.
   refused(signed(pe("agent"), Buffer.alloc(64, 1)), /signed, but not by this server/);
   const twice = Buffer.concat([ENROLLMENT_SLOT_HEADER, Buffer.alloc(ENROLLMENT_SLOT_BYTES)]);
@@ -159,6 +170,26 @@ test("a build signed some other way, or damaged, is refused", () => {
   const notPe = pe("agent");
   notPe.write("XX", 0x80, "latin1");
   refused(notPe, /not a valid Windows executable/);
+});
+
+test("a build that can't carry an enrollment is refused before one is authorized", async (context) => {
+  // What the server publishes: the build, and the manifest with its SHA-256.
+  let published;
+  context.mock.method(globalThis, "fetch", async (url) => {
+    if (url === UPDATE_MANIFEST) {
+      const sha256 = createHash("sha256").update(published).digest("hex");
+      return Response.json({ schema_version: 4, releases: { "agent-windows-x64": { sha256 } } });
+    }
+    assert.equal(url, INSTALLER_ASSETS["windows-x64"].binary);
+    return new Response(published);
+  });
+  published = signed(pe("agent"), Buffer.alloc(64, 1));
+  await assert.rejects(fetchInstallerBuild("windows-x64"), /signed, but not by this server/);
+  published = serverSigned();
+  const build = await fetchInstallerBuild("windows-x64");
+  assert.equal(build.slot, published.indexOf(Buffer.from(ENROLLMENT_SLOT_HEADER)) + ENROLLMENT_SLOT_HEADER.length);
+  published = pe("agent");
+  assert.equal((await fetchInstallerBuild("windows-x64")).slot, null);
 });
 
 test("the Mac install command passes the enrollment as hex JSON", () => {
