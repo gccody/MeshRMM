@@ -36,6 +36,23 @@ export const VIEWER_DOWNLOADS: Record<ViewerPlatform, { os: string; label: strin
   },
 };
 
+// Why the server can't serve the viewer build at `href` now, or null when it
+// can. While the server signs its Windows builds with its company's
+// certificate, or when it couldn't, it answers 503 with a message, which a
+// plain download link would save as the build.
+export async function viewerDownloadProblem(href: string, fetcher: typeof fetch = fetch): Promise<string | null> {
+  const probe = await fetcher(href, { method: "HEAD", cache: "no-store" });
+  if (probe.status !== 503) return null;
+  const response = await fetcher(href, { cache: "no-store" });
+  if (response.status !== 503) {
+    // It can now.
+    await response.body?.cancel();
+    return null;
+  }
+  const answer = (await response.json().catch(() => null)) as { error?: unknown } | null;
+  return typeof answer?.error === "string" ? answer.error : "This download isn't available yet. Try again in a few minutes.";
+}
+
 export type NavigatorLike = {
   userAgent?: string;
   maxTouchPoints?: number;
