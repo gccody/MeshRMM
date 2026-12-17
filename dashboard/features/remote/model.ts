@@ -237,8 +237,10 @@ export function resumeFailureReason(status: number | null): ReconnectReason | nu
   return status === 409 || status >= 500 ? "device_unavailable" : null;
 }
 
+// A browser relays over TLS on the HTTPS port only when the server serves
+// HTTPS itself; behind a proxy it needs UDP (docs/self-hosting.md#turn).
 const NETWORK_ADVICE =
-  "The browser reaches the device over UDP, directly or through this server’s relay, and a firewall may be blocking it. The MeshRMM Remote app can also relay over HTTPS.";
+  "The browser reaches the device over UDP, directly or through this server’s relay, or through the relay on the HTTPS port when the server serves HTTPS itself, and a firewall may be blocking them. The MeshRMM Remote app can also relay through a proxy such as Cloudflare.";
 
 // Why the session stopped, for the technician.
 export function failureText(failure: Failure): string {

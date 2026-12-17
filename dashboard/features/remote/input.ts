@@ -120,6 +120,15 @@ export class HeldInput {
     return this.#buttons.length > 0;
   }
 
+  holds(button: PointerButton) {
+    return this.#buttons.includes(button);
+  }
+
+  // The keys held down on the device, in the order they were pressed.
+  get keys(): readonly (readonly [number, boolean])[] {
+    return this.#keys;
+  }
+
   // Releases the held keys `which` picks, and forgets them.
   releaseKeys(displayId: DisplayId, which: (scanCode: number, extended: boolean) => boolean): RemoteInput[] {
     const released = this.#keys.filter(([scanCode, extended]) => which(scanCode, extended));

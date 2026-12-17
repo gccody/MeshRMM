@@ -1,7 +1,8 @@
-// The control messages the browser viewer exchanges with the Agent over the
-// `meshrmm-control-v5` data channel: those of `SessionMessage`
-// (agent/protocol/src/control.rs) that it sends or reads, in postcard. A
-// message of another kind decodes as null and is ignored.
+// The messages the browser viewer exchanges with the Agent over the
+// `meshrmm-control-v5` data channel and the service channels beside it:
+// those of `SessionMessage` (agent/protocol/src/control.rs) that it sends or
+// reads, in postcard. A message of another kind decodes as null and is
+// ignored.
 //
 // Values have the shape serde_json gives the Rust types. Both this codec
 // (tests/remote-protocol.test.mjs) and the Rust crate
@@ -12,14 +13,19 @@ import {
   type Codec,
   UnknownVariant,
   bool,
+  bytes,
   decode,
   encode,
   i16,
   i32,
+  option,
   string,
   struct,
+  tuple,
   u16,
   u32,
+  u64,
+  u64Id,
   units,
   variants,
   vec,
@@ -27,6 +33,19 @@ import {
 
 export const CONTROL_CHANNEL = "meshrmm-control-v5";
 export const VIDEO_CHANNEL = "meshrmm-video-v1";
+// Remote audio, in the format the viewer's `SetAudio` asked for first.
+export const AUDIO_PCM_CHANNEL = "meshrmm-audio-v1";
+export const AUDIO_OPUS_CHANNEL = "meshrmm-audio-opus-v1";
+// Ordered channels of their own for the clipboard, file transfers and
+// chat (crates/session-transport), so a large copy or file doesn't hold up
+// input. Each peer sends `ServiceChannelReady` on each; until the Agent has
+// seen it, the Agent sends that service's messages on the control channel,
+// which takes them from the viewer too.
+export const CLIPBOARD_CHANNEL = "meshrmm-clipboard-v1";
+export const FILE_CHANNEL = "meshrmm-files-v1";
+export const CHAT_CHANNEL = "meshrmm-chat-v1";
+export const SERVICE_CHANNELS = [CLIPBOARD_CHANNEL, FILE_CHANNEL, CHAT_CHANNEL] as const;
+export type ServiceChannel = (typeof SERVICE_CHANNELS)[number];
 
 export type DisplayId = number;
 // The display that shows every monitor at once.
@@ -105,6 +124,58 @@ export type RemoteInput =
 export type SessionCloseAction = "no_action" | "lock" | "logout";
 export type AudioFormat = "Pcm16" | "Opus";
 
+// Where a file transfer's files go on the side that receives them.
+export type FileDestination =
+  | "Documents"
+  | "Clipboard"
+  // Onto the clipboard, then pasted into what has the focus on the display.
+  | { ClipboardPaste: { display_id: DisplayId } }
+  // Dropped onto the window at the point, normalized like pointer input.
+  | { Drop: { display_id: DisplayId; x: number; y: number } };
+
+// A file transfer (crates/file-transfer): ordered, each message acknowledged.
+export type FileMessage =
+  | "Available"
+  // Asks the peer to pick files and send them to Documents.
+  | "Pick"
+  | { Begin: { id: bigint; destination: FileDestination } }
+  // A folder when `size` is null.
+  | { Entry: { id: bigint; path: string; size: number | null } }
+  | { Chunk: { id: bigint; data: Uint8Array } }
+  | { EndEntry: { id: bigint; sha256: Uint8Array } }
+  | { Finish: { id: bigint } }
+  | { Ack: { id: bigint } }
+  | { Error: { id: bigint; reason: string } }
+  | { Totals: { id: bigint; bytes: number; entries: number } };
+
+// A stroke drawn over the viewed display, its points normalized like
+// pointer input.
+export type Annotation =
+  | { Start: { display_id: DisplayId; x: number; y: number } }
+  | { Extend: { display_id: DisplayId; x: number; y: number } }
+  | "Clear";
+
+// What the Agent can do with Windows sign-in prompts in the session. It
+// never carries a password.
+export type CredentialState = {
+  available: boolean;
+  saved: boolean;
+  prompt_active: boolean;
+  can_autofill: boolean;
+  prompt_ready: boolean;
+  message: string;
+};
+
+// One copy, in each format it came in (agent/protocol/src/clipboard.rs).
+export type ClipboardImage = { width: number; height: number; rgba: Uint8Array };
+export type ClipboardContent = {
+  text: string | null;
+  html: string | null;
+  image: ClipboardImage | null;
+  // What a copy too large to send held.
+  left_out: { bytes: number; image: [number, number] | null } | null;
+};
+
 export type SessionMessage =
   // From the Agent.
   | { DeviceState: { platform: DevicePlatform; safe_mode: boolean } }
@@ -114,7 +185,16 @@ export type SessionMessage =
   | { MaintenanceState: { agent_input_blocked: boolean; blacked_out: boolean } }
   | { MaintenanceError: { reason: string } }
   | { Typing: { active: boolean } }
+  | { AgentPointerDisplay: { display_id: DisplayId | null } }
+  | { CredentialState: CredentialState }
   | { Stop: { reason: string } }
+  // Either way.
+  | { Clipboard: { text: string } }
+  | { ClipboardChunk: { offset: number; total: number; data: Uint8Array } }
+  | { Chat: { text: string } }
+  | "ChatAvailable"
+  | { FileTransfer: FileMessage }
+  | "ServiceChannelReady"
   // From the viewer.
   | { ViewerCapabilities: { profiles: VideoProfile[]; quality: QualityPreset; chroma: ChromaMode; headless_resolution: HeadlessResolution } }
   | { SetAudio: { enabled: boolean; formats: AudioFormat[] } }
@@ -123,6 +203,8 @@ export type SessionMessage =
   | { Input: RemoteInput }
   | "StopTyping"
   | { SetQuality: { preset: QualityPreset } }
+  | { SetChroma: { mode: ChromaMode } }
+  | { VideoProfileRejected: { profile: VideoProfile; reason: string } }
   | "SendSecureAttention"
   | { SetVideoPaused: { paused: boolean } }
   | { SetPreventIdleLock: { enabled: boolean } }
@@ -132,7 +214,14 @@ export type SessionMessage =
   | { SetWallpaperHidden: { hidden: boolean } }
   | { SetRecording: { enabled: boolean } }
   | { SetCursorCapture: { enabled: boolean } }
-  | { SetHeadlessResolution: { resolution: HeadlessResolution } };
+  | { SetHeadlessResolution: { resolution: HeadlessResolution } }
+  | { SetAgentInputBlocked: { blocked: boolean } }
+  | { SetBlackout: { enabled: boolean } }
+  | "PromptForCredentials"
+  | "AutofillCredentials"
+  | "ForgetCredentials"
+  | { Annotate: Annotation }
+  | { Restart: { safe_mode: boolean } };
 
 const desktopSession = variants<DesktopSession>({
   Console: [0, null],
@@ -179,6 +268,31 @@ const remoteInput = variants<RemoteInput>({
 
 const enabled = struct({ enabled: bool });
 
+const fileDestination = variants<FileDestination>({
+  Documents: [0, null],
+  Clipboard: [1, null],
+  ClipboardPaste: [2, struct({ display_id: u32 })],
+  Drop: [3, struct({ display_id: u32, x: u16, y: u16 })],
+});
+
+const fileMessage = variants<FileMessage>({
+  Available: [0, null],
+  Pick: [1, null],
+  Begin: [2, struct({ id: u64Id, destination: fileDestination })],
+  Entry: [3, struct({ id: u64Id, path: string, size: option(u64) })],
+  Chunk: [4, struct({ id: u64Id, data: bytes })],
+  EndEntry: [5, struct({ id: u64Id, sha256: bytes })],
+  Finish: [6, struct({ id: u64Id })],
+  Ack: [7, struct({ id: u64Id })],
+  Error: [8, struct({ id: u64Id, reason: string })],
+  Totals: [9, struct({ id: u64Id, bytes: u64, entries: u64 })],
+});
+
+const point = struct({ display_id: u32, x: u16, y: u16 });
+const annotation = variants<Annotation>({ Start: [0, point], Extend: [1, point], Clear: [2, null] });
+
+const videoProfile = struct<VideoProfile>({ codec: videoCodec, chroma: chromaMode });
+
 // Each message's index in `SessionMessage`, which postcard writes first.
 const sessionMessage: Codec<SessionMessage> = variants<SessionMessage>({
   RequestKeyframe: [4, struct({ stream_id: u32 })],
@@ -187,24 +301,48 @@ const sessionMessage: Codec<SessionMessage> = variants<SessionMessage>({
   SelectDisplay: [9, struct({ display_id: u32 })],
   Input: [10, remoteInput],
   CursorShape: [11, struct({ shape: units(CURSOR_SHAPES) })],
+  Clipboard: [12, struct({ text: string })],
   ViewerCapabilities: [13, struct({
-    profiles: vec(struct<VideoProfile>({ codec: videoCodec, chroma: chromaMode })),
+    profiles: vec(videoProfile),
     quality: units(QUALITY_PRESETS),
     chroma: chromaMode,
     headless_resolution: headlessResolution,
   })],
   SetQuality: [14, struct({ preset: units(QUALITY_PRESETS) })],
+  SetChroma: [15, struct({ mode: chromaMode })],
+  VideoProfileRejected: [16, struct({ profile: videoProfile, reason: string })],
+  Chat: [17, struct({ text: string })],
+  ChatAvailable: [18, null],
+  FileTransfer: [19, fileMessage],
+  SetAgentInputBlocked: [20, struct({ blocked: bool })],
   MaintenanceState: [21, struct({ agent_input_blocked: bool, blacked_out: bool })],
+  SetBlackout: [22, enabled],
   MaintenanceError: [23, struct({ reason: string })],
   SendSecureAttention: [24, null],
+  ClipboardChunk: [25, struct({ offset: u32, total: u32, data: bytes })],
+  ServiceChannelReady: [26, null],
   SetCursorCapture: [27, enabled],
   SetWallpaperHidden: [28, struct({ hidden: bool })],
   SetDisplayBorder: [29, enabled],
+  AgentPointerDisplay: [30, struct({ display_id: option(u32) })],
   SetPreventIdleLock: [31, enabled],
   SetRecording: [32, enabled],
   SetSessionCloseAction: [33, struct({ action: units<SessionCloseAction>(["no_action", "lock", "logout"]) })],
   SetClearClipboardOnClose: [34, enabled],
+  PromptForCredentials: [35, null],
+  AutofillCredentials: [36, null],
+  ForgetCredentials: [37, null],
+  CredentialState: [38, struct<CredentialState>({
+    available: bool,
+    saved: bool,
+    prompt_active: bool,
+    can_autofill: bool,
+    prompt_ready: bool,
+    message: string,
+  })],
   SetAudio: [39, struct({ enabled: bool, formats: vec(units<AudioFormat>(["Pcm16", "Opus"])) })],
+  Annotate: [40, annotation],
+  Restart: [41, struct({ safe_mode: bool })],
   DeviceState: [42, struct({ platform: units<DevicePlatform>(["windows", "macos", "linux"]), safe_mode: bool })],
   SetHeadlessResolution: [43, struct({ resolution: headlessResolution })],
   StopTyping: [44, null],
@@ -212,6 +350,21 @@ const sessionMessage: Codec<SessionMessage> = variants<SessionMessage>({
   DisplayCatalog: [46, struct({ displays: vec(display) })],
   SetVideoPaused: [47, struct({ paused: bool })],
 });
+
+const clipboardContent = struct<ClipboardContent>({
+  text: option(string),
+  html: option(string),
+  image: option(struct<ClipboardImage>({ width: u32, height: u32, rgba: bytes })),
+  left_out: option(struct({ bytes: u64, image: option(tuple<[number, number]>(u32, u32)) })),
+});
+
+export function encodeClipboard(content: ClipboardContent): Uint8Array<ArrayBuffer> {
+  return encode(clipboardContent, content);
+}
+
+export function decodeClipboard(bytes: Uint8Array): ClipboardContent {
+  return decode(clipboardContent, bytes);
+}
 
 export function encodeMessage(message: SessionMessage): Uint8Array<ArrayBuffer> {
   return encode(sessionMessage, message);

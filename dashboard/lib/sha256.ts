@@ -43,6 +43,20 @@ export class Sha256 {
 
   // The digest in lowercase hex. The hash can't be fed more after.
   hex(): string {
+    this.finish();
+    return Array.from(this.state, (word) => (word >>> 0).toString(16).padStart(8, "0")).join("");
+  }
+
+  // The digest's 32 bytes. The hash can't be fed more after.
+  digest(): Uint8Array<ArrayBuffer> {
+    this.finish();
+    const bytes = new Uint8Array(32);
+    const view = new DataView(bytes.buffer);
+    this.state.forEach((word, index) => view.setInt32(index * 4, word));
+    return bytes;
+  }
+
+  private finish() {
     const bits = this.length * 8;
     const tail = new Uint8Array(this.buffered < 56 ? 64 - this.buffered : 128 - this.buffered);
     tail[0] = 0x80;
@@ -52,7 +66,6 @@ export class Sha256 {
     const length = this.length;
     this.update(tail);
     this.length = length;
-    return Array.from(this.state, (word) => (word >>> 0).toString(16).padStart(8, "0")).join("");
   }
 
   // Hashes the 64-byte blocks of `data` from `start` to `end`, with the

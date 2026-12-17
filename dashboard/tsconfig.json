@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["dom", "dom.iterable", "esnext"],
+    "lib": ["dom", "dom.iterable", "dom.asynciterable", "esnext"],
     "types": ["node", "vite/client"],
     "skipLibCheck": true,
     "strict": true,

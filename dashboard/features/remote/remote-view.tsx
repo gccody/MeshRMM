@@ -1,26 +1,39 @@
-import { ClipboardPaste, Hourglass, Keyboard, LoaderCircle, Maximize, MonitorOff, RotateCw, Settings2, Square, Unplug } from "lucide-react";
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  Activity,
+  Circle,
+  Hourglass,
+  LoaderCircle,
+  Maximize,
+  MessageSquare,
+  Minimize,
+  MonitorOff,
+  PenLine,
+  RotateCw,
+  Square,
+  Unplug,
+  Upload,
+} from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type AuthorizedFetch, RequestError, errorText, expectOk } from "../../lib/http";
 import { useNow } from "../../lib/use-now";
-import { usePopover } from "../../lib/use-popover";
 import type { Agent } from "../agents/types";
 import { requestHandoff } from "../session/use-remote-handoff";
 import { useWorkspace } from "../workspace/workspace-context";
+import { formatDuration } from "./diagnostics";
+import { CURSORS, RECONNECT_TITLES, type SessionBootstrap } from "./model";
+import { RemoteSession, type SessionStatus, redeemHandoff } from "./session";
 import {
-  CURSORS,
-  IDLE_DISCONNECT_MINUTES,
-  MAX_TYPED_TEXT_CHARS,
-  QUALITY_LABELS,
-  QUALITY_ORDER,
-  RECONNECT_TITLES,
-  type SessionBootstrap,
-  displayChoices,
-  effective,
-  idleLabel,
-  typedTextProblem,
-} from "./model";
-import type { QualityPreset, SessionCloseAction } from "./protocol";
-import { RemoteSession, type SessionSnapshot, type SessionStatus, redeemHandoff } from "./session";
+  ConfirmDialog,
+  CredentialsMenu,
+  DisplayMenu,
+  FilesMenu,
+  PowerMenu,
+  QualityMenu,
+  SettingsMenu,
+  ToolboxMenu,
+  TypeTextMenu,
+} from "./session-menus";
+import { ChatPanel, ToolsEventDialog, TransfersBar } from "./session-panels";
 
 type Props = {
   agent: Agent;
@@ -52,7 +65,8 @@ async function openSession(authorizedFetch: AuthorizedFetch, deviceId: string, b
 export default function RemoteView({ agent, background, reason, back, onConnectAgain }: Props) {
   const { authorizedFetch } = useWorkspace();
   const deviceId = agent.id;
-  const [session] = useState(() => new RemoteSession({ open: () => openSession(authorizedFetch, deviceId, background, reason) }));
+  const deviceName = agent.name;
+  const [session] = useState(() => new RemoteSession({ open: () => openSession(authorizedFetch, deviceId, background, reason), deviceName }));
   const endTimer = useRef<number | undefined>(undefined);
   useEffect(() => {
     window.clearTimeout(endTimer.current);
@@ -87,15 +101,28 @@ const STATUS_TEXT: Record<SessionStatus["state"], string> = {
   ended: "Disconnected",
 };
 
+// How long the recording has run.
+function RecordingButton({ session, startedAt }: { session: RemoteSession; startedAt: number | null }) {
+  const now = useNow(1_000);
+  return (
+    <button type="button" className="remote-rec" title="Recording. Click to stop and download the video." onClick={() => void session.toggleRecording()}>
+      <Circle size={9} aria-hidden="true" />REC{startedAt !== null && <span>{formatDuration(now - startedAt)}</span>}
+    </button>
+  );
+}
+
 function SessionScreen({ session, agent, back, onConnectAgain }: { session: RemoteSession; agent: Agent; back: ReactNode; onConnectAgain: () => void }) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const { status, settings } = snapshot;
-  const stage = useRef<HTMLDivElement>(null);
+  const { status, settings, chat, tools, maintenance } = snapshot;
+  const screen = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const [focused, setFocused] = useState(false);
+  const [fullScreen, setFullScreen] = useState(false);
+  const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
   const live = status.state === "streaming";
   const active = status.state !== "ended";
-  const choices = displayChoices(snapshot.displays);
+  const activeDisplay = snapshot.displays.find((display) => display.id === snapshot.activeDisplayId);
+  const canAnnotate = live && activeDisplay !== undefined && activeDisplay.session !== "Background";
 
   const attach = useCallback((element: HTMLCanvasElement | null) => {
     canvas.current = element;
@@ -117,10 +144,21 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
     return () => window.removeEventListener("beforeunload", warn);
   }, [active]);
 
-  const fullScreen = async () => {
-    const element = stage.current;
+  useEffect(() => {
+    const changed = () => setFullScreen(document.fullscreenElement !== null && document.fullscreenElement === screen.current);
+    document.addEventListener("fullscreenchange", changed);
+    return () => document.removeEventListener("fullscreenchange", changed);
+  }, []);
+
+  // Full screen holds the toolbar too, as the native viewer's window does.
+  const toggleFullScreen = async () => {
+    const element = screen.current;
     if (!element) return;
     try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        return;
+      }
       await element.requestFullscreen();
       // Where the browser allows it, keys such as Escape and the browser's
       // own shortcuts go to the device too.
@@ -132,63 +170,155 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
     }
   };
 
+  const disconnect = () => {
+    if (settings.confirmDisconnect) setConfirmingDisconnect(true);
+    else session.end();
+  };
+
+  const event = tools.events[0];
+  const cursor = !live ? "default" : snapshot.annotating ? "crosshair" : CURSORS[snapshot.cursor];
+  useEffect(() => {
+    if (canvas.current) canvas.current.style.cursor = cursor;
+  }, [cursor]);
+
   return (
     <div className="remote-page">
-      <div className="remote-toolbar">
-        {back}
-        <p className="remote-status" role="status">
-          <i className={`led ${LEDS[status.state]}`} aria-hidden="true" />
-          {STATUS_TEXT[status.state]}
-          {live && snapshot.path && (
-            <span className="badge badge-muted" title={snapshot.path === "relay" ? "The session goes through this server’s relay." : "The session goes straight to the device."}>
-              {snapshot.path === "relay" ? "Relayed" : "Direct"}
+      <div className="remote-session" ref={screen} data-fullscreen={fullScreen || undefined}>
+        <div className="remote-toolbar">
+          {!fullScreen && back}
+          <p className="remote-status" role="status">
+            <i className={`led ${LEDS[status.state]}`} aria-hidden="true" />
+            {STATUS_TEXT[status.state]}
+            {live && snapshot.path && (
+              <span className="badge badge-muted" title={snapshot.path === "relay" ? "The session goes through this server’s relay." : "The session goes straight to the device."}>
+                {snapshot.path === "relay" ? "Relayed" : "Direct"}
+              </span>
+            )}
+            {snapshot.safeMode && <span className="badge badge-warn">Safe Mode</span>}
+            {snapshot.viewOnly && <span className="badge badge-muted" title="Your keyboard and mouse don’t reach the device.">View only</span>}
+            {maintenance.blackedOut ? (
+              <span className="badge badge-warn" title="The device’s screens are black for anyone there.">Screens blacked out</span>
+            ) : maintenance.inputBlocked ? (
+              <span className="badge badge-warn" title="Only your keyboard and mouse work on the device.">User’s input blocked</span>
+            ) : null}
+          </p>
+          {snapshot.recording.active && <RecordingButton session={session} startedAt={snapshot.recording.startedAt} />}
+          {/* Hidden rather than removed while the screen has focus: the toolbar
+              keeps its layout, so the screen and the buttons don't move under
+              the pointer between pressing and letting go. */}
+          {live && <span className="remote-hint" data-hidden={focused || undefined}>Click the screen to use the keyboard on it.</span>}
+          <span className="remote-actions">
+            <span className="remote-tools" role="group" aria-label="View">
+              <DisplayMenu session={session} snapshot={snapshot} live={live} />
+              <QualityMenu session={session} snapshot={snapshot} active={active} />
             </span>
-          )}
-          {snapshot.safeMode && <span className="badge badge-warn">Safe Mode</span>}
-        </p>
-        {/* Hidden rather than removed while the screen has focus: the toolbar
-            keeps its layout, so the screen and the buttons don't move under
-            the pointer between pressing and letting go. */}
-        {live && <span className="remote-hint" data-hidden={focused || undefined}>Click the screen to use the keyboard on it.</span>}
-        <span className="remote-actions">
-          {choices.length > 1 && (
-            <select aria-label="Display" value={snapshot.activeDisplayId ?? ""} disabled={!live} onChange={(event) => session.selectDisplay(Number(event.target.value))}>
-              {[...new Set(choices.map((choice) => choice.group))].map((group) => (
-                <optgroup key={group} label={group}>
-                  {choices.filter((choice) => choice.group === group).map((choice) => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
-                </optgroup>
-              ))}
-            </select>
-          )}
-          <select aria-label="Quality" value={settings.quality} disabled={!active} onChange={(event) => session.setQuality(event.target.value as QualityPreset)}>
-            {QUALITY_ORDER.map((quality) => <option key={quality} value={quality}>{QUALITY_LABELS[quality]}</option>)}
-          </select>
-          {snapshot.platform === "windows" && (
-            <button type="button" className="secondary-button" disabled={!live} onClick={() => session.sendSecureAttention()} title="Send Ctrl+Alt+Del, for the sign-in screen or the security options">Ctrl+Alt+Del</button>
-          )}
-          <TypeTextMenu session={session} typing={snapshot.typing} disabled={!live} />
-          {snapshot.bootstrap && <SettingsMenu session={session} snapshot={snapshot} bootstrap={snapshot.bootstrap} />}
-          <button type="button" className="secondary-button" disabled={!live} onClick={() => void fullScreen()} title="Full screen; press and hold Esc to leave it"><Maximize size={15} aria-hidden="true" /><span className="action-label">Full screen</span></button>
-          {active && <button type="button" className="danger-button" onClick={() => session.end()}><Unplug size={15} aria-hidden="true" />Disconnect</button>}
-        </span>
-      </div>
-      {snapshot.notice && (
-        <p className="form-error remote-notice" role="alert">
-          {snapshot.notice}
-          <button type="button" className="secondary-button" onClick={() => session.dismissNotice()}>Dismiss</button>
-        </p>
-      )}
-      <div className="remote-stage" ref={stage} data-state={status.state}>
-        <canvas
-          ref={attach}
-          className="remote-screen"
-          tabIndex={0}
-          style={{ cursor: live ? CURSORS[snapshot.cursor] : "default" }}
-          aria-label={`${agent.name}’s screen. Click it to control the device with the mouse and keyboard.`}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-        />
-        {!live && <StatusOverlay session={session} status={status} agent={agent} onConnectAgain={onConnectAgain} />}
+            <span className="remote-tools" role="group" aria-label="Remote computer">
+              <CredentialsMenu session={session} snapshot={snapshot} live={live} />
+              {snapshot.platform === "windows" && (
+                <button type="button" className="remote-tool" disabled={!live || snapshot.viewOnly} onClick={() => session.sendSecureAttention()} title="Send Ctrl+Alt+Del, for the sign-in screen or the security options" aria-label="Send Ctrl+Alt+Del">
+                  <span className="remote-tool-text">Ctrl+Alt+Del</span>
+                </button>
+              )}
+              <PowerMenu session={session} snapshot={snapshot} live={live} />
+              <TypeTextMenu session={session} typing={snapshot.typing} disabled={!live || snapshot.viewOnly} />
+            </span>
+            <span className="remote-tools" role="group" aria-label="Tools">
+              <button
+                type="button"
+                className="remote-tool"
+                aria-pressed={snapshot.annotating}
+                disabled={!canAnnotate && !snapshot.annotating}
+                title={!canAnnotate ? "Annotations are unavailable on the background desktop" : snapshot.annotating ? "Stop annotating and erase the drawing" : "Annotate: drag to draw on the remote screen, right-click to erase"}
+                aria-label="Annotate"
+                onClick={() => session.setAnnotating(!snapshot.annotating)}
+              >
+                <PenLine size={15} aria-hidden="true" />
+              </button>
+              <FilesMenu session={session} snapshot={snapshot} live={live} />
+              <ToolboxMenu session={session} snapshot={snapshot} live={live} />
+              <button
+                type="button"
+                className="remote-tool"
+                aria-pressed={chat.open}
+                disabled={!chat.available && !chat.open && chat.messages.length === 0}
+                title={!chat.available ? "Chat is unavailable until the agent connects" : chat.unread > 0 ? `Chat: ${chat.unread} unread ${chat.unread === 1 ? "message" : "messages"}` : "Chat"}
+                aria-label={chat.unread > 0 ? `Chat, ${chat.unread} unread` : "Chat"}
+                onClick={() => session.setChatOpen(!chat.open)}
+              >
+                <MessageSquare size={15} aria-hidden="true" />
+                {chat.unread > 0 && <span className="remote-tool-count" aria-hidden="true">{chat.unread > 99 ? "99+" : chat.unread}</span>}
+              </button>
+            </span>
+            <span className="remote-tools" role="group" aria-label="Viewer">
+              <button
+                type="button"
+                className="remote-tool"
+                aria-pressed={snapshot.diagnostics !== null}
+                title={settings.shortcuts.diagnostics === "Off" ? "Diagnostics" : `Diagnostics (${settings.shortcuts.diagnostics})`}
+                aria-label="Diagnostics"
+                onClick={() => session.toggleDiagnostics()}
+              >
+                <Activity size={15} aria-hidden="true" />
+              </button>
+              {snapshot.bootstrap && <SettingsMenu session={session} snapshot={snapshot} bootstrap={snapshot.bootstrap} />}
+              <button
+                type="button"
+                className="remote-tool"
+                disabled={!live && !fullScreen}
+                onClick={() => void toggleFullScreen()}
+                title={fullScreen ? "Leave full screen" : "Full screen; press and hold Esc to leave it"}
+                aria-label={fullScreen ? "Leave full screen" : "Full screen"}
+              >
+                {fullScreen ? <Minimize size={15} aria-hidden="true" /> : <Maximize size={15} aria-hidden="true" />}
+              </button>
+            </span>
+            {active && <button type="button" className="danger-button" onClick={disconnect}><Unplug size={15} aria-hidden="true" />Disconnect</button>}
+          </span>
+        </div>
+        {snapshot.notice && (
+          <p className={`${snapshot.notice.problem ? "form-error" : "form-notice"} remote-notice`} role={snapshot.notice.problem ? "alert" : "status"}>
+            {snapshot.notice.text}
+            <button type="button" className="secondary-button" onClick={() => session.dismissNotice()}>Dismiss</button>
+          </p>
+        )}
+        {snapshot.clipboardWaiting && (
+          <p className="form-notice remote-notice" role="status">The device copied something. Click its screen to put the copy on this computer’s clipboard.</p>
+        )}
+        <TransfersBar session={session} transfers={snapshot.transfers} />
+        <div className="remote-main">
+          <div className="remote-stage" data-state={status.state} data-dragging={snapshot.dragging || undefined}>
+            <canvas
+              ref={attach}
+              className="remote-screen"
+              tabIndex={0}
+              aria-label={`${agent.name}’s screen. Click it to control the device with the mouse and keyboard.`}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+            />
+            {snapshot.dragging && (
+              <div className="remote-drop" aria-hidden="true">
+                <Upload size={22} />Drop to copy the files to the device, where you let go
+              </div>
+            )}
+            {snapshot.diagnostics && <pre className="remote-diagnostics">{snapshot.diagnostics.join("\n")}</pre>}
+            {!live && <StatusOverlay session={session} status={status} agent={agent} onConnectAgain={onConnectAgain} />}
+          </div>
+          {chat.open && <ChatPanel session={session} chat={chat} deviceName={agent.name} />}
+        </div>
+        {event && <ToolsEventDialog event={event} deviceName={agent.name} onClose={() => session.tools.dismissEvent()} />}
+        {confirmingDisconnect && (
+          <ConfirmDialog
+            id="remote-disconnect"
+            title="Disconnect from this device?"
+            text="Your remote session will end."
+            confirm="Disconnect"
+            onCancel={() => setConfirmingDisconnect(false)}
+            onConfirm={() => {
+              setConfirmingDisconnect(false);
+              session.end();
+            }}
+          />
+        )}
       </div>
     </div>
   );
@@ -281,117 +411,6 @@ function EndedOverlay({ status, agent, onConnectAgain }: { status: Extract<Sessi
         </span>
         {!agent.connected && <span>The device is offline.</span>}
       </div>
-    </div>
-  );
-}
-
-// Has the device type text, as if on its keyboard: the browser viewer has
-// no shared clipboard.
-function TypeTextMenu({ session, typing, disabled }: { session: RemoteSession; typing: boolean; disabled: boolean }) {
-  const { open, setOpen, close, container, trigger } = usePopover();
-  const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const problem = text ? typedTextProblem(text) : null;
-  const canRead = typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function";
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (problem || !text) return;
-    if (session.typeText(text)) {
-      setText("");
-      close();
-    }
-  };
-  const paste = async () => {
-    try {
-      setText(await navigator.clipboard.readText());
-      setError(null);
-    } catch {
-      setError("The browser didn’t allow reading the clipboard. Paste into the box instead.");
-    }
-  };
-
-  return (
-    <>
-      {typing && <button type="button" className="secondary-button" onClick={() => session.stopTyping()}><Square size={15} aria-hidden="true" />Stop typing</button>}
-      <div className="popover-anchor" ref={container}>
-        <button ref={trigger} type="button" className="secondary-button" disabled={disabled} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? "remote-type-text" : undefined}>
-          <Keyboard size={15} aria-hidden="true" /><span className="action-label">Type text</span>
-        </button>
-        {open && (
-          <form id="remote-type-text" className="popover remote-popover" onSubmit={submit}>
-            <label htmlFor="remote-type-text-input">Text to type on the device
-              <textarea id="remote-type-text-input" rows={4} value={text} onChange={(event) => setText(event.target.value)} aria-invalid={problem !== null} />
-            </label>
-            <p className="meta-text">The device types it into whatever has focus there, up to {MAX_TYPED_TEXT_CHARS.toLocaleString()} characters.</p>
-            {(problem ?? error) && <p className="dialog-error" role="alert">{problem ?? error}</p>}
-            <div className="dialog-actions">
-              {canRead && <button type="button" className="secondary-button" onClick={() => void paste()}><ClipboardPaste size={15} aria-hidden="true" />Paste clipboard</button>}
-              <button className="primary-button" disabled={!text || problem !== null}><Keyboard size={15} aria-hidden="true" />Type</button>
-            </div>
-          </form>
-        )}
-      </div>
-    </>
-  );
-}
-
-const CLOSE_ACTIONS: Record<SessionCloseAction, string> = {
-  no_action: "Leave the device as it is",
-  lock: "Lock the device",
-  logout: "Sign its user out",
-};
-
-// The session's settings, each as the company allows.
-function SettingsMenu({ session, snapshot, bootstrap }: { session: RemoteSession; snapshot: SessionSnapshot; bootstrap: SessionBootstrap }) {
-  const { open, setOpen, container, trigger } = usePopover();
-  const { settings } = snapshot;
-  const idle = bootstrap.idle_disconnect;
-  return (
-    <div className="popover-anchor" ref={container}>
-      <button ref={trigger} type="button" className="secondary-button" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? "remote-settings" : undefined}>
-        <Settings2 size={15} aria-hidden="true" /><span className="action-label">Settings</span>
-      </button>
-      {open && (
-        <div id="remote-settings" className="popover remote-popover remote-settings" role="group" aria-label="Session settings">
-          <label>Disconnect when I’m idle for
-            <select value={snapshot.idleMinutes ?? "never"} disabled={!idle.allow_override} onChange={(event) => session.setIdleMinutes(event.target.value === "never" ? null : Number(event.target.value))}>
-              <option value="never">{idleLabel(null)}</option>
-              {IDLE_DISCONNECT_MINUTES.map((minutes) => <option key={minutes} value={minutes}>{idleLabel(minutes)}</option>)}
-            </select>
-          </label>
-          <label>When the session ends
-            <select value={settings.closeAction} onChange={(event) => session.setCloseAction(event.target.value as SessionCloseAction)}>
-              {(Object.keys(CLOSE_ACTIONS) as SessionCloseAction[]).map((action) => <option key={action} value={action}>{CLOSE_ACTIONS[action]}</option>)}
-            </select>
-          </label>
-          <label className="remote-check">
-            <input type="checkbox" checked={effective(bootstrap.idle_policy, settings.preventIdleLock)} disabled={!bootstrap.idle_policy.allow_override} onChange={(event) => session.setPreventIdleLock(event.target.checked)} />
-            Keep the device from locking or sleeping
-          </label>
-          <label className="remote-check">
-            <input type="checkbox" checked={effective(bootstrap.clear_clipboard_policy, settings.clearClipboard)} disabled={!bootstrap.clear_clipboard_policy.allow_override} onChange={(event) => session.setClearClipboard(event.target.checked)} />
-            Empty its clipboard when the session ends
-          </label>
-          <label className="remote-check">
-            <input type="checkbox" checked={settings.remoteCursor} onChange={(event) => session.setRemoteCursor(event.target.checked)} />
-            Show the device’s pointer in the video
-          </label>
-          <label className="remote-check">
-            <input type="checkbox" checked={settings.wallpaperHidden} onChange={(event) => session.setWallpaperHidden(event.target.checked)} />
-            Hide the wallpaper
-          </label>
-          {snapshot.platform !== "linux" && (
-            <label className="remote-check">
-              <input type="checkbox" checked={settings.displayBorder ?? bootstrap.display_border} onChange={(event) => session.setDisplayBorder(event.target.checked)} />
-              Show a border around the screen you’re viewing
-            </label>
-          )}
-          {(!idle.allow_override || !bootstrap.idle_policy.allow_override || !bootstrap.clear_clipboard_policy.allow_override) && (
-            <p className="meta-text">Your company sets the settings you can’t change.</p>
-          )}
-        </div>
-      )}
     </div>
   );
 }

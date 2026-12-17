@@ -87,7 +87,9 @@ start. H.264 4:2:0 comes last.
   High 4:4:4 or RExt hardware path at both ends; the viewer disables the
   choice otherwise. The macOS viewer advertises 4:2:0 only, and Mac Agents
   encode 4:2:0 only. Linux Agents encode 4:4:4 only with NVENC, on GPUs that
-  have it. The Linux viewer advertises H.264 4:2:0 only.
+  have it. The Linux viewer advertises H.264 4:2:0 only. The browser viewer
+  advertises the profiles its WebCodecs says it decodes, H.264 4:2:0
+  always.
 
 The hardware encoders run a streaming configuration: CBR, real-time and
 low-latency modes, no B-frames or reordering, a short recovery GOP, a buffer

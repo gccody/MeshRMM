@@ -7,14 +7,66 @@
 .remote-start p { margin: 0; color: var(--text-muted); }
 .remote-start .remote-offline { color: var(--warn-text); }
 
+/* The toolbar, notices and screen; full screen holds all of them, as the
+   native viewer's window does. */
+.remote-session { display: flex; flex-direction: column; gap: 10px; }
+.remote-session:fullscreen { padding: 8px 10px 10px; gap: 8px; background: var(--bg); overflow: hidden; }
+.remote-session:fullscreen .remote-main { flex: 1; min-height: 0; }
+.remote-session:fullscreen .remote-stage { height: auto; min-height: 0; }
+
 .remote-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .remote-status { margin: 0; display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 13px; }
 .remote-status .badge { margin-left: 0; }
 .remote-hint { color: var(--text-subtle); font-size: 12.5px; }
 .remote-hint[data-hidden] { visibility: hidden; }
 .remote-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.app-root .remote-actions select { min-height: var(--control-h); max-width: 220px; font-size: 13px; }
 .remote-notice { align-items: center; justify-content: space-between; }
+
+/* The toolbar's items, in groups as the native toolbar has them. */
+.remote-tools { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-sm); }
+.remote-tool {
+  position: relative; min-width: 28px; height: 26px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  border: 0; border-radius: var(--radius-sm); color: var(--text-muted); background: transparent; cursor: pointer;
+  font-size: 12.5px; font-weight: 560; white-space: nowrap;
+}
+.remote-tool:hover:not(:disabled) { color: var(--text); background: var(--hover-strong); }
+.remote-tool[aria-pressed=true], .remote-tool[data-active], .remote-tool[aria-expanded=true] { color: var(--accent-text); background: var(--accent-soft); }
+.remote-tool:disabled { cursor: not-allowed; opacity: .45; }
+.remote-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.remote-tool > svg { flex: none; }
+.remote-tool-chevron { margin-left: -2px; opacity: .65; }
+.remote-tool-text { font-variant-numeric: tabular-nums; }
+.remote-tool-badge { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 999px; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); }
+.remote-tool-count { position: absolute; top: -5px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px; display: grid; place-items: center; border-radius: 999px; color: var(--on-accent); background: var(--accent); font-size: 10.5px; font-weight: 700; line-height: 1; }
+
+/* While recording: stops and downloads it. */
+.remote-rec { min-height: 26px; padding: 0 9px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--danger-border); border-radius: 999px; color: var(--danger-text); background: var(--danger-soft); cursor: pointer; font-size: 12px; font-weight: 700; letter-spacing: .04em; }
+.remote-rec svg { fill: currentColor; animation: pulse 1.6s ease-in-out infinite; }
+.remote-rec span { font-weight: 560; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+
+/* The toolbar's menus. */
+.remote-menu { width: max-content; min-width: 220px; max-width: min(380px, calc(100vw - 32px)); max-height: min(70vh, 560px); overflow-y: auto; }
+.remote-menu button { white-space: normal; }
+.remote-menu .invisible { visibility: hidden; }
+.remote-menu-status { margin: 0; padding: 6px 9px; color: var(--text-subtle); font-size: 12.5px; line-height: 1.4; }
+.remote-menu-folder { margin: 0; padding: 6px 9px 2px; display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12px; font-weight: 560; }
+.remote-menu-row { min-height: 32px; padding: 2px 4px 2px 9px; display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.remote-menu-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu .remote-menu-row .remote-menu-small { width: auto; min-height: 26px; padding: 0 8px; flex: none; border: 1px solid var(--border-strong); font-size: 12px; font-weight: 560; }
+.remote-menu-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.remote-menu-size { color: var(--text-subtle); font-size: 12px; white-space: nowrap; }
+.remote-toolbox-menu { width: min(380px, calc(100vw - 32px)); }
+
+/* Files on their way. */
+.remote-transfers { padding: 8px 12px; display: grid; gap: 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font-size: 12.5px; }
+.remote-transfer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 240px) auto auto; align-items: center; gap: 10px; }
+.remote-transfer-name { overflow: hidden; color: var(--text); font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+.remote-transfer progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.remote-transfer-text, .remote-transfer-queued { color: var(--text-subtle); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* The screen, and the chat beside it. */
+.remote-main { display: flex; gap: 10px; }
+.remote-main > .remote-stage { flex: 1; min-width: 0; }
 
 /* The screen fills the rest of the window, and all of it in full screen.
    It stays dark in either theme, like the terminal's. */
@@ -24,6 +76,25 @@
    (features/remote/input.ts). */
 .remote-screen { width: 100%; height: 100%; display: block; object-fit: contain; object-position: center; outline: none; touch-action: none; user-select: none; }
 .remote-stage:not([data-state=streaming]) .remote-screen { opacity: .35; }
+.remote-stage[data-dragging] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.remote-drop { position: absolute; inset: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border: 2px dashed var(--accent); border-radius: var(--radius); color: #fff; background: rgb(0 0 0 / 45%); font-size: 14px; font-weight: 600; pointer-events: none; }
+.remote-diagnostics { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); max-height: calc(100% - 16px); margin: 0; padding: 8px 10px; overflow: hidden; border-radius: var(--radius-sm); color: #e8ecf3; background: rgb(7 9 13 / 78%); font: 11.5px/1.45 var(--font-mono); white-space: pre-wrap; pointer-events: none; }
+
+.remote-chat { width: 300px; flex: none; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); }
+.remote-chat header { padding: 10px 8px 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; border-bottom: 1px solid var(--border); }
+.remote-chat header strong { font-size: 13.5px; }
+.remote-chat header span { grid-column: 1; color: var(--text-subtle); font-size: 12px; }
+.remote-chat header button { grid-column: 2; grid-row: 1 / span 2; }
+.remote-chat-messages { flex: 1; min-height: 0; margin: 0; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; list-style: none; }
+.remote-chat-messages li { max-width: 85%; align-self: flex-start; display: grid; justify-items: start; gap: 2px; }
+.remote-chat-messages li[data-outgoing] { align-self: flex-end; justify-items: end; }
+.remote-chat-messages p { margin: 0; padding: 7px 10px; border-radius: 12px; color: var(--text); background: var(--surface-3); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.remote-chat-messages li[data-outgoing] p { color: var(--on-accent); background: var(--accent); }
+.remote-chat-meta { color: var(--text-subtle); font-size: 11px; }
+.remote-chat-messages .remote-chat-empty { max-width: none; color: var(--text-subtle); font-size: 12.5px; }
+.remote-chat form { padding: 10px; display: grid; gap: 8px; border-top: 1px solid var(--border); }
+.remote-chat textarea { width: 100%; resize: none; }
+.remote-chat form .primary-button { justify-self: end; }
 
 .remote-overlay { position: absolute; inset: 0; padding: 24px; display: grid; place-items: center; }
 .remote-overlay > div { max-width: 460px; padding: 20px 22px; display: grid; justify-items: center; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text-muted); background: var(--overlay); box-shadow: var(--shadow-lg); font-size: 13px; text-align: center; }
@@ -38,8 +109,20 @@
 .remote-popover > label.remote-check:has(input:disabled) { color: var(--text-subtle); cursor: not-allowed; }
 .remote-popover > label.remote-check input { margin-top: 2px; }
 .remote-popover .meta-text, .remote-popover .dialog-actions { margin: 0; }
+.remote-settings { max-height: min(75vh, 640px); overflow-y: auto; gap: 8px; }
+.remote-settings > hr { margin: 2px 0; border: 0; border-top: 1px solid var(--border); }
+.remote-settings > .menu-label { margin: 0; padding: 0; }
+.remote-settings > button { justify-self: start; }
+.app-root .remote-settings select { min-height: var(--control-h); font-size: 13px; }
 
 @media (max-width: 720px) {
-  .remote-actions .action-label { display: none; }
   .remote-stage { height: calc(100dvh - 260px); }
+  .remote-main { flex-direction: column; }
+  .remote-chat { width: auto; height: 340px; }
+  .remote-transfer { grid-template-columns: minmax(0, 1fr) auto; }
+  .remote-transfer progress { grid-column: 1 / -1; grid-row: 2; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .remote-rec svg { animation: none; }
 }

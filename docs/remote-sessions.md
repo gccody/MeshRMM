@@ -4,8 +4,9 @@ What the viewer does during a session, and how each feature behaves. The
 Windows, macOS and Linux viewers offer the same features; where a control
 sits differs, and each section says where. The Linux viewer's controls sit
 where the macOS viewer's do: a toolbar over the video, whose gear menu holds
-the session's options. A browser can be a viewer too, with fewer features
-(see [in a browser](#in-a-browser)). For how a session is set up, see
+the session's options. A browser can be a viewer too, with the same
+toolbar and a few differences (see [in a browser](#in-a-browser)). For how
+a session is set up, see
 [architecture](architecture.md#how-a-session-is-set-up); for the video
 itself, see [video](video.md).
 
@@ -92,47 +93,80 @@ WebRTC and WebCodecs video decoding: a current Chrome, Edge or Firefox
 (Safari is untested). The page says so when the browser lacks one of them.
 
 The page redeems the handoff itself and then works as a viewer: the same
-signaling, the same data channels and the same messages, so the Agent needs
-nothing new. It decodes the H.264 video with the browser's WebCodecs and
-draws it on a canvas. It has:
+signaling, data channels and messages as the installed viewer, so the Agent
+needs nothing new. It decodes the video with the browser's WebCodecs and
+draws it on a canvas. Its toolbar has the installed viewer's items, each
+working as the sections below describe:
 
-- The display and quality menus. Displays are grouped by desktop session,
-  as in the [display menu](#sessions-and-displays).
-- **Ctrl+Alt+Del** for Windows devices.
-- **Type text**, in place of a shared clipboard: the device types what you
-  enter, up to 5,000 characters, into whatever has focus there, as **Type
-  clipboard** does (see [clipboard](#clipboard)). **Stop typing**, a new
-  text or a key you press stops it. **Paste clipboard** fills the box from
-  the browser's clipboard, where the browser allows it.
-- **Settings**, which has the [session options](#session-options) as the
-  company allows them, plus a choice to show the device's pointer in the
-  video. Otherwise the page shows it as the local pointer.
-- **Full screen**. In Chrome and Edge it also takes the keyboard, so that
-  Escape and the browser's own shortcuts reach the device; hold Escape to
-  leave.
-- **Disconnect**, which ends the session.
+- The display menu, grouped by desktop session, with ➤ before the display
+  that has the device's pointer, and the quality menu, with **4:2:0
+  efficient color** and **4:4:4 crisp color**.
+- The key menu ([credentials](#toolbox-credentials-and-power)),
+  **Ctrl+Alt+Del** for Windows devices, the power menu, and **Type text**:
+  the device types what you enter, up to 5,000 characters, into whatever has
+  focus there, as **Type clipboard** does (see [clipboard](#clipboard)).
+- The pen ([annotations](#annotations)), the folder ([files](#files)), the
+  toolbox and the chat bubble, which opens the chat beside the screen.
+- The pulse icon ([diagnostics](#diagnostics)), the gear menu, **Full
+  screen** and **Disconnect**. The gear menu has the same sections as the
+  macOS and Linux viewers': recording, the device's sound, view only, the
+  clipboard and the idle disconnect; the remote computer's controls; the
+  remote cursor and the shortcut keys; and what happens when the session
+  ends.
 
 Click the screen to give it the keyboard. Keys go by their place on the
 keyboard, as with the Linux viewer, and Command on a Mac is the Windows key.
-Outside full screen the browser keeps its own shortcuts, such as closing
-the tab. Leaving the tab, switching windows or hiding the page lets go of
-held keys and buttons. A hidden page also pauses the video.
+F8 shows the next display and F12 the diagnostics; the gear menu changes
+either key or turns it off, so that the device gets it. Outside full screen
+the browser keeps its own shortcuts, such as closing the tab. Full screen
+holds the toolbar too, and in Chrome and Edge it also takes the keyboard, so
+that Escape and the browser's own shortcuts reach the device; hold Escape to
+leave. Leaving the tab, switching windows or hiding the page lets go of held
+keys and buttons. A hidden page pauses the video, unless it is recording.
 
 The page waits for the user's approval, reconnects and retries as the
 installed viewer does (see [starting and ending](#starting-and-ending)), and
 enforces **Disconnect when idle**. If the device is busy with another
 session, the page says so and offers **Close that session and connect**;
-closing another technician's session needs `sessions.close_any`. Leaving or
-reloading the page ends the session, and the browser asks first.
+closing another technician's session needs `sessions.close_any`.
+**Disconnect** asks first unless **Ask before disconnecting** is off.
+Leaving or reloading the page ends the session, and the browser asks first.
 
-The browser can't do these:
+Where a browser differs from the installed viewer:
 
-- Audio, clipboard sync, file transfer, chat, recording, annotations, the
-  toolbox, credentials, power actions or the diagnostics overlay.
-- H.265 or 4:4:4. It decodes H.264 4:2:0 only.
-- Relay through the HTTPS port. It needs UDP to the device or to the
-  server's TURN relay, so on a network that blocks UDP the page fails to
-  connect and suggests the Remote app.
+- **Video.** The page decodes H.264, and H.265 and 4:4:4 where the browser
+  can (Chrome and Edge decode H.265 with the computer's hardware), and
+  tells the Agent so. A profile the browser then fails to decode is reported
+  to the Agent, which falls back to the next, as with the installed viewer.
+- **Sound.** Browsers play sound only after a click, so **Play the device's
+  sound** starts it. It is Opus where the browser decodes Opus, else PCM16.
+- **Clipboard.** A page can't watch the computer's clipboard. With **Sync
+  the clipboard** on, what you copy on the device is put on this computer's
+  clipboard; Firefox and Safari wait for a click on the screen first, and
+  the page says so. What you paste on the screen with the paste keys
+  (Ctrl+V or Shift+Insert, Command+V on a Mac) goes to the device's
+  clipboard first, and the device then pastes it. Chrome and Edge, once you
+  allow the site to read the clipboard, also send what you copied whenever
+  the page gets focus, as the installed viewer does. Pasted files are sent
+  as files and pasted on the device. Files copied on the device can't come
+  to this computer's clipboard; use **Receive files**.
+- **Files.** **Send files…** and **Send a folder…** use the browser's
+  pickers; dropping files on the screen and pasting them work as with the
+  installed viewer. **Receive files…** saves into a folder you choose in
+  Chrome and Edge. Other browsers download what arrives once it all has: a
+  single file as itself, several as a ZIP, up to 2 GiB. Progress shows
+  under the toolbar, with a button to stop sending.
+- **Recording.** **Record the video** downloads the recording when you stop
+  it, or when the session ends: one `.mkv`, or a ZIP of parts when the
+  stream changed. Chrome and Edge hold it in the site's storage while
+  recording; other browsers hold it in memory, up to 2 GiB.
+- **Network.** A browser can't open the Remote app's relay WebSocket.
+  Where UDP is blocked, it relays through TURN over TLS on the HTTPS port
+  instead, when the server serves HTTPS itself; behind a reverse proxy or
+  Cloudflare it needs UDP (see [TURN](self-hosting.md#turn)). Its
+  diagnostics then say **relay via TURN over TLS**. The browser must trust
+  the server's certificate for this: a certificate warning clicked through
+  for the website doesn't cover the relay.
 
 ## Sessions and displays
 

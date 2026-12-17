@@ -10,9 +10,9 @@ import {
   VideoPacketError,
   VideoReceiver,
   annexBUnits,
-  h264CodecString,
   parseVideoPacket,
 } from "../features/remote/video.ts";
+import { h264Codec } from "../features/remote/codec.ts";
 
 // The packet the Rust protocol crate checks too
 // (agent/protocol/tests/web_viewer.rs).
@@ -306,9 +306,9 @@ test("keyframe requests are paced and retried until one arrives", () => {
 test("an H.264 keyframe names its codec for the decoder", () => {
   const keyframe = fromHex("00000001674d4028abcdef0000000168ee3c8000000165888040");
   assert.deepEqual(annexBUnits(keyframe).map((unit) => unit[0] & 0x1f), [7, 8, 5]);
-  assert.equal(h264CodecString(keyframe), "avc1.4d4028");
+  assert.equal(h264Codec(keyframe), "avc1.4d4028");
   // High profile, behind three-byte start codes.
-  assert.equal(h264CodecString(fromHex("00000167640028abcd00000165")), "avc1.640028");
-  assert.equal(h264CodecString(fromHex("0000016742c01f0000016588")), "avc1.42c01f");
-  assert.equal(h264CodecString(fromHex("000000016588")), null);
+  assert.equal(h264Codec(fromHex("00000167640028abcd00000165")), "avc1.640028");
+  assert.equal(h264Codec(fromHex("0000016742c01f0000016588")), "avc1.42c01f");
+  assert.equal(h264Codec(fromHex("000000016588")), null);
 });

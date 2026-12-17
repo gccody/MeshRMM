@@ -436,5 +436,394 @@
       }
     },
     "postcard": "2b800ad005"
+  },
+  {
+    "message": {
+      "ViewerCapabilities": {
+        "chroma": "Yuv444",
+        "headless_resolution": {
+          "height": 900,
+          "width": 1600
+        },
+        "profiles": [
+          {
+            "chroma": "Yuv444",
+            "codec": "H265"
+          },
+          {
+            "chroma": "Yuv444",
+            "codec": "H264"
+          },
+          {
+            "chroma": "Yuv420",
+            "codec": "H265"
+          },
+          {
+            "chroma": "Yuv420",
+            "codec": "H264"
+          }
+        ],
+        "quality": "Balanced"
+      }
+    },
+    "postcard": "0d0401010001010000000101c00c8407"
+  },
+  {
+    "message": {
+      "Clipboard": {
+        "text": "copied ✓\r\nsecond line"
+      }
+    },
+    "postcard": "0c17636f7069656420e29c930d0a7365636f6e64206c696e65"
+  },
+  {
+    "message": {
+      "ClipboardChunk": {
+        "data": [
+          0,
+          1,
+          127,
+          128,
+          255
+        ],
+        "offset": 61440,
+        "total": 70000
+      }
+    },
+    "postcard": "1980e003f0a2040500017f80ff"
+  },
+  {
+    "message": {
+      "Chat": {
+        "text": "Hello — can you see my screen?"
+      }
+    },
+    "postcard": "112048656c6c6f20e280942063616e20796f7520736565206d792073637265656e3f"
+  },
+  {
+    "message": "ChatAvailable",
+    "postcard": "12"
+  },
+  {
+    "message": "ServiceChannelReady",
+    "postcard": "1a"
+  },
+  {
+    "message": {
+      "FileTransfer": "Available"
+    },
+    "postcard": "1300"
+  },
+  {
+    "message": {
+      "FileTransfer": "Pick"
+    },
+    "postcard": "1301"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Begin": {
+          "destination": "Documents",
+          "id": 1
+        }
+      }
+    },
+    "postcard": "13020100"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Begin": {
+          "destination": "Clipboard",
+          "id": 9007199254740991
+        }
+      }
+    },
+    "postcard": "1302ffffffffffffff0f01"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Begin": {
+          "destination": {
+            "ClipboardPaste": {
+              "display_id": 2
+            }
+          },
+          "id": 300
+        }
+      }
+    },
+    "postcard": "1302ac020202"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Begin": {
+          "destination": {
+            "Drop": {
+              "display_id": 1,
+              "x": 32768,
+              "y": 65535
+            }
+          },
+          "id": 301
+        }
+      }
+    },
+    "postcard": "1302ad020301808002ffff03"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Entry": {
+          "id": 300,
+          "path": "Reports/2026/Q4 résumé.pdf",
+          "size": 5000000000
+        }
+      }
+    },
+    "postcard": "1303ac021c5265706f7274732f323032362f51342072c3a973756dc3a92e7064660180e497d012"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Entry": {
+          "id": 300,
+          "path": "Reports",
+          "size": null
+        }
+      }
+    },
+    "postcard": "1303ac02075265706f72747300"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Chunk": {
+          "data": [
+            37,
+            80,
+            68,
+            70,
+            0,
+            255
+          ],
+          "id": 300
+        }
+      }
+    },
+    "postcard": "1304ac02062550444600ff"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "EndEntry": {
+          "id": 300,
+          "sha256": [
+            0,
+            8,
+            16,
+            24,
+            32,
+            40,
+            48,
+            56,
+            64,
+            72,
+            80,
+            88,
+            96,
+            104,
+            112,
+            120,
+            128,
+            136,
+            144,
+            152,
+            160,
+            168,
+            176,
+            184,
+            192,
+            200,
+            208,
+            216,
+            224,
+            232,
+            240,
+            248
+          ]
+        }
+      }
+    },
+    "postcard": "1305ac02200008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Finish": {
+          "id": 300
+        }
+      }
+    },
+    "postcard": "1306ac02"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Ack": {
+          "id": 300
+        }
+      }
+    },
+    "postcard": "1307ac02"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Error": {
+          "id": 0,
+          "reason": "nothing was picked"
+        }
+      }
+    },
+    "postcard": "130800126e6f7468696e6720776173207069636b6564"
+  },
+  {
+    "message": {
+      "FileTransfer": {
+        "Totals": {
+          "bytes": 5000000123,
+          "entries": 3,
+          "id": 300
+        }
+      }
+    },
+    "postcard": "1309ac02fbe497d01203"
+  },
+  {
+    "message": {
+      "SetChroma": {
+        "mode": "Yuv444"
+      }
+    },
+    "postcard": "0f01"
+  },
+  {
+    "message": {
+      "VideoProfileRejected": {
+        "profile": {
+          "chroma": "Yuv444",
+          "codec": "H265"
+        },
+        "reason": "this browser can’t decode it"
+      }
+    },
+    "postcard": "1001011e746869732062726f777365722063616ee2809974206465636f6465206974"
+  },
+  {
+    "message": {
+      "SetAgentInputBlocked": {
+        "blocked": true
+      }
+    },
+    "postcard": "1401"
+  },
+  {
+    "message": {
+      "SetBlackout": {
+        "enabled": false
+      }
+    },
+    "postcard": "1600"
+  },
+  {
+    "message": {
+      "AgentPointerDisplay": {
+        "display_id": 2
+      }
+    },
+    "postcard": "1e0102"
+  },
+  {
+    "message": {
+      "AgentPointerDisplay": {
+        "display_id": null
+      }
+    },
+    "postcard": "1e00"
+  },
+  {
+    "message": "PromptForCredentials",
+    "postcard": "23"
+  },
+  {
+    "message": "AutofillCredentials",
+    "postcard": "24"
+  },
+  {
+    "message": "ForgetCredentials",
+    "postcard": "25"
+  },
+  {
+    "message": {
+      "CredentialState": {
+        "available": true,
+        "can_autofill": false,
+        "message": "Windows is asking for a password.",
+        "prompt_active": true,
+        "prompt_ready": true,
+        "saved": false
+      }
+    },
+    "postcard": "2601000100012157696e646f77732069732061736b696e6720666f7220612070617373776f72642e"
+  },
+  {
+    "message": {
+      "Annotate": {
+        "Start": {
+          "display_id": 1,
+          "x": 0,
+          "y": 65535
+        }
+      }
+    },
+    "postcard": "28000100ffff03"
+  },
+  {
+    "message": {
+      "Annotate": {
+        "Extend": {
+          "display_id": 4294967294,
+          "x": 1000,
+          "y": 2000
+        }
+      }
+    },
+    "postcard": "2801feffffff0fe807d00f"
+  },
+  {
+    "message": {
+      "Annotate": "Clear"
+    },
+    "postcard": "2802"
+  },
+  {
+    "message": {
+      "Restart": {
+        "safe_mode": false
+      }
+    },
+    "postcard": "2900"
+  },
+  {
+    "message": {
+      "Restart": {
+        "safe_mode": true
+      }
+    },
+    "postcard": "2901"
   }
 ]

@@ -35,6 +35,22 @@ export class Reader {
     throw new PostcardError("an integer is too long");
   }
 
+  // The same, for integers wider than a JavaScript number holds exactly.
+  bigVarint(bits: number): bigint {
+    let value = 0n;
+    let shift = 0n;
+    for (let index = 0; index < Math.ceil(bits / 7); index += 1) {
+      const byte = this.byte();
+      value |= BigInt(byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) {
+        if (value >= 1n << BigInt(bits)) throw new PostcardError("an integer is out of range");
+        return value;
+      }
+      shift += 7n;
+    }
+    throw new PostcardError("an integer is too long");
+  }
+
   take(length: number): Uint8Array {
     if (length > this.#bytes.length - this.#offset) throw new PostcardError("the message ends early");
     const slice = this.#bytes.subarray(this.#offset, this.#offset + length);
@@ -48,10 +64,23 @@ export class Reader {
 }
 
 export class Writer {
-  readonly #bytes: number[] = [];
+  #buffer = new Uint8Array(64);
+  #length = 0;
+
+  #reserve(extra: number) {
+    const needed = this.#length + extra;
+    if (needed <= this.#buffer.length) return;
+    let size = this.#buffer.length * 2;
+    while (size < needed) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.#buffer.subarray(0, this.#length));
+    this.#buffer = grown;
+  }
 
   byte(value: number) {
-    this.#bytes.push(value & 0xff);
+    this.#reserve(1);
+    this.#buffer[this.#length] = value & 0xff;
+    this.#length += 1;
   }
 
   varint(value: number, bits: number) {
@@ -64,12 +93,24 @@ export class Writer {
     this.byte(rest);
   }
 
+  bigVarint(value: bigint, bits: number) {
+    if (typeof value !== "bigint" || value < 0n || value >= 1n << BigInt(bits)) throw new PostcardError(`${value} is not a ${bits}-bit unsigned integer`);
+    let rest = value;
+    while (rest >= 0x80n) {
+      this.byte(Number(rest & 0x7fn) | 0x80);
+      rest >>= 7n;
+    }
+    this.byte(Number(rest));
+  }
+
   put(bytes: Uint8Array) {
-    for (const byte of bytes) this.#bytes.push(byte);
+    this.#reserve(bytes.length);
+    this.#buffer.set(bytes, this.#length);
+    this.#length += bytes.length;
   }
 
   finish(): Uint8Array<ArrayBuffer> {
-    return Uint8Array.from(this.#bytes);
+    return this.#buffer.slice(0, this.#length);
   }
 }
 
@@ -105,6 +146,38 @@ export const u16 = unsigned(16);
 export const u32 = unsigned(32);
 export const i16 = signed(16);
 export const i32 = signed(32);
+
+// A u64 that counts something, such as bytes: a number, so one past 2^53 - 1,
+// which nothing this viewer handles comes near, is refused.
+export const u64: Codec<number> = {
+  read: (reader) => {
+    const value = reader.bigVarint(64);
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new PostcardError("an integer is too large");
+    return Number(value);
+  },
+  write: (writer, value) => {
+    if (!Number.isSafeInteger(value) || value < 0) throw new PostcardError(`${value} is not a 64-bit unsigned integer`);
+    writer.bigVarint(BigInt(value), 64);
+  },
+};
+
+// A u64 that names something, such as a file transfer: every bit of it
+// matters, so it is a bigint.
+export const u64Id: Codec<bigint> = {
+  read: (reader) => reader.bigVarint(64),
+  write: (writer, value) => writer.bigVarint(value, 64),
+};
+
+// A Vec<u8>: its length, then the bytes themselves. Read, it is a view of
+// the message's bytes, not a copy.
+export const bytes: Codec<Uint8Array> = {
+  read: (reader) => reader.take(reader.varint(32)),
+  write: (writer, value) => {
+    if (!(value instanceof Uint8Array)) throw new PostcardError("bytes are not a Uint8Array");
+    writer.varint(value.length, 32);
+    writer.put(value);
+  },
+};
 
 export const bool: Codec<boolean> = {
   read: (reader) => {
@@ -147,6 +220,17 @@ export function vec<T>(item: Codec<T>): Codec<T[]> {
     write: (writer, items) => {
       writer.varint(items.length, 32);
       for (const value of items) item.write(writer, value);
+    },
+  };
+}
+
+// A tuple's items, one after another, as serde_json writes them: an array.
+export function tuple<T extends unknown[]>(...items: { [K in keyof T]: Codec<T[K]> }): Codec<T> {
+  return {
+    read: (reader) => items.map((item) => item.read(reader)) as T,
+    write: (writer, value) => {
+      if (!Array.isArray(value) || value.length !== items.length) throw new PostcardError(`a tuple needs ${items.length} items`);
+      items.forEach((item, index) => item.write(writer, value[index]));
     },
   };
 }

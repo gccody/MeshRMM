@@ -1,16 +1,20 @@
-//! The control messages the website's viewer sends and reads, with their
-//! postcard bytes, and a video packet. Its TypeScript code is tested against
-//! the same fixtures (`dashboard/tests/remote-protocol.test.mjs` and
-//! `remote-video.test.mjs`), so a change here that changes their bytes fails
-//! until that code changes too. After changing both, `MESHRMM_BLESS=1 cargo
-//! test -p meshrmm-protocol --test web_viewer` writes the new bytes into the
-//! fixtures.
-use meshrmm_protocol::{SessionMessage, VideoPacket, VideoStreamId};
+//! The session messages the website's viewer sends and reads, with their
+//! postcard bytes, the clipboard contents it exchanges, and a video packet.
+//! Its TypeScript code is tested against the same fixtures
+//! (`dashboard/tests/remote-protocol.test.mjs` and `remote-video.test.mjs`),
+//! so a change here that changes their bytes fails until that code changes
+//! too. After changing both, `MESHRMM_BLESS=1 cargo test -p meshrmm-protocol
+//! --test web_viewer` writes the new bytes into the fixtures.
+use meshrmm_protocol::{ClipboardContent, SessionMessage, VideoPacket, VideoStreamId};
 use serde_json::Value;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/web-viewer-messages.json"
+);
+const CLIPBOARD_FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/web-viewer-clipboard.json"
 );
 const VIDEO_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -44,6 +48,30 @@ fn the_web_viewers_messages_keep_their_bytes() {
     if bless {
         let text = serde_json::to_string_pretty(&entries).unwrap();
         std::fs::write(FIXTURE, text + "\n").unwrap();
+    }
+}
+
+#[test]
+fn the_web_viewers_clipboard_contents_keep_their_bytes() {
+    let mut entries: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(CLIPBOARD_FIXTURE).unwrap()).unwrap();
+    let bless = std::env::var_os("MESHRMM_BLESS").is_some();
+    for entry in &mut entries {
+        let json = entry["content"].clone();
+        let content: ClipboardContent =
+            serde_json::from_value(json.clone()).unwrap_or_else(|error| panic!("{json}: {error}"));
+        assert_eq!(serde_json::to_value(&content).unwrap(), json);
+        let bytes = content.encode().unwrap();
+        assert_eq!(ClipboardContent::decode(&bytes).unwrap(), content);
+        if bless {
+            entry["postcard"] = Value::String(hex(&bytes));
+        } else {
+            assert_eq!(entry["postcard"], hex(&bytes), "{json}");
+        }
+    }
+    if bless {
+        let text = serde_json::to_string_pretty(&entries).unwrap();
+        std::fs::write(CLIPBOARD_FIXTURE, text + "\n").unwrap();
     }
 }
 
