@@ -1,25 +1,39 @@
-// Shows the device's video: decodes its H.264 frames with WebCodecs and
-// draws each on the page's canvas as soon as it is decoded, which is the
-// lowest latency a page has. A decoder that breaks is replaced at the next
-// keyframe; one that can't decode the stream at all ends the session.
-import { type EncodedFrame, h264CodecString } from "./video.ts";
+// Shows the device's video: decodes its H.264 or H.265 frames with
+// WebCodecs and draws each on the page's canvas as soon as it is decoded,
+// which is the lowest latency a page has. A decoder that breaks is replaced
+// at the next keyframe. A profile the browser turns out not to decode is
+// given back to the Agent, which falls back to another, down to H.264 4:2:0;
+// a browser that can't decode that ends the session.
+import { codecString, profileLabel, sameProfile } from "./codec.ts";
+import type { VideoFormat, VideoProfile } from "./protocol.ts";
+import type { EncodedFrame } from "./video.ts";
 
 export type PresenterEvents = {
   // The first frame of the attempt, and any frame of another size.
   onSize: (width: number, height: number) => void;
   // The decoder needs a keyframe to go on.
   onNeedKeyframe: () => void;
+  // The browser can't decode `profile`: the Agent should send another.
+  onProfileRejected: (profile: VideoProfile, reason: string) => void;
   // The browser can't show this video.
   onUnsupported: (message: string) => void;
   // Decoding keeps failing.
   onFailed: (message: string) => void;
 };
 
+export type PresenterStats = { codec: string | null; decoded: number; drawn: number; restarts: number; queue: number };
+
 // Frames waiting to decode beyond which the decoder has fallen behind, and
 // starts again from a keyframe rather than show ever older frames.
 const MAX_DECODE_QUEUE = 24;
 // Decoder errors within a minute before the session gives up on it.
 const MAX_ERRORS = 5;
+
+const BASE_PROFILE: VideoProfile = { codec: "H264", chroma: "Yuv420" };
+
+export const profileOf = (format: VideoFormat): VideoProfile => ({ codec: format.codec, chroma: format.pixel_format === "Ayuv" ? "Yuv444" : "Yuv420" });
+
+const detail = (error: unknown) => (error instanceof Error && error.message ? error.message : String(error));
 
 export class VideoPresenter {
   readonly #events: PresenterEvents;
@@ -28,12 +42,16 @@ export class VideoPresenter {
   #decoder: VideoDecoder | null = null;
   // What the decoder was configured for: the codec, and the stream.
   #codec: string | null = null;
+  #profile: VideoProfile | null = null;
   #streamId: number | null = null;
+  // A stream whose profile was given back; its frames are dropped.
+  #rejectedStream: number | null = null;
   #width = 0;
   #height = 0;
   #errors: number[] = [];
   #closed = false;
   #presented = false;
+  readonly stats: PresenterStats = { codec: null, decoded: 0, drawn: 0, restarts: 0, queue: 0 };
 
   constructor(events: PresenterEvents) {
     this.#events = events;
@@ -57,15 +75,16 @@ export class VideoPresenter {
     }
   }
 
-  decode(frame: EncodedFrame) {
-    if (this.#closed) return;
+  // Decodes a frame of a stream in `format`.
+  decode(frame: EncodedFrame, format: VideoFormat) {
+    if (this.#closed || frame.streamId === this.#rejectedStream) return;
     if (frame.keyframe) {
-      const codec = h264CodecString(frame.data);
+      const codec = codecString(format.codec, frame.data);
       if (!codec) {
         this.#events.onNeedKeyframe();
         return;
       }
-      if (!this.#configure(codec, frame.streamId)) return;
+      if (!this.#configure(codec, profileOf(format), frame.streamId)) return;
     } else if (!this.#decoder || this.#decoder.state !== "configured" || this.#streamId !== frame.streamId) {
       // Nothing decodes before the stream's keyframe.
       this.#events.onNeedKeyframe();
@@ -73,6 +92,7 @@ export class VideoPresenter {
     }
     const decoder = this.#decoder;
     if (!decoder) return;
+    this.stats.queue = decoder.decodeQueueSize;
     if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
       this.#restart();
       return;
@@ -97,26 +117,30 @@ export class VideoPresenter {
     this.#decoder = null;
   }
 
-  #configure(codec: string, streamId: number): boolean {
+  #configure(codec: string, profile: VideoProfile, streamId: number): boolean {
     if (this.#decoder?.state === "configured" && this.#codec === codec && this.#streamId === streamId) return true;
     if (!this.#decoder || this.#decoder.state === "closed") {
-      this.#decoder = new VideoDecoder({ output: (frame) => this.#draw(frame), error: (error) => this.#failed(error) });
+      const decoder: VideoDecoder = new VideoDecoder({ output: (frame) => this.#draw(frame), error: (error) => this.#failed(error, decoder) });
+      this.#decoder = decoder;
     }
     try {
       // No description: the frames are Annex B, with their parameter sets.
       this.#decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: "no-preference" });
     } catch (error) {
-      this.#unsupported(codec, error);
+      this.#cannotDecode(codec, profile, streamId, error);
       return false;
     }
     this.#codec = codec;
+    this.#profile = profile;
     this.#streamId = streamId;
+    this.stats.codec = codec;
     return true;
   }
 
   #draw(frame: VideoFrame) {
     try {
       if (this.#closed) return;
+      this.stats.decoded += 1;
       const width = frame.displayWidth;
       const height = frame.displayHeight;
       if (width !== this.#width || height !== this.#height || !this.#presented) {
@@ -129,7 +153,10 @@ export class VideoPresenter {
         this.#presented = true;
         this.#events.onSize(width, height);
       }
-      this.#context?.drawImage(frame, 0, 0, width, height);
+      if (this.#context) {
+        this.#context.drawImage(frame, 0, 0, width, height);
+        this.stats.drawn += 1;
+      }
     } finally {
       frame.close();
     }
@@ -141,29 +168,53 @@ export class VideoPresenter {
     this.#decoder = null;
     this.#codec = null;
     this.#streamId = null;
+    this.stats.restarts += 1;
     this.#events.onNeedKeyframe();
   }
 
-  #failed(error: unknown) {
-    if (this.#closed) return;
+  #failed(error: unknown, decoder: VideoDecoder | null = this.#decoder) {
+    if (this.#closed || decoder !== this.#decoder) return;
     const codec = this.#codec;
-    if (error instanceof DOMException && error.name === "NotSupportedError" && codec) {
-      this.#unsupported(codec, error);
+    const profile = this.#profile;
+    const streamId = this.#streamId;
+    if (error instanceof DOMException && error.name === "NotSupportedError" && codec && profile && streamId !== null) {
+      this.#cannotDecode(codec, profile, streamId, error);
       return;
     }
     const now = performance.now();
     this.#errors = [...this.#errors.filter((at) => now - at < 60_000), now];
     if (this.#errors.length >= MAX_ERRORS) {
+      this.#errors = [];
+      if (profile && streamId !== null && !sameProfile(profile, BASE_PROFILE)) {
+        this.#reject(profile, streamId, `the browser kept failing to decode it: ${detail(error)}`);
+        return;
+      }
       this.close();
-      this.#events.onFailed(`The browser couldn’t decode the device’s video: ${error instanceof Error ? error.message : String(error)}`);
+      this.#events.onFailed(`The browser couldn’t decode the device’s video: ${detail(error)}`);
       return;
     }
     this.#restart();
   }
 
-  #unsupported(codec: string, error: unknown) {
+  #cannotDecode(codec: string, profile: VideoProfile, streamId: number, error: unknown) {
+    if (!sameProfile(profile, BASE_PROFILE)) {
+      this.#reject(profile, streamId, `the browser can’t decode ${codec}: ${detail(error)}`);
+      return;
+    }
     this.close();
-    const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
-    this.#events.onUnsupported(`This browser can’t decode the device’s video, H.264 ${codec}${detail}. Try another browser, or the MeshRMM Remote app.`);
+    const why = error instanceof Error && error.message ? ` (${error.message})` : "";
+    this.#events.onUnsupported(`This browser can’t decode the device’s video, ${profileLabel(profile)} ${codec}${why}. Try another browser, or the MeshRMM Remote app.`);
+  }
+
+  // Gives the profile back: its stream shows nothing more, and the Agent
+  // starts another.
+  #reject(profile: VideoProfile, streamId: number, reason: string) {
+    if (this.#decoder && this.#decoder.state !== "closed") this.#decoder.close();
+    this.#decoder = null;
+    this.#codec = null;
+    this.#profile = null;
+    this.#streamId = null;
+    this.#rejectedStream = streamId;
+    this.#events.onProfileRejected(profile, reason);
   }
 }

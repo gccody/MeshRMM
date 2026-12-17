@@ -497,13 +497,3 @@ export function annexBUnits(data: Uint8Array): Uint8Array[] {
     .map(({ at, prefix }, position) => data.subarray(at + prefix, position + 1 < starts.length ? starts[position + 1].at : data.length))
     .filter((unit) => unit.length > 0);
 }
-
-const hexByte = (value: number) => value.toString(16).padStart(2, "0");
-
-// The WebCodecs codec string for an H.264 keyframe, from its sequence
-// parameter set: `avc1.` then the profile, constraint flags and level, or
-// null when the frame has none.
-export function h264CodecString(data: Uint8Array): string | null {
-  const sps = annexBUnits(data).find((unit) => (unit[0] & 0x1f) === 7 && unit.length >= 4);
-  return sps ? `avc1.${hexByte(sps[1])}${hexByte(sps[2])}${hexByte(sps[3])}` : null;
-}

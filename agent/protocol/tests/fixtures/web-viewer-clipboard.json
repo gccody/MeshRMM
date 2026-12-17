@@ -1,0 +1,69 @@
+[
+  {
+    "content": {
+      "html": null,
+      "image": null,
+      "left_out": null,
+      "text": "plain text, too long for one Clipboard message"
+    },
+    "postcard": "012e706c61696e20746578742c20746f6f206c6f6e6720666f72206f6e6520436c6970626f617264206d657373616765000000"
+  },
+  {
+    "content": {
+      "html": "<b>bold</b> text",
+      "image": null,
+      "left_out": null,
+      "text": "bold text"
+    },
+    "postcard": "0109626f6c64207465787401103c623e626f6c643c2f623e20746578740000"
+  },
+  {
+    "content": {
+      "html": null,
+      "image": {
+        "height": 1,
+        "rgba": [
+          255,
+          0,
+          0,
+          255,
+          0,
+          0,
+          255,
+          128
+        ],
+        "width": 2
+      },
+      "left_out": null,
+      "text": null
+    },
+    "postcard": "000001020108ff0000ff0000ff8000"
+  },
+  {
+    "content": {
+      "html": "<img src=\"x.png\">",
+      "image": null,
+      "left_out": {
+        "bytes": 40000000,
+        "image": [
+          4000,
+          3000
+        ]
+      },
+      "text": null
+    },
+    "postcard": "0001113c696d67207372633d22782e706e67223e000180b4891301a01fb817"
+  },
+  {
+    "content": {
+      "html": null,
+      "image": null,
+      "left_out": {
+        "bytes": 9007199254740991,
+        "image": null
+      },
+      "text": null
+    },
+    "postcard": "00000001ffffffffffffff0f00"
+  }
+]

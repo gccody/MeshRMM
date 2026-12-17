@@ -17,9 +17,10 @@ MeshRMM is in heavy development and not production ready.
   a one-time link. Video goes peer to peer over WebRTC, and through the
   server's built-in TURN relay only when no direct path exists, over the
   HTTPS port when a network blocks UDP.
-- A browser viewer for when the native one isn't installed: the screen,
-  keyboard and mouse, Ctrl+Alt+Del, typed text and the session options in a
-  current Chrome, Edge or Firefox, over WebRTC and WebCodecs.
+- A browser viewer for when the native one isn't installed, with the native
+  toolbar: clipboard, files, chat, sound, recording, annotations, the
+  toolbox, credentials and restarts, in a current Chrome, Edge or Firefox,
+  over WebRTC and WebCodecs.
 - Hardware H.265 or H.264 at up to 60 FPS, in 4:2:0 or crisp-text 4:4:4, with
   software H.264 as the final fallback at both ends. Four quality presets
   from 1 to 12 Mbps, with the bitrate adapting to the network.
@@ -237,7 +238,7 @@ which is slower.
 5. On each technician's computer, download the viewer from the website's
    **Remote app** menu and open it once to install it. **Connect** on a
    device then opens the session. **This browser** under **Connect** opens
-   it in the browser instead, with fewer features.
+   it in the browser instead, with nothing to install.
 
 [Running a MeshRMM server](docs/self-hosting.md) covers the rest: installing
 from the tarball with systemd, the other TLS modes, PostgreSQL, TURN, signing
