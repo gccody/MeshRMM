@@ -1,0 +1,26 @@
+[package]
+name = "meshrmm-authenticode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Authenticode hashes and signatures of MeshRMM's Windows builds"
+
+[lints]
+workspace = true
+
+[features]
+# Test certificates, PE files and a stand-in timestamp authority, for other
+# crates' tests.
+testing = ["dep:rcgen"]
+
+[dependencies]
+# Already in every MeshRMM binary through rustls; verifies signatures.
+ring = "0.17.14"
+sha2.workspace = true
+thiserror.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"], optional = true }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

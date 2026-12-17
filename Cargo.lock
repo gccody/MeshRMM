@@ -3597,6 +3597,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "meshrmm-authenticode"
+version = "0.2.0"
+dependencies = [
+ "rcgen 0.14.10",
+ "ring",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "meshrmm-chat"
 version = "0.2.0"
 dependencies = [
