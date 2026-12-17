@@ -205,8 +205,8 @@ unsafe fn signer_subject(state: HANDLE) -> Option<Vec<u8>> {
     }
 }
 
-/// A windowless `cmd.exe` that deletes a folder once the programs running from it have exited:
-/// [`helper_cleanup`] or [`directory_cleanup`].
+/// A windowless `cmd.exe` that deletes a helper, or a folder, once the programs running from it
+/// have exited: [`helper_cleanup`] or [`directory_cleanup`].
 pub struct Cleanup(Command);
 
 impl Cleanup {
@@ -230,56 +230,72 @@ impl Cleanup {
     }
 }
 
-/// A cleanup that waits about two seconds for `helper` to exit, then deletes it and its now-empty
-/// directory.
+/// A cleanup that waits about two seconds for `helper` to exit, then deletes it, and its directory
+/// if nothing else is left there. It stops once the helper is gone, so it doesn't wait on the
+/// other files of a directory it leaves.
 pub fn helper_cleanup(helper: &Path, helper_directory: &Path) -> std::io::Result<Cleanup> {
-    cleanup(
-        helper_directory,
-        &format!(
-            "del /f /q \"{}\" 2>NUL & rmdir /q \"{}\" 2>NUL",
-            helper.display(),
-            helper_directory.display()
-        ),
-    )
+    let helper = helper.display();
+    // Not /s: only an empty directory goes.
+    let finish = format!("rmdir /q \"{}\" 2>NUL & exit 0", helper_directory.display());
+    cleanup(|printed| {
+        format!(
+            "(if not exist \"{helper}\" ({finish})) & (del /f /q \"{helper}\" 2>&1 | {printed} || ({finish}))"
+        )
+    })
 }
 
 /// A cleanup that waits about two seconds for the programs running from `directory` to exit, then
 /// deletes it with everything in it.
+///
+/// It stops as soon as one `rmdir` has deleted it, as `rmdir` reports: a folder created by that
+/// name afterwards, which is where a folder another account could create would lead it, is not
+/// its to delete. It never deletes a folder that it finds missing before an attempt, either.
 pub fn directory_cleanup(directory: &Path) -> std::io::Result<Cleanup> {
-    cleanup(
-        directory,
-        &format!("rmdir /s /q \"{}\" 2>NUL", directory.display()),
-    )
+    let directory = directory.display();
+    cleanup(|printed| {
+        format!(
+            "(if not exist \"{directory}\" exit 0) & (rmdir /s /q \"{directory}\" 2>&1 | {printed} || exit 0)"
+        )
+    })
 }
 
-/// How often a cleanup tries to delete its directory, about two seconds apart.
+/// How often a cleanup tries to delete its helper or directory, about two seconds apart.
 const CLEANUP_ATTEMPTS: u32 = 15;
 
-/// A cleanup that runs `commands`, which delete `directory`, after about two seconds, and again
-/// every two seconds while the directory is still there, for about half a minute: a program that
-/// has just exited, or an antivirus scan, can hold a file a little longer. It prints nothing, so
-/// it doesn't write into the console of a person who ran `--uninstall`.
+/// A cleanup that runs an `attempt` after about two seconds, and again every two seconds, for
+/// about half a minute: a program that has just exited, or an antivirus scan, can hold a file a
+/// little longer. An attempt ends the cleanup with `exit 0` once it has deleted what it deletes.
+/// It prints nothing, so it doesn't write into the console of a person who ran `--uninstall`.
+///
+/// `del` and `rmdir` succeed even when they leave a file they couldn't delete, or a directory
+/// with it, but they report each one they couldn't. So an attempt pipes their reports into
+/// `printed`, a command that fails when there were none: `del ... 2>&1 | printed || exit 0`
+/// ends the cleanup only when `del` deleted everything.
 ///
 /// cmd looks for a program named without a path in its current directory before PATH, and the
-/// helpers run elevated or as LocalSystem, often from under %ProgramData%, where standard users
-/// can create files. So the command runs from the system directory and names `cmd.exe` and
-/// `ping.exe` by their full paths there.
-fn cleanup(directory: &Path, commands: &str) -> std::io::Result<Cleanup> {
+/// helpers run elevated or as LocalSystem. So the command runs from the system directory and
+/// names `cmd.exe`, `ping.exe` and `findstr.exe` by their full paths there. cmd also runs the
+/// left side of a pipe in another cmd that it finds through COMSPEC, so the cleanup sets that
+/// too rather than taking it from the environment.
+fn cleanup(attempt: impl FnOnce(&str) -> String) -> std::io::Result<Cleanup> {
     let system = system_directory()?;
+    let cmd = system.join("cmd.exe");
     let wait = format!(
         "\"{}\" 127.0.0.1 -n 3 >NUL",
         system.join("ping.exe").display()
     );
-    let directory = directory.display();
+    let printed = format!("\"{}\" . >NUL", system.join("findstr.exe").display());
     let cleanup = format!(
-        "{wait} & for /l %i in (1,1,{CLEANUP_ATTEMPTS}) do @if exist \"{directory}\" ({commands} & if exist \"{directory}\" {wait})"
+        "{wait} & for /l %i in (1,1,{CLEANUP_ATTEMPTS}) do @{} & {wait}",
+        attempt(&printed)
     );
-    let mut command = Command::new(system.join("cmd.exe"));
+    let mut command = Command::new(&cmd);
     command
         .args(["/D", "/S", "/C"])
         // `arg` would escape the inner quotes as \", which cmd does not understand. With /S, cmd
         // removes only the outer pair of quotes.
         .raw_arg(format!("\"{cleanup}\""))
+        .env("COMSPEC", &cmd)
         // Outside the directories it removes, so cmd doesn't keep them open.
         .current_dir(&system)
         .stdin(Stdio::null())
@@ -349,96 +365,151 @@ mod tests {
         );
     }
 
+    /// A new folder in the temporary directory for one test, named with characters cmd treats
+    /// specially outside quotes.
+    fn cleanup_scratch(test: &str) -> PathBuf {
+        let parent = std::env::temp_dir().join(format!(
+            "meshrmm {test} (x86) & co ^ {}-{}",
+            std::process::id(),
+            now()
+        ));
+        std::fs::create_dir_all(&parent).unwrap();
+        parent
+    }
+
+    /// The program, current directory, environment and arguments of `cleanup`, which must run
+    /// `attempt` about every two seconds.
+    fn assert_runs(cleanup: &Cleanup, attempt: &str) {
+        let command = &cleanup.0;
+        // cmd, ping and findstr come from the system directory, never from the current directory,
+        // PATH or COMSPEC.
+        let system = system_directory().unwrap();
+        for program in ["cmd.exe", "ping.exe", "findstr.exe"] {
+            assert!(system.join(program).is_file(), "{program}");
+        }
+        assert_eq!(command.get_program(), system.join("cmd.exe").as_os_str());
+        assert_eq!(command.get_current_dir(), Some(system.as_path()));
+        assert_eq!(
+            command.get_envs().collect::<Vec<_>>(),
+            [(
+                std::ffi::OsStr::new("COMSPEC"),
+                Some(system.join("cmd.exe").as_os_str())
+            )]
+        );
+        let wait = format!(
+            "\"{}\" 127.0.0.1 -n 3 >NUL",
+            system.join("ping.exe").display()
+        );
+        let printed = format!("\"{}\" . >NUL", system.join("findstr.exe").display());
+        // cmd receives the quoted paths unescaped inside one outer pair of quotes.
+        let expected = format!(
+            "\"{wait} & for /l %i in (1,1,15) do @{} & {wait}\"",
+            attempt.replace("{printed}", &printed)
+        );
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["/D", "/S", "/C", expected.as_str()].map(std::ffi::OsStr::new)
+        );
+    }
+
     #[test]
     fn helper_cleanup_deletes_the_helper_and_its_directory() {
-        let parent =
-            std::env::temp_dir().join(format!("meshrmm cleanup {}-{}", std::process::id(), now()));
+        let parent = cleanup_scratch("cleanup");
         let helper_directory = parent.join("helper dir");
         std::fs::create_dir_all(&helper_directory).unwrap();
         let helper = helper_directory.join("update-helper.exe");
         std::fs::write(&helper, b"MZ helper").unwrap();
 
         let cleanup = helper_cleanup(&helper, &helper_directory).unwrap();
-        let command = &cleanup.0;
-        // cmd and ping come from the system directory, never from the current directory or PATH.
-        let system = system_directory().unwrap();
-        assert!(system.join("ping.exe").is_file(), "{}", system.display());
-        assert_eq!(command.get_program(), system.join("cmd.exe").as_os_str());
-        assert_eq!(command.get_current_dir(), Some(system.as_path()));
-        // cmd receives the quoted paths unescaped inside one outer pair of quotes.
-        let wait = format!(
-            "\"{}\" 127.0.0.1 -n 3 >NUL",
-            system.join("ping.exe").display()
+        let finish = format!("rmdir /q \"{}\" 2>NUL & exit 0", helper_directory.display());
+        assert_runs(
+            &cleanup,
+            &format!(
+                "(if not exist \"{helper}\" ({finish})) & (del /f /q \"{helper}\" 2>&1 | {{printed}} || ({finish}))",
+                helper = helper.display(),
+            ),
         );
-        let expected = format!(
-            "\"{wait} & for /l %i in (1,1,15) do @if exist \"{directory}\" (del /f /q \"{helper}\" 2>NUL & rmdir /q \"{directory}\" 2>NUL & if exist \"{directory}\" {wait})\"",
-            helper = helper.display(),
-            directory = helper_directory.display()
-        );
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            ["/D", "/S", "/C", expected.as_str()].map(std::ffi::OsStr::new)
-        );
+        let started = std::time::Instant::now();
         let status = cleanup.start().unwrap().wait().unwrap();
         assert!(status.success());
         assert!(!helper_directory.exists());
+        // It stopped after the first attempt rather than trying 15 times.
+        assert!(started.elapsed() < Duration::from_secs(8));
         std::fs::remove_dir(&parent).unwrap();
     }
 
     #[test]
+    fn helper_cleanup_waits_for_the_helper_and_leaves_the_rest_of_its_directory() {
+        let parent = cleanup_scratch("helper cleanup");
+        let helper = parent.join("update-helper.exe");
+        let other = parent.join("next-check.json");
+        std::fs::write(&other, b"{}").unwrap();
+        std::fs::copy(system_directory().unwrap().join("ping.exe"), &helper).unwrap();
+        // A helper that exits after about four seconds, two attempts into the cleanup.
+        let mut running = Command::new(&helper)
+            .args(["127.0.0.1", "-n", "5"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let status = helper_cleanup(&helper, &parent)
+            .unwrap()
+            .start()
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(status.success());
+        assert!(running.try_wait().unwrap().is_some());
+        assert!(!helper.exists());
+        assert!(other.exists());
+        // It stopped once the helper was gone, rather than trying while the directory was there.
+        assert!(started.elapsed() < Duration::from_secs(12));
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
     fn directory_cleanup_deletes_the_directory_and_everything_in_it() {
-        // Not the helper cleanup test's folder, which may be named for the same moment.
-        let parent = std::env::temp_dir().join(format!(
-            "meshrmm directory cleanup {}-{}",
-            std::process::id(),
-            now()
-        ));
+        let parent = cleanup_scratch("directory cleanup");
         let directory = parent.join("helper dir");
         std::fs::create_dir_all(directory.join("nested")).unwrap();
         std::fs::write(directory.join("uninstall-helper.exe"), b"MZ helper").unwrap();
         std::fs::write(directory.join("nested").join("moved.exe"), b"MZ moved").unwrap();
 
         let cleanup = directory_cleanup(&directory).unwrap();
-        let command = &cleanup.0;
-        let system = system_directory().unwrap();
-        assert_eq!(command.get_program(), system.join("cmd.exe").as_os_str());
-        assert_eq!(command.get_current_dir(), Some(system.as_path()));
-        let wait = format!(
-            "\"{}\" 127.0.0.1 -n 3 >NUL",
-            system.join("ping.exe").display()
+        assert_runs(
+            &cleanup,
+            &format!(
+                "(if not exist \"{directory}\" exit 0) & (rmdir /s /q \"{directory}\" 2>&1 | {{printed}} || exit 0)",
+                directory = directory.display()
+            ),
         );
-        let expected = format!(
-            "\"{wait} & for /l %i in (1,1,15) do @if exist \"{directory}\" (rmdir /s /q \"{directory}\" 2>NUL & if exist \"{directory}\" {wait})\"",
-            directory = directory.display()
-        );
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            ["/D", "/S", "/C", expected.as_str()].map(std::ffi::OsStr::new)
-        );
+        let started = std::time::Instant::now();
         let status = cleanup.start().unwrap().wait().unwrap();
         assert!(status.success());
         assert!(!directory.exists());
+        assert!(started.elapsed() < Duration::from_secs(8));
         std::fs::remove_dir(&parent).unwrap();
+    }
+
+    /// Opens `file` without sharing, as a program still exiting or a virus scan might hold it.
+    fn hold(file: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(file)
+            .unwrap()
     }
 
     #[test]
     fn directory_cleanup_keeps_trying_while_a_file_is_held() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let parent = std::env::temp_dir().join(format!(
-            "meshrmm held cleanup {}-{}",
-            std::process::id(),
-            now()
-        ));
+        let parent = cleanup_scratch("held cleanup");
         let directory = parent.join("helper dir");
         std::fs::create_dir_all(&directory).unwrap();
         let held = directory.join("moved.exe");
         std::fs::write(&held, b"MZ moved").unwrap();
-        // Opened without sharing, as a program still exiting or a virus scan might hold it.
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&held)
-            .unwrap();
+        let file = hold(&held);
 
         let started = std::time::Instant::now();
         let mut cleanup = directory_cleanup(&directory).unwrap().start().unwrap();
@@ -449,6 +520,36 @@ mod tests {
         assert!(!directory.exists());
         assert!(started.elapsed() < Duration::from_secs(20));
         std::fs::remove_dir(&parent).unwrap();
+    }
+
+    #[test]
+    fn directory_cleanup_stops_once_it_has_deleted_the_directory() {
+        let parent = cleanup_scratch("stopping cleanup");
+        let directory = parent.join("helper dir");
+        std::fs::create_dir_all(&directory).unwrap();
+        let held = directory.join("moved.exe");
+        std::fs::write(&held, b"MZ moved").unwrap();
+        // The first attempt fails, so the directory outlives it and the cleanup goes on.
+        let file = hold(&held);
+
+        let mut cleanup = directory_cleanup(&directory).unwrap().start().unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        drop(file);
+        // A folder by the same name, created the moment the cleanup has deleted the directory, as
+        // another account could where it may create folders.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never deleted");
+            if !directory.exists() && std::fs::create_dir(&directory).is_ok() {
+                break;
+            }
+        }
+        let planted = directory.join("planted.txt");
+        std::fs::write(&planted, b"not the cleanup's").unwrap();
+
+        assert!(cleanup.wait().unwrap().success());
+        assert!(planted.exists());
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 
     #[test]
