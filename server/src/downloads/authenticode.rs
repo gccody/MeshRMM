@@ -152,13 +152,6 @@ impl Signer {
         sources: BTreeMap<String, Source>,
     ) -> anyhow::Result<Self> {
         let signer = signer_identity(&config)?;
-        // Signing reads the file again and reports what's wrong with it; this only warns, when
-        // the server starts, about a certificate that expires soon.
-        if config.certificate.is_some()
-            && let Ok((_, certificates)) = load_certificate_file(&config)
-        {
-            let _ = warn_if_expiring(&certificates[0]);
-        }
         let signer = Self {
             config,
             dir,
@@ -169,6 +162,13 @@ impl Signer {
             retry: RETRY,
         };
         if let Some(builds) = signer.signed_already() {
+            // Signing warns about a certificate that expires soon, but it won't run now. It reads
+            // the file again and reports what's wrong with it; this only warns.
+            if signer.config.certificate.is_some()
+                && let Ok((_, certificates)) = load_certificate_file(&signer.config)
+            {
+                let _ = warn_if_expiring(&certificates[0]);
+            }
             *signer.state.write().expect("lock poisoned") = State::Signed(Arc::new(builds));
         }
         Ok(signer)
