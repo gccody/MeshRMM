@@ -23,7 +23,8 @@ exclude = ["vendor/dtls", "vendor/turn"]
 [patch.crates-io]
 # webrtc 0.14 has no cipher-policy setting; see vendor/dtls/MESHRMM.md.
 dtls = { path = "vendor/dtls" }
-# turn 0.11 keeps every nonce it issues; see vendor/turn/MESHRMM.md.
+# turn 0.11 keeps every nonce it issues and binds any channel number; see
+# vendor/turn/MESHRMM.md.
 turn = { path = "vendor/turn" }
 
 [workspace.package]
