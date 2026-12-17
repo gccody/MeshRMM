@@ -681,14 +681,22 @@ service has no HTTPS address, so anyone between the server and it could
 answer in its place. The server keeps a timestamp only if it dates that
 signature, answers the server's request, is within a day of the server's
 clock, and is signed by a time-stamping authority whose certificate the
-signed timestamp names, and which chains, through certificates the timestamp
-includes, to a root the server trusts for timestamps: DigiCert Trusted Root
-G4 or Microsoft Identity Verification Root Certificate Authority 2020, which
-Windows trusts too. To use another service, such as your certificate
-authority's, also set `timestamp_roots` to a PEM file of the root
-certificates that vouch for it; the server refuses the configuration without
-it. Windows must trust those roots too: it checks each timestamp again, with
-its own roots, when it checks the signature.
+signed timestamp names, and which chains, through at most four certificate
+authorities whose certificates the timestamp includes, to a root the server
+trusts for timestamps: DigiCert Trusted Root G4 or Microsoft Identity
+Verification Root Certificate Authority 2020, which Windows trusts too. Every
+certificate in that chain, the root's included, must be valid at the time the
+timestamp gives, and allow as many certificate authorities below it as the
+chain has. The service's answer may be at most 64 KB and carry at most eight
+certificates; DigiCert's carries three, and Microsoft's two.
+
+To use another service, such as your certificate authority's, also set
+`timestamp_roots` to a PEM file of the root certificates that vouch for it;
+the server refuses the configuration without it. The server reads that file
+when it starts, as `check-config` does, and if it can't read a certificate in
+it, it names that certificate and doesn't start. Windows must trust those
+roots too: it checks each timestamp again, with its own roots, when it checks
+the signature.
 
 ```toml
 [downloads.windows_signing]

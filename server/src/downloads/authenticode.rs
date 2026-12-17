@@ -58,8 +58,12 @@ const TRUSTED_SIGNING_TIMEOUT: Duration = Duration::from_secs(120);
 const TRUSTED_SIGNING_API_VERSION: &str = "2024-06-15";
 /// The audience of the access tokens Trusted Signing takes.
 const TRUSTED_SIGNING_SCOPE: &str = "https://codesigning.azure.net/.default";
-/// Time-stamp and Trusted Signing answers are a few kilobytes.
+/// Trusted Signing's and Microsoft Entra's answers are a few kilobytes.
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// A time-stamping service's answers are a few kilobytes too, DigiCert's and
+/// Microsoft's 6. Anyone between the server and the service can answer for
+/// it, and a larger answer would only take longer to check.
+const MAX_TIMESTAMP_BYTES: usize = 64 * 1024;
 /// How often to ask a service that failed, or asked to be asked again.
 const ATTEMPTS: u32 = 4;
 /// How long after a failed signing the server signs again: a minute, then
@@ -450,7 +454,7 @@ impl Signer {
 
 /// The DER root certificates that may vouch for the time-stamping service's
 /// certificate: DigiCert's and Microsoft's, and those in the PEM file
-/// `timestamp_roots` names.
+/// `timestamp_roots` names, each one the timestamp check can read.
 fn timestamp_roots(config: &WindowsSigningConfig) -> anyhow::Result<Vec<Vec<u8>>> {
     let mut roots = vec![
         timestamp::DIGICERT_ROOT.to_vec(),
@@ -463,10 +467,22 @@ fn timestamp_roots(config: &WindowsSigningConfig) -> anyhow::Result<Vec<Vec<u8>>
             if certificates.is_empty() {
                 bail!("it holds no PEM certificates");
             }
-            Ok(certificates
-                .iter()
-                .map(|certificate| certificate.to_der())
-                .collect::<Result<_, _>>()?)
+            let mut roots = Vec::new();
+            for (number, certificate) in certificates.iter().enumerate() {
+                // OpenSSL reads BER too, which the timestamp check doesn't: one root it can't
+                // read would fail every timestamp.
+                let der = certificate.to_der()?;
+                timestamp::read_root(&der).with_context(|| {
+                    format!(
+                        "certificate {} of {}, \"{}\"",
+                        number + 1,
+                        certificates.len(),
+                        common_name(certificate.subject_name())
+                    )
+                })?;
+                roots.push(der);
+            }
+            Ok(roots)
         };
         roots.extend(read().with_context(|| {
             format!(
@@ -697,7 +713,7 @@ impl TrustedSigning {
             "digest": BASE64.encode(digest),
         }))?;
         let submit = format!("{profile}:sign?api-version={TRUSTED_SIGNING_API_VERSION}");
-        let mut operation: Operation = send(|| {
+        let mut operation: Operation = send(MAX_RESPONSE_BYTES, || {
             self.http
                 .post(&submit)
                 .bearer_auth(&token)
@@ -726,13 +742,15 @@ impl TrustedSigning {
             tokio::time::sleep(Duration::from_millis((50 + 10 * polls).min(1000))).await;
             polls += 1;
             let status = format!("{profile}/sign/{id}?api-version={TRUSTED_SIGNING_API_VERSION}");
-            operation = send(|| self.http.get(&status).bearer_auth(&token))
-                .await
-                .and_then(|body| {
-                    serde_json::from_slice(&body)
-                        .context("Trusted Signing's answer is not a sign operation")
-                })
-                .context("could not ask Trusted Signing how signing goes")?;
+            operation = send(MAX_RESPONSE_BYTES, || {
+                self.http.get(&status).bearer_auth(&token)
+            })
+            .await
+            .and_then(|body| {
+                serde_json::from_slice(&body)
+                    .context("Trusted Signing's answer is not a sign operation")
+            })
+            .context("could not ask Trusted Signing how signing goes")?;
         }
         if operation.status != "Succeeded" {
             bail!(
@@ -760,7 +778,7 @@ impl TrustedSigning {
             .append_pair("client_secret", &self.client_secret)
             .append_pair("scope", TRUSTED_SIGNING_SCOPE)
             .finish();
-        let body = send(|| {
+        let body = send(MAX_RESPONSE_BYTES, || {
             self.http
                 .post(url.clone())
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -830,33 +848,33 @@ async fn time_stamp(
     openssl::rand::rand_bytes(&mut nonce)?;
     let nonce = u64::from_be_bytes(nonce);
     let request = timestamp::request(signature, nonce);
-    let response = send(|| {
+    let response = send(MAX_TIMESTAMP_BYTES, || {
         http.post(url.clone())
             .header(header::CONTENT_TYPE, timestamp::REQUEST_TYPE)
             .body(request.clone())
     })
     .await
     .with_context(|| format!("the time-stamping service {url} did not answer"))?;
-    timestamp::token(
-        &response,
-        signature,
-        nonce,
-        std::time::SystemTime::now(),
-        roots,
-    )
+    // Checking the chain is signature checks, which keep a thread busy.
+    let (signature, roots) = (signature.to_vec(), roots.to_vec());
+    blocking(move || {
+        let now = std::time::SystemTime::now();
+        Ok(timestamp::token(&response, &signature, nonce, now, &roots)?)
+    })
+    .await
     .with_context(|| format!("the time-stamping service {url} did not date the signature"))
 }
 
 /// Sends the request `make` makes until it succeeds, asking again a few
 /// times after a failure to connect, a server error or a request to slow
-/// down; returns the body.
-async fn send(make: impl Fn() -> reqwest::RequestBuilder) -> anyhow::Result<Vec<u8>> {
+/// down; returns the body, which may be at most `limit` bytes.
+async fn send(limit: usize, make: impl Fn() -> reqwest::RequestBuilder) -> anyhow::Result<Vec<u8>> {
     let mut attempt = 0;
     loop {
         attempt += 1;
         let retry = match make().send().await {
             Ok(response) if response.status().is_success() => {
-                return read_limited(response).await;
+                return read_limited(response, limit).await;
             }
             Ok(response) => {
                 let status = response.status();
@@ -866,7 +884,7 @@ async fn send(make: impl Fn() -> reqwest::RequestBuilder) -> anyhow::Result<Vec<
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.trim().parse::<u64>().ok())
                     .map(|seconds| Duration::from_secs(seconds.min(60)));
-                let body = read_limited(response).await.unwrap_or_default();
+                let body = read_limited(response, limit).await.unwrap_or_default();
                 let error = anyhow::anyhow!(
                     "it answered {status}: {}",
                     String::from_utf8_lossy(&body[..body.len().min(500)]).trim()
@@ -888,12 +906,12 @@ async fn send(make: impl Fn() -> reqwest::RequestBuilder) -> anyhow::Result<Vec<
     }
 }
 
-async fn read_limited(mut response: reqwest::Response) -> anyhow::Result<Vec<u8>> {
+async fn read_limited(mut response: reqwest::Response, limit: usize) -> anyhow::Result<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         body.extend_from_slice(&chunk);
-        if body.len() > MAX_RESPONSE_BYTES {
-            bail!("the answer is larger than {MAX_RESPONSE_BYTES} bytes");
+        if body.len() > limit {
+            bail!("the answer is larger than {limit} bytes");
         }
     }
     Ok(body)
@@ -1502,6 +1520,23 @@ mod tests {
                 "{error}"
             );
         }
+        // A root OpenSSL reads, as BER, but the timestamp check doesn't, which would fail every
+        // timestamp: the file is refused, naming it.
+        let ber = X509::from_der(&with_ber_inside(
+            &meshrmm_authenticode::testing::timestamp_root(),
+        ))
+        .unwrap()
+        .to_pem()
+        .unwrap();
+        fs::write(&path, [other, ber].concat()).unwrap();
+        let error = format!("{:#}", timestamp_roots(&config).unwrap_err());
+        assert!(
+            error.contains("downloads.windows_signing.timestamp_roots")
+                && error.contains(
+                    "certificate 2 of 2, \"MeshRMM test timestamp root\": MeshRMM can't read it as a DER certificate: an element's length is not in its shortest form"
+                ),
+            "{error}"
+        );
         fs::remove_file(&path).unwrap();
         assert!(timestamp_roots(&config).is_err());
         assert_eq!(
@@ -1512,6 +1547,49 @@ mod tests {
             .unwrap()
             .len(),
             2
+        );
+    }
+
+    /// The certificate `der` with its TBSCertificate's version written with
+    /// a length in a longer form than it needs, as BER allows and DER
+    /// doesn't. Both lengths around it must take two bytes.
+    fn with_ber_inside(der: &[u8]) -> Vec<u8> {
+        let length = |at: usize| usize::from(u16::from_be_bytes([der[at], der[at + 1]]));
+        assert_eq!(
+            (der[..2].to_vec(), der[4..6].to_vec(), der[8..13].to_vec()),
+            (
+                vec![0x30, 0x82],
+                vec![0x30, 0x82],
+                vec![0xa0, 0x03, 0x02, 0x01, 0x02]
+            )
+        );
+        let (outer, tbs) = (length(2), length(6));
+        let mut ber = vec![0x30, 0x82];
+        ber.extend_from_slice(&u16::try_from(outer + 1).unwrap().to_be_bytes());
+        ber.extend_from_slice(&[0x30, 0x82]);
+        ber.extend_from_slice(&u16::try_from(tbs + 1).unwrap().to_be_bytes());
+        ber.extend_from_slice(&[0xa0, 0x81, 0x03]);
+        ber.extend_from_slice(&der[10..]);
+        ber
+    }
+
+    #[tokio::test]
+    async fn a_time_stamping_service_s_answer_is_at_most_64_kilobytes() {
+        let tsa = axum::Router::new().route(
+            "/",
+            axum::routing::post(|| async { vec![0_u8; MAX_TIMESTAMP_BYTES + 1] }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move { axum::serve(listener, tsa).await.unwrap() });
+        let roots = [meshrmm_authenticode::testing::timestamp_root()];
+        let error = time_stamp(&http_client().unwrap(), &url, b"signature", &roots)
+            .await
+            .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("did not answer: the answer is larger than 65536 bytes"),
+            "{error}"
         );
     }
 
