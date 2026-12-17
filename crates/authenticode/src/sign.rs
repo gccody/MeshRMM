@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::der;
-use crate::x509::{Certificate, PublicKey};
+use crate::x509::{self, Certificate, PublicKey};
 use crate::{Error, enrollment, oid};
 
 /// What a MeshRMM server's signature says besides the image's digest.
@@ -104,11 +104,11 @@ impl ToBeSigned {
     /// The signature: a PKCS #7 SignedData for [`crate::embed`], made from
     /// `signature`, the signer's signature of [`ToBeSigned::message`] (PKCS
     /// #1 v1.5 for RSA, DER for ECDSA, with SHA-256), the signer's
-    /// certificate chain `certificates`, signer first, and the RFC 3161
+    /// certificate chain `certificates`, in any order, and the RFC 3161
     /// `timestamp` token of `signature` (see [`crate::timestamp`]).
     ///
-    /// It checks that the signer's certificate allows code signing and that
-    /// its key made `signature`, so a key and certificate that don't belong
+    /// The signer is the certificate whose key made `signature`, and it must
+    /// allow code signing, so a key and certificate that don't belong
     /// together fail here rather than on the computers running the build.
     pub fn finish(
         &self,
@@ -116,11 +116,24 @@ impl ToBeSigned {
         signature: &[u8],
         timestamp: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {
-        let signer = Certificate::parse(
-            certificates
-                .first()
-                .ok_or(Error::BadSignature("no signing certificate was given"))?,
-        )?;
+        let parsed = certificates
+            .iter()
+            .map(|certificate| Certificate::parse(certificate))
+            .collect::<Result<Vec<_>, _>>()?;
+        let signer = parsed
+            .iter()
+            .find(|certificate| {
+                x509::verify(
+                    certificate.key,
+                    signature_algorithm(certificate.key),
+                    &self.attributes,
+                    signature,
+                )
+                .is_ok()
+            })
+            .ok_or(Error::BadSignature(
+                "no certificate given has the key that made the signature",
+            ))?;
         if !signer.code_signing {
             return Err(Error::BadSignature(
                 "the signing certificate does not allow code signing",
@@ -175,5 +188,13 @@ impl ToBeSigned {
         ]);
         crate::cms::Parsed::parse(&content_info, 0)?.verify_signer()?;
         Ok(content_info)
+    }
+}
+
+/// The SignerInfo's signature algorithm for a signer's key.
+fn signature_algorithm(key: PublicKey<'_>) -> &'static [u8] {
+    match key {
+        PublicKey::Rsa(_) => oid::RSA_ENCRYPTION,
+        PublicKey::P256(_) | PublicKey::P384(_) => oid::ECDSA_WITH_SHA256,
     }
 }

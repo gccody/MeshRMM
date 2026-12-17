@@ -245,6 +245,27 @@ mod tests {
     }
 
     #[test]
+    fn the_signer_is_found_in_a_chain_in_any_order() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let unsigned = testing::pe(b"agent code");
+        let to_be_signed = ToBeSigned::new(&image_digest(&unsigned).unwrap(), &statement(true));
+        let signature = signer.signature(to_be_signed.message());
+        let mut chain = signer.certificates().to_vec();
+        chain.reverse();
+        let signed = embed(
+            &unsigned,
+            &to_be_signed.finish(&chain, &signature, None).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(verify(&signed).unwrap().unwrap().signer, "Contoso Ltd");
+        // Without the signer's certificate there is no signer.
+        assert!(matches!(
+            to_be_signed.finish(&chain[..1], &signature, None),
+            Err(Error::BadSignature(_))
+        ));
+    }
+
+    #[test]
     fn only_a_code_signing_certificate_signs() {
         let signer = TestSigner::without_code_signing("Contoso Ltd");
         let unsigned = testing::pe(b"agent code");

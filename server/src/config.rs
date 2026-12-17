@@ -24,6 +24,9 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/meshrmm/server.toml";
 const DEFAULT_DATA_DIR: &str = "/var/lib/meshrmm";
 const DEFAULT_DOWNLOADS_DIR: &str = "/usr/share/meshrmm/downloads";
 const DEFAULT_RCODESIGN: &str = "/usr/libexec/meshrmm/rcodesign";
+/// DigiCert's free RFC 3161 time-stamping service, which Windows trusts.
+const DEFAULT_TIMESTAMP_URL: &str = "http://timestamp.digicert.com";
+const DEFAULT_ENTRA_AUTHORITY: &str = "https://login.microsoftonline.com";
 const LETS_ENCRYPT_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
 /// The top-level keys environment variables may set. Anything else with the
@@ -141,6 +144,9 @@ pub struct DownloadsConfig {
     /// Signs the macOS Agent and viewer with the company's own Developer ID.
     /// Releases ship them signed only ad hoc.
     pub macos_signing: Option<MacosSigningConfig>,
+    /// Signs the Windows Agent and viewer with the company's own code
+    /// signing certificate. Releases ship them unsigned.
+    pub windows_signing: Option<WindowsSigningConfig>,
 }
 
 impl Default for DownloadsConfig {
@@ -148,6 +154,7 @@ impl Default for DownloadsConfig {
         Self {
             dir: default_downloads_dir(),
             macos_signing: None,
+            windows_signing: None,
         }
     }
 }
@@ -166,6 +173,118 @@ pub struct MacosSigningConfig {
     /// The rcodesign executable that signs and notarizes.
     #[serde(default = "default_rcodesign")]
     pub rcodesign: PathBuf,
+}
+
+/// Where the Windows builds' signing key is: in a certificate file, or in
+/// Azure Trusted Signing. Exactly one of `certificate` and `trusted_signing`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowsSigningConfig {
+    /// The code signing certificate with its private key: a PKCS #12 file,
+    /// or a PEM file of the certificate, the intermediate certificates after
+    /// it, and the private key unless `private_key` names it.
+    pub certificate: Option<PathBuf>,
+    /// A file holding only the password of the PKCS #12 file, or of the
+    /// encrypted PEM private key.
+    pub certificate_password_file: Option<PathBuf>,
+    /// The PEM private key, when the PEM `certificate` doesn't hold it.
+    pub private_key: Option<PathBuf>,
+    /// Signs with a certificate profile of Azure Trusted Signing instead.
+    pub trusted_signing: Option<TrustedSigningConfig>,
+    /// The RFC 3161 time-stamping service that dates each signature, so it
+    /// stays valid after its certificate expires.
+    #[serde(default = "default_timestamp_url")]
+    pub timestamp_url: Url,
+}
+
+/// An Azure Trusted Signing certificate profile, and the Microsoft Entra
+/// application the server signs as, which needs the profile's "Trusted
+/// Signing Certificate Profile Signer" role.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedSigningConfig {
+    /// The account's regional endpoint, such as
+    /// `https://eus.codesigning.azure.net`.
+    pub endpoint: Url,
+    /// The Trusted Signing account's name.
+    pub account: String,
+    /// The certificate profile's name.
+    pub certificate_profile: String,
+    /// The application's directory (tenant) ID.
+    pub tenant_id: String,
+    /// The application's (client) ID.
+    pub client_id: String,
+    /// A file holding only one of the application's client secrets.
+    pub client_secret_file: PathBuf,
+    /// Microsoft Entra's sign-in service; another cloud's, such as
+    /// `https://login.microsoftonline.us`, if the account is there.
+    #[serde(default = "default_entra_authority")]
+    pub authority: Url,
+}
+
+impl WindowsSigningConfig {
+    fn validate(&self) -> anyhow::Result<()> {
+        match (&self.certificate, &self.trusted_signing) {
+            (Some(_), None) => {}
+            (None, Some(trusted_signing)) => {
+                if self.certificate_password_file.is_some() || self.private_key.is_some() {
+                    bail!(
+                        "downloads.windows_signing.certificate_password_file and private_key go with certificate, not trusted_signing"
+                    );
+                }
+                trusted_signing.validate()?;
+            }
+            _ => bail!(
+                "downloads.windows_signing needs either certificate or trusted_signing, not both"
+            ),
+        }
+        if !matches!(self.timestamp_url.scheme(), "http" | "https")
+            || !self.timestamp_url.has_host()
+        {
+            bail!("downloads.windows_signing.timestamp_url must be an http:// or https:// URL");
+        }
+        Ok(())
+    }
+}
+
+impl TrustedSigningConfig {
+    fn validate(&self) -> anyhow::Result<()> {
+        // The client secret and access token go to these.
+        for (name, url) in [("endpoint", &self.endpoint), ("authority", &self.authority)] {
+            if !is_https_or_loopback(url) {
+                bail!("downloads.windows_signing.trusted_signing.{name} must be an https:// URL");
+            }
+        }
+        // These go into URL paths.
+        for (name, value) in [
+            ("account", &self.account),
+            ("certificate_profile", &self.certificate_profile),
+            ("tenant_id", &self.tenant_id),
+            ("client_id", &self.client_id),
+        ] {
+            if value.is_empty()
+                || !value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+            {
+                bail!(
+                    "downloads.windows_signing.trusted_signing.{name} must be a name or ID of letters, digits, '-', '.' and '_'"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An `https` URL, or an `http` one on this computer.
+fn is_https_or_loopback(url: &Url) -> bool {
+    match (url.scheme(), url.host()) {
+        ("https", Some(_)) => true,
+        ("http", Some(Host::Domain("localhost"))) => true,
+        ("http", Some(Host::Ipv4(address))) => address.is_loopback(),
+        ("http", Some(Host::Ipv6(address))) => address.is_loopback(),
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -302,6 +421,14 @@ fn default_rcodesign() -> PathBuf {
     PathBuf::from(DEFAULT_RCODESIGN)
 }
 
+fn default_timestamp_url() -> Url {
+    Url::parse(DEFAULT_TIMESTAMP_URL).expect("the default timestamp URL is valid")
+}
+
+fn default_entra_authority() -> Url {
+    Url::parse(DEFAULT_ENTRA_AUTHORITY).expect("the default Entra authority is valid")
+}
+
 fn default_acquire_timeout_seconds() -> u64 {
     db::ACQUIRE_TIMEOUT.as_secs()
 }
@@ -415,6 +542,9 @@ impl Config {
         }
         if !self.data_dir.is_absolute() {
             bail!("data_dir must be an absolute path");
+        }
+        if let Some(signing) = &self.downloads.windows_signing {
+            signing.validate()?;
         }
         self.validate_turn()
     }
@@ -670,6 +800,44 @@ mod tests {
         assert!(config.turn.enabled);
         assert_eq!(config.turn.listen, default_turn_listen());
         assert!(config.downloads.macos_signing.is_none());
+        assert!(config.downloads.windows_signing.is_none());
+    }
+
+    #[test]
+    fn windows_signing_takes_a_certificate_file_or_trusted_signing() {
+        let config = |signing: &str| {
+            Config::from_toml(&format!("{ACME}\n[downloads.windows_signing]\n{signing}"))
+        };
+        let signing = config("certificate = \"/etc/meshrmm/code-signing.pfx\"\ncertificate_password_file = \"/etc/meshrmm/code-signing.password\"\n")
+            .unwrap()
+            .downloads
+            .windows_signing
+            .unwrap();
+        assert_eq!(
+            signing.timestamp_url.as_str(),
+            "http://timestamp.digicert.com/"
+        );
+        assert!(signing.trusted_signing.is_none());
+
+        let trusted = "[downloads.windows_signing.trusted_signing]\nendpoint = \"https://eus.codesigning.azure.net\"\naccount = \"contoso\"\ncertificate_profile = \"contoso-public\"\ntenant_id = \"72f988bf-86f1-41af-91ab-2d7cd011db47\"\nclient_id = \"00000000-0000-0000-0000-000000000000\"\nclient_secret_file = \"/etc/meshrmm/signing.secret\"\n";
+        let signing = config(trusted).unwrap().downloads.windows_signing.unwrap();
+        let trusted_signing = signing.trusted_signing.unwrap();
+        assert_eq!(
+            trusted_signing.authority.as_str(),
+            "https://login.microsoftonline.com/"
+        );
+        assert_eq!(trusted_signing.account, "contoso");
+
+        for wrong in [
+            String::new(),
+            format!("certificate = \"/etc/meshrmm/code-signing.pfx\"\n{trusted}"),
+            format!("private_key = \"/etc/meshrmm/key.pem\"\n{trusted}"),
+            trusted.replace("https://eus", "http://eus"),
+            trusted.replace("\"contoso\"", "\"contoso/../other\""),
+            "certificate = \"/etc/meshrmm/code-signing.pfx\"\ntimestamp_url = \"ftp://timestamp.example.com\"\n".to_owned(),
+        ] {
+            assert!(config(&wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

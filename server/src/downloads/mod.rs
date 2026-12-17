@@ -1,23 +1,28 @@
 //! The Agent and viewer builds shipped with this server release: the files in
 //! the downloads directory that its `artifacts.json` lists, the update
 //! manifest made from it, and, when the company configures it, the macOS
-//! builds signed with its own Developer ID.
+//! builds signed with its own Developer ID and the Windows builds signed
+//! with its own code signing certificate.
 //!
-//! Releases sign the macOS builds only ad hoc, so nobody can take a
-//! MeshRMM build vouched for by someone else's Developer ID. Each company's
-//! server signs them with its own (see [`developer_id`]).
+//! Releases sign the macOS builds only ad hoc and leave the Windows builds
+//! unsigned, so nobody can take a MeshRMM build vouched for by someone
+//! else's certificate. Each company's server signs them with its own (see
+//! [`developer_id`] and [`authenticode`]).
 //!
-//! The server serves each build under three names:
+//! The server serves each build under these names:
 //!
 //! - `/downloads/release/<file>`: the build exactly as the release shipped
 //!   it, which the release key's signature covers;
 //! - `/downloads/developer-id/<file>`: a macOS build signed with the
 //!   company's Developer ID;
-//! - `/downloads/<file>`: the build to install, which for macOS is the
-//!   Developer ID build when signing is configured.
+//! - `/downloads/authenticode/<file>`: a Windows build signed with the
+//!   company's code signing certificate;
+//! - `/downloads/<file>`: the build to install, which is the company-signed
+//!   one when signing is configured.
 //!
 //! The manifest points every build at this server, so installed Agents and
 //! viewers update from the server they use.
+pub mod authenticode;
 pub mod developer_id;
 
 use std::{
@@ -35,8 +40,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use meshrmm_self_update::{
-    AGENT_MACOS, Build, CLIENT_MACOS_ARM64, CLIENT_MACOS_X64, MANIFEST_SCHEMA_VERSION, Release,
-    UpdateManifest,
+    AGENT_MACOS, AGENT_WINDOWS_ARM64, AGENT_WINDOWS_X64, Build, CLIENT_MACOS_ARM64,
+    CLIENT_MACOS_X64, CLIENT_WINDOWS_X64, MANIFEST_SCHEMA_VERSION, Release, UpdateManifest,
+    is_windows_target,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -53,7 +59,8 @@ pub const ARTIFACTS_FILE: &str = "artifacts.json";
 pub const MANIFEST_FILE: &str = "update-manifest.json";
 const RELEASE_PREFIX: &str = "release/";
 const DEVELOPER_ID_PREFIX: &str = "developer-id/";
-const ARTIFACTS_SCHEMA_VERSION: u32 = 1;
+const AUTHENTICODE_PREFIX: &str = "authenticode/";
+const ARTIFACTS_SCHEMA_VERSION: u32 = 2;
 /// Upgrading the server replaces the builds under the same names.
 const REVALIDATE: &str = "no-cache";
 const MACOS_TARGETS: &[&str] = &[AGENT_MACOS, CLIENT_MACOS_ARM64, CLIENT_MACOS_X64];
@@ -72,6 +79,8 @@ struct ArtifactsFile {
 struct Artifact {
     file: String,
     sha256: String,
+    /// A Windows build's Authenticode digest, which its signature covers.
+    authenticode_sha256: Option<String>,
     signature: Option<String>,
 }
 
@@ -90,6 +99,8 @@ struct Inner {
     unsigned: Vec<String>,
     /// Present when the company signs its macOS builds.
     developer_id: Option<developer_id::Signer>,
+    /// Present when the company signs its Windows builds.
+    authenticode: Option<authenticode::Signer>,
 }
 
 /// Where a request for a download leads.
@@ -110,9 +121,46 @@ impl Downloads {
         let dir = config.downloads.dir.clone();
         let public_origin = config.public_origin();
         let signing = config.downloads.macos_signing.clone();
+        let windows_signing = config.downloads.windows_signing.clone();
         let developer_id_dir = config.data_dir.join(developer_id::DIR);
+        let authenticode_dir = config.data_dir.join(authenticode::DIR);
         tokio::task::spawn_blocking(move || {
             let mut inner = Inner::load(dir, public_origin)?;
+            if let Some(signing) = windows_signing {
+                let builds = inner
+                    .release
+                    .as_ref()
+                    .map_or_else(BTreeMap::new, |(_, builds)| {
+                        builds
+                            .iter()
+                            .filter_map(|(target, artifact)| {
+                                let (program_name, enrollment_slot) = match target.as_str() {
+                                    AGENT_WINDOWS_X64 | AGENT_WINDOWS_ARM64 => {
+                                        ("MeshRMM Agent", true)
+                                    }
+                                    CLIENT_WINDOWS_X64 => ("MeshRMM Remote", false),
+                                    _ => return None,
+                                };
+                                Some((
+                                    target.clone(),
+                                    authenticode::Source {
+                                        path: inner.dir.join(&artifact.file),
+                                        file: artifact.file.clone(),
+                                        sha256: artifact.sha256.clone(),
+                                        program_name,
+                                        enrollment_slot,
+                                    },
+                                ))
+                            })
+                            .collect()
+                    });
+                inner.authenticode = Some(authenticode::Signer::load(
+                    signing,
+                    authenticode_dir,
+                    inner.public_origin.clone(),
+                    builds,
+                )?);
+            }
             if let Some(signing) = signing {
                 let builds = inner
                     .release
@@ -176,9 +224,19 @@ impl Downloads {
             .map(developer_id::Signer::status)
     }
 
-    /// Signs the macOS builds with the company's Developer ID in the
-    /// background, unless they're signed already or signing isn't
-    /// configured. Until it finishes, their installers answer 503.
+    /// Where signing the Windows builds with the company's code signing
+    /// certificate stands, or `None` when it isn't configured.
+    pub fn windows_signing(&self) -> Option<SigningStatus> {
+        self.inner
+            .authenticode
+            .as_ref()
+            .map(authenticode::Signer::status)
+    }
+
+    /// Signs the macOS builds with the company's Developer ID and the
+    /// Windows builds with its code signing certificate in the background,
+    /// unless they're signed already or signing isn't configured. Until it
+    /// finishes, their downloads answer 503.
     pub fn start_signing(&self) {
         if self
             .inner
@@ -190,6 +248,19 @@ impl Downloads {
             tokio::task::spawn_blocking(move || {
                 if let Some(signer) = &inner.developer_id {
                     signer.sign();
+                }
+            });
+        }
+        if self
+            .inner
+            .authenticode
+            .as_ref()
+            .is_some_and(|signer| matches!(signer.status(), SigningStatus::Signing))
+        {
+            let inner = Arc::clone(&self.inner);
+            tokio::spawn(async move {
+                if let Some(signer) = &inner.authenticode {
+                    signer.sign().await;
                 }
             });
         }
@@ -227,6 +298,16 @@ impl Downloads {
                 "the macOS Agent and viewer are signed only ad hoc; set downloads.macos_signing to sign them with your Developer ID"
             );
         }
+        let has_windows = self
+            .inner
+            .release
+            .as_ref()
+            .is_some_and(|(_, builds)| builds.keys().any(|target| is_windows_target(target)));
+        if has_windows && self.inner.authenticode.is_none() {
+            tracing::info!(
+                "the Windows Agent and viewer are unsigned; set downloads.windows_signing to sign them with your code signing certificate"
+            );
+        }
     }
 
     /// The update manifest, or `None` without downloads. The public file
@@ -239,6 +320,10 @@ impl Downloads {
             .developer_id
             .as_ref()
             .and_then(developer_id::Signer::builds);
+        let authenticode_signed = inner
+            .authenticode
+            .as_ref()
+            .and_then(authenticode::Signer::builds);
         let releases = builds
             .iter()
             .map(|(target, artifact)| {
@@ -253,6 +338,16 @@ impl Downloads {
                             ),
                             sha256: build.sha256.clone(),
                         });
+                let authenticode = authenticode_signed
+                    .as_ref()
+                    .and_then(|signed| signed.get(target))
+                    .map(|build| Build {
+                        url: format!(
+                            "{}/downloads/{AUTHENTICODE_PREFIX}{}",
+                            inner.public_origin, build.file
+                        ),
+                        sha256: build.sha256.clone(),
+                    });
                 let release = Release {
                     version: version.clone(),
                     url: format!(
@@ -260,8 +355,10 @@ impl Downloads {
                         inner.public_origin, artifact.file
                     ),
                     sha256: artifact.sha256.clone(),
+                    authenticode_sha256: artifact.authenticode_sha256.clone(),
                     signature: artifact.signature.clone(),
                     developer_id,
+                    authenticode,
                 };
                 (target.clone(), release)
             })
@@ -288,16 +385,25 @@ impl Downloads {
                 .signed_file(file)
                 .map(Found::File);
         }
-        let (target, artifact) = listed(path)?;
-        match &inner.developer_id {
-            Some(signer) if MACOS_TARGETS.contains(&target.as_str()) => {
-                Some(match signer.signed_build(target) {
-                    Ok(path) => Found::File(path),
-                    Err(message) => Found::Unavailable(message),
-                })
-            }
-            _ => Some(Found::File(inner.dir.join(&artifact.file))),
+        if let Some(file) = path.strip_prefix(AUTHENTICODE_PREFIX) {
+            return inner
+                .authenticode
+                .as_ref()?
+                .signed_file(file)
+                .map(Found::File);
         }
+        let (target, artifact) = listed(path)?;
+        let signed = match (&inner.developer_id, &inner.authenticode) {
+            (Some(signer), _) if MACOS_TARGETS.contains(&target.as_str()) => {
+                signer.signed_build(target)
+            }
+            (_, Some(signer)) if is_windows_target(target) => signer.signed_build(target),
+            _ => return Some(Found::File(inner.dir.join(&artifact.file))),
+        };
+        Some(match signed {
+            Ok(path) => Found::File(path),
+            Err(message) => Found::Unavailable(message),
+        })
     }
 }
 
@@ -338,7 +444,8 @@ impl Inner {
                     artifact.file
                 );
             }
-            let actual = sha256_file(&dir.join(&artifact.file))
+            let path = dir.join(&artifact.file);
+            let actual = sha256_file(&path)
                 .with_context(|| format!("could not read {target}'s file {}", artifact.file))?;
             if !actual.eq_ignore_ascii_case(&artifact.sha256) {
                 bail!(
@@ -346,11 +453,36 @@ impl Inner {
                     artifact.file
                 );
             }
+            // A Windows build's signature covers its Authenticode digest.
+            let signed_digest = if is_windows_target(&target) {
+                let digest = fs::File::open(&path)
+                    .map_err(meshrmm_authenticode::Error::from)
+                    .and_then(|mut file| meshrmm_authenticode::image_digest_of(&mut file))
+                    .map(|digest| meshrmm_authenticode::hex(&digest))
+                    .with_context(|| format!("could not read {target}'s file {}", artifact.file))?;
+                if !artifact
+                    .authenticode_sha256
+                    .as_deref()
+                    .is_some_and(|listed| listed.eq_ignore_ascii_case(&digest))
+                {
+                    bail!(
+                        "{} does not match its Authenticode digest in {ARTIFACTS_FILE}; reinstall this release's downloads",
+                        artifact.file
+                    );
+                }
+                artifact.authenticode_sha256 = Some(digest.clone());
+                digest
+            } else {
+                if artifact.authenticode_sha256.is_some() {
+                    bail!("{target} isn't a Windows build, so it has no Authenticode digest");
+                }
+                actual.clone()
+            };
             let signed = artifact.signature.as_deref().is_some_and(|signature| {
                 meshrmm_self_update::verify_release_signature(
                     &target,
                     &listed.version,
-                    &actual,
+                    &signed_digest,
                     signature,
                 )
                 .is_ok()
@@ -367,6 +499,7 @@ impl Inner {
             release: Some((listed.version, builds)),
             unsigned,
             developer_id: None,
+            authenticode: None,
         })
     }
 }

@@ -3788,6 +3788,7 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "lettre",
+ "meshrmm-authenticode",
  "meshrmm-log-file",
  "meshrmm-protocol-types",
  "meshrmm-self-update",
