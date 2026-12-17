@@ -118,18 +118,25 @@ impl WindowsApp<'_> {
     /// What Windows must make of a build [`Release::verify_windows_build`]
     /// took, which returned its `signature`: a signed build must be one
     /// Windows trusts, and a signed viewer takes it only if the certificate
-    /// Windows found it signed with has the viewer's own subject. `trust`
-    /// asks Windows (see `windows::verify_trust`) and returns that
-    /// certificate's subject; it runs only for a signed build. Windows may
-    /// pick another certificate than this crate read, should a signature
-    /// name two, so this checks the one Windows shows.
+    /// Windows found it signed with has the viewer's own subject. An
+    /// unsigned viewer takes no signed build. `trust` asks Windows (see
+    /// `windows::verify_trust`) and returns that certificate's subject; it
+    /// runs only for a signed build. Windows may pick another certificate
+    /// than this crate read, should a signature name two, so this checks the
+    /// one Windows shows.
     pub fn check_trust(
         &self,
         signature: Option<&meshrmm_authenticode::Signature>,
         trust: impl FnOnce() -> anyhow::Result<Vec<u8>>,
     ) -> anyhow::Result<()> {
-        if signature.is_none() {
+        let Some(signature) = signature else {
             return Ok(());
+        };
+        if let Self::Viewer { signer: None } = self {
+            bail!(
+                "the update is signed by {}, and this viewer, which isn't signed, takes only the release's own build",
+                signature.signer.name
+            );
         }
         let subject = trust()?;
         match self {
@@ -960,6 +967,21 @@ mod tests {
         ] {
             assert!(!decide(&app, &windows_build(), Err(anyhow::anyhow!("not asked"))).unwrap());
         }
+
+        // An unsigned viewer takes no signed build, whatever Windows would say, though
+        // `verify_windows_build` refuses it first. An unsigned Agent moves to its server's
+        // signed build.
+        let signature = meshrmm_authenticode::verify(&signed).unwrap();
+        let error = WindowsApp::Viewer { signer: None }
+            .check_trust(signature.as_ref(), || panic!("Windows asked"))
+            .unwrap_err();
+        assert!(error.to_string().contains("isn't signed"), "{error}");
+        WindowsApp::Agent {
+            origin: ORIGIN,
+            signed: false,
+        }
+        .check_trust(signature.as_ref(), || Ok(subject.clone()))
+        .unwrap();
     }
 
     /// Who signed `file`.
