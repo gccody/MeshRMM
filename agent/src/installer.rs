@@ -152,21 +152,33 @@ pub fn install_and_notify() -> anyhow::Result<()> {
 /// stop and remove the service without trying to delete the executable that is currently running.
 pub fn schedule_uninstall() -> anyhow::Result<()> {
     let source = std::env::current_exe().context("could not locate the Agent executable")?;
+    // The desktop worker normally runs from the install directory. Do not let the helper
+    // inherit that working directory or Windows will keep the otherwise-empty directory
+    // in use while the helper tries to remove it; nor run it from its own directory, which its
+    // cleanup removes.
+    let system = meshrmm_self_update::windows::system_directory()
+        .context("could not find the Windows system directory")?;
     let helper = stage_uninstall_helper(&program_data()?, &source)?;
     let helper_directory = helper
         .parent()
         .context("the uninstall helper has no parent directory")?;
-    Command::new(&helper)
-        .arg("--uninstall")
-        // The desktop worker normally runs from the install directory. Do not let the helper
-        // inherit that working directory or Windows will keep the otherwise-empty directory
-        // in use while the helper tries to remove it.
-        .current_dir(helper_directory)
+    if let Err(error) = Command::new(&helper)
+        .args(["--uninstall", STAGED_HELPER])
+        .current_dir(&system)
         .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
         .spawn()
-        .with_context(|| format!("failed to start uninstall helper {}", helper.display()))?;
+    {
+        let _ = std::fs::remove_dir_all(helper_directory);
+        return Err(error)
+            .with_context(|| format!("failed to start uninstall helper {}", helper.display()));
+    }
     Ok(())
 }
+
+/// The argument, after `--uninstall`, that starts a copy [`stage_uninstall_helper`] staged. A
+/// helper never stages another, so a copy that its path didn't mark as a helper fails, rather
+/// than staging copies without end.
+pub const STAGED_HELPER: &str = "--staged-helper";
 
 const UNINSTALL_HELPER_DIRECTORY_PREFIX: &str = "MeshRMM-uninstall-";
 const UNINSTALL_HELPER: &str = "meshrmm-agent-uninstall.exe";
@@ -219,14 +231,23 @@ fn is_uninstall_helper(program_data: &Path, executable: &Path) -> bool {
             .is_some_and(|parent| same(parent.as_os_str(), program_data.as_os_str()))
 }
 
-/// `--uninstall`. The copy [`stage_uninstall_helper`] staged removes the Agent. Run as anything
-/// else, by a person or a script, from the install directory or not, it stages that copy itself,
-/// as [`schedule_uninstall`] does, and waits for it: the copy's output and exit code are its own.
-pub fn uninstall() -> anyhow::Result<()> {
+/// `--uninstall`. The copy [`stage_uninstall_helper`] staged, started with [`STAGED_HELPER`]
+/// (`staged`), removes the Agent. Run as anything else, by a person or a script, from the install
+/// directory or not, it stages that copy itself, as [`schedule_uninstall`] does, and waits for it:
+/// the copy's output and exit code are its own.
+pub fn uninstall(staged: bool) -> anyhow::Result<()> {
     let current = std::env::current_exe().context("could not locate the Agent executable")?;
     let program_data = program_data()?;
-    if !is_uninstall_helper(&program_data, &current) {
+    if !staged {
         return uninstall_with_helper(&program_data, &current);
+    }
+    // It deletes the directory it runs from, so only from one it was staged in.
+    if !is_uninstall_helper(&program_data, &current) {
+        bail!(
+            "{} is not an uninstall helper in {}; run the Agent with --uninstall alone",
+            current.display(),
+            program_data.display()
+        );
     }
     let helper_directory = current
         .parent()
@@ -260,16 +281,18 @@ fn uninstall_with_helper(program_data: &Path, current: &Path) -> anyhow::Result<
              prompt or PowerShell opened as administrator"
         )
     })?;
+    // Neither the install directory, which the helper removes, nor the helper's, which its
+    // cleanup removes, maybe before this process has exited.
+    let system = meshrmm_self_update::windows::system_directory()
+        .context("could not find the Windows system directory")?;
+    std::env::set_current_dir(&system).context("could not leave the Agent's install directory")?;
     let helper = stage_uninstall_helper(program_data, current)?;
     let helper_directory = helper
         .parent()
         .context("the uninstall helper has no parent directory")?;
-    // Not the install directory, which the helper removes.
-    std::env::set_current_dir(helper_directory)
-        .context("could not leave the Agent's install directory")?;
     let status = Command::new(&helper)
-        .arg("--uninstall")
-        .current_dir(helper_directory)
+        .args(["--uninstall", STAGED_HELPER])
+        .current_dir(&system)
         .status();
     let status = match status {
         Ok(status) => status,
@@ -329,26 +352,41 @@ fn remove_agent(trash: &Path) -> anyhow::Result<bool> {
 
 /// Removes the install directory, and whether it was there. A program still running from it,
 /// such as the Agent a person ran `--uninstall` from, can't be deleted, but it can be moved:
-/// it moves to `trash`, on the same volume, to be deleted once it has exited.
+/// it moves to `trash`, which must be on the same volume, to be deleted once it has exited.
 fn remove_install_directory(path: &Path, trash: &Path) -> anyhow::Result<bool> {
     match std::fs::remove_dir_all(path) {
         Ok(()) => return Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => {}
     }
+    // The first file that could be neither deleted nor moved, and why it couldn't move.
+    let mut stuck = None;
     for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && std::fs::remove_file(entry.path()).is_err()
+        {
             let moved = trash.join(format!(
                 "{}-{}",
                 uuid::Uuid::new_v4().simple(),
                 entry.file_name().to_string_lossy()
             ));
-            let _ = std::fs::rename(entry.path(), moved);
+            if let Err(error) = std::fs::rename(entry.path(), moved) {
+                stuck.get_or_insert((entry.path(), error));
+            }
         }
     }
-    match std::fs::remove_dir_all(path) {
-        Ok(()) => Ok(true),
-        Err(error) => Err(error).with_context(|| {
+    match (std::fs::remove_dir_all(path), stuck) {
+        (Ok(()), _) => Ok(true),
+        (Err(_), Some((file, error))) => Err(error).with_context(|| {
+            format!(
+                "could not remove the Agent's install folder {}: {} is in use and could not be \
+                 moved to {}; delete the folder once the programs that use it have exited",
+                path.display(),
+                file.display(),
+                trash.display()
+            )
+        }),
+        (Err(error), None) => Err(error).with_context(|| {
             format!(
                 "could not remove the Agent's install folder {}; close the command prompts and \
                  programs that use it, then delete it",
@@ -652,7 +690,8 @@ fn remove_empty_parent(path: &Path) {
 }
 
 /// Deletes the helper's directory, with the helper and the programs moved there, once they have
-/// exited: the helper at once, and a person's `--uninstall` as soon as it has reported.
+/// exited: the helper at once, and a person's `--uninstall` as soon as it has reported. It tries
+/// for about half a minute.
 fn schedule_helper_cleanup(helper_directory: &Path) -> anyhow::Result<()> {
     meshrmm_self_update::windows::directory_cleanup_command(helper_directory)
         .and_then(|mut command| command.spawn())
@@ -1290,6 +1329,47 @@ mod tests {
         assert_eq!(moved.len(), 1, "{moved:?}");
         assert!(moved[0].ends_with("-ping.exe"), "{moved:?}");
         assert!(!remove_install_directory(&install, &trash).unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn says_why_a_running_program_could_not_move() {
+        let root = std::env::temp_dir().join(format!(
+            "meshrmm-remove-install-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let install = root.join("Agent");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(install.join("agent.log"), b"log").unwrap();
+        let running = install.join("ping.exe");
+        let system = std::env::var_os("SystemRoot").unwrap();
+        std::fs::copy(Path::new(&system).join(r"System32\PING.EXE"), &running).unwrap();
+        let mut child = Command::new(&running)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        // As a trash folder on another volume would, this one refuses the move.
+        let trash = root.join("missing");
+        let error = remove_install_directory(&install, &trash).unwrap_err();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&format!(
+                "{} is in use and could not be moved to {}",
+                running.display(),
+                trash.display()
+            )),
+            "{message}"
+        );
+        // Windows' own reason, here that the folder doesn't exist.
+        let reason = error.root_cause().to_string();
+        assert!(reason.contains("os error 3"), "{reason}");
+        assert!(!message.contains("command prompts"), "{message}");
+        // The rest is gone.
+        assert!(!install.join("agent.log").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

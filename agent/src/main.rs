@@ -239,7 +239,11 @@ async fn run_agent() -> anyhow::Result<()> {
         .nth(1)
         .is_some_and(|argument| argument == "--uninstall")
     {
-        return installer::uninstall();
+        return installer::uninstall(
+            std::env::args_os()
+                .nth(2)
+                .is_some_and(|argument| argument == installer::STAGED_HELPER),
+        );
     }
 
     #[cfg(windows)]
