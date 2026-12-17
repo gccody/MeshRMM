@@ -11,10 +11,9 @@
 //! authenticated, relayed and closed like any other.
 //!
 //! Over a stream, each message's header gives its length (RFC 8656, section
-//! 12.5): a STUN message is its 20-byte header and the length it names, and
-//! ChannelData is its 4-byte header and the length it names, padded to a
-//! multiple of four bytes. Anything else, or a message longer than the TURN
-//! server reads, closes the connection.
+//! 12.5), and [`meshrmm_turn_stream`] cuts the stream into the STUN messages
+//! and ChannelData the TURN server reads. Anything else, or a message longer
+//! than the TURN server reads, closes the connection.
 //!
 //! A connection learns its session from the USERNAME in its TURN client's
 //! requests, which the second Allocate carries. It must name a live session
@@ -25,8 +24,9 @@
 use std::time::Duration;
 
 use bytes::BytesMut;
+use meshrmm_turn_stream::{next_message, put, username};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     time::{Instant, timeout, timeout_at},
 };
 
@@ -43,118 +43,9 @@ const NAMING_TIMEOUT: Duration = Duration::from_secs(15);
 /// it carries a session, ICE's consent checks cross it every few seconds.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 
-/// How much is read from the client at once.
-const READ_SIZE: usize = 4096;
 /// Past this many bytes, datagrams waiting for the client wait for the next
 /// write.
 const WRITE_BATCH: usize = 16 * 1024;
-
-const STUN_HEADER: usize = 20;
-const CHANNEL_DATA_HEADER: usize = 4;
-const MAGIC_COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
-/// The STUN USERNAME attribute's type.
-const USERNAME: u16 = 0x0006;
-
-/// Whether a connection that starts with `byte` speaks TURN rather than
-/// HTTP. A TURN client starts with a request, a STUN message whose type
-/// begins with 0x00 (a response's with 0x01); an HTTP request never begins
-/// with a control character.
-pub fn starts_stun(byte: u8) -> bool {
-    byte <= 0x01
-}
-
-/// What a client sent that can't be TURN.
-#[derive(Debug, PartialEq, Eq)]
-struct Malformed;
-
-/// The message at the start of `received`, once all of it has arrived: its
-/// length, and how much of the stream it takes up with its padding.
-fn frame(received: &[u8]) -> Result<Option<(usize, usize)>, Malformed> {
-    let Some(&first) = received.first() else {
-        return Ok(None);
-    };
-    // The top two bits tell STUN (0b00) from ChannelData (0b01).
-    let stun = match first >> 6 {
-        0b00 => true,
-        0b01 => false,
-        _ => return Err(Malformed),
-    };
-    let Some(&[high, low]) = received.get(2..4) else {
-        return Ok(None);
-    };
-    let declared = usize::from(u16::from_be_bytes([high, low]));
-    let (length, on_stream) = if stun {
-        // STUN pads its attributes, so its length is a multiple of four.
-        if !declared.is_multiple_of(4)
-            || received
-                .get(4..8)
-                .is_some_and(|cookie| cookie != MAGIC_COOKIE)
-        {
-            return Err(Malformed);
-        }
-        (STUN_HEADER + declared, STUN_HEADER + declared)
-    } else {
-        let length = CHANNEL_DATA_HEADER + declared;
-        (length, length.next_multiple_of(4))
-    };
-    if length > MAX_DATAGRAM {
-        return Err(Malformed);
-    }
-    Ok((received.len() >= on_stream).then_some((length, on_stream)))
-}
-
-/// The value of the STUN `message`'s USERNAME attribute, if it has one.
-fn username(message: &[u8]) -> Option<&[u8]> {
-    let mut attributes = message.get(STUN_HEADER..)?;
-    while let Some(&[kind_high, kind_low, length_high, length_low]) = attributes.get(..4) {
-        let length = usize::from(u16::from_be_bytes([length_high, length_low]));
-        let value = attributes.get(4..4 + length)?;
-        if u16::from_be_bytes([kind_high, kind_low]) == USERNAME {
-            return Some(value);
-        }
-        attributes = attributes.get(4 + length.next_multiple_of(4)..)?;
-    }
-    None
-}
-
-/// Appends the TURN server's `datagram` to `out` as it goes on the stream:
-/// ChannelData padded to a multiple of four bytes, and STUN as it is. The
-/// `turn` crate pads the ChannelData it sends already.
-fn put(out: &mut Vec<u8>, datagram: &[u8]) {
-    out.extend_from_slice(datagram);
-    if datagram.first().is_some_and(|byte| byte >> 6 == 0b01) {
-        let padding = datagram.len().next_multiple_of(4) - datagram.len();
-        out.resize(out.len() + padding, 0);
-    }
-}
-
-/// The client's next message, without its padding. `None` once the client
-/// has closed the connection or sent something that isn't TURN.
-async fn next_message(
-    reader: &mut (impl AsyncRead + Unpin),
-    received: &mut BytesMut,
-) -> Option<Vec<u8>> {
-    loop {
-        match frame(received) {
-            Ok(Some((length, on_stream))) => {
-                let message = received.split_to(on_stream);
-                return Some(message[..length].to_vec());
-            }
-            Ok(None) => {}
-            Err(Malformed) => {
-                tracing::debug!(
-                    "closed a TURN connection that sent something other than STUN or ChannelData"
-                );
-                return None;
-            }
-        }
-        received.reserve(READ_SIZE);
-        match reader.read_buf(received).await {
-            Ok(0) | Err(_) => return None,
-            Ok(_) => {}
-        }
-    }
-}
 
 /// Carries a TURN client's messages between `stream`, which began with
 /// `first`, and the TURN server through `tunnel`, until either side stops.
@@ -180,8 +71,11 @@ pub(super) async fn serve<S>(
                 Some(_) => Instant::now() + IDLE_TIMEOUT,
                 None => named_by,
             };
-            let Ok(Some(message)) =
-                timeout_at(deadline, next_message(&mut reader, &mut received)).await
+            let Ok(Some(message)) = timeout_at(
+                deadline,
+                next_message(&mut reader, &mut received, MAX_DATAGRAM),
+            )
+            .await
             else {
                 return;
             };
@@ -246,11 +140,15 @@ pub(super) async fn serve<S>(
 mod tests {
     use std::{net::SocketAddr, sync::Arc};
 
-    use tokio::io::DuplexStream;
+    use tokio::io::{AsyncReadExt, DuplexStream};
     use webrtc_util::Conn;
 
     use super::*;
     use crate::turn::tunnel::Listener;
+
+    const MAGIC_COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
+    /// The STUN USERNAME attribute's type.
+    const USERNAME: u16 = 0x0006;
 
     /// A STUN message of `kind` with `attributes`, each padded.
     fn stun(kind: u16, attributes: &[(u16, &[u8])]) -> Vec<u8> {
@@ -289,98 +187,6 @@ mod tests {
     fn padded(mut message: Vec<u8>) -> Vec<u8> {
         message.resize(message.len().next_multiple_of(4), 0);
         message
-    }
-
-    #[test]
-    fn only_stun_starts_a_turn_connection() {
-        assert!(starts_stun(0x00) && starts_stun(0x01));
-        // HTTP/1 methods, the HTTP/2 preface, and the empty line some
-        // clients send first.
-        for byte in [b'G', b'P', b'O', b'\r', b'\n', 0x40, 0x16] {
-            assert!(!starts_stun(byte), "{byte:#04x}");
-        }
-    }
-
-    #[test]
-    fn messages_are_framed_by_their_headers() {
-        let request = stun(0x0001, &[]);
-        assert_eq!(frame(&request), Ok(Some((20, 20))));
-        // Arriving a piece at a time.
-        for end in 0..request.len() {
-            assert_eq!(frame(&request[..end]), Ok(None), "{end}");
-        }
-        // Several at once: the first comes first.
-        let named = allocate("s1");
-        let mut both = request.clone();
-        both.extend_from_slice(&named);
-        assert_eq!(frame(&both), Ok(Some((20, 20))));
-        assert_eq!(frame(&both[20..]), Ok(Some((named.len(), named.len()))));
-
-        // ChannelData takes its padding from the stream.
-        let data = padded(channel_data(b"hello"));
-        assert_eq!(data.len(), 12);
-        assert_eq!(frame(&data), Ok(Some((9, 12))));
-        assert_eq!(frame(&data[..9]), Ok(None));
-        assert_eq!(frame(&data[..11]), Ok(None));
-        assert_eq!(frame(&channel_data(b"four")), Ok(Some((8, 8))));
-        assert_eq!(frame(&channel_data(b"")), Ok(Some((4, 4))));
-    }
-
-    #[test]
-    fn what_cant_be_turn_is_refused() {
-        // RTP, RTCP and anything else with the top bit set, as soon as the
-        // first byte is in.
-        for first in [0x80, 0xBF, 0xC0, 0xFF] {
-            let mut message = stun(0x0001, &[]);
-            message[0] = first;
-            assert_eq!(frame(&message), Err(Malformed), "{first:#04x}");
-            assert_eq!(frame(&message[..1]), Err(Malformed), "{first:#04x}");
-        }
-        // STUN without the magic cookie, or whose length isn't padded.
-        let mut message = stun(0x0001, &[]);
-        message[4] = 0;
-        assert_eq!(frame(&message[..8]), Err(Malformed));
-        let mut message = stun(0x0001, &[]);
-        message[3] = 2;
-        assert_eq!(frame(&message[..4]), Err(Malformed));
-        // Longer than a datagram, which the header alone says.
-        let mut message = stun(0x0003, &[]);
-        message[2..4].copy_from_slice(&1484_u16.to_be_bytes());
-        assert_eq!(frame(&message[..8]), Err(Malformed));
-        let largest = stun(0x0003, &[(0x0013, &[0; 1476])]);
-        assert_eq!(largest.len(), MAX_DATAGRAM);
-        assert_eq!(frame(&largest), Ok(Some((MAX_DATAGRAM, MAX_DATAGRAM))));
-        let mut data = vec![0x40, 0x00];
-        data.extend_from_slice(&1497_u16.to_be_bytes());
-        assert_eq!(frame(&data), Err(Malformed));
-        data[2..4].copy_from_slice(&1496_u16.to_be_bytes());
-        assert_eq!(frame(&data), Ok(None));
-    }
-
-    #[test]
-    fn requests_name_their_session_in_username() {
-        assert_eq!(username(&allocate("s1")), Some(&b"s1"[..]));
-        assert_eq!(username(&stun(0x0003, &[(0x0014, b"realm")])), None);
-        assert_eq!(username(&stun(0x0001, &[])), None);
-        // An attribute that runs past the message names nothing.
-        let mut truncated = allocate("session");
-        truncated.truncate(truncated.len() - 4);
-        assert_eq!(username(&truncated), None);
-    }
-
-    #[test]
-    fn channel_data_to_the_client_is_padded() {
-        let mut out = Vec::new();
-        put(&mut out, &channel_data(b"hello"));
-        assert_eq!(out, padded(channel_data(b"hello")));
-        // Padded already, as `turn` sends it, or STUN: as it is.
-        put(&mut out, &padded(channel_data(b"again")));
-        let request = stun(0x0101, &[(0x0020, &[0; 8])]);
-        put(&mut out, &request);
-        let mut expected = padded(channel_data(b"hello"));
-        expected.extend(padded(channel_data(b"again")));
-        expected.extend(&request);
-        assert_eq!(out, expected);
     }
 
     /// A TURN connection served on one end of a pipe, the client's end, and

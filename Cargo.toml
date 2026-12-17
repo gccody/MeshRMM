@@ -13,6 +13,7 @@ members = [
     "crates/log-file",
     "crates/signaling-client",
     "crates/session-transport",
+    "crates/turn-stream",
     "remote",
     "server",
 ]
@@ -43,6 +44,7 @@ meshrmm-protocol = { version = "0.2.0", path = "agent/protocol" }
 meshrmm-protocol-types = { version = "0.2.0", path = "crates/protocol-types" }
 meshrmm-self-update = { version = "0.2.0", path = "crates/self-update" }
 meshrmm-signaling-client = { version = "0.2.0", path = "crates/signaling-client" }
+meshrmm-turn-stream = { version = "0.2.0", path = "crates/turn-stream" }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"

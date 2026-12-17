@@ -43,9 +43,11 @@ One Cargo workspace. `cargo build` builds the Agent and the viewer
 | `crates/audio/`, `chat/`, `clipboard/`, `file-transfer/` | One session service each, with its native parts for Windows, macOS and Linux. |
 | `crates/self-update/` | Update manifest checks, release signatures and the platform updaters. |
 | `crates/log-file/` | The rotating log file writer. |
+| `crates/turn-stream/` | How the server's TURN over TLS frames TURN's messages on the stream; a crate of its own so that it is fuzzed without building the server. |
 | `vendor/dtls/`, `vendor/turn/` | Patched copies of two webrtc-rs crates. Each has a `MESHRMM.md` that says what changed and when to drop the patch. |
 | `packaging/` | The Dockerfile, the systemd unit and the tarball's `install.sh`. |
 | `scripts/` | Build, packaging and local install scripts. |
+| `fuzz/` | The fuzz targets, a workspace of their own. See [fuzzing](fuzzing.md). |
 
 ## How a session is set up
 
@@ -152,9 +154,10 @@ end closes it, as it closes tunnels. It also closes after 11 minutes without
 a message from the browser, whose TURN client refreshes its allocation and
 permissions well within that, and when a write to it takes 10 seconds.
 Datagrams for a browser that doesn't keep up are dropped past a short
-backlog, as for a tunnel. The code is `server/src/serve.rs` and
-`server/src/turn/stream.rs`; `server/tests/tls.rs` allocates and relays over
-TLS beside HTTP/1.1 and HTTP/2 on one listener.
+backlog, as for a tunnel. The code is `server/src/serve.rs`,
+`server/src/turn/stream.rs` and, for the framing, `crates/turn-stream`;
+`server/tests/tls.rs` allocates and relays over TLS beside HTTP/1.1 and HTTP/2
+on one listener.
 
 ### Channels
 

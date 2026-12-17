@@ -207,8 +207,8 @@ cargo zigbuild -p meshrmm-agent --target x86_64-unknown-linux-gnu.2.28 --all-tar
 For the server:
 
 ```sh
-cargo clippy --locked -p meshrmm-server --all-targets -- -D warnings
-cargo test --locked -p meshrmm-server
+cargo clippy --locked -p meshrmm-server -p meshrmm-turn-stream --all-targets -- -D warnings
+cargo test --locked -p meshrmm-server -p meshrmm-turn-stream
 python3 -m unittest discover -s scripts/tests -v
 node --test scripts/*.test.mjs
 ```
@@ -237,6 +237,9 @@ already, and CI keeps its PostgreSQL's data in memory as well.
 `tests/schema_parity.rs` checks that the two backends' migrations make the
 same tables and columns; change both `server/migrations/sqlite` and
 `server/migrations/postgres` together.
+
+The fuzz targets in `fuzz/` need nightly Rust and cargo-fuzz; see
+[fuzzing](fuzzing.md). CI checks that they build, and fuzzes each day.
 
 `scripts/check-transport-security.py` checks the TLS a running server offers,
 a development server on your machine included; see

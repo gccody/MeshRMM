@@ -62,7 +62,7 @@ use crate::{
 mod stream;
 mod tunnel;
 
-pub use stream::starts_stun;
+pub use meshrmm_turn_stream::starts_stun;
 pub use tunnel::{MAX_DATAGRAM, Tunnel, serve_tunnel};
 
 const CREDENTIAL_KEY_LABEL: &[u8] = b"meshrmm turn credentials v1";

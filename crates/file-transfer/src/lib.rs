@@ -484,6 +484,17 @@ fn reserved_on_windows(component: &str) -> bool {
     )
 }
 
+/// How received paths are checked, for the fuzz targets in `fuzz/` (see
+/// `docs/fuzzing.md`).
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing {
+    /// Accepts a relative `/`-separated manifest path that is safe to
+    /// create on both Windows and macOS, as the receiver checks every path.
+    pub fn valid_path(path: &str) -> anyhow::Result<std::path::PathBuf> {
+        super::valid_path(path)
+    }
+}
+
 /// Accepts a relative `/`-separated manifest path that is safe to create on
 /// both Windows and macOS.
 fn valid_path(path: &str) -> anyhow::Result<PathBuf> {

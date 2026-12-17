@@ -41,6 +41,7 @@ jobs:
       package: ${{ steps.filter.outputs.package }}
       dashboard: ${{ steps.filter.outputs.dashboard }}
       site: ${{ steps.filter.outputs.site }}
+      fuzz: ${{ steps.filter.outputs.fuzz }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -97,6 +98,13 @@ jobs:
             site:
               - *workflow
               - 'site/**/!(*.md)'
+            fuzz:
+              - *workflow
+              - *cargo
+              - 'agent/protocol/**/!(*.md)'
+              - 'crates/**/!(*.md)'
+              - 'fuzz/**/!(*.md)'
+              - 'scripts/fuzz.sh'
 
   rust-windows:
     needs: changes
@@ -171,11 +179,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo clippy --locked -p meshrmm-server --all-targets -- -D warnings
+      - run: cargo clippy --locked -p meshrmm-server -p meshrmm-turn-stream --all-targets -- -D warnings
       # The tests' data directories and SQLite databases are in memory too:
       # the server syncs its key, its database and each checkpoint to the
       # disk, which on a real disk takes longer than the tests themselves.
-      - run: cargo test --locked -p meshrmm-server
+      - run: cargo test --locked -p meshrmm-server -p meshrmm-turn-stream
         env:
           TMPDIR: /dev/shm
       - run: python3 -m unittest discover -s scripts/tests -v
@@ -254,3 +262,19 @@ jobs:
         with:
           node-version: 22
       - run: node --test site/*.test.mjs
+
+  # The fuzz targets (see docs/fuzzing.md), which the Fuzz workflow runs each
+  # day: here, that they still build and pass Clippy and rustfmt. Their crate
+  # is a workspace of its own, built with the main one's Cargo.lock.
+  fuzz:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.fuzz == 'true') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cp Cargo.lock fuzz/Cargo.lock
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: fuzz
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
