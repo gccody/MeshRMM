@@ -42,6 +42,7 @@ use crate::{
     secrets::new_token,
     settings,
     time::now_ms,
+    turn::Turn,
     users::{User, new_id},
 };
 
@@ -205,8 +206,12 @@ impl Record {
         }
     }
 
-    fn bootstrap(&self) -> SessionBootstrap {
+    /// What the viewer gets: the Agent's ICE servers, and TURN over TLS on
+    /// the HTTPS port for a browser.
+    fn bootstrap(&self, turn: &Turn) -> SessionBootstrap {
         let request = &self.agent_request;
+        let mut ice_servers = request.ice_servers.clone();
+        ice_servers.extend(turn.tls_ice_server(&self.session_id));
         SessionBootstrap {
             start_in_background: request.start_in_background,
             idle_policy: request.idle_policy,
@@ -216,7 +221,7 @@ impl Record {
             session_id: request.session_id.clone(),
             signaling_token: self.client_token.clone(),
             expires_at_unix_ms: request.expires_at_unix_ms,
-            ice_servers: request.ice_servers.clone(),
+            ice_servers,
         }
     }
 
@@ -725,7 +730,7 @@ impl Sessions {
         )
         .await?;
         transaction.commit().await?;
-        let bootstrap = record.bootstrap();
+        let bootstrap = record.bootstrap(&state.turn);
         let request = record.agent_request.clone();
         let handle = {
             let mut actors = self.inner.actors.lock().await;

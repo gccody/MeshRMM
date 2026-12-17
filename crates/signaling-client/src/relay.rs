@@ -12,6 +12,10 @@
 //! A peer that tunnels holds the same relay a UDP peer would, so a session
 //! still uses two relay ports at most, and only peers that need the tunnel
 //! open one.
+//!
+//! The server also gives viewers TURN over TLS on its HTTPS port, which
+//! browsers relay through. webrtc-rs can't, so the peer connection doesn't
+//! get it.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Mutex, PoisonError};
@@ -123,7 +127,7 @@ impl SessionRelay {
 
     fn direct(ice_servers: Vec<IceServer>) -> Self {
         Self {
-            ice_servers,
+            ice_servers: usable_by_webrtc_rs(ice_servers),
             bridge: None,
         }
     }
@@ -170,6 +174,22 @@ impl TurnServer {
             .find(SocketAddr::is_ipv4)
             .with_context(|| format!("{} has no IPv4 address", self.host))
     }
+}
+
+/// The ICE servers among `ice_servers` that webrtc-rs uses: STUN, and TURN
+/// over UDP. It can't relay over TCP or TLS, and would only ask such a
+/// server for this peer's address over UDP, on a port that doesn't answer,
+/// while it gathers candidates.
+fn usable_by_webrtc_rs(ice_servers: Vec<IceServer>) -> Vec<IceServer> {
+    ice_servers
+        .into_iter()
+        .filter_map(|mut server| {
+            server
+                .urls
+                .retain(|url| url.starts_with("stun:") || udp_turn_address(url).is_some());
+            (!server.urls.is_empty()).then_some(server)
+        })
+        .collect()
 }
 
 /// The host and port of a `turn:host:port?transport=udp` URL.
@@ -525,6 +545,44 @@ mod tests {
         let relay = SessionRelay::prepare(servers.clone(), &tunnel, "token").await;
         assert!(!relay.tunneled());
         assert_eq!(relay.ice_servers(), servers.as_slice());
+    }
+
+    #[tokio::test]
+    async fn peer_connections_leave_out_turn_over_tls() {
+        let server = stun_server().await;
+        let stun = IceServer {
+            urls: vec![format!("stun:{server}")],
+            username: None,
+            credential: None,
+        };
+        let udp = turn(&format!("turn:{server}?transport=udp"));
+        // As the server gives viewers when it terminates TLS itself.
+        let tls = turn("turns:rmm.example.com:443?transport=tcp");
+        let servers = vec![stun.clone(), tls.clone(), udp.clone()];
+        // The relay is the UDP server's, whatever the order.
+        assert_eq!(
+            TurnServer::find(&servers).map(|turn| (turn.host, turn.port)),
+            Some(("127.0.0.1".to_owned(), server.port()))
+        );
+        let tunnel = Url::parse("wss://127.0.0.1:9/v1/remote/sessions/s/relay").unwrap();
+        let relay = SessionRelay::prepare(servers, &tunnel, "token").await;
+        assert!(!relay.tunneled());
+        assert_eq!(relay.ice_servers(), [stun.clone(), udp]);
+
+        // Without a TURN server over UDP, only STUN is left.
+        let relay = SessionRelay::prepare(vec![stun.clone(), tls.clone()], &tunnel, "token").await;
+        assert_eq!(relay.ice_servers(), [stun]);
+
+        // A server whose URLs mix the two keeps its UDP ones.
+        let mut mixed = tls;
+        mixed.urls.extend([
+            format!("turn:{server}?transport=tcp"),
+            format!("turn:{server}"),
+            format!("stuns:{server}"),
+        ]);
+        let mut kept = mixed.clone();
+        kept.urls = vec![format!("turn:{server}")];
+        assert_eq!(usable_by_webrtc_rs(vec![mixed]), [kept]);
     }
 
     #[tokio::test]

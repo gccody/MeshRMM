@@ -30,7 +30,7 @@ and upgrading it.
 
 | Port | Protocol | Used for | Open to |
 |---|---|---|---|
-| 443 (`http.listen`) | TCP | The website, API, WebSockets, downloads, and the Let's Encrypt challenge | Users, Agents and viewers |
+| 443 (`http.listen`) | TCP | The website, API, WebSockets, downloads, the Let's Encrypt challenge, and TURN over TLS for the browser viewer | Users, Agents and viewers |
 | 3478 (`turn.listen`) | UDP | STUN and TURN | Agents and viewers |
 | 23000–24023 (`turn.relay_port_min`–`max`) | UDP | TURN relays | Agents and viewers |
 
@@ -42,8 +42,10 @@ ports can't go through the proxy: they must reach the server directly.
 
 The UDP ports make relayed sessions fast, but a session still connects
 without them: a peer that can't reach UDP 3478 relays through port 443
-instead (see [TURN](#turn)). The browser viewer can't, so without them it
-connects only when it can reach the device directly.
+instead (see [TURN](#turn)). The browser viewer does too when the server
+handles HTTPS itself, in `acme` or `files` mode. Behind a reverse proxy it
+can't, so without the UDP ports it connects only when it can reach the
+device directly.
 
 With `ufw`, for example:
 
@@ -344,7 +346,9 @@ behind a tunnel. Then:
   for the server, such as `turn.rmm.example.com`, and set `turn.host` to it.
   Without one, the Agent and the Remote app relay through the HTTPS port,
   which goes through Cloudflare but is slower, and the browser viewer
-  connects only directly.
+  connects only directly: Cloudflare carries only HTTP, so the browser can't
+  relay through the HTTPS port as it does when it reaches the server
+  itself.
 - Set the zone's minimum TLS version to 1.2 or 1.3 and keep TLS 1.3 on;
   Agents and viewers use only TLS 1.3.
 - Cloudflare limits request bodies (100 MB on the free plan), which caps
@@ -381,6 +385,17 @@ Cloudflare, with more delay when packets are lost, since TCP waits for each
 lost packet. The viewer's diagnostics say **TURN relay over HTTPS**, and the
 logs `the TURN server didn't answer over UDP`. Its relay is the same as any
 other: it holds a relay port, and its media stays encrypted end to end.
+
+The browser viewer can't open that WebSocket, but a browser can speak TURN
+over TLS. When the server handles HTTPS itself (`tls.mode` is `acme` or
+`files`), port 443 answers TURN over TLS as well as HTTPS, and the browser
+viewer gets it as one more TURN server, at `public_url`'s host and port,
+with the session's credentials. Where UDP is blocked, the browser relays
+through it, with the same delay over TCP. The server tells a TURN client
+from a browser loading the website by what it sends first, so nothing
+needs configuring. Behind a reverse proxy or Cloudflare, which carry only
+HTTP, the browser viewer doesn't get it and needs UDP: to the device, or to
+UDP 3478 and the relay ports. The Agent and the Remote app don't use it.
 
 Set `turn.blocked_peers` to keep relays
 away from address ranges that no Agent or viewer uses, such as the server's
@@ -779,6 +794,12 @@ as they need. TCP keep-alive probes a connection that has been silent for a
 minute, and closes it after three unanswered probes 10 seconds apart, which
 finds a peer that vanished without closing its connection.
 
+A browser's TURN connection on the HTTPS port isn't HTTP, and once its first
+bytes show that, the limits above no longer apply. Instead it must name a
+live session within 15 seconds, it closes when that session ends, and it
+closes after 11 minutes without a message from the browser, which renews its
+relay well within that.
+
 Agents and viewers that reconnect resume their TLS session instead of
 making a full handshake, with tickets whose keys the server keeps in memory
 and changes every 6 hours. After a restart each client makes one full
@@ -822,9 +843,12 @@ handshake again.
   forwarded, that `check-config` prints the right relay address, and that
   `turn.host` isn't behind an HTTP proxy.
 - **The browser viewer can't connect, but the Remote app can.** A browser
-  can't relay through the HTTPS port, so it needs UDP: to the device, or to
-  UDP 3478 and the relay ports. Open those, or use the Remote app from
-  networks that block UDP.
+  relays through the HTTPS port only when the server handles HTTPS itself,
+  in `acme` or `files` mode. Behind a reverse proxy or Cloudflare it needs
+  UDP: to the device, or to UDP 3478 and the relay ports. Open those, or use
+  the Remote app from networks that block UDP. In `acme` or `files` mode,
+  check that nothing between the browser and the server lets only HTTP
+  through port 443, such as a firewall that inspects TLS.
 - **Remote sessions connect only on the same network.** No relay is
   available: TURN is off, or the log says `every TURN relay port is in
   use`; widen the relay ports then (see [sizing the relay

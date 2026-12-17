@@ -2,10 +2,13 @@
 //!
 //! The peers of a remote session get two ICE servers: STUN, to learn their
 //! public address, and TURN, to relay through this server when they can't
-//! reach each other directly. Agents and viewers are webrtc-rs peers, which
-//! use TURN over UDP and IPv4 only, so that is all the server offers. A peer
-//! whose network blocks UDP reaches the same TURN server through a
-//! [tunnel](tunnel) over the HTTPS port instead.
+//! reach each other directly. Agents and the Remote app are webrtc-rs peers,
+//! which use TURN over UDP and IPv4 only. One whose network blocks UDP
+//! reaches the same TURN server through a [tunnel](tunnel) over the HTTPS
+//! port instead. A browser can't open a tunnel, but it can reach TURN over
+//! TLS: when the server terminates TLS itself, viewers get one more TURN
+//! server, the HTTPS port, and the server answers TURN there
+//! ([stream](stream)).
 //!
 //! A session's TURN username is its ID and its password an HMAC of the ID
 //! under a key derived from the instance key, so the credentials stay valid
@@ -36,7 +39,11 @@ use hmac::{Hmac, Mac};
 use ipnet::IpNet;
 use meshrmm_protocol_types::IceServer;
 use sha2::Sha256;
-use tokio::{net::UdpSocket, sync::mpsc};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::UdpSocket,
+    sync::mpsc,
+};
 use turn::{
     auth::{AuthHandler, generate_auth_key},
     relay::RelayAddressGenerator,
@@ -48,12 +55,14 @@ use turn::{
 use webrtc_util::Conn;
 
 use crate::{
-    config::Config,
+    config::{Config, TlsConfig},
     secrets::{InstanceKey, hex, random_bytes},
 };
 
+mod stream;
 mod tunnel;
 
+pub use stream::starts_stun;
 pub use tunnel::{MAX_DATAGRAM, Tunnel, serve_tunnel};
 
 const CREDENTIAL_KEY_LABEL: &[u8] = b"meshrmm turn credentials v1";
@@ -72,6 +81,9 @@ struct Running {
     server: Server,
     stun_url: String,
     turn_url: String,
+    /// TURN over TLS on the HTTPS port, for browsers.
+    tls_url: Option<String>,
+    /// The tunnels' and TLS connections' listener.
     tunnels: Arc<tunnel::Listener>,
 }
 
@@ -131,8 +143,9 @@ impl Turn {
             PeerFilter::new(address.port(), public_ip.is_loopback(), &turn.blocked_peers),
         ));
         let tunnels = Arc::new(tunnel::Listener::default());
-        // The UDP socket and the tunnels are two listeners of one server,
-        // each with its own allocations, drawing on the same relay ports.
+        // The UDP socket and the tunnels (with the TLS connections) are two
+        // listeners of one server, each with its own allocations, drawing on
+        // the same relay ports.
         let server = Server::new(ServerConfig {
             conn_configs: vec![
                 ConnConfig {
@@ -156,6 +169,7 @@ impl Turn {
             server,
             stun_url: format!("stun:{host}:{port}"),
             turn_url: format!("turn:{host}:{port}?transport=udp"),
+            tls_url: tls_url(config),
             tunnels,
         };
         if let Err(running) = self.inner.running.set(running) {
@@ -179,11 +193,14 @@ impl Turn {
         Ok(Some(address))
     }
 
-    /// Stops answering STUN and TURN requests.
+    /// Stops answering STUN and TURN requests, and closes the tunnels and
+    /// TLS connections.
     pub async fn stop(&self) {
-        if let Some(running) = self.inner.running.get()
-            && let Err(error) = running.server.close().await
-        {
+        let Some(running) = self.inner.running.get() else {
+            return;
+        };
+        running.tunnels.close_all();
+        if let Err(error) = running.server.close().await {
             tracing::warn!(%error, "could not stop the TURN server");
         }
     }
@@ -206,6 +223,38 @@ impl Turn {
                 credential: Some(self.inner.credentials.password(session_id)),
             },
         ]
+    }
+
+    /// TURN over TLS on the HTTPS port, with the session's credentials, for
+    /// its viewer: a browser relays through it where UDP is blocked, and the
+    /// Remote app, which can't use it, leaves it out. None if the TURN server
+    /// isn't running or the server doesn't terminate TLS itself.
+    pub fn tls_ice_server(&self, session_id: &str) -> Option<IceServer> {
+        let url = self.inner.running.get()?.tls_url.clone()?;
+        Some(IceServer {
+            urls: vec![url],
+            username: Some(session_id.to_owned()),
+            credential: Some(self.inner.credentials.password(session_id)),
+        })
+    }
+
+    /// Serves a TURN client's TLS connection to the HTTPS port until it
+    /// closes or its session ends. `first` is the byte read from it to tell
+    /// it from HTTP, if any. Closes it at once if the TURN server isn't
+    /// running.
+    pub async fn serve_stream<S>(self, stream: S, first: Option<u8>)
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let Some(running) = self.inner.running.get() else {
+            return;
+        };
+        let tunnel = running.tunnels.open_unbound();
+        let credentials = &self.inner.credentials;
+        stream::serve(stream, first, tunnel, |session_id| {
+            credentials.live().contains(session_id)
+        })
+        .await;
     }
 
     /// Lets the session's credentials open relays until
@@ -245,6 +294,18 @@ impl Turn {
             tracing::warn!(session_id, %error, "could not close an ended session's TURN relays");
         }
     }
+}
+
+/// Where browsers reach TURN over TLS: the HTTPS port, at the name in
+/// `public_url`, which its certificate has. None behind a reverse proxy,
+/// which carries only HTTP.
+fn tls_url(config: &Config) -> Option<String> {
+    if matches!(config.tls, TlsConfig::Proxy { .. }) {
+        return None;
+    }
+    let url = &config.public_url;
+    let (host, port) = (url.host_str()?, url.port_or_known_default()?);
+    Some(format!("turns:{host}:{port}?transport=tcp"))
 }
 
 /// The IPv4 address `host` names or resolves to.
@@ -670,7 +731,45 @@ mod tests {
 
     #[test]
     fn no_ice_servers_until_the_server_runs() {
-        assert!(Turn::new(&key()).ice_servers("s1").is_empty());
+        let turn = Turn::new(&key());
+        assert!(turn.ice_servers("s1").is_empty());
+        assert_eq!(turn.tls_ice_server("s1"), None);
+    }
+
+    #[test]
+    fn browsers_reach_turn_over_tls_where_the_website_is() {
+        let config = |public_url: &str, tls: &str| {
+            Config::from_toml(&format!(
+                "public_url = \"{public_url}\"\n{tls}\nturn.host = \"turn.example.com\""
+            ))
+            .unwrap()
+        };
+        let files = "tls = { mode = \"files\", cert_path = \"/c.pem\", key_path = \"/k.pem\" }";
+        for (public_url, tls, expected) in [
+            (
+                "https://rmm.example.com",
+                "tls.mode = \"acme\"",
+                Some("turns:rmm.example.com:443?transport=tcp"),
+            ),
+            (
+                "https://rmm.example.com:8443",
+                files,
+                Some("turns:rmm.example.com:8443?transport=tcp"),
+            ),
+            (
+                "https://198.51.100.7",
+                files,
+                Some("turns:198.51.100.7:443?transport=tcp"),
+            ),
+            // A reverse proxy carries only HTTP.
+            ("https://rmm.example.com", "tls.mode = \"proxy\"", None),
+        ] {
+            assert_eq!(
+                tls_url(&config(public_url, tls)).as_deref(),
+                expected,
+                "{public_url} {tls}"
+            );
+        }
     }
 
     /// Log lines written while `f` runs.

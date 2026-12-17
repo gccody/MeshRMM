@@ -6,6 +6,11 @@
 //! start, hyper's header-read timeout and HTTP/2 keep-alive pings. None of
 //! them bounds a request once its head has arrived, so WebSockets, event
 //! streams and long downloads and uploads run as long as they need.
+//!
+//! When the server terminates TLS itself, the HTTPS port also answers TURN
+//! over TLS, which browsers relay through where UDP is blocked: a connection
+//! that starts with a STUN message instead of HTTP goes to the TURN server
+//! (see [`crate::turn`]).
 use std::{
     future::Future,
     io,
@@ -31,17 +36,25 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     server::ProducesTickets,
 };
-use rustls_acme::{AcmeConfig, caches::DirCache};
+use rustls_acme::{AcmeConfig, caches::DirCache, futures_rustls};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     time::Sleep,
 };
+use tokio_util::compat::Compat;
 
-use crate::config::{Config, TlsConfig};
+use crate::{
+    config::{Config, TlsConfig},
+    turn::{self, Turn},
+};
 
 /// How often certificate files are checked for replacement.
 const CERTIFICATE_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The ALPN protocol of TURN over TLS (RFC 7443), which few TURN clients
+/// offer. Those that don't are told from HTTP by their first byte.
+const TURN_ALPN: &[u8] = b"stun.turn";
 
 /// How long a client has to start HTTP on a new connection, and then to send
 /// a request's head; hyper also closes an HTTP/1 connection that has been
@@ -97,15 +110,22 @@ impl Default for Timeouts {
     }
 }
 
-/// Serves `app` until `handle` shuts the server down.
-pub async fn serve(config: &Config, app: Router, handle: Handle<Endpoint>) -> anyhow::Result<()> {
-    serve_with(config, app, handle, Timeouts::default()).await
+/// Serves `app`, and TURN over TLS through `turn`, until `handle` shuts the
+/// server down.
+pub async fn serve(
+    config: &Config,
+    app: Router,
+    turn: Turn,
+    handle: Handle<Endpoint>,
+) -> anyhow::Result<()> {
+    serve_with(config, app, turn, handle, Timeouts::default()).await
 }
 
 /// [`serve`] with other timeouts.
 pub async fn serve_with(
     config: &Config,
     app: Router,
+    turn: Turn,
     handle: Handle<Endpoint>,
     timeouts: Timeouts,
 ) -> anyhow::Result<()> {
@@ -134,7 +154,7 @@ pub async fn serve_with(
                 tracing::info!(%address, cert = %cert_path.display(), "serving HTTPS with a certificate file");
                 let acceptor = RustlsAcceptor::new(tls).handshake_timeout(timeouts.tls_handshake);
                 let served = configure(Server::bind(Endpoint(address)), timeouts)
-                    .acceptor(Limited::new(acceptor, timeouts))
+                    .acceptor(TurnOrHttp::new(Limited::new(acceptor, timeouts), turn))
                     .handle(handle)
                     .serve(app.into_make_service_with_connect_info::<SocketAddr>())
                     .await;
@@ -153,13 +173,16 @@ pub async fn serve_with(
                     .cache(DirCache::new(cache))
                     .state();
                 // The ACME acceptor answers TLS-ALPN-01 challenges itself and adds
-                // their protocol; everything else is HTTP/2 or HTTP/1.1.
+                // their protocol; everything else is HTTP/2, HTTP/1.1 or TURN.
                 let mut tls = (*acme.default_rustls_config()).clone();
-                tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+                tls.alpn_protocols = alpn_protocols();
                 tls.ticketer = ticketer()?;
                 // Unlike axum-server's rustls acceptor, this one has no
                 // handshake timeout; `Limited` gives it one.
-                let acceptor = Limited::new(acme.axum_acceptor(Arc::new(tls)), timeouts);
+                let acceptor = TurnOrHttp::new(
+                    Limited::new(acme.axum_acceptor(Arc::new(tls)), timeouts),
+                    turn,
+                );
                 let events = tokio::spawn(async move {
                     while let Some(event) = acme.next().await {
                         match event {
@@ -362,6 +385,83 @@ where
     }
 }
 
+/// Hands TLS connections whose client speaks TURN rather than HTTP to the
+/// TURN server. A connection that agreed on HTTP/2 or HTTP/1.1 with ALPN, as
+/// browsers' and most clients' do, is HTTP. One that agreed on nothing is
+/// told by its first byte, which the HTTP side reads again.
+#[derive(Debug, Clone)]
+struct TurnOrHttp<A> {
+    inner: A,
+    turn: Turn,
+}
+
+impl<A> TurnOrHttp<A> {
+    fn new(inner: A, turn: Turn) -> Self {
+        Self { inner, turn }
+    }
+}
+
+impl<A, I, S, T> Accept<I, S> for TurnOrHttp<A>
+where
+    A: Accept<I, S, Stream = HttpStart<T>>,
+    A::Future: Send + 'static,
+    A::Service: Send + 'static,
+    T: Alpn + AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Stream = HttpStart<T>;
+    type Service = A::Service;
+    type Future = BoxFuture<'static, io::Result<(Self::Stream, Self::Service)>>;
+
+    fn accept(&self, stream: I, service: S) -> Self::Future {
+        let accepting = self.inner.accept(stream, service);
+        let turn = self.turn.clone();
+        Box::pin(async move {
+            let (mut stream, service) = accepting.await?;
+            let first = match stream.get_ref().alpn() {
+                Some(TURN_ALPN) => None,
+                Some(_) => return Ok((stream, service)),
+                // Within the deadline for HTTP to start.
+                None => match stream.peek().await? {
+                    Some(byte) if turn::starts_stun(byte) => Some(byte),
+                    Some(_) => return Ok((stream, service)),
+                    None => return Err(io::ErrorKind::UnexpectedEof.into()),
+                },
+            };
+            // The TURN server holds the connection from here; HTTP's
+            // deadlines no longer apply, and the server's graceful shutdown
+            // doesn't wait for it, as for WebSockets.
+            tokio::spawn(turn.serve_stream(stream.into_inner(), first));
+            // axum-server drops a connection its acceptor fails, quietly.
+            Err(io::Error::other("the connection speaks TURN"))
+        })
+    }
+}
+
+/// The protocol a TLS connection's client and the server agreed on with
+/// ALPN, if any.
+trait Alpn {
+    fn alpn(&self) -> Option<&[u8]>;
+}
+
+/// A connection with a certificate file.
+impl<S> Alpn for tokio_rustls::server::TlsStream<S> {
+    fn alpn(&self) -> Option<&[u8]> {
+        self.get_ref().1.alpn_protocol()
+    }
+}
+
+/// A connection with an ACME certificate.
+impl<S> Alpn for Compat<futures_rustls::server::TlsStream<S>> {
+    fn alpn(&self) -> Option<&[u8]> {
+        self.get_ref().get_ref().1.alpn_protocol()
+    }
+}
+
+/// The protocols the server offers with ALPN: HTTP, and TURN.
+fn alpn_protocols() -> Vec<Vec<u8>> {
+    vec![b"h2".to_vec(), b"http/1.1".to_vec(), TURN_ALPN.to_vec()]
+}
+
 /// What an HTTP/2 connection starts with.
 const HTTP2_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -378,6 +478,8 @@ pub struct HttpStart<S> {
     deadline: Option<Pin<Box<Sleep>>>,
     /// How much of the preface has arrived.
     matched: usize,
+    /// A byte [peeked](Self::peek) at, which the next read returns.
+    peeked: Option<u8>,
 }
 
 impl<S> HttpStart<S> {
@@ -386,7 +488,17 @@ impl<S> HttpStart<S> {
             inner,
             deadline: Some(Box::pin(tokio::time::sleep(timeout))),
             matched: 0,
+            peeked: None,
         }
+    }
+
+    pub fn get_ref(&self) -> &S {
+        &self.inner
+    }
+
+    /// The connection, without a byte peeked at.
+    pub fn into_inner(self) -> S {
+        self.inner
     }
 
     fn started(&mut self, read: &[u8]) {
@@ -400,6 +512,18 @@ impl<S> HttpStart<S> {
     }
 }
 
+impl<S: AsyncRead + Unpin> HttpStart<S> {
+    /// Reads the connection's first byte, which the next read returns again.
+    /// `None` if the client closed the connection. Like any read, it fails
+    /// once HTTP is late to start.
+    pub async fn peek(&mut self) -> io::Result<Option<u8>> {
+        let mut byte = [0];
+        let read = self.read(&mut byte).await?;
+        self.peeked = (read == 1).then_some(byte[0]);
+        Ok(self.peeked)
+    }
+}
+
 impl<S: AsyncRead + Unpin> AsyncRead for HttpStart<S> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -407,6 +531,14 @@ impl<S: AsyncRead + Unpin> AsyncRead for HttpStart<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        // It went through the checks below when it was read.
+        if let Some(byte) = this.peeked {
+            if buf.remaining() > 0 {
+                buf.put_slice(&[byte]);
+                this.peeked = None;
+            }
+            return Poll::Ready(Ok(()));
+        }
         if this.deadline.is_none() {
             return Pin::new(&mut this.inner).poll_read(cx, buf);
         }
@@ -509,7 +641,7 @@ impl CertificateFiles {
         let mut config = ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(chain, key)?;
-        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        config.alpn_protocols = alpn_protocols();
         config.ticketer = self.ticketer.clone();
         Ok(Arc::new(config))
     }

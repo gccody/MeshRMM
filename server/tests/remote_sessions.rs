@@ -10,7 +10,9 @@ use axum::{
 };
 use common::{
     Agent, App, Browser, Server, Ws, apps, apps_with, audit_events, quiet, receive_close,
-    receive_json, send_json, send_text, set_up, user_with,
+    receive_json,
+    relay::{relays_between, turn_client},
+    send_json, send_text, set_up, user_with,
 };
 use futures_util::SinkExt;
 use meshrmm_server::{
@@ -912,45 +914,6 @@ async fn ending_a_session_needs_no_websocket() {
     }
 }
 
-/// A TURN client with a session's credentials, on a loopback socket.
-async fn turn_client(server: SocketAddr, username: &str, password: &str) -> Client {
-    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let client = Client::new(ClientConfig {
-        stun_serv_addr: server.to_string(),
-        turn_serv_addr: server.to_string(),
-        username: username.to_owned(),
-        password: password.to_owned(),
-        realm: String::new(),
-        software: String::new(),
-        rto_in_ms: 0,
-        conn: Arc::new(socket),
-        vnet: None,
-    })
-    .await
-    .unwrap();
-    client.listen().await.unwrap();
-    client
-}
-
-/// Whether a datagram gets from one relay to the other. Each side keeps
-/// sending, so both have the permission the other's packets need.
-async fn relays_between(one: &impl Conn, two: &impl Conn) -> bool {
-    let (one_address, two_address) = (one.local_addr().unwrap(), two.local_addr().unwrap());
-    let mut buffer = [0; 64];
-    for _ in 0..10 {
-        let _ = two.send_to(b"knock", one_address).await;
-        let _ = one.send_to(b"hello", two_address).await;
-        if let Ok(Ok((length, from))) =
-            tokio::time::timeout(Duration::from_millis(200), two.recv_from(&mut buffer)).await
-        {
-            assert_eq!(&buffer[..length], b"hello");
-            assert_eq!(from, one_address);
-            return true;
-        }
-    }
-    false
-}
-
 fn turn_config() -> Config {
     Config::from_toml(
         r#"
@@ -1046,6 +1009,87 @@ async fn sessions_relay_through_the_built_in_turn_server() {
         for client in [viewer, peer, late] {
             client.close().await.unwrap();
         }
+        app.state.turn.stop().await;
+        app.finish().await;
+    }
+}
+
+/// [`turn_config`] for a server that terminates TLS itself, with certificate
+/// files.
+fn files_turn_config() -> Config {
+    Config::from_toml(
+        r#"
+        public_url = "https://rmm.example.com"
+        tls = { mode = "files", cert_path = "/etc/meshrmm/cert.pem", key_path = "/etc/meshrmm/key.pem" }
+        turn = { host = "127.0.0.1", listen = "127.0.0.1:0", relay_port_min = 42000, relay_port_max = 42999 }
+    "#,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn viewers_also_get_turn_over_tls_on_the_https_port() {
+    for app in apps().await {
+        let address = app
+            .state
+            .turn
+            .start(&files_turn_config())
+            .await
+            .unwrap()
+            .unwrap();
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let live = start(&app, &mut admin, &agent, &mut control).await;
+
+        // The Agent gets STUN and TURN over UDP; the viewer gets those, and
+        // TURN over TLS where the website is, with the same credentials.
+        let agents = live.request["ice_servers"].as_array().unwrap();
+        assert_eq!(agents.len(), 2, "{}", app.name);
+        let port = address.port();
+        assert_eq!(
+            agents[1]["urls"],
+            json!([format!("turn:127.0.0.1:{port}?transport=udp")])
+        );
+        let viewers = live.bootstrap["ice_servers"].as_array().unwrap();
+        assert_eq!(viewers[..2], agents[..], "{}", app.name);
+        assert_eq!(
+            viewers[2..],
+            [json!({
+                "urls": ["turns:rmm.example.com:443?transport=tcp"],
+                "username": live.id,
+                "credential": agents[1]["credential"],
+            })],
+            "{}",
+            app.name
+        );
+
+        // Resuming gives each the same again.
+        let resumed = live.post(&mut admin, "resume").await;
+        assert_eq!(resumed.status, 200, "{:?}", resumed.body);
+        assert_eq!(resumed.body["ice_servers"], live.bootstrap["ice_servers"]);
+        let refreshed = receive_json(&mut control).await;
+        assert_eq!(refreshed["ice_servers"], live.request["ice_servers"]);
+
+        // The Remote app, a webrtc-rs peer, leaves it out and relays over UDP.
+        let tunnel = server.ws_url(&format!(
+            "/v1/remote/sessions/{}/relay?role=client",
+            live.id
+        ));
+        let relay = SessionRelay::prepare(
+            serde_json::from_value(live.bootstrap["ice_servers"].clone()).unwrap(),
+            &url::Url::parse(&tunnel).unwrap(),
+            &live.client_token,
+        )
+        .await;
+        assert!(!relay.tunneled(), "{}", app.name);
+        let without: Vec<meshrmm_protocol_types::IceServer> =
+            serde_json::from_value(live.request["ice_servers"].clone()).unwrap();
+        assert_eq!(relay.ice_servers(), without, "{}", app.name);
+
+        assert_eq!(live.post(&mut admin, "end").await.status, 204);
+        assert_eq!(receive_json(&mut control).await, live.ended());
         app.state.turn.stop().await;
         app.finish().await;
     }

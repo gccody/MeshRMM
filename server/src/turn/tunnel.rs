@@ -3,12 +3,14 @@
 //!
 //! A peer opens `GET /v1/remote/sessions/{id}/relay` as a WebSocket and sends
 //! each datagram it would send to the TURN server's UDP port (STUN, TURN or
-//! ChannelData) as one binary message; the server answers the same way. The
-//! TURN server reads every tunnel through one more listener, [`Listener`],
-//! which gives each tunnel an address of its own, so a tunneled peer's
-//! allocation is like any other: authenticated with the session's
-//! credentials, relayed from the usual ports, and closed with the session.
-//! The media inside the datagrams stays encrypted end to end.
+//! ChannelData) as one binary message; the server answers the same way. A
+//! browser can't, and speaks TURN over TLS to the HTTPS port instead (see
+//! [`stream`](super::stream)). The TURN server reads every tunnel and every
+//! such connection through one more listener, [`Listener`], which gives each
+//! an address of its own, so a tunneled peer's allocation is like any other:
+//! authenticated with the session's credentials, relayed from the usual
+//! ports, and closed with the session. The media inside the datagrams stays
+//! encrypted end to end.
 //!
 //! A tunnel is a TCP connection, which would queue datagrams without bound
 //! while the network is slow. Past a short backlog towards the peer they are
@@ -57,8 +59,11 @@ struct Tunnels {
 }
 
 struct OpenTunnel {
-    session_id: String,
-    role: &'static str,
+    /// The session it relays for. A TLS connection's is known only once its
+    /// TURN client names it ([`Listener::bind`]).
+    session_id: Option<String>,
+    /// A WebSocket tunnel's peer, whose next tunnel replaces it.
+    role: Option<&'static str>,
     outbound: mpsc::Sender<Vec<u8>>,
 }
 
@@ -81,11 +86,27 @@ impl Listener {
 
     /// A tunnel for the session's `role` peer. The one it had closes.
     pub fn open(self: &Arc<Self>, session_id: &str, role: &'static str) -> Tunnel {
-        let (outbound, receiver) = mpsc::channel(OUTBOUND_BACKLOG);
         let mut tunnels = self.tunnels();
-        tunnels
-            .by_address
-            .retain(|_, open| open.session_id != session_id || open.role != role);
+        tunnels.by_address.retain(|_, open| {
+            open.session_id.as_deref() != Some(session_id) || open.role != Some(role)
+        });
+        self.insert(&mut tunnels, Some(session_id.to_owned()), Some(role))
+    }
+
+    /// A tunnel for a TURN client's own connection, which belongs to no
+    /// session until it is [bound](Self::bind).
+    pub fn open_unbound(self: &Arc<Self>) -> Tunnel {
+        let mut tunnels = self.tunnels();
+        self.insert(&mut tunnels, None, None)
+    }
+
+    fn insert(
+        self: &Arc<Self>,
+        tunnels: &mut Tunnels,
+        session_id: Option<String>,
+        role: Option<&'static str>,
+    ) -> Tunnel {
+        let (outbound, receiver) = mpsc::channel(OUTBOUND_BACKLOG);
         let address = loop {
             let address = tunnel_address(tunnels.opened);
             tunnels.opened = tunnels.opened.wrapping_add(1);
@@ -96,7 +117,7 @@ impl Listener {
         tunnels.by_address.insert(
             address,
             OpenTunnel {
-                session_id: session_id.to_owned(),
+                session_id,
                 role,
                 outbound,
             },
@@ -109,11 +130,28 @@ impl Listener {
         }
     }
 
+    /// Makes the tunnel at `address` the session's, so that it closes when
+    /// the session ends. Returns whether it is still open.
+    pub fn bind(&self, address: SocketAddr, session_id: &str) -> bool {
+        match self.tunnels().by_address.get_mut(&address) {
+            Some(open) => {
+                open.session_id = Some(session_id.to_owned());
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Closes the session's tunnels.
     pub fn close_session(&self, session_id: &str) {
         self.tunnels()
             .by_address
-            .retain(|_, open| open.session_id != session_id);
+            .retain(|_, open| open.session_id.as_deref() != Some(session_id));
+    }
+
+    /// Closes every tunnel.
+    pub fn close_all(&self) {
+        self.tunnels().by_address.clear();
     }
 }
 
@@ -183,11 +221,11 @@ impl Conn for Listener {
 /// One peer's tunnel. It closes when it is dropped, replaced, or its session
 /// ends.
 pub struct Tunnel {
-    address: SocketAddr,
-    listener: Arc<Listener>,
-    inbound: mpsc::Sender<(Vec<u8>, SocketAddr)>,
+    pub(super) address: SocketAddr,
+    pub(super) listener: Arc<Listener>,
+    pub(super) inbound: mpsc::Sender<(Vec<u8>, SocketAddr)>,
     /// Ends when the listener closes the tunnel.
-    outbound: mpsc::Receiver<Vec<u8>>,
+    pub(super) outbound: mpsc::Receiver<Vec<u8>>,
 }
 
 impl Drop for Tunnel {
@@ -299,6 +337,35 @@ mod tests {
             queued += 1;
         }
         assert_eq!(queued, OUTBOUND_BACKLOG);
+    }
+
+    #[tokio::test]
+    async fn a_tls_connections_tunnel_closes_with_the_session_it_names() {
+        let listener = Arc::new(Listener::default());
+        let mut unbound = listener.open_unbound();
+        let mut named = listener.open_unbound();
+        let mut other = listener.open_unbound();
+        assert!(listener.bind(named.address, "s1"));
+        assert!(listener.bind(other.address, "s2"));
+        // The session's WebSocket tunnels and its TLS connections don't
+        // replace each other.
+        let mut viewer = listener.open("s1", "client");
+        listener.close_session("s1");
+        assert_eq!(named.outbound.recv().await, None);
+        assert_eq!(viewer.outbound.recv().await, None);
+        for tunnel in [&mut unbound, &mut other] {
+            listener.send_to(b"open", tunnel.address).await.unwrap();
+            assert_eq!(tunnel.outbound.recv().await.unwrap(), b"open");
+        }
+        // A closed tunnel can't be bound.
+        let closed = named.address;
+        drop(named);
+        assert!(!listener.bind(closed, "s3"));
+
+        // Stopping the TURN server closes every tunnel.
+        listener.close_all();
+        assert_eq!(unbound.outbound.recv().await, None);
+        assert_eq!(other.outbound.recv().await, None);
     }
 
     #[tokio::test]

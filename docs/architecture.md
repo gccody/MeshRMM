@@ -71,8 +71,10 @@ One Cargo workspace. `cargo build` builds the Agent and the viewer
 5. **WebRTC.** The peers connect directly when they can, and through the
    server's TURN relay otherwise. A native peer whose network blocks UDP
    reaches the relay through a WebSocket on the HTTPS port instead (see
-   [relay tunnels](#relay-tunnels)); a browser can't. Each checks the
-   other's DTLS certificate against the fingerprint signaling delivered.
+   [relay tunnels](#relay-tunnels)), and a browser through TURN over TLS on
+   the same port, when the server terminates TLS itself (see [TURN over
+   TLS](#turn-over-tls)). Each checks the other's DTLS certificate against
+   the fingerprint signaling delivered.
    See [transport security](transport-security.md).
 
 A session that has not seen its first viewer has at least 15 minutes to
@@ -116,6 +118,44 @@ The code is `crates/signaling-client/src/relay.rs` and
 `server/src/turn/tunnel.rs`; `server/tests/remote_sessions.rs` connects two
 WebRTC peers that have only their tunnels.
 
+### TURN over TLS
+
+A browser can open neither a tunnel nor a local port, but it can reach a
+TURN server over TLS. When the server terminates TLS itself (`acme` or
+`files` mode), a session's viewer gets one more ICE server,
+`turns:{host}:{port}?transport=tcp` with `public_url`'s host and port and the
+session's TURN credentials. The Agent doesn't, and the Remote app leaves it
+out, since webrtc-rs relays only over UDP. Behind a reverse proxy there is no
+such server: the proxy carries only HTTP.
+
+The HTTPS listener tells TURN from HTTP once the TLS handshake is done. A
+connection that agreed on `h2` or `http/1.1` with ALPN is HTTP, and one that
+agreed on `stun.turn` (RFC 7443) is TURN. One that agreed on nothing, as a
+TURN client that offers no ALPN does, is TURN if its first byte is 0x00 or
+0x01, which begins a STUN message and no HTTP request; that byte is read
+under the deadline for HTTP to start, and HTTP reads it again otherwise. A TURN
+connection is handed to the TURN server, out of reach of HTTP's deadlines and
+of the graceful shutdown's wait, and the TURN server reads it through the
+tunnels' listener, with an address of its own in 240.0.0.0/4.
+
+On the stream each message is framed by its header (RFC 8656, section 12.5):
+a STUN message is its 20-byte header and the length the header names, and
+ChannelData is its 4-byte header and the length it names, padded to a
+multiple of four bytes. The server strips the padding on the way in and adds
+it on the way out. Anything else, or a message longer than 1,500 bytes, the
+most the TURN server reads, closes the connection.
+
+The connection belongs to the session that its TURN client names in the
+USERNAME of its requests, which the second Allocate carries. It must name a
+live session within 15 seconds and may not name another one; the session's
+end closes it, as it closes tunnels. It also closes after 11 minutes without
+a message from the browser, whose TURN client refreshes its allocation and
+permissions well within that, and when a write to it takes 10 seconds.
+Datagrams for a browser that doesn't keep up are dropped past a short
+backlog, as for a tunnel. The code is `server/src/serve.rs` and
+`server/src/turn/stream.rs`; `server/tests/tls.rs` allocates and relays over
+TLS beside HTTP/1.1 and HTTP/2 on one listener.
+
 ### Channels
 
 | Channel | Delivery | Carries |
@@ -157,8 +197,9 @@ input.
   are. `website`: the embedded pages.
 - `serve`: the listener, on axum-server, in each TLS mode: socket options,
   the timeouts for a TLS handshake and for HTTP to start, hyper's
-  header-read timeout and HTTP/2 pings, TLS session tickets, and certificate
-  file reloads. See [connections](self-hosting.md#connections).
+  header-read timeout and HTTP/2 pings, TLS session tickets, certificate
+  file reloads, and handing TURN over TLS to the TURN server. See
+  [connections](self-hosting.md#connections).
 - `auth`: passwords (Argon2id), TOTP and recovery codes, passkeys, OIDC and
   server-side sessions. `scim`: SCIM 2.0 users and groups; the lookups an
   identity provider sends for each user and group on every sync (`userName`,
@@ -168,8 +209,8 @@ input.
   permission list and roles. `audit`, `mail`.
 - `api`: the `/v1` handlers, one file per area.
 - `realtime`: see below.
-- `turn`: the built-in STUN/TURN server, its per-session credentials, and
-  the relay tunnels.
+- `turn`: the built-in STUN/TURN server, its per-session credentials, the
+  relay tunnels, and TURN over TLS on the HTTPS port.
 - `downloads`: the release's Agent and viewer builds, the update manifest,
   and Developer ID signing of the macOS builds.
 - `secrets`: the instance key, which encrypts secrets in the database and
@@ -255,7 +296,8 @@ task.
   deadline, resume, end and expiry. Its record is persisted in
   `remote_sessions`. A peer's relay tunnel
   (`/v1/remote/sessions/{id}/relay`) is checked with the same token and
-  belongs to the TURN server, which closes it when the session ends.
+  belongs to the TURN server, which closes it when the session ends, as it
+  closes a browser's TURN connection on the HTTPS port.
 - **Presence**: a broadcast channel. Coordinators publish Agents going
   online, offline and updating; the enrollment, deletion, company, tag and
   notes handlers publish catalog changes, including companies and tags

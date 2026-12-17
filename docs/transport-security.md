@@ -42,7 +42,10 @@ Screen, audio, input, clipboard, files and chat use WebRTC data channels,
 which WebRTC encrypts with DTLS 1.2; the WebRTC stack has no DTLS 1.3. A TURN
 relay forwards the encrypted traffic and cannot read it. That holds for a
 peer that reaches the relay through the HTTPS port as well: its tunnel is a
-TLS 1.3 WebSocket that carries the same DTLS datagrams.
+TLS 1.3 WebSocket that carries the same DTLS datagrams. A browser that
+relays through the HTTPS port speaks TURN over TLS to it instead, under the
+browser's TLS settings and with the website's certificate, and that carries
+the same DTLS datagrams too.
 
 The DTLS defaults allow only ECDHE with AES-128-GCM-SHA256 or
 ChaCha20-Poly1305-SHA256. A peer that offers only CBC suites cannot connect.
@@ -117,7 +120,9 @@ account's or a device's access on the server; do that in the website.
   would log the token. It works only for that session.
 - TURN credentials are issued per session, signed with the server's instance
   key, and stop working when the session ends. A relay tunnel takes the
-  peer's session token, and the session's end closes it.
+  peer's session token, and the session's end closes it. A browser's TURN
+  connection on the HTTPS port belongs to the session whose credentials it
+  uses, and the session's end closes it too.
 - The website's sign-in is a server-side session behind an HttpOnly
   `__Host-` cookie, with same-origin checks on every change.
 
