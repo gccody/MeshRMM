@@ -29,7 +29,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { type ComponentType, Fragment, type ReactNode, useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { usePopover } from "../../lib/use-popover";
 import { DEFAULT_DEVICE_FILTERS, NO_COMPANY, serializeDeviceFilters } from "../agents/device-filters";
 import { companyName } from "../agents/model";
@@ -297,6 +297,7 @@ function ToolsMenu({ agent, tools }: { agent: Agent; tools: readonly Tool[] }) {
 // Everything else to do with the device.
 function MoreMenu({ agent, busy, onOpen }: { agent: Agent; busy: boolean; onOpen: (dialog: DeviceDialog, opener: HTMLElement | null) => void }) {
   const { can, remote, deleteAgent } = useWorkspace();
+  const navigate = useNavigate();
   const { open, setOpen, close, container, trigger } = usePopover();
   const choose = (dialog: DeviceDialog) => {
     close();
@@ -319,7 +320,7 @@ function MoreMenu({ agent, busy, onOpen }: { agent: Agent; busy: boolean; onOpen
           {can("devices.delete") && (
             <>
               <hr />
-              <button type="button" className="danger" disabled={busy} onClick={() => { close(); void deleteAgent(agent); }}><Trash2 size={16} aria-hidden="true" />Delete device</button>
+              <button type="button" className="danger" disabled={busy} onClick={() => { close(); void deleteAgent(agent).then((deleted) => { if (deleted) void navigate("/"); }); }}><Trash2 size={16} aria-hidden="true" />Delete device</button>
             </>
           )}
         </div>

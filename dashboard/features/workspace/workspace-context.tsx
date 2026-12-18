@@ -29,7 +29,8 @@ export type Workspace = {
   // Update events for pages to follow.
   updates: UpdateFeed;
   remote: ReturnType<typeof useRemoteHandoff>;
-  deleteAgent: (agent: Agent) => Promise<void>;
+  // Whether it deleted the device: the user may cancel, or the server refuse.
+  deleteAgent: (agent: Agent) => Promise<boolean>;
   deletingId: string | null;
   // Errors from device actions, per source; a null message clears one source.
   actionErrors: ActionErrors;

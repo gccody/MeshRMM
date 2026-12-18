@@ -160,17 +160,19 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
     const confirmed = window.confirm(
       `Delete ${agent.name}? The Agent will uninstall itself and remove its local files. If it is offline, cleanup will run the next time it connects.`,
     );
-    if (!confirmed) return;
+    if (!confirmed) return false;
     setDeletingId(agent.id);
     reportActionError("delete", null);
     try {
       const response = await authorizedFetch(`/v1/agents/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
       if (!response.ok) throw new Error(await errorMessage(response, "The device could not be deleted."));
       // The server publishes agent_deleted to the event socket.
+      return true;
     } catch (requestError) {
       if (!(requestError instanceof AuthenticationRequired)) {
         reportActionError("delete", requestError instanceof Error ? requestError.message : "The device could not be deleted.");
       }
+      return false;
     } finally {
       setDeletingId(null);
     }
