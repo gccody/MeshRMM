@@ -405,7 +405,7 @@ yet.
 | Static screen sharpened after a keyframe | Yes | Yes | Yes |
 | Quality presets, grayscale Ultra data saver | Yes | Yes | Yes |
 | Choose a monitor | Yes | Yes | Yes |
-| All displays in one view | Yes | Yes | X11 only |
+| All displays in one view | Yes | Yes | Partly: X11, GNOME, KDE and wlroots; KDE and wlroots untested end to end |
 | Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, another seat's |
 | Follows the user to sign-in, lock and UAC screens | Yes | Lock screen yes; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland by unlocking |
 | Follows a switch of user at the console | Yes | Yes | Yes |
@@ -471,7 +471,17 @@ yet.
   encoder's largest picture when larger (3840 × 2160 in software). A Mac captures each display in its own
   ScreenCaptureKit stream, scaled to its place in one picture that fits
   3840 × 2160, and draws them together (`agent/src/remote/macos/capture.rs`).
-  Wayland compositors capture one output at a time.
+  Wayland compositors capture one output at a time, so a Wayland session
+  captures each output in its own stream (Mutter screencast, KWin
+  screencast or wlr-screencopy), in memory rather than GPU memory, and
+  draws them on the CPU into one picture laid out as the outputs are, at
+  the finest scale any is captured at and scaled down to fit 3840 × 2160
+  (`agent/src/remote/linux/capture/composite.rs`). GNOME records every
+  output in one screencast session, so a session offered as one of its own
+  points through Mutter's remote desktop session on the stream of the
+  output under the pointer (`mutter.rs`); others take the uinput pointer
+  over the whole desktop as for one display. Only GNOME is tested end to
+  end; KDE and wlroots share the compositing and are unit-tested.
 - **Sessions.** The background desktop is a Windows concept. A Linux
   Agent offers, beside the console (logind's active session on `seat0`),
   every session whose display server draws while it is not on the console,

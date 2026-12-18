@@ -2,6 +2,7 @@
 //! session's environment says which one runs it: X11 sessions are captured
 //! through the X server, and Wayland sessions through their compositor,
 //! since Wayland has no common capture interface without a prompt.
+mod composite;
 mod kwin;
 mod mutter;
 mod pacing;
@@ -63,6 +64,21 @@ pub(crate) trait Backend: Send {
         settings: CaptureSettings,
         sink: FrameSink,
     ) -> anyhow::Result<Box<dyn Stream>>;
+    /// Starts capturing each of `outputs`, sending each one's frames to its
+    /// own sink in `sinks`, as one capture: the outputs All displays shows.
+    fn start_each(
+        &mut self,
+        outputs: &[Output],
+        settings: CaptureSettings,
+        sinks: Vec<FrameSink>,
+    ) -> anyhow::Result<Box<dyn Stream>> {
+        let streams = outputs
+            .iter()
+            .zip(sinks)
+            .map(|(output, sink)| self.start(output, settings.clone(), sink))
+            .collect::<anyhow::Result<_>>()?;
+        Ok(Box::new(composite::Streams::new(streams)))
+    }
     /// Adds a virtual monitor of `size` and starts capturing it, for a
     /// session with no monitor. Where the monitor belongs to the capture it
     /// goes when the capture stops; otherwise the backend removes it when
@@ -90,7 +106,9 @@ pub(crate) fn x11_session() -> bool {
     !wayland_session() && std::env::var_os("DISPLAY").is_some()
 }
 
-/// The capture backend for this process's session.
+/// The capture backend for this process's session. A Wayland compositor
+/// captures one output at a time; All displays is added to it, composited
+/// from a capture of each.
 pub(crate) fn detect() -> anyhow::Result<Box<dyn Backend>> {
     if !wayland_session() {
         if std::env::var_os("DISPLAY").is_some() {
@@ -98,6 +116,11 @@ pub(crate) fn detect() -> anyhow::Result<Box<dyn Backend>> {
         }
         bail!("this session has no display server to capture");
     }
+    Ok(Box::new(composite::AllDisplays(detect_wayland()?)))
+}
+
+/// The capture backend for this process's Wayland session.
+fn detect_wayland() -> anyhow::Result<Box<dyn Backend>> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let mut globals = wayland::Globals::list()?;
     if desktop.split(':').any(|name| name == "GNOME") || mutter::available() {
