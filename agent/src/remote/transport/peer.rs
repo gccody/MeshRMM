@@ -11,20 +11,25 @@ use webrtc::peer_connection::{
 };
 use webrtc::stats::StatsReportType;
 
+/// Logs how much the connection has sent and received. Only the ICE
+/// transport's byte counts are measured: webrtc-rs leaves its candidate pair
+/// statistics, such as the round-trip time, at zero.
 pub(super) async fn log_network_stats(peer: &RTCPeerConnection) {
-    for report in peer.get_stats().await.reports.into_values() {
-        if let StatsReportType::CandidatePair(pair) = report
-            && pair.nominated
-        {
-            tracing::info!(
-                rtt_ms = pair.current_round_trip_time * 1_000.0,
-                available_outgoing_bitrate = pair.available_outgoing_bitrate,
-                packets_sent = pair.packets_sent,
-                bytes_sent = pair.bytes_sent,
-                "WebRTC network statistics"
-            );
-        }
+    if let Some((bytes_sent, bytes_received)) = transport_bytes(peer.get_stats().await.reports) {
+        tracing::info!(bytes_sent, bytes_received, "WebRTC network statistics");
     }
+}
+
+/// The ICE transport's bytes sent and received, from a statistics report.
+fn transport_bytes(
+    reports: impl IntoIterator<Item = (String, StatsReportType)>,
+) -> Option<(usize, usize)> {
+    reports.into_iter().find_map(|(_, report)| match report {
+        StatsReportType::Transport(transport) => {
+            Some((transport.bytes_sent, transport.bytes_received))
+        }
+        _ => None,
+    })
 }
 
 pub(super) async fn create_peer(
@@ -93,4 +98,33 @@ pub(super) async fn create_peer(
         })
     }));
     Ok(peer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use webrtc::stats::{ICETransportStats, RTCStatsType};
+
+    #[test]
+    fn network_statistics_count_the_ice_transport_bytes() {
+        let transport = |bytes_sent, bytes_received| ICETransportStats {
+            timestamp: tokio::time::Instant::now(),
+            stats_type: RTCStatsType::Transport,
+            id: String::new(),
+            bytes_received,
+            bytes_sent,
+        };
+        let reports = [
+            (
+                "sctp_transport".to_owned(),
+                StatsReportType::SCTPTransport(transport(1, 2)),
+            ),
+            (
+                "ice_transport".to_owned(),
+                StatsReportType::Transport(transport(4_096, 512)),
+            ),
+        ];
+        assert_eq!(transport_bytes(reports), Some((4_096, 512)));
+        assert_eq!(transport_bytes([]), None);
+    }
 }
