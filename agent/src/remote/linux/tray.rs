@@ -381,6 +381,30 @@ fn icon_pixmaps() -> Vec<Pixmap> {
     pixmap_from_ico(ICON).into_iter().collect()
 }
 
+/// The tray icon as RGBA rows, top down, with its width and height, for the
+/// Agent's windows.
+pub(super) fn icon_rgba() -> Option<(u32, u32, Vec<u8>)> {
+    let (width, height, argb) = pixmap_from_ico(ICON)?;
+    let rgba = argb
+        .chunks_exact(4)
+        .flat_map(|pixel| [pixel[1], pixel[2], pixel[3], pixel[0]])
+        .collect();
+    Some((width as u32, height as u32, rgba))
+}
+
+/// The tray icon as a PNG, for the desktop entry, which names the icon the
+/// desktop shows for the Agent's windows.
+pub(crate) fn icon_png() -> anyhow::Result<Vec<u8>> {
+    let (width, height, rgba) =
+        icon_rgba().ok_or_else(|| anyhow::anyhow!("the Agent's icon does not decode"))?;
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(&rgba)?;
+    Ok(png)
+}
+
 pub(super) fn pixmap_from_ico(ico: &[u8]) -> Option<Pixmap> {
     let word = |offset: usize| -> Option<u32> {
         Some(u32::from_le_bytes(
@@ -419,6 +443,15 @@ mod tests {
         // Not blank: some pixels are opaque.
         assert!(pixels.chunks_exact(4).any(|pixel| pixel[0] == 255));
         assert!(pixmap_from_ico(&ICON[..40]).is_none());
+    }
+
+    #[test]
+    fn the_icon_encodes_as_a_png() {
+        let png = icon_png().unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(png));
+        let reader = decoder.read_info().unwrap();
+        assert_eq!((reader.info().width, reader.info().height), (32, 32));
+        assert_eq!(reader.info().color_type, png::ColorType::Rgba);
     }
 
     #[test]
