@@ -16,6 +16,7 @@ mod chat_window;
 pub(crate) mod credential_dialog;
 mod cursor;
 pub(crate) mod display;
+pub(crate) mod dmabuf;
 mod encoder;
 mod fonts;
 pub(crate) mod input;

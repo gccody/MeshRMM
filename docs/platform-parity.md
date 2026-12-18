@@ -440,13 +440,18 @@ yet.
   Its headers are checked against ffmpeg's parsers, and its driver
   parameters follow ffmpeg's VA-API encoders, but none of its tests has
   had a VA-API encoder to run on; they pass by skipping without one.
-- **Frames reach the hardware encoder through the CPU.** Every Linux
-  capture delivers frames in shared memory (MIT-SHM, PipeWire shared-memory
-  buffers, wlr-screencopy), so the Agent converts them to YUV on the CPU and
-  copies the picture into the input buffer NVENC allocates, or the VA-API
-  surface, which the driver uploads. Windows keeps frames on the GPU from
-  capture to encoder; Linux would need PipeWire's DMA-BUF buffers imported
-  into CUDA or VA-API to do the same.
+- **Frames reach VA-API through the CPU.** On GNOME and KDE Plasma on
+  Wayland with NVENC, the Agent asks PipeWire for DMA-BUF frames, imports
+  them into EGL, converts them to YUV with OpenGL ES and copies the planes
+  into CUDA memory NVENC reads, so frames stay on the GPU from compositor to
+  encoder (`agent/src/remote/linux/encoder/gpu.rs`). A DMA-BUF the Agent
+  can't import renegotiates the screencast to shared memory. VA-API, X11
+  (MIT-SHM) and wlroots compositors (wlr-screencopy) still deliver frames in
+  shared memory, which the Agent converts to YUV on the CPU and copies into
+  the VA-API surface or NVENC's input buffer. With VA-API on Wayland, GPU
+  frames aren't asked for. VA-API would need the conversion to render into
+  its surfaces, exported as DMA-BUFs. On NVIDIA, the driver marks linear
+  DMA-BUFs external-only, so only tiled modifiers are offered.
 - **Linux scales displays larger than the encoder's largest picture** down
   to fit, keeping their shape. NVENC and VA-API report their own limits.
   NVENC's are 4096 × 4096 for H.264 and 8192 × 8192 for H.265 on current

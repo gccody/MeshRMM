@@ -5,9 +5,11 @@
 //! All are configured like the other platforms' encoders: real time, screen
 //! content, no frame reordering and keyframes only on request.
 //!
-//! Frames are converted on the CPU to planar YUV with the BT.709
-//! limited-range matrix the Windows software encoder uses, and encoded on
-//! their own thread, newest first: a frame that arrives while another is
+//! Frames are converted to planar YUV with the BT.709 limited-range matrix
+//! the Windows software encoder uses: on the CPU, or for a DMA-BUF frame
+//! with NVENC, on the GPU (`gpu`), which keeps the frame in GPU memory
+//! from the compositor to the encoder. They are encoded on their own
+//! thread, newest first: a frame that arrives while another is
 //! being encoded replaces any that is still waiting. After a keyframe, a
 //! screen that stops changing is encoded again for a while to sharpen it, as
 //! on Windows and macOS (`StaticRefinement`).
@@ -18,9 +20,12 @@
 //! 4:2:0 goes on in software, and other profiles end the stream, so the next
 //! start tries the other hardware encoder, or offers the viewer another
 //! profile.
+mod gl;
+mod gpu;
 mod nvenc;
 mod vaapi;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,6 +40,8 @@ use openh264::formats::YUVSlices;
 #[path = "../../../windows/remote-screen/src/refinement.rs"]
 mod refinement;
 use refinement::StaticRefinement;
+
+use super::dmabuf::{DmaBufFormat, DmaBufFrame};
 
 /// The most frames a second any encoder here takes: hardware encoders'.
 pub(crate) const MAX_FRAMES_PER_SECOND: u32 = 60;
@@ -238,7 +245,7 @@ impl StreamProfile {
 
 /// A planar picture with even dimensions, ready to encode: full-size luma,
 /// and chroma planes of half its width and height in 4:2:0 and of its full
-/// size in 4:4:4.
+/// size in 4:4:4. It is in memory, or with `on_device` in GPU memory.
 #[derive(Default)]
 struct Picture {
     width: usize,
@@ -248,9 +255,35 @@ struct Picture {
     u: Vec<u8>,
     v: Vec<u8>,
     timestamp_us: u64,
+    /// GPU memory for pictures converted on the GPU, kept for the next.
+    device: Option<nvenc::DevicePicture>,
+    /// Whether the picture is in `device` rather than the planes.
+    on_device: bool,
 }
 
 impl Picture {
+    /// The picture in GPU memory, when it is there.
+    fn device(&self) -> Option<&nvenc::DevicePicture> {
+        self.device.as_ref().filter(|_| self.on_device)
+    }
+
+    /// Brings a picture in GPU memory into the planes, for an encoder that
+    /// reads memory.
+    fn download(&mut self) -> anyhow::Result<()> {
+        if !self.on_device {
+            return Ok(());
+        }
+        let device = self
+            .device
+            .take()
+            .expect("a picture on the device has device memory");
+        let downloaded = device.download(self);
+        self.device = Some(device);
+        downloaded?;
+        self.on_device = false;
+        Ok(())
+    }
+
     /// The width and height of each chroma plane.
     fn chroma_size(&self) -> (usize, usize) {
         chroma_size(self.width, self.height, self.chroma)
@@ -358,6 +391,7 @@ impl Picture {
         self.height = height;
         self.chroma = chroma;
         self.timestamp_us = frame.timestamp_us;
+        self.on_device = false;
         let (chroma_width, chroma_height) = self.chroma_size();
         self.y.resize(width * height, 0);
         self.u.resize(chroma_width * chroma_height, 0);
@@ -717,6 +751,8 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
+    /// Whether the encoder in use reads pictures in GPU memory.
+    device_input: AtomicBool,
 }
 
 /// The hardware encoders that failed on a codec and chroma in this
@@ -786,6 +822,12 @@ pub(crate) struct VideoEncoder {
     profile: StreamProfile,
     pool: BandPool,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Takes DMA-BUF frames, with an encoder on a GPU that can.
+    gpu: Option<Mutex<gpu::GpuInput>>,
+    /// The DMA-BUF formats `gpu` imports.
+    dmabuf_formats: Option<Arc<[DmaBufFormat]>>,
+    /// Set once converting on the GPU failed; frames are then read back.
+    conversion_failed: AtomicBool,
 }
 
 impl VideoEncoder {
@@ -809,9 +851,22 @@ impl VideoEncoder {
             frames_per_second = profile.frames_per_second,
             "starting the video encoder"
         );
+        let gpu = (profile.kind == EncoderKind::Nvenc)
+            .then(|| match gpu::GpuInput::for_nvenc() {
+                Ok(gpu) => Some(gpu),
+                Err(error) => {
+                    tracing::info!(error = %format!("{error:#}"), "DMA-BUF frames can't be converted on the GPU; frames come through memory");
+                    None
+                }
+            })
+            .flatten();
+        let dmabuf_formats = gpu
+            .as_ref()
+            .map(|gpu| Arc::<[DmaBufFormat]>::from(gpu.formats()));
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             wake: Condvar::new(),
+            device_input: AtomicBool::new(gpu.is_some()),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -833,7 +888,81 @@ impl VideoEncoder {
             profile,
             pool: BandPool::for_this_computer(),
             thread: Some(thread),
+            gpu: gpu.map(Mutex::new),
+            dmabuf_formats,
+            conversion_failed: AtomicBool::new(false),
         })
+    }
+
+    /// The DMA-BUF formats and modifiers [`submit_dmabuf`](Self::submit_dmabuf)
+    /// takes, when it takes any.
+    pub(crate) fn dmabuf_formats(&self) -> Option<Arc<[DmaBufFormat]>> {
+        self.dmabuf_formats.clone()
+    }
+
+    /// Converts a DMA-BUF `frame` and queues it in place of any frame still
+    /// waiting: on the GPU when the encoder reads GPU memory, otherwise
+    /// read back and converted on the CPU. Returns `false` when the frame
+    /// could not be imported, so the capture should send frames in memory.
+    pub(crate) fn submit_dmabuf(&self, frame: &DmaBufFrame<'_>) -> bool {
+        let Some(gpu) = &self.gpu else {
+            return false;
+        };
+        if frame.width < 2 || frame.height < 2 {
+            return true;
+        }
+        let mut gpu = gpu.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shared.device_input.load(Ordering::SeqCst)
+            && !self.conversion_failed.load(Ordering::SeqCst)
+        {
+            let mut picture = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .spare
+                .take()
+                .unwrap_or_default();
+            let converted = gpu.convert(
+                frame,
+                &mut picture,
+                self.settings.grayscale,
+                self.profile.chroma,
+                self.profile.max_size,
+            );
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            match converted {
+                Ok(()) => {
+                    state.spare = state.pending.replace(picture);
+                    drop(state);
+                    self.shared.wake.notify_one();
+                    return true;
+                }
+                Err(error) => {
+                    state.spare = Some(picture);
+                    drop(state);
+                    tracing::warn!(error = %format!("{error:#}"), "could not convert a frame on the GPU; reading frames back instead");
+                    self.conversion_failed.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        match gpu.read(frame) {
+            Ok(pixels) => {
+                self.submit(&RawFrame {
+                    data: pixels,
+                    width: frame.width,
+                    height: frame.height,
+                    stride: frame.width as usize * 4,
+                    layout: PixelLayout::Rgbx,
+                    timestamp_us: frame.timestamp_us,
+                });
+                true
+            }
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "could not read a DMA-BUF frame back");
+                false
+            }
+        }
     }
 
     /// What the encoder produces.
@@ -1147,6 +1276,12 @@ fn encode_frames(
             );
         }
         let (current, _) = engine.as_mut().expect("the engine was just created");
+        let reads_device = matches!(current, Engine::Hardware(Hardware::Nvenc(_)));
+        shared.device_input.store(reads_device, Ordering::SeqCst);
+        if !reads_device {
+            last.download()
+                .context("could not copy a picture from the GPU")?;
+        }
         if let Some(bitrate) = bitrate
             && bitrate != bits_per_second
         {

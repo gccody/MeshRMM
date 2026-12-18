@@ -1,6 +1,9 @@
 //! A PipeWire video stream from a compositor's screencast node. GNOME and
 //! KDE hand out their screen as PipeWire nodes, so the helper connects to
-//! the session's PipeWire daemon and receives the frames in shared memory.
+//! the session's PipeWire daemon and receives the frames: as DMA-BUFs in GPU
+//! memory when the encoder converts on the GPU and the compositor allocates
+//! a layout it imports, otherwise in shared memory. A DMA-BUF the encoder
+//! fails to import sends the stream back to shared memory for good.
 //!
 //! `libpipewire-0.3` is loaded when a capture starts, so the Agent runs on
 //! computers without it. The few functions, structures and SPA pods used
@@ -11,6 +14,7 @@
 //! converted: an early frame's buffer is held, newest first, and converted
 //! when its time comes, so the last frame of a burst is still shown.
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::os::fd::BorrowedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
@@ -21,11 +25,17 @@ use meshrmm_protocol::CursorShape;
 use super::FrameSink;
 use super::pacing::{Admit, FramePacer};
 use crate::remote::linux::cursor::ThemeShapes;
+use crate::remote::linux::dmabuf::{
+    DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_BGRA8888, DRM_FORMAT_BGRX8888,
+    DRM_FORMAT_RGBA8888, DRM_FORMAT_RGBX8888, DRM_FORMAT_XBGR8888, DRM_FORMAT_XRGB8888,
+    DmaBufFormat, DmaBufFrame, DmaBufPlane, GpuFrames,
+};
 use crate::remote::linux::encoder::{MAX_FRAMES_PER_SECOND, PixelLayout, RawFrame};
 
 // SPA types, from spa/utils/type.h.
 const SPA_TYPE_ID: u32 = 3;
 const SPA_TYPE_INT: u32 = 4;
+const SPA_TYPE_LONG: u32 = 5;
 const SPA_TYPE_RECTANGLE: u32 = 10;
 const SPA_TYPE_FRACTION: u32 = 11;
 const SPA_TYPE_OBJECT: u32 = 15;
@@ -38,6 +48,8 @@ const SPA_CHOICE_NONE: u32 = 0;
 const SPA_CHOICE_RANGE: u32 = 1;
 const SPA_CHOICE_ENUM: u32 = 3;
 const SPA_CHOICE_FLAGS: u32 = 4;
+const SPA_POD_PROP_FLAG_MANDATORY: u32 = 1 << 3;
+const SPA_POD_PROP_FLAG_DONT_FIXATE: u32 = 1 << 4;
 // spa/param/param.h
 const SPA_PARAM_ENUM_FORMAT: u32 = 3;
 const SPA_PARAM_FORMAT: u32 = 4;
@@ -47,6 +59,7 @@ const SPA_PARAM_META: u32 = 6;
 const SPA_FORMAT_MEDIA_TYPE: u32 = 1;
 const SPA_FORMAT_MEDIA_SUBTYPE: u32 = 2;
 const SPA_FORMAT_VIDEO_FORMAT: u32 = 0x20001;
+const SPA_FORMAT_VIDEO_MODIFIER: u32 = 0x20002;
 const SPA_FORMAT_VIDEO_SIZE: u32 = 0x20003;
 const SPA_FORMAT_VIDEO_FRAMERATE: u32 = 0x20004;
 const SPA_FORMAT_VIDEO_MAX_FRAMERATE: u32 = 0x20005;
@@ -61,6 +74,33 @@ const SPA_VIDEO_FORMAT_RGBA: u32 = 11;
 const SPA_VIDEO_FORMAT_BGRA: u32 = 12;
 const SPA_VIDEO_FORMAT_ARGB: u32 = 13;
 const SPA_VIDEO_FORMAT_ABGR: u32 = 14;
+
+/// Each SPA video format and the DRM format of the same pixels: SPA names
+/// the bytes in memory order, DRM the channels of a little-endian word.
+const DRM_FORMATS: [(u32, u32); 8] = [
+    (SPA_VIDEO_FORMAT_BGRX, DRM_FORMAT_XRGB8888),
+    (SPA_VIDEO_FORMAT_BGRA, DRM_FORMAT_ARGB8888),
+    (SPA_VIDEO_FORMAT_RGBX, DRM_FORMAT_XBGR8888),
+    (SPA_VIDEO_FORMAT_RGBA, DRM_FORMAT_ABGR8888),
+    (SPA_VIDEO_FORMAT_XRGB, DRM_FORMAT_BGRX8888),
+    (SPA_VIDEO_FORMAT_ARGB, DRM_FORMAT_BGRA8888),
+    (SPA_VIDEO_FORMAT_XBGR, DRM_FORMAT_RGBX8888),
+    (SPA_VIDEO_FORMAT_ABGR, DRM_FORMAT_RGBA8888),
+];
+
+fn spa_format_of(fourcc: u32) -> Option<u32> {
+    DRM_FORMATS
+        .iter()
+        .find(|&&(_, drm)| drm == fourcc)
+        .map(|&(spa, _)| spa)
+}
+
+fn drm_format_of(spa_format: u32) -> Option<u32> {
+    DRM_FORMATS
+        .iter()
+        .find(|&&(spa, _)| spa == spa_format)
+        .map(|&(_, drm)| drm)
+}
 // spa/param/buffers.h
 const SPA_PARAM_BUFFERS_DATA_TYPE: u32 = 6;
 const SPA_PARAM_META_TYPE: u32 = 1;
@@ -70,6 +110,7 @@ const SPA_META_CURSOR: u32 = 5;
 // spa/buffer/buffer.h
 const SPA_DATA_MEM_PTR: u32 = 1;
 const SPA_DATA_MEM_FD: u32 = 2;
+const SPA_DATA_DMABUF: u32 = 3;
 const SPA_CHUNK_FLAG_CORRUPTED: i32 = 1;
 // pipewire/stream.h
 const PW_DIRECTION_INPUT: c_int = 0;
@@ -307,8 +348,34 @@ impl PodWriter {
     }
 
     fn property(&mut self, key: u32) {
+        self.property_with(key, 0);
+    }
+
+    fn property_with(&mut self, key: u32, flags: u32) {
         self.u32(key);
-        self.u32(0);
+        self.u32(flags);
+    }
+
+    fn long(&mut self, value: u64) {
+        self.u32(8);
+        self.u32(SPA_TYPE_LONG);
+        self.0.extend_from_slice(&value.to_ne_bytes());
+    }
+
+    /// A choice among 64-bit `values`.
+    fn choice_long(&mut self, kind: u32, values: &[u64]) {
+        let words: Vec<[u32; 2]> = values
+            .iter()
+            .map(|value| {
+                let bytes = value.to_ne_bytes();
+                [
+                    u32::from_ne_bytes(bytes[..4].try_into().expect("four bytes")),
+                    u32::from_ne_bytes(bytes[4..].try_into().expect("four bytes")),
+                ]
+            })
+            .collect();
+        let values: Vec<&[u32]> = words.iter().map(|pair| &pair[..]).collect();
+        self.choice(kind, SPA_TYPE_LONG, 8, &values);
     }
 }
 
@@ -321,6 +388,26 @@ impl PodWriter {
 /// With `size` the format takes that size only: Mutter creates a virtual
 /// monitor at the size its consumer settles on.
 fn enum_format(frames_per_second: u32, size: Option<(u32, u32)>) -> Vec<u8> {
+    format_pod(frames_per_second, size, None)
+}
+
+/// What a DMA-BUF format offers: the SPA video format, and its modifiers;
+/// with one, the format is fixed to it.
+struct DmaBufOffer<'a> {
+    spa_format: u32,
+    modifiers: &'a [u64],
+}
+
+/// A format pod: in shared memory as [`enum_format`] says, or with
+/// `dmabuf`, one video format in GPU memory with the modifiers the encoder
+/// imports. The compositor allocates a buffer with one of them, picking it
+/// itself or, with several, leaving the choice to the stream
+/// (`DONT_FIXATE`).
+fn format_pod(
+    frames_per_second: u32,
+    size: Option<(u32, u32)>,
+    dmabuf: Option<DmaBufOffer<'_>>,
+) -> Vec<u8> {
     let sizes: [&[u32]; 3] = match &size {
         Some((width, height)) => [&[*width, *height], &[*width, *height], &[*width, *height]],
         None => [&[1920, 1080], &[1, 1], &[8192, 8192]],
@@ -332,22 +419,43 @@ fn enum_format(frames_per_second: u32, size: Option<(u32, u32)>) -> Vec<u8> {
         pod.property(SPA_FORMAT_MEDIA_SUBTYPE);
         pod.id(SPA_MEDIA_SUBTYPE_RAW);
         pod.property(SPA_FORMAT_VIDEO_FORMAT);
-        pod.choice(
-            SPA_CHOICE_ENUM,
-            SPA_TYPE_ID,
-            4,
-            &[
-                &[SPA_VIDEO_FORMAT_BGRA],
-                &[SPA_VIDEO_FORMAT_BGRA],
-                &[SPA_VIDEO_FORMAT_BGRX],
-                &[SPA_VIDEO_FORMAT_RGBX],
-                &[SPA_VIDEO_FORMAT_RGBA],
-                &[SPA_VIDEO_FORMAT_XRGB],
-                &[SPA_VIDEO_FORMAT_ARGB],
-                &[SPA_VIDEO_FORMAT_XBGR],
-                &[SPA_VIDEO_FORMAT_ABGR],
-            ],
-        );
+        match &dmabuf {
+            Some(offer) => pod.id(offer.spa_format),
+            None => pod.choice(
+                SPA_CHOICE_ENUM,
+                SPA_TYPE_ID,
+                4,
+                &[
+                    &[SPA_VIDEO_FORMAT_BGRA],
+                    &[SPA_VIDEO_FORMAT_BGRA],
+                    &[SPA_VIDEO_FORMAT_BGRX],
+                    &[SPA_VIDEO_FORMAT_RGBX],
+                    &[SPA_VIDEO_FORMAT_RGBA],
+                    &[SPA_VIDEO_FORMAT_XRGB],
+                    &[SPA_VIDEO_FORMAT_ARGB],
+                    &[SPA_VIDEO_FORMAT_XBGR],
+                    &[SPA_VIDEO_FORMAT_ABGR],
+                ],
+            ),
+        }
+        if let Some(offer) = &dmabuf {
+            match offer.modifiers {
+                [modifier] => {
+                    pod.property_with(SPA_FORMAT_VIDEO_MODIFIER, SPA_POD_PROP_FLAG_MANDATORY);
+                    pod.long(*modifier);
+                }
+                modifiers => {
+                    pod.property_with(
+                        SPA_FORMAT_VIDEO_MODIFIER,
+                        SPA_POD_PROP_FLAG_MANDATORY | SPA_POD_PROP_FLAG_DONT_FIXATE,
+                    );
+                    // An enumeration starts with its default.
+                    let mut values = vec![modifiers[0]];
+                    values.extend_from_slice(modifiers);
+                    pod.choice_long(SPA_CHOICE_ENUM, &values);
+                }
+            }
+        }
         pod.property(SPA_FORMAT_VIDEO_SIZE);
         pod.choice(SPA_CHOICE_RANGE, SPA_TYPE_RECTANGLE, 8, &sizes);
         pod.property(SPA_FORMAT_VIDEO_FRAMERATE);
@@ -368,17 +476,45 @@ fn enum_format(frames_per_second: u32, size: Option<(u32, u32)>) -> Vec<u8> {
     pod.0
 }
 
-/// The buffers to ask for once the format is set: shared memory only.
-fn buffers() -> Vec<u8> {
+/// Every format to offer, in order of preference: each DMA-BUF format of
+/// `dmabuf`, then shared memory.
+fn enum_formats(
+    frames_per_second: u32,
+    size: Option<(u32, u32)>,
+    dmabuf: Option<&[DmaBufFormat]>,
+) -> Vec<Vec<u8>> {
+    let mut pods: Vec<Vec<u8>> = dmabuf
+        .unwrap_or_default()
+        .iter()
+        .filter(|format| !format.modifiers.is_empty())
+        .filter_map(|format| {
+            let spa_format = spa_format_of(format.fourcc)?;
+            Some(format_pod(
+                frames_per_second,
+                size,
+                Some(DmaBufOffer {
+                    spa_format,
+                    modifiers: &format.modifiers,
+                }),
+            ))
+        })
+        .collect();
+    pods.push(enum_format(frames_per_second, size));
+    pods
+}
+
+/// The buffers to ask for once the format is set: DMA-BUFs for a format
+/// with a modifier, otherwise shared memory.
+fn buffers(dmabuf: bool) -> Vec<u8> {
+    let types = if dmabuf {
+        1 << SPA_DATA_DMABUF
+    } else {
+        (1 << SPA_DATA_MEM_PTR) | (1 << SPA_DATA_MEM_FD)
+    };
     let mut pod = PodWriter::default();
     pod.object(SPA_TYPE_OBJECT_PARAM_BUFFERS, SPA_PARAM_BUFFERS, |pod| {
         pod.property(SPA_PARAM_BUFFERS_DATA_TYPE);
-        pod.choice(
-            SPA_CHOICE_FLAGS,
-            SPA_TYPE_INT,
-            4,
-            &[&[(1 << SPA_DATA_MEM_PTR) | (1 << SPA_DATA_MEM_FD)]],
-        );
+        pod.choice(SPA_CHOICE_FLAGS, SPA_TYPE_INT, 4, &[&[types]]);
     });
     pod.0
 }
@@ -412,11 +548,58 @@ fn cursor_meta() -> Vec<u8> {
 /// A negotiated format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Format {
+    /// The SPA video format.
+    spa_format: u32,
     layout: PixelLayout,
     width: u32,
     height: u32,
     /// The maximum frame rate it settled on, if it names one.
     max_framerate: Option<(u32, u32)>,
+    /// The DMA-BUF modifier, for frames in GPU memory.
+    modifier: Option<u64>,
+}
+
+/// The modifiers a negotiated format leaves to the stream to choose from,
+/// if it left the choice (`DONT_FIXATE`).
+fn unfixed_modifiers(pod: &[u8]) -> Option<Vec<u64>> {
+    let word = |offset: usize| -> Option<u32> {
+        Some(u32::from_ne_bytes(
+            pod.get(offset..offset + 4)?.try_into().ok()?,
+        ))
+    };
+    let size = word(0)? as usize;
+    let end = (8 + size).min(pod.len());
+    let mut offset = 16;
+    while offset + 16 <= end {
+        let key = word(offset)?;
+        let flags = word(offset + 4)?;
+        let value_size = word(offset + 8)? as usize;
+        let value_type = word(offset + 12)?;
+        let body = offset + 16;
+        if key == SPA_FORMAT_VIDEO_MODIFIER {
+            if flags & SPA_POD_PROP_FLAG_DONT_FIXATE == 0 || value_type != SPA_TYPE_CHOICE {
+                return None;
+            }
+            let (kind, child_size, child_type) = (word(body)?, word(body + 8)?, word(body + 12)?);
+            if child_type != SPA_TYPE_LONG || child_size != 8 {
+                return None;
+            }
+            let values: Vec<u64> = pod
+                .get(body + 16..(body + value_size).min(pod.len()))?
+                .chunks_exact(8)
+                .map(|bytes| u64::from_ne_bytes(bytes.try_into().expect("eight bytes")))
+                .collect();
+            // An enumeration starts with its default; the rest are the
+            // choices.
+            let choices = match kind {
+                SPA_CHOICE_ENUM if values.len() > 1 => values[1..].to_vec(),
+                _ => values,
+            };
+            return (choices.len() > 1).then_some(choices);
+        }
+        offset += 16 + value_size.div_ceil(8) * 8;
+    }
+    None
 }
 
 /// The format a negotiated format pod describes.
@@ -433,6 +616,7 @@ fn parse_format(pod: &[u8]) -> Option<Format> {
     let end = (8 + size).min(pod.len());
     let mut offset = 16;
     let (mut layout, mut dimensions, mut max_framerate) = (None, None, None);
+    let (mut spa_format, mut modifier) = (0, None);
     while offset + 16 <= end {
         let key = word(offset)?;
         let value_size = word(offset + 8)? as usize;
@@ -445,7 +629,8 @@ fn parse_format(pod: &[u8]) -> Option<Format> {
         }
         match (key, value_type) {
             (SPA_FORMAT_VIDEO_FORMAT, SPA_TYPE_ID) => {
-                layout = match word(body)? {
+                spa_format = word(body)?;
+                layout = match spa_format {
                     SPA_VIDEO_FORMAT_BGRX | SPA_VIDEO_FORMAT_BGRA => Some(PixelLayout::Bgrx),
                     SPA_VIDEO_FORMAT_RGBX | SPA_VIDEO_FORMAT_RGBA => Some(PixelLayout::Rgbx),
                     SPA_VIDEO_FORMAT_XRGB | SPA_VIDEO_FORMAT_ARGB => Some(PixelLayout::Xrgb),
@@ -459,16 +644,29 @@ fn parse_format(pod: &[u8]) -> Option<Format> {
             (SPA_FORMAT_VIDEO_MAX_FRAMERATE, SPA_TYPE_FRACTION) => {
                 max_framerate = Some((word(body)?, word(body + 4)?));
             }
+            (SPA_FORMAT_VIDEO_MODIFIER, SPA_TYPE_LONG) => {
+                modifier = Some(u64::from_ne_bytes(
+                    pod.get(body..body + 8)?.try_into().ok()?,
+                ));
+            }
+            // A modifier left to choose is still a DMA-BUF format.
+            (SPA_FORMAT_VIDEO_MODIFIER, SPA_TYPE_CHOICE) => {
+                modifier = Some(u64::from_ne_bytes(
+                    pod.get(body + 16..body + 24)?.try_into().ok()?,
+                ));
+            }
             _ => {}
         }
         offset += 16 + value_size.div_ceil(8) * 8;
     }
     let (width, height) = dimensions?;
     Some(Format {
+        spa_format,
         layout: layout?,
         width,
         height,
         max_framerate,
+        modifier,
     })
 }
 
@@ -487,6 +685,14 @@ struct Callbacks {
     held_changed: Condvar,
     ended: Mutex<Option<String>>,
     stopped: AtomicBool,
+    /// What the formats are offered for, to offer them again.
+    frames_per_second: u32,
+    size: Option<(u32, u32)>,
+    /// Takes DMA-BUF frames, when the encoder converts on the GPU.
+    gpu: Option<GpuFrames>,
+    /// Set once a DMA-BUF could not be imported: only shared memory is
+    /// offered from then on.
+    dmabuf_failed: AtomicBool,
 }
 
 /// Frames paced to the stream's rate.
@@ -506,6 +712,35 @@ struct HeldFrames(*const Callbacks);
 unsafe impl Send for HeldFrames {}
 
 impl Callbacks {
+    /// The formats to offer now.
+    fn offered_formats(&self) -> Vec<Vec<u8>> {
+        let dmabuf = self
+            .gpu
+            .as_ref()
+            .filter(|_| !self.dmabuf_failed.load(Ordering::SeqCst))
+            .map(|gpu| &*gpu.formats);
+        enum_formats(self.frames_per_second, self.size, dmabuf)
+    }
+
+    /// Offers `formats`, first `first` if given, which renegotiates the
+    /// format.
+    ///
+    /// # Safety
+    ///
+    /// Called on the PipeWire thread, or holding the loop's lock.
+    unsafe fn offer(&self, first: Option<Vec<u8>>) {
+        let pods: Vec<Vec<u8>> = first.into_iter().chain(self.offered_formats()).collect();
+        let mut params: Vec<*const c_void> = pods
+            .iter()
+            .map(|pod| pod.as_ptr().cast::<c_void>())
+            .collect();
+        // SAFETY: the stream is live; the pods outlive the call, which
+        // copies them.
+        unsafe {
+            (self.api.stream_update_params)(self.stream, params.as_mut_ptr(), params.len() as u32)
+        };
+    }
+
     /// Takes a held frame back from the pacer without converting it,
     /// returning it to the stream.
     ///
@@ -562,15 +797,35 @@ unsafe extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const 
     // SAFETY: the pod is `size` bytes long.
     let pod = unsafe { std::slice::from_raw_parts(param.cast::<u8>(), size) };
     let format = parse_format(pod);
+    // A frame held in the old format is not converted in the new one.
+    // SAFETY: called on the PipeWire thread.
+    unsafe { callbacks.release_held() };
+    if let Some(format) = format
+        && let Some(modifiers) = unfixed_modifiers(pod)
+    {
+        // The compositor left the modifier to the stream: take the first,
+        // its preference, and offer that alone ahead of the rest.
+        tracing::info!(?modifiers, "choosing the screencast's DMA-BUF modifier");
+        *callbacks.format.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let fixed = format_pod(
+            callbacks.frames_per_second,
+            callbacks.size,
+            Some(DmaBufOffer {
+                spa_format: format.spa_format,
+                modifiers: &modifiers[..1],
+            }),
+        );
+        // SAFETY: called on the PipeWire thread.
+        unsafe { callbacks.offer(Some(fixed)) };
+        return;
+    }
     // A compositor that does not name the maximum it settled on may send
     // more, which is paced here instead.
     let max_framerate = format.and_then(|format| format.max_framerate);
     tracing::info!(?format, ?max_framerate, "the screencast's format is set");
-    // A frame held in the old format is not converted in the new one.
-    // SAFETY: called on the PipeWire thread.
-    unsafe { callbacks.release_held() };
     *callbacks.format.lock().unwrap_or_else(|e| e.into_inner()) = format;
-    let (buffers, meta) = (buffers(), cursor_meta());
+    let dmabuf = format.is_some_and(|format| format.modifier.is_some());
+    let (buffers, meta) = (buffers(dmabuf), cursor_meta());
     let mut params = [
         buffers.as_ptr().cast::<c_void>(),
         meta.as_ptr().cast::<c_void>(),
@@ -816,7 +1071,8 @@ unsafe fn frame_data(buffer: &PwBuffer) -> Option<(&SpaData, &SpaChunk)> {
     }
     // SAFETY: there is at least one data entry.
     let data = unsafe { &*spa.datas };
-    if data.data.is_null() || data.chunk.is_null() {
+    // A DMA-BUF is not mapped; its descriptor is the frame.
+    if data.chunk.is_null() || (data.kind != SPA_DATA_DMABUF && data.data.is_null()) {
         return None;
     }
     // SAFETY: the chunk belongs to the data entry.
@@ -834,19 +1090,27 @@ unsafe fn frame_data(buffer: &PwBuffer) -> Option<(&SpaData, &SpaChunk)> {
 ///
 /// `buffer` must be dequeued from the stream and mapped.
 unsafe fn deliver(callbacks: &Callbacks, buffer: &PwBuffer) {
-    let Some(Format {
+    let Some(format) = *callbacks.format.lock().unwrap_or_else(|e| e.into_inner()) else {
+        return;
+    };
+    let Format {
         layout,
         width,
         height,
         ..
-    }) = *callbacks.format.lock().unwrap_or_else(|e| e.into_inner())
-    else {
-        return;
-    };
+    } = format;
     // SAFETY: as this function's.
     let Some((data, chunk)) = (unsafe { frame_data(buffer) }) else {
         return;
     };
+    if let Some(modifier) = format.modifier {
+        // SAFETY: as this function's.
+        unsafe { deliver_dmabuf(callbacks, buffer, &format, modifier) };
+        return;
+    }
+    if data.data.is_null() {
+        return;
+    }
     let stride = if chunk.stride > 0 {
         chunk.stride as usize
     } else {
@@ -864,6 +1128,57 @@ unsafe fn deliver(callbacks: &Callbacks, buffer: &PwBuffer) {
         layout,
         timestamp_us: crate::remote::linux::monotonic_timestamp_us(),
     });
+}
+
+/// Sends a buffer's DMA-BUF frame to the GPU's sink. One it can't import
+/// sends the stream back to shared memory.
+///
+/// # Safety
+///
+/// `buffer` must be dequeued from the stream, which must be live.
+unsafe fn deliver_dmabuf(callbacks: &Callbacks, buffer: &PwBuffer, format: &Format, modifier: u64) {
+    let Some(gpu) = &callbacks.gpu else {
+        return;
+    };
+    let Some(fourcc) = drm_format_of(format.spa_format) else {
+        return;
+    };
+    // SAFETY: a dequeued buffer has a valid spa_buffer.
+    let spa = unsafe { &*buffer.buffer };
+    // SAFETY: the buffer has `data_count` data entries.
+    let datas = unsafe { std::slice::from_raw_parts(spa.datas, spa.data_count as usize) };
+    let mut planes = Vec::with_capacity(datas.len().min(4));
+    for data in datas.iter().take(4) {
+        if data.kind != SPA_DATA_DMABUF || data.chunk.is_null() || data.fd < 0 {
+            return;
+        }
+        // SAFETY: the chunk belongs to the data entry.
+        let chunk = unsafe { &*data.chunk };
+        planes.push(DmaBufPlane {
+            // SAFETY: the descriptor stays open while the buffer is
+            // dequeued, which outlasts the sink's call.
+            fd: unsafe { BorrowedFd::borrow_raw(data.fd as c_int) },
+            offset: chunk.offset,
+            stride: chunk.stride.max(0) as u32,
+        });
+    }
+    let frame = DmaBufFrame {
+        fourcc,
+        modifier,
+        width: format.width,
+        height: format.height,
+        planes: &planes,
+        timestamp_us: crate::remote::linux::monotonic_timestamp_us(),
+    };
+    if !(gpu.sink)(&frame) && !callbacks.dmabuf_failed.swap(true, Ordering::SeqCst) {
+        tracing::warn!(
+            fourcc = format_args!("{fourcc:#x}"),
+            modifier = format_args!("{modifier:#x}"),
+            "the encoder could not import the screencast's DMA-BUFs; asking for frames in shared memory"
+        );
+        // SAFETY: as this function's.
+        unsafe { callbacks.offer(None) };
+    }
 }
 
 /// A connected screencast stream; it stops when dropped.
@@ -887,7 +1202,9 @@ unsafe impl Send for Stream {}
 impl Stream {
     /// Connects to screencast node `node`, through `fd` when a portal handed
     /// one out, or to the session's PipeWire daemon. `cursor` follows the
-    /// pointer's shape when the compositor sends it as metadata. Frames are
+    /// pointer's shape when the compositor sends it as metadata. With `gpu`,
+    /// frames come as DMA-BUFs where the compositor can allocate them, to
+    /// `gpu`'s sink instead of `sink`. Frames are
     /// converted at most `frames_per_second` times a second, and no more
     /// often than the encoder takes them. With `size`, frames must have that
     /// size, as for a virtual monitor the stream creates.
@@ -897,6 +1214,7 @@ impl Stream {
         size: Option<(u32, u32)>,
         frames_per_second: u32,
         sink: FrameSink,
+        gpu: Option<GpuFrames>,
         cursor: Arc<Mutex<CursorShape>>,
     ) -> anyhow::Result<Self> {
         let api = api()?;
@@ -949,6 +1267,10 @@ impl Stream {
                     held_changed: Condvar::new(),
                     ended: Mutex::new(None),
                     stopped: AtomicBool::new(false),
+                    frames_per_second,
+                    size,
+                    gpu,
+                    dmabuf_failed: AtomicBool::new(false),
                 }),
                 _events: Box::new(StreamEvents {
                     version: PW_VERSION_STREAM_EVENTS,
@@ -985,15 +1307,18 @@ impl Stream {
                 &raw const *stream._events,
                 (&raw const *stream.callbacks).cast_mut().cast(),
             );
-            let format = enum_format(frames_per_second, size);
-            let mut params = [format.as_ptr().cast::<c_void>()];
+            let formats = stream.callbacks.offered_formats();
+            let mut params: Vec<*const c_void> = formats
+                .iter()
+                .map(|format| format.as_ptr().cast::<c_void>())
+                .collect();
             let result = (api.stream_connect)(
                 stream.stream,
                 PW_DIRECTION_INPUT,
                 node,
                 PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS,
                 params.as_mut_ptr(),
-                1,
+                params.len() as u32,
             );
             (api.thread_loop_unlock)(thread_loop);
             if result < 0 {
@@ -1187,13 +1512,123 @@ mod tests {
         assert_eq!(
             parse_format(&pod.0),
             Some(Format {
+                spa_format: SPA_VIDEO_FORMAT_RGBX,
                 layout: PixelLayout::Rgbx,
                 width: 2560,
                 height: 1440,
                 max_framerate: Some((30, 1)),
+                modifier: None,
             })
         );
-        assert_eq!(parse_format(&buffers()), None);
+        assert_eq!(parse_format(&buffers(false)), None);
+    }
+
+    #[test]
+    fn offers_gpu_formats_before_shared_memory() {
+        use crate::remote::linux::dmabuf::{DRM_FORMAT_MOD_INVALID, DmaBufFormat};
+
+        const TILED: u64 = 0x0300_0000_0606_0010;
+        const OTHER_TILED: u64 = 0x0300_0000_0606_0014;
+        let formats = [
+            DmaBufFormat {
+                fourcc: DRM_FORMAT_XRGB8888,
+                modifiers: vec![TILED, OTHER_TILED],
+            },
+            DmaBufFormat {
+                fourcc: DRM_FORMAT_ABGR8888,
+                modifiers: vec![DRM_FORMAT_MOD_INVALID],
+            },
+            // Imports nothing, and a format PipeWire has no name for.
+            DmaBufFormat {
+                fourcc: DRM_FORMAT_RGBX8888,
+                modifiers: Vec::new(),
+            },
+            DmaBufFormat {
+                fourcc: u32::from_le_bytes(*b"NV12"),
+                modifiers: vec![TILED],
+            },
+        ];
+        let pods = enum_formats(30, None, Some(&formats));
+        assert_eq!(pods.len(), 3);
+        for pod in &pods {
+            let size = u32::from_ne_bytes(pod[..4].try_into().unwrap()) as usize;
+            assert_eq!(size + 8, pod.len());
+        }
+        let words = |words: &[u32]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_ne_bytes()).collect()
+        };
+        let halves = |value: u64| [value as u32, (value >> 32) as u32];
+        // Several modifiers: an enumeration, its default first, for the
+        // stream to choose from.
+        let mut choice = vec![
+            SPA_POD_PROP_FLAG_MANDATORY | SPA_POD_PROP_FLAG_DONT_FIXATE,
+            16 + 3 * 8,
+            SPA_TYPE_CHOICE,
+            SPA_CHOICE_ENUM,
+            0,
+            8,
+            SPA_TYPE_LONG,
+        ];
+        for modifier in [TILED, TILED, OTHER_TILED] {
+            choice.extend(halves(modifier));
+        }
+        assert_eq!(
+            property_of(&pods[0], SPA_FORMAT_VIDEO_MODIFIER),
+            Some(&words(&choice)[..])
+        );
+        assert_eq!(
+            property_of(&pods[0], SPA_FORMAT_VIDEO_FORMAT),
+            Some(&words(&[0, 4, SPA_TYPE_ID, SPA_VIDEO_FORMAT_BGRX, 0])[..])
+        );
+        assert_eq!(unfixed_modifiers(&pods[0]), Some(vec![TILED, OTHER_TILED]));
+        // One modifier: fixed.
+        let mut fixed = vec![SPA_POD_PROP_FLAG_MANDATORY, 8, SPA_TYPE_LONG];
+        fixed.extend(halves(DRM_FORMAT_MOD_INVALID));
+        assert_eq!(
+            property_of(&pods[1], SPA_FORMAT_VIDEO_MODIFIER),
+            Some(&words(&fixed)[..])
+        );
+        assert_eq!(unfixed_modifiers(&pods[1]), None);
+        // Shared memory, last, names no modifier.
+        assert_eq!(pods[2], enum_format(30, None));
+        assert_eq!(property_of(&pods[2], SPA_FORMAT_VIDEO_MODIFIER), None);
+        assert_eq!(enum_formats(30, None, None), vec![enum_format(30, None)]);
+    }
+
+    #[test]
+    fn reads_a_negotiated_format_in_gpu_memory() {
+        const TILED: u64 = 0x0300_0000_0606_0010;
+        let mut pod = PodWriter::default();
+        pod.object(SPA_TYPE_OBJECT_FORMAT, SPA_PARAM_FORMAT, |pod| {
+            pod.property(SPA_FORMAT_VIDEO_FORMAT);
+            pod.id(SPA_VIDEO_FORMAT_BGRX);
+            pod.property_with(SPA_FORMAT_VIDEO_MODIFIER, SPA_POD_PROP_FLAG_MANDATORY);
+            pod.long(TILED);
+            pod.property(SPA_FORMAT_VIDEO_SIZE);
+            pod.u32(8);
+            pod.u32(SPA_TYPE_RECTANGLE);
+            pod.u32(1920);
+            pod.u32(1080);
+        });
+        let format = parse_format(&pod.0).unwrap();
+        assert_eq!(format.modifier, Some(TILED));
+        assert_eq!(format.layout, PixelLayout::Bgrx);
+        assert_eq!(drm_format_of(format.spa_format), Some(DRM_FORMAT_XRGB8888));
+        assert_eq!(unfixed_modifiers(&pod.0), None);
+    }
+
+    #[test]
+    fn spa_and_drm_formats_name_the_same_pixels() {
+        for (spa, drm) in DRM_FORMATS {
+            assert_eq!(spa_format_of(drm), Some(spa));
+            assert_eq!(drm_format_of(spa), Some(drm));
+        }
+        // Blue, green, red, then padding in memory: BGRx to SPA, and
+        // XRGB8888 to DRM, a little-endian word with blue lowest.
+        assert_eq!(
+            spa_format_of(DRM_FORMAT_XRGB8888),
+            Some(SPA_VIDEO_FORMAT_BGRX)
+        );
     }
 
     #[test]

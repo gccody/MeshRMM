@@ -25,6 +25,7 @@ pub(crate) fn main_display(previous: Option<&Signature>) -> anyhow::Result<Captu
         CaptureSettings {
             frames_per_second: 10,
             capture_cursor: false,
+            gpu: None,
         },
         Arc::new(move |frame: &RawFrame<'_>| {
             if let Some(sender) = sender.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -132,6 +133,7 @@ mod tests {
                 CaptureSettings {
                     frames_per_second: 30,
                     capture_cursor: true,
+                    gpu: None,
                 },
                 Arc::new(move |frame: &RawFrame<'_>| frames.submit(frame)),
             )
@@ -154,6 +156,124 @@ mod tests {
         eprintln!("{count} frames, {keyframes} keyframes");
         assert!(keyframes >= 2, "a requested keyframe arrives");
         assert!(stream.poll_ended().is_none());
+    }
+
+    /// Run in a GNOME or KDE session on a computer with an NVIDIA GPU:
+    /// streams the main display through NVENC with frames in GPU memory,
+    /// and checks they came as DMA-BUFs and decode to the screen.
+    #[test]
+    #[ignore = "captures the session's screen"]
+    fn streams_the_main_display_from_gpu_memory() {
+        let (on_gpu, in_memory) = stream_through_the_gpu(true);
+        assert!(on_gpu > 0, "frames came in GPU memory");
+        assert_eq!(in_memory, 0, "no frame came through memory");
+    }
+
+    /// As above, with every GPU frame refused: the screencast is
+    /// renegotiated to frames in memory and goes on.
+    #[test]
+    #[ignore = "captures the session's screen"]
+    fn falls_back_to_frames_in_memory_when_gpu_frames_fail() {
+        let (on_gpu, in_memory) = stream_through_the_gpu(false);
+        assert_eq!(on_gpu, 1, "the first refused frame renegotiates");
+        assert!(in_memory > 0, "frames came through memory after it");
+    }
+
+    /// Streams the main display for three seconds, handing GPU frames to
+    /// the encoder when `accept`, refusing them otherwise. Checks the first
+    /// keyframe shows the screen; returns how many frames came in GPU
+    /// memory and how many in memory.
+    fn stream_through_the_gpu(accept: bool) -> (usize, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::remote::linux::dmabuf::{DmaBufFrame, GpuFrames};
+        use crate::remote::linux::encoder::{EncoderSettings, VideoEncoder};
+
+        let mut backend = capture::detect().unwrap();
+        let outputs = backend.outputs().unwrap();
+        let output = super::super::display::choose(&outputs, None).unwrap();
+        let (sender, units) = mpsc::channel();
+        let encoder = Arc::new(
+            VideoEncoder::start(
+                EncoderSettings {
+                    frames_per_second: 60,
+                    bitrate_bits_per_second: 8_000_000,
+                    grayscale: false,
+                    codec: meshrmm_protocol::Codec::H264,
+                    chroma: meshrmm_protocol::ChromaMode::Yuv420,
+                },
+                Arc::new(move |unit| {
+                    let _ = sender.send(unit);
+                }),
+            )
+            .unwrap(),
+        );
+        let formats = encoder
+            .dmabuf_formats()
+            .expect("the encoder takes DMA-BUF frames");
+        let (on_gpu, in_memory) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (gpu_frames, gpu_counted) = (Arc::clone(&encoder), Arc::clone(&on_gpu));
+        let (frames, counted) = (Arc::clone(&encoder), Arc::clone(&in_memory));
+        let mut stream = backend
+            .start(
+                &output,
+                CaptureSettings {
+                    frames_per_second: 60,
+                    capture_cursor: true,
+                    gpu: Some(GpuFrames {
+                        formats,
+                        sink: Arc::new(move |frame: &DmaBufFrame<'_>| {
+                            gpu_counted.fetch_add(1, Ordering::SeqCst);
+                            accept && gpu_frames.submit_dmabuf(frame)
+                        }),
+                    }),
+                },
+                Arc::new(move |frame: &RawFrame<'_>| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    frames.submit(frame);
+                }),
+            )
+            .unwrap();
+        let first = units.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(first.keyframe);
+        let mut decoder = openh264::decoder::Decoder::new().unwrap();
+        let decoded = decoder
+            .decode(&first.data)
+            .unwrap()
+            .expect("the keyframe decodes");
+        let distinct = {
+            use openh264::formats::YUVSource;
+            let (width, height) = decoded.dimensions();
+            let (stride, _, _) = decoded.strides();
+            let mut seen = [false; 256];
+            for row in decoded.y().chunks(stride).take(height) {
+                row[..width]
+                    .iter()
+                    .for_each(|&y| seen[usize::from(y)] = true);
+            }
+            seen.iter().filter(|&&seen| seen).count()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut count = 1;
+        while units
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .is_ok()
+        {
+            count += 1;
+        }
+        let (on_gpu, in_memory) = (
+            on_gpu.load(Ordering::SeqCst),
+            in_memory.load(Ordering::SeqCst),
+        );
+        eprintln!(
+            "{count} encoded, {on_gpu} frames in GPU memory, {in_memory} in memory; the keyframe has {distinct} distinct luma values"
+        );
+        assert!(
+            distinct > 8,
+            "the keyframe shows the screen, not a flat colour"
+        );
+        assert!(stream.poll_ended().is_none());
+        (on_gpu, in_memory)
     }
 
     #[test]

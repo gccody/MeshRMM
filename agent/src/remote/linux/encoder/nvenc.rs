@@ -3,20 +3,24 @@
 //! needed so the Agent runs, and encodes in software, on computers without
 //! them.
 //!
-//! The encoder runs in its own CUDA context on the first GPU, configured as
+//! The encoder runs in the first GPU's primary CUDA context, configured as
 //! the Windows encoder is: constant bitrate with a single-frame buffer, the
 //! ultra-low-latency tuning, no B-frames, and keyframes only on request,
-//! each with the parameter sets before it. Pictures are converted on the CPU
-//! and copied into an input buffer NVENC allocates; the driver uploads it.
+//! each with the parameter sets before it. A picture converted on the CPU
+//! is copied into an input buffer NVENC allocates, which the driver
+//! uploads. A picture converted on the GPU (`gl`) is copied by CUDA from
+//! the converter's textures into device memory ([`DevicePicture`]), which
+//! NVENC reads in place: the frame never leaves the GPU.
 mod sys;
 
-use std::ffi::{CStr, c_int, c_void};
+use std::ffi::{CStr, c_int, c_uint, c_void};
 use std::ptr;
 use std::sync::OnceLock;
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{ChromaMode, Codec};
 
+use super::gl::Planes;
 use super::{Limits, Picture};
 
 /// The libraries, loaded once; they stay loaded for the life of the process.
@@ -35,9 +39,17 @@ unsafe impl Sync for Library {}
 struct Cuda {
     device_get_count: sys::CuDeviceGetCount,
     device_get: sys::CuDeviceGet,
-    ctx_create: sys::CuCtxCreate,
-    ctx_destroy: sys::CuCtxDestroy,
+    primary_ctx_retain: sys::CuDevicePrimaryCtxRetain,
+    ctx_push_current: sys::CuCtxPushCurrent,
     ctx_pop_current: sys::CuCtxPopCurrent,
+    mem_alloc_pitch: sys::CuMemAllocPitch,
+    mem_free: sys::CuMemFree,
+    memcpy_2d: sys::CuMemcpy2D,
+    graphics_gl_register_image: sys::CuGraphicsGlRegisterImage,
+    graphics_unregister_resource: sys::CuGraphicsUnregisterResource,
+    graphics_map_resources: sys::CuGraphicsMapResources,
+    graphics_unmap_resources: sys::CuGraphicsMapResources,
+    graphics_sub_resource_get_mapped_array: sys::CuGraphicsSubResourceGetMappedArray,
 }
 
 /// What the NVIDIA driver offers, or why it can't be used.
@@ -64,9 +76,18 @@ fn load() -> anyhow::Result<Library> {
         let cuda = Cuda {
             device_get_count: *cuda_library.get(b"cuDeviceGetCount\0")?,
             device_get: *cuda_library.get(b"cuDeviceGet\0")?,
-            ctx_create: *cuda_library.get(b"cuCtxCreate_v2\0")?,
-            ctx_destroy: *cuda_library.get(b"cuCtxDestroy_v2\0")?,
+            primary_ctx_retain: *cuda_library.get(b"cuDevicePrimaryCtxRetain\0")?,
+            ctx_push_current: *cuda_library.get(b"cuCtxPushCurrent_v2\0")?,
             ctx_pop_current: *cuda_library.get(b"cuCtxPopCurrent_v2\0")?,
+            mem_alloc_pitch: *cuda_library.get(b"cuMemAllocPitch_v2\0")?,
+            mem_free: *cuda_library.get(b"cuMemFree_v2\0")?,
+            memcpy_2d: *cuda_library.get(b"cuMemcpy2D_v2\0")?,
+            graphics_gl_register_image: *cuda_library.get(b"cuGraphicsGLRegisterImage\0")?,
+            graphics_unregister_resource: *cuda_library.get(b"cuGraphicsUnregisterResource\0")?,
+            graphics_map_resources: *cuda_library.get(b"cuGraphicsMapResources\0")?,
+            graphics_unmap_resources: *cuda_library.get(b"cuGraphicsUnmapResources\0")?,
+            graphics_sub_resource_get_mapped_array: *cuda_library
+                .get(b"cuGraphicsSubResourceGetMappedArray\0")?,
         };
         let result = init(0);
         if result != sys::CUDA_SUCCESS {
@@ -114,11 +135,10 @@ fn function<T>(function: Option<T>, name: &str) -> anyhow::Result<T> {
     function.with_context(|| format!("the NVIDIA driver has no {name}"))
 }
 
-/// An NVENC session on its own CUDA context, opened and checked for the
+/// An NVENC session on the shared CUDA context, opened and checked for the
 /// codec and chroma, and initialized once the picture size is known.
 pub(super) struct Session {
     library: &'static Library,
-    context: sys::CuContext,
     encoder: sys::Encoder,
     codec: Codec,
     chroma: ChromaMode,
@@ -142,7 +162,13 @@ struct Running {
     input: *mut c_void,
     bitstream: *mut c_void,
     frame: u32,
+    /// Device pictures registered as input, by address and pitch.
+    registered: Vec<((sys::CuDevicePtr, usize), *mut c_void)>,
 }
+
+/// The most device pictures kept registered; the encoder cycles through
+/// three.
+const MAX_REGISTERED: usize = 4;
 
 impl Session {
     /// Opens a session for `codec` and `chroma` on the first GPU. Fails
@@ -152,7 +178,6 @@ impl Session {
         let context = create_context(library)?;
         let mut session = Self {
             library,
-            context,
             encoder: ptr::null_mut(),
             codec,
             chroma,
@@ -173,7 +198,7 @@ impl Session {
             "nvEncOpenEncodeSessionEx",
         )?;
         // SAFETY: the parameters are initialized as the SDK asks, and the
-        // context lives until the session is destroyed in `drop`.
+        // context lives for the life of the process.
         let status = unsafe { open(&mut parameters, &mut session.encoder) };
         if status != sys::NV_ENC_SUCCESS {
             // A failed open leaves nothing to destroy.
@@ -379,6 +404,7 @@ impl Session {
             input: ptr::null_mut(),
             bitstream: ptr::null_mut(),
             frame: 0,
+            registered: Vec::new(),
         });
         let created = self.create_buffers(&mut running);
         // Buffers already created are destroyed with the session.
@@ -429,12 +455,94 @@ impl Session {
         if (picture.width as u32, picture.height as u32) != (running.width, running.height) {
             bail!("the picture is not the size the NVENC session encodes");
         }
-        self.upload(picture, running.input, running.height)?;
+        let (input, buffer_fmt, mapped) = match picture.device() {
+            Some(device) => {
+                let (input, format) = self.map(device)?;
+                (input, format, Some(input))
+            }
+            None => {
+                self.upload(picture, running.input, running.height)?;
+                (running.input, self.buffer_format(), None)
+            }
+        };
+        let encoded = self.encode_input(input, buffer_fmt, keyframe, output);
+        if let Some(mapped) = mapped
+            && let Some(unmap) = self.library.api.unmap_input_resource
+        {
+            // SAFETY: the resource was mapped for this picture, which
+            // NVENC has finished reading once its bitstream was locked.
+            unsafe { unmap(self.encoder, mapped) };
+        }
+        encoded
+    }
+
+    /// The device picture as NVENC input, registered unless it already is,
+    /// and mapped; unmap it once encoded.
+    fn map(&mut self, device: &DevicePicture) -> anyhow::Result<(*mut c_void, u32)> {
+        let api = &self.library.api;
+        let register = function(api.register_resource, "nvEncRegisterResource")?;
+        let map = function(api.map_input_resource, "nvEncMapInputResource")?;
+        let format = match device.chroma {
+            ChromaMode::Yuv420 => sys::NV_ENC_BUFFER_FORMAT_NV12,
+            ChromaMode::Yuv444 => sys::NV_ENC_BUFFER_FORMAT_YUV444,
+        };
+        let key = (device.pointer, device.pitch);
+        let running = self.running.as_mut().expect("the session is initialized");
+        let registered = match running.registered.iter().find(|(known, _)| *known == key) {
+            Some(&(_, registered)) => registered,
+            None => {
+                if running.registered.len() >= MAX_REGISTERED {
+                    let (_, oldest) = running.registered.remove(0);
+                    if let Some(unregister) = api.unregister_resource {
+                        // SAFETY: the resource was registered with this
+                        // session and is not mapped.
+                        unsafe { unregister(self.encoder, oldest) };
+                    }
+                }
+                let mut parameters: sys::NV_ENC_REGISTER_RESOURCE = sys::zeroed();
+                parameters.version = sys::NV_ENC_REGISTER_RESOURCE_VER;
+                parameters.resource_type = sys::NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
+                parameters.width = device.width;
+                parameters.height = device.height;
+                parameters.pitch = device.pitch as u32;
+                parameters.resource_to_register = device.pointer as *mut c_void;
+                parameters.buffer_format = format;
+                parameters.buffer_usage = sys::NV_ENC_INPUT_IMAGE;
+                // SAFETY: the device memory holds the picture at this pitch
+                // in the session's context.
+                let status = unsafe { register(self.encoder, &mut parameters) };
+                if status != sys::NV_ENC_SUCCESS {
+                    return Err(self.error("nvEncRegisterResource", status));
+                }
+                let running = self.running.as_mut().expect("the session is initialized");
+                running
+                    .registered
+                    .push((key, parameters.registered_resource));
+                parameters.registered_resource
+            }
+        };
+        let mut parameters: sys::NV_ENC_MAP_INPUT_RESOURCE = sys::zeroed();
+        parameters.version = sys::NV_ENC_MAP_INPUT_RESOURCE_VER;
+        parameters.registered_resource = registered;
+        // SAFETY: the resource is registered with this session.
+        let status = unsafe { map(self.encoder, &mut parameters) };
+        self.call(status, "nvEncMapInputResource")?;
+        Ok((parameters.mapped_resource, parameters.mapped_buffer_fmt))
+    }
+
+    /// Encodes `input`, in `buffer_fmt`, into `output`.
+    fn encode_input(
+        &mut self,
+        input: *mut c_void,
+        buffer_fmt: u32,
+        keyframe: bool,
+        output: &mut Vec<u8>,
+    ) -> anyhow::Result<bool> {
         let api = &self.library.api;
         let encode = function(api.encode_picture, "nvEncEncodePicture")?;
         let lock = function(api.lock_bitstream, "nvEncLockBitstream")?;
         let unlock = function(api.unlock_bitstream, "nvEncUnlockBitstream")?;
-        let running = self.running.as_mut().expect("checked above");
+        let running = self.running.as_mut().expect("the session is initialized");
         let mut parameters: sys::NV_ENC_PIC_PARAMS = sys::zeroed();
         parameters.version = sys::NV_ENC_PIC_PARAMS_VER;
         parameters.input_width = running.width;
@@ -442,12 +550,9 @@ impl Session {
         parameters.input_pitch = 0;
         parameters.frame_idx = running.frame;
         parameters.input_time_stamp = u64::from(running.frame);
-        parameters.input_buffer = running.input;
+        parameters.input_buffer = input;
         parameters.output_bitstream = running.bitstream;
-        parameters.buffer_fmt = match self.chroma {
-            ChromaMode::Yuv420 => sys::NV_ENC_BUFFER_FORMAT_IYUV,
-            ChromaMode::Yuv444 => sys::NV_ENC_BUFFER_FORMAT_YUV444,
-        };
+        parameters.buffer_fmt = buffer_fmt;
         parameters.picture_struct = sys::NV_ENC_PIC_STRUCT_FRAME;
         if keyframe {
             parameters.encode_pic_flags =
@@ -456,7 +561,7 @@ impl Session {
         running.frame = running.frame.wrapping_add(1);
         let bitstream_buffer = running.bitstream;
         // SAFETY: the buffers belong to this initialized session, and the
-        // input was unlocked after the picture was copied in.
+        // input is unlocked after the picture was copied in, or mapped.
         let status = unsafe { encode(self.encoder, &mut parameters) };
         self.call(status, "nvEncEncodePicture")?;
         let mut locked: sys::NV_ENC_LOCK_BITSTREAM = sys::zeroed();
@@ -565,9 +670,14 @@ impl Drop for Session {
         let api = &self.library.api;
         if !self.encoder.is_null() {
             if let Some(running) = self.running.take() {
-                // SAFETY: the buffers belong to this session and are no
-                // longer locked.
+                // SAFETY: the buffers and resources belong to this session
+                // and are no longer locked or mapped.
                 unsafe {
+                    if let Some(unregister) = api.unregister_resource {
+                        for (_, resource) in &running.registered {
+                            unregister(self.encoder, *resource);
+                        }
+                    }
                     if let Some(destroy) = api.destroy_input_buffer
                         && !running.input.is_null()
                     {
@@ -585,9 +695,6 @@ impl Drop for Session {
                 unsafe { destroy(self.encoder) };
             }
         }
-        // SAFETY: the context was created for this session, which no
-        // longer uses it.
-        unsafe { (self.library.cuda.ctx_destroy)(self.context) };
     }
 }
 
@@ -596,8 +703,23 @@ impl Drop for Session {
 /// GPUs that have the encoder.
 const PRESET: sys::Guid = sys::NV_ENC_PRESET_P3_GUID;
 
-/// A CUDA context on the first GPU, not current on any thread.
+/// The first GPU's primary CUDA context, retained once for the life of the
+/// process. NVENC sessions and the converter's copies share it, so device
+/// memory one allocates the other reads.
 fn create_context(library: &Library) -> anyhow::Result<sys::CuContext> {
+    static CONTEXT: OnceLock<Result<usize, String>> = OnceLock::new();
+    CONTEXT
+        .get_or_init(|| {
+            retain_primary_context(library)
+                .map(|context| context as usize)
+                .map_err(|error| format!("{error:#}"))
+        })
+        .clone()
+        .map(|context| context as sys::CuContext)
+        .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+fn retain_primary_context(library: &Library) -> anyhow::Result<sys::CuContext> {
     let cuda = &library.cuda;
     let mut count = 0;
     // SAFETY: CUDA was initialized when the library loaded; the out
@@ -607,19 +729,300 @@ fn create_context(library: &Library) -> anyhow::Result<sys::CuContext> {
             bail!("CUDA found no NVIDIA GPU");
         }
         let mut device = 0;
-        let result = (cuda.device_get)(&mut device, 0);
+        let result = (cuda.device_get)(&mut device, CUDA_DEVICE);
         if result != sys::CUDA_SUCCESS {
             bail!("CUDA could not open the GPU (error {result})");
         }
         let mut context = ptr::null_mut();
-        let result = (cuda.ctx_create)(&mut context, 0, device);
+        let result = (cuda.primary_ctx_retain)(&mut context, device);
         if result != sys::CUDA_SUCCESS {
             bail!("CUDA could not create a context on the GPU (error {result})");
         }
-        // Created current on this thread; the encoder runs on another.
-        let mut popped = ptr::null_mut();
-        (cuda.ctx_pop_current)(&mut popped);
         Ok(context)
+    }
+}
+
+/// The CUDA device NVENC encodes on, which the converter must draw on too.
+pub(super) const CUDA_DEVICE: c_int = 0;
+
+/// The shared context made current on this thread, until dropped.
+struct ContextGuard(&'static Library);
+
+impl ContextGuard {
+    fn push(library: &'static Library) -> anyhow::Result<Self> {
+        let context = create_context(library)?;
+        // SAFETY: the context is valid for the life of the process.
+        let result = unsafe { (library.cuda.ctx_push_current)(context) };
+        if result != sys::CUDA_SUCCESS {
+            bail!("CUDA could not make its context current (error {result})");
+        }
+        Ok(Self(library))
+    }
+}
+
+impl Drop for ContextGuard {
+    fn drop(&mut self) {
+        let mut popped = ptr::null_mut();
+        // SAFETY: the context was pushed on this thread.
+        unsafe { (self.0.cuda.ctx_pop_current)(&mut popped) };
+    }
+}
+
+fn cuda_check(result: sys::CuResult, call: &str) -> anyhow::Result<()> {
+    if result == sys::CUDA_SUCCESS {
+        Ok(())
+    } else {
+        bail!("{call} failed with CUDA error {result}")
+    }
+}
+
+/// A picture in device memory, as NVENC reads it: NV12 in 4:2:0, three
+/// planes in 4:4:4, each plane `pitch` bytes a row and the next starting
+/// right after it.
+pub(super) struct DevicePicture {
+    library: &'static Library,
+    pointer: sys::CuDevicePtr,
+    pitch: usize,
+    width: u32,
+    height: u32,
+    chroma: ChromaMode,
+}
+
+// SAFETY: device memory belongs to the context, not to a thread.
+unsafe impl Send for DevicePicture {}
+
+impl DevicePicture {
+    /// Device memory for a `width` by `height` picture in `chroma`.
+    pub(super) fn new(width: u32, height: u32, chroma: ChromaMode) -> anyhow::Result<Self> {
+        let library = library().map_err(|error| anyhow::anyhow!("{error}"))?;
+        let _context = ContextGuard::push(library)?;
+        let mut pointer = 0;
+        let mut pitch = 0;
+        // SAFETY: the context is current and the out pointers are valid.
+        let result = unsafe {
+            (library.cuda.mem_alloc_pitch)(
+                &mut pointer,
+                &mut pitch,
+                width as usize,
+                rows(height, chroma),
+                16,
+            )
+        };
+        cuda_check(result, "cuMemAllocPitch")?;
+        Ok(Self {
+            library,
+            pointer,
+            pitch,
+            width,
+            height,
+            chroma,
+        })
+    }
+
+    pub(super) fn size(&self) -> (u32, u32, ChromaMode) {
+        (self.width, self.height, self.chroma)
+    }
+
+    /// Copies the converter's drawn `planes` in. Called with the
+    /// converter's context current, after it finished drawing.
+    pub(super) fn copy_from(
+        &mut self,
+        copy: &mut GlCopy,
+        planes: Planes<'_>,
+    ) -> anyhow::Result<()> {
+        let targets = planes.targets;
+        if (targets.width, targets.height, targets.chroma) != (self.width, self.height, self.chroma)
+        {
+            bail!("the converted planes are not the picture's size");
+        }
+        let cuda = &self.library.cuda;
+        let _context = ContextGuard::push(self.library)?;
+        copy.register(self.library, targets.generation, &targets.textures)?;
+        // SAFETY: the resources are registered with this context.
+        let result = unsafe {
+            (cuda.graphics_map_resources)(
+                copy.resources.len() as c_uint,
+                copy.resources.as_mut_ptr(),
+                ptr::null_mut(),
+            )
+        };
+        cuda_check(result, "cuGraphicsMapResources")?;
+        let copied = (|| {
+            let (width, height) = (self.width as usize, self.height as usize);
+            // Each texture's row width in bytes, row count, and the row
+            // its plane starts at.
+            let planes: Vec<(usize, usize, usize)> = match self.chroma {
+                ChromaMode::Yuv420 => vec![(width, height, 0), (width, height / 2, height)],
+                ChromaMode::Yuv444 => (0..3)
+                    .map(|plane| (width, height, plane * height))
+                    .collect(),
+            };
+            for (&resource, (width_in_bytes, rows, first_row)) in copy.resources.iter().zip(planes)
+            {
+                let mut array = ptr::null_mut();
+                // SAFETY: the resource is mapped.
+                let result = unsafe {
+                    (cuda.graphics_sub_resource_get_mapped_array)(&mut array, resource, 0, 0)
+                };
+                cuda_check(result, "cuGraphicsSubResourceGetMappedArray")?;
+                let mut parameters: sys::CUDA_MEMCPY2D = sys::zeroed();
+                parameters.src_memory_type = sys::CU_MEMORYTYPE_ARRAY;
+                parameters.src_array = array;
+                parameters.dst_memory_type = sys::CU_MEMORYTYPE_DEVICE;
+                parameters.dst_device = self.pointer;
+                parameters.dst_pitch = self.pitch;
+                parameters.dst_y = first_row;
+                parameters.width_in_bytes = width_in_bytes;
+                parameters.height = rows;
+                // SAFETY: the array is mapped, and the destination holds
+                // these rows at this pitch.
+                cuda_check(unsafe { (cuda.memcpy_2d)(&parameters) }, "cuMemcpy2D")?;
+            }
+            anyhow::Ok(())
+        })();
+        // SAFETY: mapped above.
+        let result = unsafe {
+            (cuda.graphics_unmap_resources)(
+                copy.resources.len() as c_uint,
+                copy.resources.as_mut_ptr(),
+                ptr::null_mut(),
+            )
+        };
+        copied?;
+        cuda_check(result, "cuGraphicsUnmapResources")
+    }
+
+    /// Copies the picture back into `picture`'s planes, for an encoder that
+    /// reads pictures from memory.
+    pub(super) fn download(&self, picture: &mut Picture) -> anyhow::Result<()> {
+        let (width, height) = (self.width as usize, self.height as usize);
+        let rows = rows(self.height, self.chroma);
+        let mut packed = vec![0_u8; width * rows];
+        let _context = ContextGuard::push(self.library)?;
+        let mut parameters: sys::CUDA_MEMCPY2D = sys::zeroed();
+        parameters.src_memory_type = sys::CU_MEMORYTYPE_DEVICE;
+        parameters.src_device = self.pointer;
+        parameters.src_pitch = self.pitch;
+        parameters.dst_memory_type = sys::CU_MEMORYTYPE_HOST;
+        parameters.dst_host = packed.as_mut_ptr().cast();
+        parameters.dst_pitch = width;
+        parameters.width_in_bytes = width;
+        parameters.height = rows;
+        // SAFETY: both sides hold `rows` rows of `width` bytes.
+        cuda_check(
+            unsafe { (self.library.cuda.memcpy_2d)(&parameters) },
+            "cuMemcpy2D",
+        )?;
+        picture.width = width;
+        picture.height = height;
+        picture.chroma = self.chroma;
+        let (luma, chroma) = packed.split_at(width * height);
+        picture.y.clear();
+        picture.y.extend_from_slice(luma);
+        match self.chroma {
+            ChromaMode::Yuv420 => {
+                picture.u.clear();
+                picture.v.clear();
+                for pair in chroma.chunks_exact(2) {
+                    picture.u.push(pair[0]);
+                    picture.v.push(pair[1]);
+                }
+            }
+            ChromaMode::Yuv444 => {
+                let (u, v) = chroma.split_at(width * height);
+                picture.u.clear();
+                picture.u.extend_from_slice(u);
+                picture.v.clear();
+                picture.v.extend_from_slice(v);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DevicePicture {
+    fn drop(&mut self) {
+        if let Ok(_context) = ContextGuard::push(self.library) {
+            // SAFETY: the memory was allocated in this context and nothing
+            // reads it any more.
+            unsafe { (self.library.cuda.mem_free)(self.pointer) };
+        }
+    }
+}
+
+/// The rows of a picture's planes, one after another.
+fn rows(height: u32, chroma: ChromaMode) -> usize {
+    match chroma {
+        ChromaMode::Yuv420 => height as usize * 3 / 2,
+        ChromaMode::Yuv444 => height as usize * 3,
+    }
+}
+
+/// The converter's textures, registered with CUDA so they can be copied
+/// from. They are registered again whenever the converter makes new ones.
+#[derive(Default)]
+pub(super) struct GlCopy {
+    library: Option<&'static Library>,
+    /// The generation of the converter's targets registered.
+    generation: Option<u64>,
+    resources: Vec<sys::CuGraphicsResource>,
+}
+
+// SAFETY: the resources belong to the CUDA context, and are used only with
+// the converter's context current, by one thread at a time.
+unsafe impl Send for GlCopy {}
+
+const GL_TEXTURE_2D: c_uint = 0x0DE1;
+
+impl GlCopy {
+    /// Registers the textures of the targets of `generation` unless they
+    /// already are. Called with both the GL and the CUDA context current.
+    fn register(
+        &mut self,
+        library: &'static Library,
+        generation: u64,
+        textures: &[c_uint],
+    ) -> anyhow::Result<()> {
+        if self.generation == Some(generation) {
+            return Ok(());
+        }
+        self.unregister();
+        self.library = Some(library);
+        for &texture in textures {
+            let mut resource = ptr::null_mut();
+            // SAFETY: the texture is the current GL context's.
+            let result = unsafe {
+                (library.cuda.graphics_gl_register_image)(
+                    &mut resource,
+                    texture,
+                    GL_TEXTURE_2D,
+                    sys::CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY,
+                )
+            };
+            if let Err(error) = cuda_check(result, "cuGraphicsGLRegisterImage") {
+                self.unregister();
+                return Err(error);
+            }
+            self.resources.push(resource);
+        }
+        self.generation = Some(generation);
+        Ok(())
+    }
+
+    /// Unregisters the textures. Called with the GL context current, before
+    /// the textures go.
+    pub(super) fn unregister(&mut self) {
+        if let Some(library) = self.library
+            && !self.resources.is_empty()
+            && let Ok(_context) = ContextGuard::push(library)
+        {
+            for resource in self.resources.drain(..) {
+                // SAFETY: the resource was registered and is not mapped.
+                unsafe { (library.cuda.graphics_unregister_resource)(resource) };
+            }
+        }
+        self.resources.clear();
+        self.generation = None;
     }
 }
 
