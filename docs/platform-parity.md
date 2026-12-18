@@ -393,12 +393,12 @@ yet.
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | Capture | DXGI Desktop Duplication; GDI for rotated monitors and All displays | ScreenCaptureKit | X11 MIT-SHM; Mutter or KWin screencast over PipeWire; wlr-screencopy |
-| Hardware encoding | Yes (Media Foundation) | Yes (VideoToolbox, software where the Mac has none) | Partly: NVIDIA GPUs only (NVENC) |
-| H.265 | Yes | Yes | Partly: with NVENC |
+| Hardware encoding | Yes (Media Foundation) | Yes (VideoToolbox, software where the Mac has none) | Yes (NVENC on NVIDIA, VA-API on Intel and AMD) |
+| H.265 | Yes | Yes | Partly: with NVENC or VA-API |
 | 4:4:4 chroma | Yes, where the GPU can | No | Partly: with NVENC, where the GPU can |
 | Software fallback | H.264 4:2:0, 30 FPS | VideoToolbox's own | OpenH264 H.264 4:2:0, 30 FPS |
-| Frame rate | 60 FPS | 60 FPS | Partly: 60 FPS with NVENC, 30 FPS in software |
-| Largest picture | What the encoder accepts | What the encoder accepts | What NVENC accepts; 3840 × 2160 in software, larger displays scaled down |
+| Frame rate | 60 FPS | 60 FPS | Partly: 60 FPS in hardware, 30 FPS in software |
+| Largest picture | What the encoder accepts | What the encoder accepts | What the hardware encoder accepts; 3840 × 2160 in software, larger displays scaled down |
 | Live bitrate changes | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder |
 | Static screen sharpened after a keyframe | Yes | Yes | Yes |
 | Quality presets, grayscale Ultra data saver | Yes | Yes | Yes |
@@ -412,35 +412,46 @@ yet.
 | User's own pointer drawn into the video while they move it | Yes | Yes | X11 only |
 | Display menu marks the monitor with the user's pointer (`➤`) | Yes | Yes | X11 only |
 
-- **Linux encodes in hardware on NVIDIA GPUs only.** The Agent loads NVENC
+- **Linux encodes in hardware with NVENC or VA-API.** The Agent loads NVENC
   from NVIDIA's proprietary driver, version 520 or later, when a stream
   starts (`libnvidia-encode.so.1` and `libcuda.so.1`; nothing is linked at
   build time), and encodes H.264 or H.265, in 4:4:4 where the GPU can, at up
-  to 60 FPS (`agent/src/remote/linux/encoder/nvenc.rs`). Without it, and for
-  any profile NVENC once failed on in that session, the Agent encodes H.264
-  4:2:0 with the bundled OpenH264 at up to 30 FPS, as the Windows software
-  fallback does; a start that asks for H.265 or 4:4:4 then fails, and the
-  session moves on to H.264 4:2:0 (`agent/src/remote/linux/encoder.rs`).
-  The Linux viewer decodes H.264 4:2:0 only, so H.265 and 4:4:4 from a Linux
-  Agent reach the Windows and macOS viewers.
-- **Intel and AMD GPUs on Linux encode in software.** Their encoders are
-  reached through VA-API, which is not implemented. VA-API's sequence
-  parameters have no field for the colour description, so the stream would
-  not say it is BT.709, which the Agent converts with and the viewers
-  assume; the Agent would have to write the H.264 and H.265 headers itself.
-  With no VA-API encoder to test on, an untested encoder that the viewer
-  misreads would leave the session with no picture to fall back to.
-- **Frames reach NVENC through the CPU.** Every Linux capture delivers
-  frames in shared memory (MIT-SHM, PipeWire shared-memory buffers,
-  wlr-screencopy), so the Agent converts them to YUV on the CPU and copies
-  the picture into the input buffer NVENC allocates, which the driver
-  uploads. Windows keeps frames on the GPU from capture to encoder; Linux
-  would need PipeWire's DMA-BUF buffers imported into CUDA to do the same.
+  to 60 FPS (`agent/src/remote/linux/encoder/nvenc.rs`). Without NVENC it
+  tries VA-API (`libva.so.2` and `libva-drm.so.2`, also loaded at runtime)
+  on each render node, which reaches Intel's and AMD's encoders, for H.264
+  or H.265 4:2:0 at up to 60 FPS (`agent/src/remote/linux/encoder/vaapi.rs`).
+  Without either, and for any profile a hardware encoder once failed on in
+  that session, the Agent encodes H.264 4:2:0 with the bundled OpenH264 at
+  up to 30 FPS, as the Windows software fallback does; a start that asks
+  for H.265 or 4:4:4 then fails, and the session moves on to H.264 4:2:0
+  (`agent/src/remote/linux/encoder.rs`). The Linux viewer decodes H.264
+  4:2:0 only, so H.265 and 4:4:4 from a Linux Agent reach the Windows and
+  macOS viewers.
+- **VA-API needs a driver that takes the Agent's headers.** VA-API's
+  sequence parameters have no field for the colour description, so the
+  Agent writes the H.264 and H.265 parameter sets itself, saying the stream
+  is BT.709, and hands them to the driver as packed headers. A driver that
+  writes its own parameter sets instead, as older Mesa releases do, is
+  passed over for software. VA-API encodes 4:2:0 only: the Agent does not
+  ask it for 4:4:4.
+- **The VA-API encoder has not run on an Intel or AMD GPU in development.**
+  Its headers are checked against ffmpeg's parsers, and its driver
+  parameters follow ffmpeg's VA-API encoders, but none of its tests has
+  had a VA-API encoder to run on; they pass by skipping without one.
+- **Frames reach the hardware encoder through the CPU.** Every Linux
+  capture delivers frames in shared memory (MIT-SHM, PipeWire shared-memory
+  buffers, wlr-screencopy), so the Agent converts them to YUV on the CPU and
+  copies the picture into the input buffer NVENC allocates, or the VA-API
+  surface, which the driver uploads. Windows keeps frames on the GPU from
+  capture to encoder; Linux would need PipeWire's DMA-BUF buffers imported
+  into CUDA or VA-API to do the same.
 - **Linux scales displays larger than the encoder's largest picture** down
-  to fit, keeping their shape. NVENC reports its own limit, 4096 × 4096 for
-  H.264 and 8192 × 8192 for H.265 on current GPUs, so a 5K display streams
-  at full size in H.265 and at 4096 × 2304 in H.264. In software a 5K or 8K
-  display streams at 3840 × 2160 (`agent/src/remote/linux/encoder.rs`).
+  to fit, keeping their shape. NVENC and VA-API report their own limits.
+  NVENC's are 4096 × 4096 for H.264 and 8192 × 8192 for H.265 on current
+  GPUs, so a 5K display streams at full size in H.265 and at 4096 × 2304 in
+  H.264; a VA-API driver that reports none is held to 4096 × 4096. In
+  software a 5K or 8K display streams at 3840 × 2160
+  (`agent/src/remote/linux/encoder.rs`).
 - **4:4:4 on macOS.** VideoToolbox has no 4:4:4 hardware encoder, so Mac
   Agents encode 4:2:0 only.
 - **H.265 bitrate on macOS** restarts the encoder at every step, because the

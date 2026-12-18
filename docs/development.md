@@ -29,8 +29,9 @@ migrations or compatibility paths for old versions (see `AGENTS.md`).
   against glibc 2.28 from Linux or macOS, and `nasm` for OpenH264's x86
   assembly (without it OpenH264 builds slower C code). The Agent runs on
   Linux with systemd. It encodes video with NVENC when NVIDIA's proprietary
-  driver (520 or later) is installed, loading the driver's libraries at
-  runtime, and with OpenH264 otherwise; building needs neither. The viewer needs a desktop session (X11 or Wayland)
+  driver (520 or later) is installed, with VA-API on Intel and AMD GPUs,
+  loading either's libraries at runtime, and with OpenH264 otherwise;
+  building needs none of them. The viewer needs a desktop session (X11 or Wayland)
   with a Vulkan or OpenGL ES 3 driver; it loads the desktop's libraries when
   it runs, so building it needs none of their development packages.
 - For the server: Linux to run a release, though it builds and runs on macOS

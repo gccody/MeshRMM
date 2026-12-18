@@ -24,9 +24,11 @@ With a graphical session on the computer's screen, remote sessions too:
   through KWin's, and wlroots compositors such as sway and Hyprland through
   wlr-screencopy. With NVIDIA's proprietary driver (520 or later), NVENC
   encodes the frames as H.264 or H.265, in 4:4:4 where the GPU can, at up to
-  60 frames a second. Elsewhere, including on Intel and AMD GPUs, OpenH264
-  encodes them in software as H.264 4:2:0, at up to 30 frames a second,
-  scaling a display larger than 3840 × 2160 down to fit. GNOME on Wayland refuses screen capture at its
+  60 frames a second. On Intel and AMD GPUs, VA-API encodes them as H.264
+  or H.265 4:2:0 at up to 60 frames a second, where Intel's media driver
+  or Mesa's VA-API driver is installed. Elsewhere OpenH264 encodes them in
+  software as H.264 4:2:0, at up to 30 frames a second, scaling a display
+  larger than 3840 × 2160 down to fit. GNOME on Wayland refuses screen capture at its
   login screen and while its screen is locked. When the console's session
   is locked, the Agent unlocks it through logind, so the technician sees the
   desktop, and locks it again when the remote session ends; the session
