@@ -26,9 +26,6 @@ pub(crate) enum PromptKind {
     /// A polkit authentication agent in a window of its own.
     #[cfg(any(target_os = "linux", test))]
     Polkit,
-    /// KDE Plasma's lock screen.
-    #[cfg(any(target_os = "linux", test))]
-    LockScreen,
     /// SDDM's, LightDM's or a greetd greeter's login screen.
     #[cfg(any(target_os = "linux", test))]
     Greeter,
@@ -46,6 +43,17 @@ impl PromptKind {
             #[cfg(any(target_os = "linux", test))]
             Self::GnomeShell => false,
             _ => true,
+        }
+    }
+
+    /// Whether the prompt may show on every screen at once, in a window of
+    /// each: SDDM's greeter does, and the screen that has the keyboard has
+    /// the active window. Its other windows' fields aren't filled.
+    fn on_every_screen(self) -> bool {
+        match self {
+            #[cfg(any(target_os = "linux", test))]
+            Self::Greeter => true,
+            _ => false,
         }
     }
 
@@ -81,8 +89,8 @@ pub(crate) fn macos_prompt(path: &str) -> Option<PromptKind> {
 
 /// The prompt a program named `name` shows, if it is one: a display
 /// manager's greeter at the login screen, where the helper runs as the
-/// greeter's user, and otherwise a polkit agent or a lock screen of the
-/// signed-in user's desktop.
+/// greeter's user, and otherwise a polkit agent or GNOME Shell's lock
+/// screen in the signed-in user's desktop.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn linux_prompt(name: &str, login_window: bool) -> Option<PromptKind> {
     if login_window {
@@ -105,7 +113,6 @@ pub(crate) fn linux_prompt(name: &str, login_window: bool) -> Option<PromptKind>
         "polkit-gnome-authentication-agent-1"
         | "polkit-kde-authentication-agent-1"
         | "polkit-mate-authentication-agent-1" => Some(PromptKind::Polkit),
-        "kscreenlocker_greet" => Some(PromptKind::LockScreen),
         _ => None,
     }
 }
@@ -148,6 +155,8 @@ pub(crate) struct Field {
     pub container: usize,
     /// It is in a dialog of the prompt's process.
     pub in_dialog: bool,
+    /// Its window is the active one, which has the keyboard.
+    pub active: bool,
 }
 
 /// The fields a credential goes into, as indexes into the prompt's fields.
@@ -161,13 +170,20 @@ pub(crate) struct Chosen {
 /// usable password field, and the only usable text field beside it in the
 /// same window, if there is one and the prompt takes it. More than one of
 /// either is ambiguous, as in a dialog that changes a password, and nothing
-/// is filled.
+/// is filled. A prompt shown on every screen counts only in the active
+/// window, when it shows on more than one.
 pub(crate) fn choose(kind: PromptKind, fields: &[Field]) -> Result<Chosen, &'static str> {
     let counts = |field: &Field| field.usable && (kind.in_dialogs() || !field.in_dialog);
+    let secure: Vec<_> = fields
+        .iter()
+        .filter(|field| field.secure && counts(field))
+        .collect();
+    let active_only =
+        kind.on_every_screen() && secure.len() > 1 && secure.iter().any(|field| field.active);
     let mut passwords = fields
         .iter()
         .enumerate()
-        .filter(|(_, field)| field.secure && counts(field));
+        .filter(|(_, field)| field.secure && counts(field) && (!active_only || field.active));
     let Some((password, field)) = passwords.next() else {
         if fields.iter().any(|field| field.secure && field.usable) {
             return Err(
@@ -277,10 +293,8 @@ mod tests {
             // No polkit agent runs at the login screen.
             assert_eq!(linux_prompt(name, true), None, "{name}");
         }
-        assert_eq!(
-            linux_prompt("kscreenlocker_greet", false),
-            Some(PromptKind::LockScreen)
-        );
+        // Plasma's lock screen is typed into (`screen_locker.rs`).
+        assert_eq!(linux_prompt("kscreenlocker_greet", false), None);
         // A greeter isn't in a user's session.
         assert_eq!(linux_prompt("sddm-greeter", false), None);
         for name in [
@@ -342,7 +356,70 @@ mod tests {
             usable,
             container,
             in_dialog: false,
+            active: false,
         }
+    }
+
+    fn active(field: Field) -> Field {
+        Field {
+            active: true,
+            ..field
+        }
+    }
+
+    #[test]
+    fn a_greeter_on_every_screen_is_filled_in_the_active_window() {
+        let greeter = PromptKind::Greeter;
+        // SDDM's prompt on two screens: the active window's is filled.
+        assert_eq!(
+            choose(
+                greeter,
+                &[
+                    field(false, false, 1),
+                    field(true, true, 1),
+                    field(false, false, 2),
+                    active(field(true, true, 2)),
+                ]
+            ),
+            Ok(Chosen {
+                username: None,
+                password: 3
+            })
+        );
+        // The active window's username field goes with it.
+        assert_eq!(
+            choose(
+                greeter,
+                &[
+                    field(false, true, 1),
+                    field(true, true, 1),
+                    active(field(false, true, 2)),
+                    active(field(true, true, 2)),
+                ]
+            ),
+            Ok(Chosen {
+                username: Some(2),
+                password: 3
+            })
+        );
+        // With no window active, or two password fields in the active one,
+        // which is meant can't be told.
+        assert!(choose(greeter, &[field(true, true, 1), field(true, true, 2)]).is_err());
+        assert!(
+            choose(
+                greeter,
+                &[active(field(true, true, 1)), active(field(true, true, 1))]
+            )
+            .is_err()
+        );
+        // Other prompts are never on every screen.
+        assert!(
+            choose(
+                PromptKind::Polkit,
+                &[field(true, true, 1), active(field(true, true, 2))]
+            )
+            .is_err()
+        );
     }
 
     fn in_dialog(field: Field) -> Field {

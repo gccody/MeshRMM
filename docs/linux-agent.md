@@ -55,7 +55,11 @@ With a graphical session on the computer's screen, remote sessions too:
   the wlroots compositors (greetd's greeters in cage or sway, and swaylock).
   Other Wayland compositors offer no capture interface the Agent can use
   without asking the user each time; at their login screens the display
-  controller is read as at GDM's.
+  controller is read as at GDM's, and so is SDDM's when its KWin refuses
+  its screencast, with each monitor placed and scaled as that compositor
+  tells its clients. **All displays** places monitors as the compositor
+  does on GNOME, KDE Plasma, sway and Hyprland, at mixed scales too, and
+  the pointer lands on each where the viewer points.
 - **Input.** A virtual keyboard and pointer from uinput carry the viewer's
   keys and pointer. The display server reads them like real devices, so
   input reaches the lock and login screens too, and the session's own
@@ -176,8 +180,10 @@ Not offered: the other sessions on `seat0`, such as a user switched away
 from, which wait on their virtual terminals and draw nothing until they are
 switched to; a login screen off `seat0`, such as GNOME's remote login
 greeter; Wayland sessions off `seat0` whose compositor is not GNOME's
-(KDE's KRdp, a headless sway), whose compositors offer the Agent no way to
-inject input; another seat's inactive session; and X servers run as root,
+(KDE's KRdp, a headless sway), where the Agent can't inject input yet: it
+doesn't use wlroots' and Hyprland's virtual keyboard and pointer protocols
+(`zwp_virtual_keyboard_v1`, `zwlr_virtual_pointer_v1`) or KWin's fake
+input; another seat's inactive session; and X servers run as root,
 which serve no user's desktop.
 
 KWin lends its screencast interface only to programs a desktop file names,

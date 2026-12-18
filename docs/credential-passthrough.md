@@ -148,10 +148,10 @@ hasn't been tried.
 - **Login screens:** GDM's, SDDM's and LightDM's (`sddm-greeter`,
   `lightdm-gtk-greeter`, `slick-greeter`), and greetd's graphical greeters
   (`gtkgreet`, `regreet`).
-- **Lock screens:** GNOME's, and KDE Plasma's (`kscreenlocker_greet`).
+- **Lock screens:** GNOME's.
 - **Screen lockers** of wlroots compositors and Hyprland (`swaylock`,
-  `gtklock`, `hyprlock`, `waylock`), which are typed into instead (see
-  below).
+  `gtklock`, `hyprlock`, `waylock`), and KDE Plasma's lock screen
+  (`kscreenlocker_greet`), which are typed into instead (see below).
 - **polkit dialogs** of an agent in a process of its own: GNOME's
   (`polkit-gnome-authentication-agent-1`, as Xfce and others use), KDE's
   and MATE's.
@@ -176,39 +176,78 @@ same: its first page holds the name and the session to start, its second
 the password alone.
 
 gtkgreet, in cage and in sway, has been filled on Ubuntu 26.04 (gtkgreet
-0.8, greetd 0.10.3). ReGreet isn't packaged there and hasn't been tried.
+0.8, greetd 0.10.3), and so has ReGreet 0.5.0, which Ubuntu doesn't package,
+built from source and run in sway. In cage it couldn't start GTK there.
+
+SDDM draws its login screen on every monitor, a window with a password
+field on each. Only the window on the monitor that has the keyboard is
+active, and only its fields are filled.
 
 swaylock and the other `ext-session-lock` lockers draw their prompt
 themselves and aren't on the accessibility bus, so the Agent types the
-password into them instead. The session's helper counts one as the prompt
-only when all of these hold:
+password into them instead. So it does into Plasma's lock screen, which
+joins the bus only while a screen reader is on and, like KWin, keeps the
+user's other processes from reading its executable and environment, so it
+can't be told from any other program there. The session's helper counts a
+locker as the prompt only when all of these hold:
 
-- the process runs one of those four programs, from a file that root owns
-  and nobody else can change;
+- the process's name is one of those programs';
 - it runs as the session's user;
-- it is connected to the session's own compositor: its `WAYLAND_DISPLAY`
-  names the helper's socket, or, when its environment can't be read, its
-  cgroup is the session's logind scope;
 - it has run for at least a second, so one that is starting or is about to
-  exit doesn't count.
+  exit doesn't count;
+- for an `ext-session-lock` locker: it runs from a file that root owns and
+  nobody else can change, and is connected to the session's own
+  compositor: its `WAYLAND_DISPLAY` names the helper's socket, or, when its
+  environment can't be read, its cgroup is the session's logind scope;
+- for Plasma's lock screen: a KWin of the same user started it, and logind
+  has the session locked, which KWin tells it.
 
 A locker takes all of the keyboard input while it locks, so nothing else
 can receive what is typed. The helper plans the password's keys in the
 session's keyboard layout and refuses one that the layout can't type
 without remapping a key. The coordinator, as root, then checks the plan
 against the password: no control characters, every character planned, and
-no more strokes than two for each character. It presses Escape to clear
-whatever was typed, then the password's keys, then Enter, through the
-uinput virtual keyboard. uinput reaches only the console, so a session that
-another display server serves is refused. Only a technician's request
-types, as with every other fill. swaylock 1.8.4 on sway 1.11 and hyprlock
-0.9.2 on Hyprland 0.53.3 have been unlocked this way; gtklock and waylock
-haven't been tried.
+no more strokes than two for each character. It also checks the locker's
+process itself: that it runs one of those programs from a file that root
+owns and nobody else can change, as the session's user, and, when its
+environment names a logind session, in the helper's. It then clears
+whatever the locker holds, types the password's keys and presses Enter,
+through the uinput virtual keyboard. Escape clears the `ext-session-lock`
+lockers. On Plasma's lock screen Escape hides the prompt and turns the
+screens off, and the first key after the prompt faded out only wakes it, so
+the coordinator presses End three times, Shift+Home and Backspace, keys
+that type nothing and mean the same in every layout. Only a technician's
+request types, as with every other fill. swaylock 1.8.4 on sway 1.11,
+gtklock 4.0.0, hyprlock 0.9.2 on Hyprland 0.53.3 and Plasma 6.6's
+lock screen (KWin 6.6.7) have been unlocked this way, Plasma's also with
+text left in its field and its prompt faded out. Ubuntu 26.04 doesn't
+package waylock, which hasn't been tried.
 
-Qt programs (SDDM, KDE's polkit agent, Plasma's lock screen) join the
-accessibility bus only while the desktop's accessibility support is on,
-for example for a screen reader; otherwise their prompts don't count as
-showing.
+uinput reaches only the console, so a session that another display server
+serves is refused. Of those, the Agent offers only X11 sessions and GNOME's
+(see [Other sessions](linux-agent.md#other-sessions)), which have no such
+lockers. A wlroots or KWin session off the console, such as a headless
+sway, isn't offered at all: the Agent can't inject input there yet, since
+it doesn't use the virtual keyboard and pointer protocols of wlroots and
+Hyprland (`zwp_virtual_keyboard_v1`, `zwlr_virtual_pointer_v1`) or KWin's
+fake input, so there is no remote session there to fill. The virtual
+keyboard protocol does reach a locker: `wtype` unlocked hyprlock through
+it. Typing through it in such a session would take that input first, with
+the session's own keymap uploaded so the planned keys still type the
+password.
+
+Qt programs (SDDM, KDE's polkit agent) join the accessibility bus only
+while a screen reader is on. At the login screen, where the helper runs as
+the display manager's own account, a fill that finds no prompt on the bus
+while SDDM's greeter runs turns the bus's screen reader flag
+(`org.a11y.Status.ScreenReaderEnabled`) on, waits up to three seconds for
+the greeter to join, fills it as any other prompt, and turns the flag off
+again. Turning it on also turns on the bus's accessibility flag, which
+at-spi-bus-launcher saves in that account's settings; the helper puts that
+back too. SDDM 0.21 with Qt 6.10 on two monitors has been filled and
+signed in this way. In a user's session that would turn accessibility on
+for all of their programs, so KDE's polkit dialog there is filled only
+while the desktop's accessibility support is on.
 
 **The signed-in user can read what is filled into their own session.**
 Windows prompts run as the system, and macOS protects its prompts and the
