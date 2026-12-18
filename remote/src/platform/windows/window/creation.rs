@@ -194,6 +194,7 @@ impl WindowContext {
             displays: RefCell::new(displays),
             agent_pointer_display: Cell::new(None),
             reconnecting: Cell::new(None),
+            reconnect_retry_shown: Cell::new(true),
             control,
             debug,
             dpi: Cell::new(96),

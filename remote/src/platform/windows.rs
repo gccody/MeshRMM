@@ -299,8 +299,7 @@ impl ReconnectOverlay {
             .reconnect_status
             .lock()
             .ok()
-            .and_then(|status| *status)
-            .map(|status| status.render(self.rendered));
+            .and_then(|status| status.as_ref().map(|status| status.render(self.rendered)));
         if wanted != self.shown {
             unsafe { window::set_reconnect_text(window, wanted.as_ref()) };
             self.shown = wanted;

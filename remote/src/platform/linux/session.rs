@@ -1125,10 +1125,13 @@ impl View {
     /// reason, how long it has been down, when the next attempt starts, and
     /// "Retry now".
     fn reconnect_panel(&mut self, context: &egui::Context) {
-        let Some(status) = self.reconnect else {
+        let Some(text) = self
+            .reconnect
+            .as_ref()
+            .map(|status| status.render(Instant::now()))
+        else {
             return;
         };
-        let text = status.render(Instant::now());
         let panel = egui::Area::new(egui::Id::unique("reconnect"))
             .order(egui::Order::Middle)
             .anchor(
@@ -1150,12 +1153,14 @@ impl View {
                                     .color(egui::Color32::WHITE),
                             );
                             ui.label(egui::RichText::new(&text.detail).color(WEAK_TEXT));
-                            ui.add_space(4.0);
-                            if ui
-                                .add_enabled(text.retry_enabled, egui::Button::new("Retry now"))
-                                .clicked()
-                            {
-                                crate::reconnect::request_retry_now();
+                            if text.retry_shown {
+                                ui.add_space(4.0);
+                                if ui
+                                    .add_enabled(text.retry_enabled, egui::Button::new("Retry now"))
+                                    .clicked()
+                                {
+                                    crate::reconnect::request_retry_now();
+                                }
                             }
                         });
                     });

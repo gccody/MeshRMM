@@ -175,6 +175,10 @@ struct ReconnectProbe {
     _presentation: super::pipeline::Presentation,
 }
 
+/// A reason as long as the Agent's longest, with an error in it.
+const SWITCHING_REASON: &str = "The session that took the console can't be shown yet: the \
+    session helper did not answer within 10 s & gave up. The remote session keeps trying.";
+
 #[test]
 #[ignore = "needs an interactive desktop and a D3D11 video device"]
 fn reconnect_probe_shows_the_status_and_retry_now_reaches_the_owner() {
@@ -191,6 +195,7 @@ unsafe fn run_probe() {
     unsafe { probe.check_retry_from_mouse_click(since) };
     unsafe { probe.check_attempting_ignores_clicks(since) };
     unsafe { probe.check_reason_change(since) };
+    unsafe { probe.check_switching_sessions() };
 
     // The first frame of the next connection hides the overlay.
     probe.shared.set_reconnect_status(None);
@@ -377,5 +382,69 @@ impl ReconnectProbe {
         println!("label for an offline Agent: {offline:?}");
         assert!(offline.contains("The remote computer is restarting or offline"));
         unsafe { save_screenshot(self.window, "4-remote-offline") };
+    }
+
+    /// A switch of sessions shows the Agent's reason in full, without
+    /// "Retry now", and marks the title as switching; a failure after it
+    /// shows the reconnect overlay as before.
+    unsafe fn check_switching_sessions(&mut self) {
+        let mut before = RECT::default();
+        unsafe { GetWindowRect(self.panel, &mut before) }.unwrap();
+        let mut label_before = RECT::default();
+        unsafe { GetWindowRect(self.label, &mut label_before) }.unwrap();
+        self.shared.set_reconnect_status(Some(ReconnectStatus {
+            reason: ReconnectReason::SwitchingSession {
+                reason: SWITCHING_REASON.into(),
+            },
+            since: Instant::now() - Duration::from_secs(7),
+            phase: ReconnectPhase::Attempting,
+        }));
+        unsafe { self.run(Duration::from_millis(200)) };
+        let label = unsafe { text(self.label) };
+        println!("label while switching: {label:?}");
+        assert!(label.starts_with("Switching sessions…\r\n"), "{label:?}");
+        assert!(label.contains(SWITCHING_REASON), "{label:?}");
+        assert!(label.ends_with("\r\nWaiting 0:07"), "{label:?}");
+        assert!(unsafe { IsWindowVisible(self.panel) }.as_bool());
+        assert!(!unsafe { IsWindowVisible(self.button) }.as_bool());
+        let title = unsafe { text(self.window) };
+        assert_eq!(
+            title,
+            format!("{} — Switching sessions…", self.title_before)
+        );
+        // The reason wraps: the label is taller than its two lines for a
+        // reconnect, and the panel holds it, with no room left for a button.
+        let mut panel = RECT::default();
+        unsafe { GetWindowRect(self.panel, &mut panel) }.unwrap();
+        let mut label_bounds = RECT::default();
+        unsafe { GetWindowRect(self.label, &mut label_bounds) }.unwrap();
+        println!(
+            "panel {panel:?} (before {before:?}), label {label_bounds:?} (before {label_before:?})"
+        );
+        assert!(label_bounds.bottom - label_bounds.top > label_before.bottom - label_before.top);
+        assert!(label_bounds.top > panel.top && label_bounds.bottom < panel.bottom);
+        assert!(panel.bottom - label_bounds.bottom < label_before.top - before.top + 4);
+        unsafe { save_screenshot(self.window, "5-switching-sessions") };
+
+        // A failure after it is a reconnect again, with "Retry now".
+        self.shared.set_reconnect_status(status(
+            Instant::now(),
+            ReconnectPhase::Waiting {
+                until: Instant::now() + Duration::from_secs(15),
+            },
+        ));
+        unsafe { self.run(Duration::from_millis(200)) };
+        let label = unsafe { text(self.label) };
+        assert!(label.starts_with("Network connection lost"), "{label:?}");
+        assert!(unsafe { IsWindowVisible(self.button) }.as_bool());
+        assert!(unsafe { IsWindowEnabled(self.button) }.as_bool());
+        assert_eq!(
+            unsafe { text(self.window) },
+            format!("{} — Reconnecting…", self.title_before)
+        );
+        let mut after = RECT::default();
+        unsafe { GetWindowRect(self.panel, &mut after) }.unwrap();
+        assert_eq!(after.bottom - after.top, before.bottom - before.top);
+        unsafe { save_screenshot(self.window, "6-reconnecting-after-switch") };
     }
 }

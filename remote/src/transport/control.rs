@@ -444,7 +444,7 @@ impl ControlHandler {
                 reason: Some(reason),
             }) => {
                 tracing::info!(reason, "the device's console moves to another session");
-                self.show_switching();
+                self.show_switching(reason);
             }
             Ok(SessionMessage::Switching { reason: None }) => {
                 tracing::info!("the device's console moved to another session");
@@ -531,9 +531,9 @@ impl ControlHandler {
         }
     }
 
-    /// Shows that video waits for the session that took the console. A new
-    /// reason keeps counting from the first.
-    fn show_switching(&self) {
+    /// Shows that video waits for the session that took the console, and
+    /// why. A new reason replaces the last but keeps counting from the first.
+    fn show_switching(&self, reason: String) {
         let since = {
             let Ok(mut since) = self.switching_since.lock() else {
                 return;
@@ -544,7 +544,9 @@ impl ControlHandler {
             && let Some(active) = guard.as_ref()
         {
             active.presenter.set_reconnect_status(Some(ReconnectStatus {
-                reason: ReconnectReason::SwitchingSession,
+                reason: ReconnectReason::SwitchingSession {
+                    reason: reason.into(),
+                },
                 since,
                 phase: ReconnectPhase::Attempting,
             }));

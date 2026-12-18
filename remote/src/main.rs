@@ -397,8 +397,8 @@ fn apply_resumed(
             // A restart explains an offline Agent better than the failure does.
             let reason = reconnect::classify_resume_failure(&error)
                 .filter(|_| resume_state.restarting().is_none());
-            if let Some(reason) = reason {
-                resume_state.update_reconnect_status(|status| status.reason = reason);
+            if let Some(reason) = &reason {
+                resume_state.update_reconnect_status(|status| status.reason = reason.clone());
             }
             tracing::warn!(
                 error = ?error,
