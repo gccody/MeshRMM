@@ -16,6 +16,7 @@ mod chat_window;
 mod cursor;
 pub(crate) mod display;
 mod encoder;
+mod fonts;
 pub(crate) mod input;
 pub(crate) mod input_block;
 mod keep_awake;
