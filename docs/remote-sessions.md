@@ -205,9 +205,9 @@ together, and a switch that fails goes back to the previous session. When
 another session takes the console, as when someone signs in at the login
 screen, signs out or a greeter starts again, the viewer shows **Switching
 sessions…** with the reason until video of the new session arrives, then
-clears it by itself; the Windows and macOS viewers show it in their
-reconnect overlay and the Windows viewer's title. Only a failure that lasts
-is reported as one. Console
+clears it by itself; the native viewers show it in their reconnect overlay,
+without **Retry now** since nothing failed, and the Windows viewer also in
+its title. Only a failure that lasts is reported as one. Console
 audio and Ctrl+Alt+Del are unavailable while viewing a Remote Desktop
 session, a Linux session other than the console's, or the background
 desktop.

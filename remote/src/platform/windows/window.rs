@@ -119,6 +119,9 @@ struct WindowContext {
     agent_pointer_display: Cell<Option<meshrmm_protocol::DisplayId>>,
     /// What the title adds while the reconnect overlay shows.
     reconnecting: Cell<Option<&'static str>>,
+    /// Whether the reconnect overlay has "Retry now": not while the
+    /// session switches, which has nothing to retry.
+    reconnect_retry_shown: Cell<bool>,
     control: ControlSink,
     debug: DebugInfo,
     dpi: Cell<u32>,
@@ -241,9 +244,19 @@ impl WindowContext {
     fn set_reconnect_text(&self, window: HWND, text: Option<&ReconnectText>) {
         let controls = self.controls();
         if let Some(text) = text {
-            let label = HSTRING::from(format!("{}\r\n{}", text.title, text.detail));
+            let label = HSTRING::from(format!(
+                "{}\r\n{}",
+                text.title,
+                text.detail.replace('\n', "\r\n")
+            ));
             let _ = unsafe { SetWindowTextW(controls.reconnecting_label, PCWSTR(label.as_ptr())) };
             let _ = unsafe { EnableWindow(controls.retry_button, text.retry_enabled) };
+            let retry = if text.retry_shown { SW_SHOWNA } else { SW_HIDE };
+            let _ = unsafe { ShowWindow(controls.retry_button, retry) };
+            self.reconnect_retry_shown.set(text.retry_shown);
+            // The panel grows with the text, such as a long reason for a
+            // switch of sessions.
+            self.place_popups(window);
         }
         let mark = text.map(|text| text.mark);
         let previous = self.reconnecting.replace(mark);

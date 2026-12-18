@@ -202,8 +202,8 @@ impl ViewerResumeState {
             None => crate::reconnect::classify(error),
         };
         let mut current = self.reconnect_status();
-        let status = ReconnectStatus::after_failure(*current, reason, now);
-        *current = Some(status);
+        let status = ReconnectStatus::after_failure(current.as_ref(), reason, now);
+        *current = Some(status.clone());
         status
     }
 
@@ -225,7 +225,7 @@ impl ViewerResumeState {
                 return;
             };
             update(status);
-            *status
+            status.clone()
         };
         if let Some(kept) = self
             .reconnecting

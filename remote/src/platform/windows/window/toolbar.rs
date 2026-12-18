@@ -12,7 +12,8 @@ use super::*;
 use crate::toolbar::{self, Action, Command, Item, Layout, Rect};
 use windows::Win32::Foundation::{POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    GetDC, GetTextExtentPoint32W, HDC, InvalidateRect, ReleaseDC, SelectObject,
+    DT_CALCRECT, DT_CENTER, DT_NOPREFIX, DT_WORDBREAK, DrawTextW, GetDC, GetTextExtentPoint32W,
+    HDC, InvalidateRect, ReleaseDC, SelectObject,
 };
 use windows::Win32::UI::Controls::{
     ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, NMHDR, NMTTDISPINFOW,
@@ -23,6 +24,45 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, Tr
 use windows::core::PWSTR;
 
 const RETRY_BUTTON_ID: usize = 4030;
+
+/// SS_NOPREFIX: `&` is shown, not taken for an access key.
+const STATIC_NOPREFIX: u32 = 0x0080;
+
+/// The height `label`'s text takes in `font`, wrapped to `width` as the
+/// centered static control wraps it; 0 if it can't be measured.
+unsafe fn wrapped_text_height(label: HWND, font: HFONT, width: i32) -> i32 {
+    let length = unsafe { GetWindowTextLengthW(label) }.max(0) as usize;
+    let mut text = vec![0_u16; length + 1];
+    let copied = unsafe { GetWindowTextW(label, &mut text) }.max(0) as usize;
+    if copied == 0 {
+        return 0;
+    }
+    let mut bounds = RECT {
+        right: width,
+        ..Default::default()
+    };
+    let height = unsafe {
+        let dc = GetDC(Some(label));
+        if dc.is_invalid() {
+            return 0;
+        }
+        let old = SelectObject(dc, HGDIOBJ(font.0));
+        let height = DrawTextW(
+            dc,
+            &mut text[..copied],
+            &mut bounds,
+            DT_CALCRECT | DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
+        );
+        SelectObject(dc, old);
+        ReleaseDC(Some(label), dc);
+        height
+    };
+    if height > 0 {
+        bounds.bottom - bounds.top
+    } else {
+        0
+    }
+}
 
 /// The toolbar's items, where they are, and the mouse over them.
 #[derive(Default)]
@@ -574,7 +614,22 @@ impl WindowContext {
         }
         let (width, height) = unsafe { client_size(window) }.unwrap_or_default();
         let video = self.video_rect_for(width, height);
-        let (panel_width, panel_height) = (self.px(440), self.px(104));
+        // The text above the button: two lines at least, and as many as it
+        // wraps to. Without the button the text takes its place.
+        let margin = self.px(12);
+        let panel_width = self.px(440);
+        let label_width = panel_width - 2 * margin;
+        let label_height = unsafe {
+            wrapped_text_height(controls.reconnecting_label, self.font.get(), label_width)
+        }
+        .max(self.px(40));
+        let (button_width, button_height) = (self.px(120), self.px(28));
+        let retry_shown = self.reconnect_retry_shown.get();
+        let panel_height = if retry_shown {
+            margin + label_height + self.px(10) + button_height + self.px(14)
+        } else {
+            margin + label_height + margin
+        };
         let mut center = windows::Win32::Foundation::POINT {
             x: video.left + (video.width - panel_width) / 2,
             y: video.top + (video.height - panel_height) / 2,
@@ -591,19 +646,17 @@ impl WindowContext {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 )
             };
-            // Two lines of text above the button, in panel coordinates.
+            // In panel coordinates.
             let place = |control: HWND, x: i32, y: i32, width: i32, height: i32| {
                 let _ = unsafe { MoveWindow(control, x, y, width, height, true) };
             };
-            let margin = self.px(12);
             place(
                 controls.reconnecting_label,
                 margin,
                 margin,
-                panel_width - 2 * margin,
-                self.px(40),
+                label_width,
+                label_height,
             );
-            let (button_width, button_height) = (self.px(120), self.px(28));
             place(
                 controls.retry_button,
                 (panel_width - button_width) / 2,
@@ -880,7 +933,8 @@ unsafe fn create_reconnect_panel(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),
             w!("Reconnecting to the remote computer…"),
-            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | STATIC_CENTER),
+            // The Agent's reasons are shown as they are, `&` included.
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | STATIC_CENTER | STATIC_NOPREFIX),
             0,
             0,
             1,

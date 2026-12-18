@@ -83,7 +83,7 @@ pub(super) struct RemoteViewIvars {
     debug: DebugInfo,
     debug_label: Retained<NSTextField>,
     reconnect_panel: ReconnectPanel,
-    reconnect_status: std::cell::Cell<Option<ReconnectStatus>>,
+    reconnect_status: RefCell<Option<ReconnectStatus>>,
     /// Whether a refresh of the elapsed time and countdown is scheduled.
     reconnect_ticking: std::cell::Cell<bool>,
     debug_visible: RefCell<bool>,
@@ -552,7 +552,7 @@ impl RemoteView {
             debug,
             debug_label,
             reconnect_panel,
-            reconnect_status: std::cell::Cell::new(None),
+            reconnect_status: RefCell::new(None),
             reconnect_ticking: std::cell::Cell::new(false),
             debug_visible: RefCell::new(false),
             debug_refreshed: RefCell::new(Instant::now()),

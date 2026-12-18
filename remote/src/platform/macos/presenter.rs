@@ -266,7 +266,7 @@ impl Presenter {
     pub fn set_reconnect_status(&self, status: Option<ReconnectStatus>) {
         let id = self.shared.id;
         exec_with_ui(id, move |ui| {
-            if ui.input_view.set_reconnect_status(status) {
+            if ui.input_view.set_reconnect_status(status.clone()) {
                 schedule_reconnect_refresh(id);
             }
         });
