@@ -1,40 +1,366 @@
-//! DMA-BUF frames for an encoder on an NVIDIA GPU: converted by `gl` on
-//! the GPU NVENC encodes on and copied by CUDA into device memory NVENC
-//! reads, so a frame goes from the compositor to the encoder without the
-//! CPU touching its pixels. When the encoder is not reading device memory,
-//! as after NVENC failed and OpenH264 took over, frames are read back
-//! instead and converted on the CPU like any other.
+//! DMA-BUF frames for the encoder, converted by `gl` on a GPU. A frame
+//! takes the best of three routes this process has not seen fail:
+//!
+//! - `Device`: converted into the encoder's own GPU memory, so it goes from
+//!   the compositor to the encoder without the CPU touching its pixels.
+//!   With NVENC, into device memory CUDA copies the converted planes to;
+//!   with VA-API, straight into a surface of the picture's own.
+//! - `Memory`: converted on the GPU and its planes read back, for an
+//!   encoder that reads memory, such as OpenH264: a third of the reading
+//!   back an RGB frame takes, and no conversion on the CPU.
+//! - `ReadBack`: read back as RGB and converted on the CPU like any frame
+//!   in memory.
+//!
+//! The first frame a route takes in the process is also read back and
+//! converted on the CPU, and the two pictures compared: a route whose
+//! picture differs by more than the conversions' rounding, or that fails,
+//! is not taken again by this process. A driver's quirk then costs speed,
+//! never a wrong picture.
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
 use meshrmm_protocol::ChromaMode;
 
 use super::gl::{Converter, Device};
 use super::nvenc::{self, DevicePicture, GlCopy};
-use super::{Picture, encoded_size};
+use super::vaapi::Surfaces;
+use super::{BandPool, DeviceMemory, Picture, PixelLayout, RawFrame, encoded_size};
 use crate::remote::linux::dmabuf::{DmaBufFormat, DmaBufFrame};
+
+/// How a frame reaches the encoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Route {
+    Device,
+    Memory,
+    ReadBack,
+}
+
+/// What this process knows of a route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Trust {
+    #[default]
+    Unchecked,
+    Trusted,
+    Failed,
+}
+
+/// What this process knows of a converter's routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Routes {
+    device: Trust,
+    memory: Trust,
+}
+
+impl Routes {
+    /// The best route not known to fail: the device's when `device`, as
+    /// when the encoder in use reads it, then memory, then reading back.
+    fn choose(&self, device: bool) -> Route {
+        if device && self.device != Trust::Failed {
+            Route::Device
+        } else if self.memory != Trust::Failed {
+            Route::Memory
+        } else {
+            Route::ReadBack
+        }
+    }
+
+    /// Whether `route`'s next picture is checked against the CPU's.
+    fn unchecked(&self, route: Route) -> bool {
+        match route {
+            Route::Device => self.device == Trust::Unchecked,
+            Route::Memory => self.memory == Trust::Unchecked,
+            Route::ReadBack => false,
+        }
+    }
+
+    /// Records whether `route` worked: a failure is final, and a success
+    /// ends the checking.
+    fn settle(&mut self, route: Route, worked: bool) {
+        let trust = match route {
+            Route::Device => &mut self.device,
+            Route::Memory => &mut self.memory,
+            Route::ReadBack => return,
+        };
+        if *trust != Trust::Failed {
+            *trust = if worked {
+                Trust::Trusted
+            } else {
+                Trust::Failed
+            };
+        }
+    }
+}
+
+/// Routes by converter, for the life of the process.
+static ROUTES: Mutex<Vec<(String, Routes)>> = Mutex::new(Vec::new());
+
+/// The largest and the mean difference a converted plane may have from the
+/// CPU's: rounding, and when the picture is scaled down, the GPU's
+/// filtering, which samples differently between the pixels it blends.
+pub(super) fn tolerance(scaled: bool) -> (u8, f64) {
+    if scaled { (64, 1.5) } else { (2, 0.25) }
+}
+
+/// The largest and the mean difference between two planes.
+pub(super) fn differences(a: &[u8], b: &[u8]) -> (u8, f64) {
+    let largest = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    let total: u64 = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum();
+    (largest, total as f64 / a.len().max(1) as f64)
+}
+
+/// Fails, saying how, when `ours` differs from `reference`, the CPU's
+/// conversion of the same frame, by more than [`tolerance`] allows.
+pub(super) fn compare(ours: &Picture, reference: &Picture, scaled: bool) -> Result<(), String> {
+    let shape = |picture: &Picture| (picture.width, picture.height, picture.chroma);
+    if shape(ours) != shape(reference) {
+        return Err(format!(
+            "the picture is {:?}, not {:?}",
+            shape(ours),
+            shape(reference)
+        ));
+    }
+    let (largest_allowed, mean_allowed) = tolerance(scaled);
+    for (name, a, b) in [
+        ("luma", &ours.y, &reference.y),
+        ("blue difference", &ours.u, &reference.u),
+        ("red difference", &ours.v, &reference.v),
+    ] {
+        if a.len() != b.len() {
+            return Err(format!(
+                "its {name} has {} samples, not {}",
+                a.len(),
+                b.len()
+            ));
+        }
+        let (largest, mean) = differences(a, b);
+        if largest > largest_allowed || mean > mean_allowed {
+            return Err(format!(
+                "its {name} differs by up to {largest}, {mean:.3} on average"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Where the `Device` route converts into.
+enum Output {
+    /// Device memory NVENC reads, which CUDA copies the planes into.
+    Cuda(GlCopy),
+    /// Surfaces a VA-API session encodes.
+    Surfaces(Surfaces),
+    /// None: the encoder reads memory.
+    Memory,
+}
 
 pub(super) struct GpuInput {
     converter: Converter,
-    copy: GlCopy,
+    /// The device's route's name, and the memory route's.
+    names: (String, String),
+    output: Output,
     /// Frames read back, as RGBX.
     pixels: Vec<u8>,
+    /// The CPU's conversion of a frame, and a picture read back from the
+    /// device, for checking a route.
+    reference: Picture,
+    downloaded: Picture,
 }
 
 impl GpuInput {
+    fn new(device: Device, output: Output) -> anyhow::Result<Self> {
+        let converter = Converter::new(&device)?;
+        let kind = match output {
+            Output::Cuda(_) => "NVENC",
+            Output::Surfaces(_) => "VA-API",
+            Output::Memory => "memory",
+        };
+        Ok(Self {
+            converter,
+            names: (format!("{device:?} to {kind}"), format!("{device:?}")),
+            output,
+            pixels: Vec::new(),
+            reference: Picture::default(),
+            downloaded: Picture::default(),
+        })
+    }
+
     /// Input on the GPU NVENC encodes on.
     pub(super) fn for_nvenc() -> anyhow::Result<Self> {
-        Ok(Self {
-            converter: Converter::new(&Device::Cuda(nvenc::CUDA_DEVICE))?,
-            copy: GlCopy::default(),
-            pixels: Vec::new(),
-        })
+        Self::new(
+            Device::Cuda(nvenc::CUDA_DEVICE),
+            Output::Cuda(GlCopy::default()),
+        )
+    }
+
+    /// Input on the GPU a VA-API session encodes on, converting into its
+    /// surfaces.
+    pub(super) fn for_vaapi(surfaces: Surfaces) -> anyhow::Result<Self> {
+        let node = surfaces.render_node().to_owned();
+        Self::new(Device::RenderNode(node), Output::Surfaces(surfaces))
+    }
+
+    /// Input for an encoder that reads memory, on the GPU of render node
+    /// `node`.
+    pub(super) fn on_render_node(node: &Path) -> anyhow::Result<Self> {
+        Self::new(Device::RenderNode(node.to_owned()), Output::Memory)
+    }
+
+    /// Input for an encoder that reads memory, on the GPU that most likely
+    /// draws the screen: the boot display's, then any other.
+    pub(super) fn for_memory() -> anyhow::Result<Self> {
+        let mut reasons = Vec::new();
+        for node in render_nodes() {
+            match Self::on_render_node(&node) {
+                Ok(input) => return Ok(input),
+                Err(error) => reasons.push(format!("{}: {error:#}", node.display())),
+            }
+        }
+        if reasons.is_empty() {
+            anyhow::bail!("there is no GPU render node (/dev/dri/renderD*)");
+        }
+        anyhow::bail!("{}", reasons.join("; "))
     }
 
     pub(super) fn formats(&self) -> Vec<DmaBufFormat> {
         self.converter.formats().to_vec()
     }
 
-    /// Converts `frame` into `picture`'s device memory, at its encoded
-    /// size within `max`.
-    pub(super) fn convert(
+    /// What this process knows of the converter's routes.
+    fn routes(&self) -> Routes {
+        let known = ROUTES.lock().unwrap_or_else(|e| e.into_inner());
+        let find = |name: &str| {
+            known
+                .iter()
+                .find(|(known, _)| known == name)
+                .map(|(_, routes)| *routes)
+                .unwrap_or_default()
+        };
+        Routes {
+            device: find(&self.names.0).device,
+            memory: find(&self.names.1).memory,
+        }
+    }
+
+    fn settle(&self, route: Route, worked: bool) {
+        let name = match route {
+            Route::Device => &self.names.0,
+            Route::Memory => &self.names.1,
+            Route::ReadBack => return,
+        };
+        let mut known = ROUTES.lock().unwrap_or_else(|e| e.into_inner());
+        let index = match known.iter().position(|(known, _)| known == name) {
+            Some(index) => index,
+            None => {
+                known.push((name.clone(), Routes::default()));
+                known.len() - 1
+            }
+        };
+        known[index].1.settle(route, worked);
+    }
+
+    /// Whether the `Device` route takes pictures in `chroma`.
+    fn offers_device(&self, chroma: ChromaMode) -> bool {
+        match self.output {
+            Output::Cuda(_) => true,
+            Output::Surfaces(_) => chroma == ChromaMode::Yuv420,
+            Output::Memory => false,
+        }
+    }
+
+    /// Converts `frame` into `picture` at its encoded size within `max`,
+    /// by the best route that works: into the encoder's GPU memory when
+    /// `device`, as when the encoder in use reads it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn submit(
+        &mut self,
+        frame: &DmaBufFrame<'_>,
+        picture: &mut Picture,
+        device: bool,
+        grayscale: bool,
+        chroma: ChromaMode,
+        max: (u32, u32),
+        pool: &BandPool,
+    ) -> anyhow::Result<()> {
+        loop {
+            let routes = self.routes();
+            let route = routes.choose(device && self.offers_device(chroma));
+            let converted = match route {
+                Route::Device => self.convert_on_device(frame, picture, grayscale, chroma, max),
+                Route::Memory => self.convert_in_memory(frame, picture, grayscale, chroma, max),
+                Route::ReadBack => {
+                    return self.read_back(frame, picture, grayscale, chroma, max, pool);
+                }
+            };
+            let checked = converted.and_then(|()| {
+                if !routes.unchecked(route) {
+                    return Ok(());
+                }
+                self.check(frame, picture, grayscale, chroma, max, pool)
+            });
+            match checked {
+                Ok(()) => {
+                    if routes.unchecked(route) {
+                        tracing::info!(
+                            ?route,
+                            converter = %self.names.0,
+                            "a DMA-BUF frame converted on the GPU matches the CPU's conversion"
+                        );
+                        self.settle(route, true);
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        ?route,
+                        converter = %self.names.0,
+                        error = %format!("{error:#}"),
+                        "converting DMA-BUF frames this way failed; this process will not again"
+                    );
+                    self.settle(route, false);
+                }
+            }
+        }
+    }
+
+    /// Checks `picture`, converted from `frame`, against the CPU's
+    /// conversion of the frame read back.
+    fn check(
+        &mut self,
+        frame: &DmaBufFrame<'_>,
+        picture: &Picture,
+        grayscale: bool,
+        chroma: ChromaMode,
+        max: (u32, u32),
+        pool: &BandPool,
+    ) -> anyhow::Result<()> {
+        let mut reference = std::mem::take(&mut self.reference);
+        let read = self.read_back(frame, &mut reference, grayscale, chroma, max, pool);
+        self.reference = reference;
+        read?;
+        let ours = match &picture.device {
+            Some(device) if picture.on_device => {
+                device.download(&mut self.downloaded)?;
+                &self.downloaded
+            }
+            _ => picture,
+        };
+        let scaled =
+            (picture.width as u32, picture.height as u32) != (frame.width & !1, frame.height & !1);
+        compare(ours, &self.reference, scaled).map_err(|difference| {
+            anyhow::anyhow!("the picture is not the CPU's conversion: {difference}")
+        })
+    }
+
+    /// Converts `frame` into the encoder's GPU memory in `picture`.
+    pub(super) fn convert_on_device(
         &mut self,
         frame: &DmaBufFrame<'_>,
         picture: &mut Picture,
@@ -43,21 +369,49 @@ impl GpuInput {
         max: (u32, u32),
     ) -> anyhow::Result<()> {
         let (width, height) = encoded_size(frame.width, frame.height, max);
-        if picture
-            .device
-            .as_ref()
-            .is_none_or(|device| device.size() != (width, height, chroma))
-        {
-            // Free the old memory before taking more.
-            picture.device = None;
-            picture.device = Some(DevicePicture::new(width, height, chroma)?);
+        match &mut self.output {
+            Output::Cuda(copy) => {
+                let fits = matches!(
+                    &picture.device,
+                    Some(DeviceMemory::Cuda(device)) if device.size() == (width, height, chroma)
+                );
+                if !fits {
+                    // Free the old memory before taking more.
+                    picture.device = None;
+                    picture.device = Some(DeviceMemory::Cuda(DevicePicture::new(
+                        width, height, chroma,
+                    )?));
+                }
+                let Some(DeviceMemory::Cuda(device)) = picture.device.as_mut() else {
+                    unreachable!("allocated above");
+                };
+                self.converter
+                    .convert(frame, (width, height), chroma, grayscale, |planes| {
+                        device.copy_from(copy, planes)
+                    })?;
+            }
+            Output::Surfaces(surfaces) => {
+                anyhow::ensure!(chroma == ChromaMode::Yuv420, "VA-API encodes 4:2:0 only");
+                let fits = matches!(
+                    &picture.device,
+                    Some(DeviceMemory::Surface(surface)) if surface.size() == (width, height)
+                );
+                if !fits {
+                    if let Some(DeviceMemory::Surface(old)) = picture.device.take() {
+                        self.converter.forget(old.key());
+                    }
+                    picture.device = Some(DeviceMemory::Surface(surfaces.picture(width, height)?));
+                }
+                let Some(DeviceMemory::Surface(surface)) = picture.device.as_ref() else {
+                    unreachable!("made above");
+                };
+                let converter = &mut self.converter;
+                surface.with_planes(|planes| {
+                    converter.convert_into(frame, (width, height), grayscale, surface.key(), planes)
+                })?;
+            }
+            Output::Memory => anyhow::bail!("this converter has no GPU memory of the encoder's"),
         }
-        let device = picture.device.as_mut().expect("allocated above");
-        let copy = &mut self.copy;
-        self.converter
-            .convert(frame, (width, height), chroma, grayscale, |planes| {
-                device.copy_from(copy, planes)
-            })?;
         picture.width = width as usize;
         picture.height = height as usize;
         picture.chroma = chroma;
@@ -66,7 +420,61 @@ impl GpuInput {
         Ok(())
     }
 
+    /// Converts `frame` on the GPU into `picture`'s planes in memory.
+    pub(super) fn convert_in_memory(
+        &mut self,
+        frame: &DmaBufFrame<'_>,
+        picture: &mut Picture,
+        grayscale: bool,
+        chroma: ChromaMode,
+        max: (u32, u32),
+    ) -> anyhow::Result<()> {
+        let (width, height) = encoded_size(frame.width, frame.height, max);
+        self.converter.convert_to_memory(
+            frame,
+            (width, height),
+            chroma,
+            grayscale,
+            [&mut picture.y, &mut picture.u, &mut picture.v],
+        )?;
+        picture.width = width as usize;
+        picture.height = height as usize;
+        picture.chroma = chroma;
+        picture.timestamp_us = frame.timestamp_us;
+        picture.on_device = false;
+        Ok(())
+    }
+
+    /// Reads `frame` back and converts it on the CPU into `picture`.
+    fn read_back(
+        &mut self,
+        frame: &DmaBufFrame<'_>,
+        picture: &mut Picture,
+        grayscale: bool,
+        chroma: ChromaMode,
+        max: (u32, u32),
+        pool: &BandPool,
+    ) -> anyhow::Result<()> {
+        self.converter.read(frame, &mut self.pixels)?;
+        picture.convert(
+            &RawFrame {
+                data: &self.pixels,
+                width: frame.width,
+                height: frame.height,
+                stride: frame.width as usize * 4,
+                layout: PixelLayout::Rgbx,
+                timestamp_us: frame.timestamp_us,
+            },
+            grayscale,
+            chroma,
+            max,
+            pool,
+        );
+        Ok(())
+    }
+
     /// Reads `frame` back as RGBX rows of `width * 4` bytes.
+    #[cfg(test)]
     pub(super) fn read(&mut self, frame: &DmaBufFrame<'_>) -> anyhow::Result<&[u8]> {
         self.converter.read(frame, &mut self.pixels)?;
         Ok(&self.pixels)
@@ -75,15 +483,66 @@ impl GpuInput {
 
 impl Drop for GpuInput {
     fn drop(&mut self) {
-        let copy = &mut self.copy;
-        // The textures must still exist while CUDA lets go of them.
-        let _ = self.converter.with_current(|| copy.unregister());
+        if let Output::Cuda(copy) = &mut self.output {
+            // The textures must still exist while CUDA lets go of them.
+            let _ = self.converter.with_current(|| copy.unregister());
+        }
     }
 }
 
-/// Fills a test buffer on the GPU.
+impl DeviceMemory {
+    /// Reads the picture back into `picture`'s planes.
+    pub(super) fn download(&self, picture: &mut Picture) -> anyhow::Result<()> {
+        match self {
+            Self::Cuda(device) => device.download(picture),
+            Self::Surface(surface) => surface.download(picture),
+        }
+    }
+}
+
+/// The render nodes, the boot display's GPU's first, then by number.
+fn render_nodes() -> Vec<PathBuf> {
+    let mut nodes: Vec<(bool, u32, PathBuf)> = std::fs::read_dir("/dev/dri")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let number = name.strip_prefix("renderD")?.parse().ok()?;
+            let boot = std::fs::read_to_string(
+                Path::new("/sys/class/drm")
+                    .join(&name)
+                    .join("device/boot_vga"),
+            )
+            .is_ok_and(|value| value.trim() == "1");
+            Some((!boot, number, entry.path()))
+        })
+        .collect();
+    nodes.sort();
+    nodes.into_iter().map(|(_, _, path)| path).collect()
+}
+
+/// Fills a test buffer on the GPU, and says what the input does.
 #[cfg(test)]
 impl GpuInput {
+    /// Whether the `Device` route converts into VA-API surfaces.
+    pub(super) fn converts_into_surfaces(&self) -> bool {
+        matches!(self.output, Output::Surfaces(_))
+    }
+
+    /// The render node of the VA-API surfaces converted into.
+    pub(super) fn surfaces_node(&self) -> Option<PathBuf> {
+        match &self.output {
+            Output::Surfaces(surfaces) => Some(surfaces.render_node().to_owned()),
+            _ => None,
+        }
+    }
+
+    /// Whether this process checked the `Device` route and trusts it.
+    pub(super) fn device_route_trusted(&self) -> bool {
+        self.routes().device == Trust::Trusted
+    }
+
     pub(super) fn fill(&mut self, frame: &DmaBufFrame<'_>, rgba: &[u8]) -> anyhow::Result<()> {
         self.converter.fill(frame, rgba)
     }
@@ -99,7 +558,7 @@ pub(super) mod gbm {
 
     use anyhow::{Context, bail};
 
-    use crate::remote::linux::dmabuf::{DRM_FORMAT_XRGB8888, DmaBufFrame, DmaBufPlane};
+    use crate::remote::linux::dmabuf::{DmaBufFrame, DmaBufPlane};
 
     const GBM_BO_USE_LINEAR: u32 = 1 << 4;
     const GBM_BO_TRANSFER_WRITE: u32 = 1 << 1;
@@ -129,9 +588,10 @@ pub(super) mod gbm {
         bo_get_modifier: unsafe extern "C" fn(*mut c_void) -> u64,
     }
 
-    /// An XRGB8888 buffer and the device it was allocated on.
+    /// A buffer and the device it was allocated on.
     pub(in super::super) struct Buffer {
         api: Api,
+        fourcc: u32,
         _node: File,
         device: *mut c_void,
         bo: *mut c_void,
@@ -144,7 +604,7 @@ pub(super) mod gbm {
     }
 
     /// The render node of the NVIDIA GPU.
-    fn nvidia_render_node() -> Option<std::path::PathBuf> {
+    pub(in super::super) fn nvidia_render_node() -> Option<std::path::PathBuf> {
         let entries = std::fs::read_dir("/sys/class/drm").ok()?;
         entries.filter_map(Result::ok).find_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
@@ -155,17 +615,31 @@ pub(super) mod gbm {
     }
 
     impl Buffer {
-        /// A buffer of `width` by `height`, linear or with `modifier`.
-        pub(in super::super) fn new(
+        /// A buffer of `fourcc`, `width` by `height`, linear or with
+        /// `modifier`.
+        pub(in super::super) fn with_format(
+            fourcc: u32,
             width: u32,
             height: u32,
             modifier: Option<u64>,
         ) -> anyhow::Result<Self> {
             let node = nvidia_render_node().context("no NVIDIA render node")?;
+            Self::on(&node, fourcc, width, height, modifier)
+        }
+
+        /// A buffer of `fourcc`, `width` by `height`, linear or with
+        /// `modifier`, on the GPU of render node `node`.
+        pub(in super::super) fn on(
+            node: &std::path::Path,
+            fourcc: u32,
+            width: u32,
+            height: u32,
+            modifier: Option<u64>,
+        ) -> anyhow::Result<Self> {
             let node = File::options()
                 .read(true)
                 .write(true)
-                .open(&node)
+                .open(node)
                 .with_context(|| format!("could not open {}", node.display()))?;
             // SAFETY: loading libgbm runs its initializers only.
             let library = unsafe { libloading::Library::new("libgbm.so.1") }?;
@@ -189,26 +663,15 @@ pub(super) mod gbm {
             // SAFETY: the node stays open as long as the device.
             let device = unsafe { (api.create_device)(node.as_raw_fd()) };
             if device.is_null() {
-                bail!("GBM could not open the NVIDIA GPU");
+                bail!("GBM could not open the GPU");
             }
             // SAFETY: the device is open; the modifier outlives the call.
             let bo = unsafe {
                 match modifier {
-                    Some(modifier) => (api.bo_create_with_modifiers)(
-                        device,
-                        width,
-                        height,
-                        DRM_FORMAT_XRGB8888,
-                        &modifier,
-                        1,
-                    ),
-                    None => (api.bo_create)(
-                        device,
-                        width,
-                        height,
-                        DRM_FORMAT_XRGB8888,
-                        GBM_BO_USE_LINEAR,
-                    ),
+                    Some(modifier) => {
+                        (api.bo_create_with_modifiers)(device, width, height, fourcc, &modifier, 1)
+                    }
+                    None => (api.bo_create)(device, width, height, fourcc, GBM_BO_USE_LINEAR),
                 }
             };
             if bo.is_null() {
@@ -238,6 +701,7 @@ pub(super) mod gbm {
             };
             Ok(Self {
                 api,
+                fourcc,
                 _node: node,
                 device,
                 bo,
@@ -300,7 +764,7 @@ pub(super) mod gbm {
                 stride: self.stride,
             }];
             run(&DmaBufFrame {
-                fourcc: DRM_FORMAT_XRGB8888,
+                fourcc: self.fourcc,
                 modifier: self.modifier,
                 width: self.width,
                 height: self.height,
@@ -323,14 +787,16 @@ pub(super) mod gbm {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use meshrmm_protocol::ChromaMode;
 
-    use super::GpuInput;
-    use super::gbm::Buffer;
+    use super::gbm::{Buffer, nvidia_render_node};
+    use super::{GpuInput, Output, Route, Routes, Trust, compare, differences, tolerance};
     use crate::remote::linux::dmabuf::{
-        DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_XRGB8888,
+        DRM_FORMAT_GR88, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_R8,
+        DRM_FORMAT_RG88, DRM_FORMAT_XRGB8888, DmaBufFrame,
     };
+    use crate::remote::linux::encoder::gl::Device;
     use crate::remote::linux::encoder::{BandPool, Picture, PixelLayout, RawFrame};
 
     /// A desktop-like picture: gradients, and stripes of text-like detail,
@@ -350,11 +816,38 @@ mod tests {
         data
     }
 
-    /// The GPU's input, or `None` without an NVIDIA GPU.
+    /// NVENC's input, or `None` without an NVIDIA GPU.
     fn gpu() -> Option<GpuInput> {
         GpuInput::for_nvenc()
             .inspect_err(|error| eprintln!("skipped: {error:#}"))
             .ok()
+    }
+
+    /// Every converter on the NVIDIA GPU, named: NVENC's on its CUDA
+    /// device, and for memory on its render node, through EGL's device and
+    /// through GBM's platform. Empty without an NVIDIA GPU.
+    fn converters() -> Vec<(&'static str, GpuInput)> {
+        let Some(node) = nvidia_render_node() else {
+            eprintln!("skipped: no NVIDIA render node");
+            return Vec::new();
+        };
+        [
+            ("CUDA", GpuInput::for_nvenc()),
+            (
+                "render node",
+                GpuInput::new(Device::RenderNode(node.clone()), Output::Memory),
+            ),
+            ("GBM", GpuInput::new(Device::Gbm(node), Output::Memory)),
+        ]
+        .into_iter()
+        .filter_map(|(name, made)| match made {
+            Ok(input) => Some((name, input)),
+            Err(error) => {
+                eprintln!("skipped {name}: {error:#}");
+                None
+            }
+        })
+        .collect()
     }
 
     /// Buffers of `pixels` (as [`desktop`] lays them out) in the layouts a
@@ -362,6 +855,20 @@ mod tests {
     /// the GPU offers, filled on the GPU, and a linear one, filled through
     /// a mapping, if the GPU offers linear.
     pub(in super::super) fn buffers(
+        gpu: &mut GpuInput,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Vec<Buffer> {
+        match nvidia_render_node() {
+            Some(node) => buffers_on(&node, gpu, width, height, pixels),
+            None => Vec::new(),
+        }
+    }
+
+    /// As [`buffers`], on the GPU of render node `node`.
+    pub(in super::super) fn buffers_on(
+        node: &std::path::Path,
         gpu: &mut GpuInput,
         width: u32,
         height: u32,
@@ -378,24 +885,19 @@ mod tests {
             .flat_map(|bgrx| [bgrx[2], bgrx[1], bgrx[0], 255])
             .collect();
         let mut buffers = Vec::new();
-        let mut families = Vec::new();
-        for modifier in modifiers {
-            // Modifiers that differ only in their lowest bits differ in
-            // block height.
-            if families.contains(&(modifier >> 4)) || modifier == DRM_FORMAT_MOD_INVALID {
-                continue;
-            }
-            families.push(modifier >> 4);
+        for modifier in families(&modifiers) {
             let made = if modifier == DRM_FORMAT_MOD_LINEAR {
-                Buffer::new(width, height, None).and_then(|buffer| {
+                Buffer::on(node, DRM_FORMAT_XRGB8888, width, height, None).and_then(|buffer| {
                     buffer.fill_mapped(pixels)?;
                     Ok(buffer)
                 })
             } else {
-                Buffer::new(width, height, Some(modifier)).and_then(|buffer| {
-                    buffer.with_frame(|frame| gpu.fill(frame, &rgba))?;
-                    Ok(buffer)
-                })
+                Buffer::on(node, DRM_FORMAT_XRGB8888, width, height, Some(modifier)).and_then(
+                    |buffer| {
+                        buffer.with_frame(|frame| gpu.fill(frame, &rgba))?;
+                        Ok(buffer)
+                    },
+                )
             };
             match made {
                 Ok(buffer) => buffers.push(buffer),
@@ -405,103 +907,499 @@ mod tests {
         buffers
     }
 
-    /// The largest and the mean difference between two planes.
-    fn differences(a: &[u8], b: &[u8]) -> (u8, f64) {
-        assert_eq!(a.len(), b.len());
-        let largest = a
-            .iter()
-            .zip(b)
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap_or(0);
-        let total: u64 = a
-            .iter()
-            .zip(b)
-            .map(|(a, b)| u64::from(a.abs_diff(*b)))
-            .sum();
-        (largest, total as f64 / a.len().max(1) as f64)
+    /// One modifier of each family: modifiers that differ only in their
+    /// lowest bits differ in block height.
+    fn families(modifiers: &[u64]) -> Vec<u64> {
+        let mut families: Vec<u64> = Vec::new();
+        for &modifier in modifiers {
+            if modifier != DRM_FORMAT_MOD_INVALID
+                && !families.iter().any(|known| known >> 4 == modifier >> 4)
+            {
+                families.push(modifier);
+            }
+        }
+        families
     }
 
-    #[test]
-    fn the_gpu_converts_dmabuf_frames_as_the_cpu_does() {
-        let Some(mut gpu) = gpu() else {
-            return;
-        };
-        let (width, height) = (1920_u32, 1080_u32);
-        let pixels = desktop(width as usize, height as usize);
-        let buffers = buffers(&mut gpu, width, height, &pixels);
-        assert!(!buffers.is_empty(), "no buffer could be made");
-        let raw = RawFrame {
-            data: &pixels,
+    /// A frame of `pixels`, as the CPU converts it.
+    fn raw(pixels: &[u8], width: u32, height: u32) -> RawFrame<'_> {
+        RawFrame {
+            data: pixels,
             width,
             height,
             stride: width as usize * 4,
             layout: PixelLayout::Bgrx,
             timestamp_us: 7,
-        };
+        }
+    }
+
+    /// The cases each route is checked in: chroma, grayscale, the largest
+    /// picture, and whether that scales the frame down.
+    const CASES: [(ChromaMode, bool, (u32, u32), bool); 4] = [
+        (ChromaMode::Yuv420, false, (4096, 4096), false),
+        (ChromaMode::Yuv444, false, (4096, 4096), false),
+        (ChromaMode::Yuv420, true, (4096, 4096), false),
+        (ChromaMode::Yuv420, false, (1280, 1280), true),
+    ];
+
+    #[test]
+    fn the_gpu_converts_dmabuf_frames_as_the_cpu_does() {
+        let (width, height) = (1920_u32, 1080_u32);
+        let pixels = desktop(width as usize, height as usize);
         let pool = BandPool::new(4);
-        for buffer in &buffers {
-            let modifier = buffer.with_frame(|frame| frame.modifier);
-            for (chroma, grayscale, max, scaled) in [
-                (ChromaMode::Yuv420, false, (4096, 4096), false),
-                (ChromaMode::Yuv444, false, (4096, 4096), false),
-                (ChromaMode::Yuv420, true, (4096, 4096), false),
-                (ChromaMode::Yuv420, false, (1280, 1280), true),
-            ] {
-                let mut expected = Picture::default();
-                expected.convert(&raw, grayscale, chroma, max, &pool);
-                let mut picture = Picture::default();
-                buffer
-                    .with_frame(|frame| gpu.convert(frame, &mut picture, grayscale, chroma, max))
-                    .unwrap();
-                assert!(picture.on_device);
-                assert_eq!(picture.timestamp_us, 7);
-                picture.download().unwrap();
-                assert_eq!(
-                    (picture.width, picture.height),
-                    (expected.width, expected.height)
-                );
-                for (name, ours, theirs) in [
-                    ("Y", &picture.y, &expected.y),
-                    ("U", &picture.u, &expected.u),
-                    ("V", &picture.v, &expected.v),
-                ] {
-                    let (largest, mean) = differences(ours, theirs);
-                    let (largest_allowed, mean_allowed) =
-                        if scaled { (64, 1.5) } else { (2, 0.25) };
-                    assert!(
-                        largest <= largest_allowed && mean <= mean_allowed,
-                        "modifier {modifier:#x}, {chroma:?}, grayscale {grayscale}, scaled {scaled}: {name} differs by up to {largest}, {mean} on average"
+        let mut tested = 0;
+        for (name, mut gpu) in converters() {
+            let buffers = buffers(&mut gpu, width, height, &pixels);
+            assert!(!buffers.is_empty(), "{name}: no buffer could be made");
+            let device = matches!(gpu.output, Output::Cuda(_));
+            for buffer in &buffers {
+                let modifier = buffer.with_frame(|frame| frame.modifier);
+                for (chroma, grayscale, max, scaled) in CASES {
+                    let mut expected = Picture::default();
+                    expected.convert(&raw(&pixels, width, height), grayscale, chroma, max, &pool);
+                    let label = format!(
+                        "{name}, modifier {modifier:#x}, {chroma:?}, grayscale {grayscale}, scaled {scaled}"
                     );
+                    let mut routes = vec![Route::Memory];
+                    if device {
+                        routes.push(Route::Device);
+                    }
+                    for route in routes {
+                        let mut picture = Picture::default();
+                        buffer
+                            .with_frame(|frame| match route {
+                                Route::Device => gpu.convert_on_device(
+                                    frame,
+                                    &mut picture,
+                                    grayscale,
+                                    chroma,
+                                    max,
+                                ),
+                                _ => gpu.convert_in_memory(
+                                    frame,
+                                    &mut picture,
+                                    grayscale,
+                                    chroma,
+                                    max,
+                                ),
+                            })
+                            .unwrap();
+                        assert_eq!(picture.on_device, route == Route::Device, "{label}");
+                        assert_eq!(picture.timestamp_us, 7);
+                        picture.download().unwrap();
+                        if let Err(difference) = compare(&picture, &expected, scaled) {
+                            panic!("{label}, {route:?}: {difference}");
+                        }
+                        tested += 1;
+                    }
                 }
             }
         }
+        eprintln!("{tested} conversions matched the CPU's");
     }
 
     #[test]
     fn dmabuf_frames_read_back_as_they_were_drawn() {
+        let (width, height) = (640_u32, 360_u32);
+        let pixels = desktop(width as usize, height as usize);
+        for (name, mut gpu) in converters() {
+            let buffers = buffers(&mut gpu, width, height, &pixels);
+            assert!(!buffers.is_empty(), "{name}: no buffer could be made");
+            for buffer in &buffers {
+                let modifier = buffer.with_frame(|frame| frame.modifier);
+                let read = buffer
+                    .with_frame(|frame| gpu.read(frame).map(<[u8]>::to_vec))
+                    .unwrap();
+                assert_eq!(read.len(), pixels.len());
+                let wrong = read
+                    .chunks_exact(4)
+                    .zip(pixels.chunks_exact(4))
+                    .filter(|(rgbx, bgrx)| {
+                        [rgbx[0], rgbx[1], rgbx[2]] != [bgrx[2], bgrx[1], bgrx[0]]
+                    })
+                    .count();
+                assert_eq!(
+                    wrong, 0,
+                    "{name}, modifier {modifier:#x}: {wrong} pixels read back wrong"
+                );
+            }
+        }
+    }
+
+    /// What VA-API zero-copy does on the GPU, done on buffers GBM allocates
+    /// as a VA-API driver allocates a surface: an `R8` luma plane and a
+    /// `GR88` chroma plane, larger than the picture as an encoder's surface
+    /// aligned to its blocks is, drawn into through EGL in each layout the
+    /// GPU draws into.
+    #[test]
+    fn the_gpu_converts_into_planes_another_driver_allocated() {
+        let (width, height) = (1920_u32, 1080_u32);
+        let coded = (1920_u32, 1088_u32);
+        let pixels = desktop(width as usize, height as usize);
+        let pool = BandPool::new(4);
+        let Some(node) = nvidia_render_node() else {
+            eprintln!("skipped: no NVIDIA render node");
+            return;
+        };
+        let mut gpu = GpuInput::new(Device::RenderNode(node), Output::Memory).unwrap();
+        let sources = buffers(&mut gpu, width, height, &pixels);
+        let source = sources.first().expect("a source buffer");
+        // The layouts the GPU draws R8 into, one of each family; linear is
+        // allocated as such.
+        let layouts: Vec<Option<u64>> =
+            families(&gpu.converter.renderable_modifiers(DRM_FORMAT_R8))
+                .into_iter()
+                .map(|modifier| (modifier != DRM_FORMAT_MOD_LINEAR).then_some(modifier))
+                .collect();
+        let mut tested = 0;
+        for (key, layout) in layouts.into_iter().enumerate() {
+            let planes =
+                Buffer::with_format(DRM_FORMAT_R8, coded.0, coded.1, layout).and_then(|luma| {
+                    let chroma =
+                        Buffer::with_format(DRM_FORMAT_GR88, coded.0 / 2, coded.1 / 2, layout)?;
+                    Ok((luma, chroma))
+                });
+            let (luma, chroma) = match planes {
+                Ok(planes) => planes,
+                Err(error) => {
+                    eprintln!("no planes with modifier {layout:x?}: {error:#}");
+                    continue;
+                }
+            };
+            for grayscale in [false, true] {
+                source
+                    .with_frame(|frame| {
+                        luma.with_frame(|luma| {
+                            chroma.with_frame(|chroma| {
+                                gpu.converter.convert_into(
+                                    frame,
+                                    (width, height),
+                                    grayscale,
+                                    key as u64,
+                                    [luma, chroma],
+                                )
+                            })
+                        })
+                    })
+                    .unwrap();
+                // Read the planes back as the encoder would see them, and
+                // as the CPU would have converted the picture.
+                let luma_read = luma.with_frame(|frame| gpu.read(frame).map(<[u8]>::to_vec));
+                // A GPU that imports no GR88 reads the same bytes as RG88,
+                // its channels the other way round.
+                let chroma_read = chroma
+                    .with_frame(|frame| gpu.read(frame).map(<[u8]>::to_vec))
+                    .or_else(|_| {
+                        chroma.with_frame(|frame| {
+                            let swapped = DmaBufFrame {
+                                fourcc: DRM_FORMAT_RG88,
+                                ..*frame
+                            };
+                            let mut read = gpu.read(&swapped)?.to_vec();
+                            read.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 1));
+                            anyhow::Ok(read)
+                        })
+                    });
+                let (luma_read, chroma_read) = (luma_read.unwrap(), chroma_read.unwrap());
+                let mut ours = Picture {
+                    width: width as usize,
+                    height: height as usize,
+                    chroma: ChromaMode::Yuv420,
+                    ..Picture::default()
+                };
+                for line in luma_read
+                    .chunks_exact(coded.0 as usize * 4)
+                    .take(height as usize)
+                {
+                    ours.y
+                        .extend(line.chunks_exact(4).take(width as usize).map(|p| p[0]));
+                }
+                for line in chroma_read
+                    .chunks_exact(coded.0 as usize / 2 * 4)
+                    .take(height as usize / 2)
+                {
+                    for pixel in line.chunks_exact(4).take(width as usize / 2) {
+                        ours.u.push(pixel[0]);
+                        ours.v.push(pixel[1]);
+                    }
+                }
+                let mut expected = Picture::default();
+                expected.convert(
+                    &raw(&pixels, width, height),
+                    grayscale,
+                    ChromaMode::Yuv420,
+                    (4096, 4096),
+                    &pool,
+                );
+                if let Err(difference) = compare(&ours, &expected, false) {
+                    panic!("planes with modifier {layout:x?}, grayscale {grayscale}: {difference}");
+                }
+                // The rows below the picture repeat its last row.
+                let last = &luma_read[(height as usize - 1) * coded.0 as usize * 4..]
+                    [..width as usize * 4];
+                let padding =
+                    &luma_read[height as usize * coded.0 as usize * 4..][..width as usize * 4];
+                let (largest, _) = differences(last, padding);
+                assert!(
+                    largest <= 1,
+                    "the padding differs from the last row by {largest}"
+                );
+                eprintln!("planes with modifier {layout:x?}, grayscale {grayscale}: as the CPU's");
+                tested += 1;
+            }
+        }
+        assert!(tested > 0, "no layout of planes could be drawn into");
+        eprintln!("{tested} conversions into another driver's planes matched the CPU's");
+    }
+
+    /// Frames submitted take the best route, which the first frame checks
+    /// against the CPU's conversion and the process then trusts.
+    #[test]
+    fn submitted_frames_take_the_best_route_once_checked() {
         let Some(mut gpu) = gpu() else {
             return;
         };
-        let (width, height) = (640_u32, 360_u32);
+        let (width, height) = (1280_u32, 720_u32);
         let pixels = desktop(width as usize, height as usize);
         let buffers = buffers(&mut gpu, width, height, &pixels);
-        assert!(!buffers.is_empty(), "no buffer could be made");
-        for buffer in &buffers {
-            let modifier = buffer.with_frame(|frame| frame.modifier);
-            let read = buffer
-                .with_frame(|frame| gpu.read(frame).map(<[u8]>::to_vec))
+        let buffer = buffers.first().expect("a buffer");
+        let pool = BandPool::new(4);
+        for device in [true, false] {
+            let mut picture = Picture::default();
+            buffer
+                .with_frame(|frame| {
+                    gpu.submit(
+                        frame,
+                        &mut picture,
+                        device,
+                        false,
+                        ChromaMode::Yuv420,
+                        (4096, 4096),
+                        &pool,
+                    )
+                })
                 .unwrap();
-            assert_eq!(read.len(), pixels.len());
-            let wrong = read
-                .chunks_exact(4)
-                .zip(pixels.chunks_exact(4))
-                .filter(|(rgbx, bgrx)| [rgbx[0], rgbx[1], rgbx[2]] != [bgrx[2], bgrx[1], bgrx[0]])
-                .count();
-            assert_eq!(
-                wrong, 0,
-                "modifier {modifier:#x}: {wrong} pixels read back wrong"
-            );
+            assert_eq!(picture.on_device, device);
+            let routes = gpu.routes();
+            let checked = if device { routes.device } else { routes.memory };
+            assert_eq!(checked, Trust::Trusted, "device {device}");
         }
+    }
+
+    #[test]
+    fn routes_fall_back_once_and_for_good() {
+        let mut routes = Routes::default();
+        assert_eq!(routes.choose(true), Route::Device);
+        assert_eq!(routes.choose(false), Route::Memory);
+        assert!(routes.unchecked(Route::Device));
+        assert!(routes.unchecked(Route::Memory));
+        assert!(!routes.unchecked(Route::ReadBack));
+        // The device's picture differed: memory from now on.
+        routes.settle(Route::Device, false);
+        assert_eq!(routes.choose(true), Route::Memory);
+        // A later success does not bring a failed route back.
+        routes.settle(Route::Device, true);
+        assert_eq!(routes.device, Trust::Failed);
+        // Memory checks out once, and is not checked again.
+        routes.settle(Route::Memory, true);
+        assert!(!routes.unchecked(Route::Memory));
+        assert_eq!(routes.choose(true), Route::Memory);
+        routes.settle(Route::Memory, false);
+        assert_eq!(routes.choose(true), Route::ReadBack);
+        assert_eq!(routes.choose(false), Route::ReadBack);
+        // Reading back is the last resort, and never fails for good.
+        routes.settle(Route::ReadBack, false);
+        assert_eq!(routes.choose(false), Route::ReadBack);
+    }
+
+    #[test]
+    fn pictures_compare_within_the_conversions_rounding() {
+        let picture = |luma: u8, chroma: u8| Picture {
+            width: 4,
+            height: 2,
+            chroma: ChromaMode::Yuv420,
+            y: vec![luma; 8],
+            u: vec![chroma; 2],
+            v: vec![chroma; 2],
+            ..Picture::default()
+        };
+        let reference = picture(100, 128);
+        assert!(compare(&picture(100, 128), &reference, false).is_ok());
+        // Rounding: one or two everywhere passes, if the mean stays low.
+        let mut close = picture(100, 128);
+        close.y[3] = 102;
+        assert!(compare(&close, &reference, false).is_ok());
+        // Three off is a different picture, unless it was scaled.
+        close.y[3] = 103;
+        assert!(compare(&close, &reference, false).is_err());
+        assert!(compare(&close, &reference, true).is_ok());
+        // Off by one everywhere is a shift, not rounding.
+        let shifted = picture(101, 128);
+        let error = compare(&shifted, &reference, false).unwrap_err();
+        assert!(error.contains("luma"), "{error}");
+        // Swapped or garbled chroma, and the wrong shape.
+        let mut swapped = picture(100, 128);
+        swapped.u = vec![90; 2];
+        let error = compare(&swapped, &reference, true).unwrap_err();
+        assert!(error.contains("blue difference"), "{error}");
+        let mut smaller = picture(100, 128);
+        smaller.width = 2;
+        assert!(compare(&smaller, &reference, true).is_err());
+        assert_eq!(tolerance(false), (2, 0.25));
+        assert_eq!(differences(&[1, 5, 9], &[1, 3, 9]), (2, 2.0 / 3.0));
+    }
+
+    /// The tiled buffers a compositor shows on the NVIDIA GPU, added as
+    /// framebuffers on its card as a compositor adds them, and what the
+    /// kernel tells a process that is not root of them: their layout, and
+    /// no handle to their buffers. Nothing shows them.
+    #[test]
+    fn nvidia_kms_framebuffers_are_described_to_anyone() {
+        use crate::remote::linux::kms::testing::{Framebuffer, card_of};
+        let Some(node) = nvidia_render_node() else {
+            eprintln!("skipped: no NVIDIA render node");
+            return;
+        };
+        let card = card_of(&node).expect("the render node's card");
+        let (width, height) = (640_u32, 360_u32);
+        let pixels = desktop(width as usize, height as usize);
+        let mut gpu = GpuInput::on_render_node(&node).unwrap();
+        let root = is_root();
+        let mut tested = 0;
+        for buffer in buffers(&mut gpu, width, height, &pixels) {
+            let (modifier, stride) =
+                buffer.with_frame(|frame| (frame.modifier, frame.planes[0].stride));
+            let framebuffer = match buffer.with_frame(|frame| Framebuffer::add(&card, frame)) {
+                Ok(framebuffer) => framebuffer,
+                // Compressed layouts are not shown: no plane scans them out.
+                Err(error) => {
+                    eprintln!("modifier {modifier:#x} is no framebuffer: {error:#}");
+                    continue;
+                }
+            };
+            assert_eq!(framebuffer.driver(), "nvidia-drm");
+            let (fourcc, pitch, described, described_width, handed) =
+                framebuffer.describe().unwrap();
+            assert_eq!(fourcc, DRM_FORMAT_XRGB8888);
+            assert_eq!(pitch, stride);
+            assert_eq!(described, Some(modifier));
+            assert_eq!(described_width, width);
+            assert_eq!(
+                handed, root,
+                "modifier {modifier:#x}: handles given to root only"
+            );
+            if !root {
+                let error = framebuffer.read().expect_err("no handle without root");
+                assert!(format!("{error:#}").contains("needs root"), "{error:#}");
+            }
+            tested += 1;
+        }
+        assert!(tested > 0, "no framebuffer could be added");
+        eprintln!(
+            "{tested} framebuffers added on {}, described without handles",
+            card.display()
+        );
+    }
+
+    /// The coordinator's read of an NVIDIA screen, on framebuffers this
+    /// test adds itself: their handles, exported as DMA-BUFs, converted as
+    /// the login screen's helper converts them, through NVENC's input on
+    /// the GPU and through the render node's read-back. Root only, as the
+    /// coordinator is:
+    ///
+    /// ```text
+    /// CARGO_BUILD_JOBS=8 cargo test -p meshrmm-agent --no-run 2>&1 | grep -o 'target/debug/deps/meshrmm_agent-[0-9a-f]*'
+    /// sudo target/debug/deps/meshrmm_agent-<hash> --ignored --exact --nocapture \
+    ///     remote::linux::encoder::gpu::tests::nvidia_kms_framebuffers_convert_on_the_gpu
+    /// ```
+    #[test]
+    #[ignore = "reads framebuffers as root"]
+    fn nvidia_kms_framebuffers_convert_on_the_gpu() {
+        use std::os::fd::AsFd;
+
+        use crate::remote::linux::dmabuf::DmaBufPlane;
+        use crate::remote::linux::kms::testing::{Framebuffer, card_of};
+        let node = nvidia_render_node().expect("an NVIDIA render node");
+        let card = card_of(&node).expect("the render node's card");
+        assert!(is_root(), "run as root");
+        let (width, height) = (1920_u32, 1080_u32);
+        let pixels = desktop(width as usize, height as usize);
+        let pool = BandPool::new(4);
+        let mut source = GpuInput::on_render_node(&node).unwrap();
+        let mut nvenc = GpuInput::for_nvenc().unwrap();
+        let mut memory = GpuInput::on_render_node(&node).unwrap();
+        let mut tested = 0;
+        for buffer in buffers(&mut source, width, height, &pixels) {
+            let framebuffer = match buffer.with_frame(|frame| Framebuffer::add(&card, frame)) {
+                Ok(framebuffer) => framebuffer,
+                Err(error) => {
+                    eprintln!("no framebuffer: {error:#}");
+                    continue;
+                }
+            };
+            let (info, fds) = framebuffer.read().unwrap();
+            let modifier = info.modifier.expect("a modifier");
+            assert!(
+                !info.mappable,
+                "nvidia-drm's buffers are not read through a mapping"
+            );
+            // As the helper builds the frame it hands the encoder.
+            let planes: Vec<DmaBufPlane<'_>> = info
+                .planes
+                .iter()
+                .zip(&fds)
+                .map(|(layout, fd)| DmaBufPlane {
+                    fd: fd.as_fd(),
+                    offset: layout.offset,
+                    stride: layout.pitch,
+                })
+                .collect();
+            let frame = DmaBufFrame {
+                fourcc: info.fourcc,
+                modifier,
+                width: info.width,
+                height: info.height,
+                planes: &planes,
+                timestamp_us: 7,
+            };
+            for (chroma, grayscale, max, scaled) in CASES {
+                let mut expected = Picture::default();
+                expected.convert(&raw(&pixels, width, height), grayscale, chroma, max, &pool);
+                for (name, gpu, route) in [
+                    ("NVENC", &mut nvenc, Route::Device),
+                    ("render node", &mut memory, Route::Memory),
+                ] {
+                    assert!(
+                        gpu.formats()
+                            .iter()
+                            .any(|format| format.fourcc == frame.fourcc
+                                && format.modifiers.contains(&modifier)),
+                        "{name} does not offer modifier {modifier:#x}"
+                    );
+                    let mut picture = Picture::default();
+                    match route {
+                        Route::Device => {
+                            gpu.convert_on_device(&frame, &mut picture, grayscale, chroma, max)
+                        }
+                        _ => gpu.convert_in_memory(&frame, &mut picture, grayscale, chroma, max),
+                    }
+                    .unwrap();
+                    picture.download().unwrap();
+                    if let Err(difference) = compare(&picture, &expected, scaled) {
+                        panic!(
+                            "{name}, modifier {modifier:#x}, {chroma:?}, grayscale {grayscale}: {difference}"
+                        );
+                    }
+                    tested += 1;
+                }
+            }
+        }
+        assert!(tested > 0, "no framebuffer was read");
+        eprintln!("{tested} conversions of framebuffers read as root matched the CPU's");
+    }
+
+    fn is_root() -> bool {
+        // SAFETY: geteuid has no preconditions.
+        unsafe { libc::geteuid() == 0 }
     }
 }

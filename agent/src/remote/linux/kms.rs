@@ -1291,6 +1291,152 @@ impl Drop for Mapping {
     }
 }
 
+/// Framebuffers a test makes itself, to read as the coordinator reads the
+/// one a CRTC shows, without reading the screen.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+    use std::path::{Path, PathBuf};
+
+    use anyhow::Context;
+
+    use super::{
+        Card, DRM_MODE_FB_MODIFIERS, FrameInfo, Framebuffer2, Layout, PrimeHandle, Shown, drm_iowr,
+        export_framebuffer, ioctl, mappable, visible_part,
+    };
+    use crate::remote::linux::dmabuf::DmaBufFrame;
+
+    const DRM_IOCTL_PRIME_FD_TO_HANDLE: libc::c_ulong = drm_iowr::<PrimeHandle>(0x2e);
+    const DRM_IOCTL_MODE_RMFB: libc::c_ulong = drm_iowr::<u32>(0xAF);
+    const DRM_IOCTL_MODE_ADDFB2: libc::c_ulong = drm_iowr::<Framebuffer2>(0xB8);
+
+    /// The primary node (`/dev/dri/card*`) of the GPU of render node `node`.
+    pub(crate) fn card_of(node: &Path) -> Option<PathBuf> {
+        let device = std::fs::canonicalize(
+            Path::new("/sys/class/drm")
+                .join(node.file_name()?)
+                .join("device"),
+        )
+        .ok()?;
+        std::fs::read_dir(device.join("drm"))
+            .ok()?
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .find(|name| name.starts_with("card"))
+            .map(|name| Path::new("/dev/dri").join(name))
+    }
+
+    /// A framebuffer this process added on a card, removed when dropped.
+    pub(crate) struct Framebuffer {
+        card: Card,
+        pub id: u32,
+    }
+
+    impl Framebuffer {
+        /// Adds a framebuffer showing `frame`'s buffer on the card at
+        /// `path`, as a compositor adds the buffers it scans out. Nothing
+        /// shows it: no mode is set.
+        pub(crate) fn add(path: &Path, frame: &DmaBufFrame<'_>) -> anyhow::Result<Self> {
+            let card = Card::open(path)?;
+            let mut command = Framebuffer2 {
+                width: frame.width,
+                height: frame.height,
+                pixel_format: frame.fourcc,
+                flags: DRM_MODE_FB_MODIFIERS,
+                ..Default::default()
+            };
+            let mut handles = Vec::new();
+            for (index, plane) in frame.planes.iter().enumerate() {
+                let handle = import(card.fd(), plane.fd)
+                    .context("the card could not import the buffer (PRIME)")?;
+                handles.push(handle);
+                command.handles[index] = handle;
+                command.pitches[index] = plane.stride;
+                command.offsets[index] = plane.offset;
+                command.modifier[index] = frame.modifier;
+            }
+            let added = ioctl(card.fd(), DRM_IOCTL_MODE_ADDFB2, &mut command);
+            // The framebuffer holds its own references to the buffers.
+            card.close_handles(&Framebuffer2 {
+                handles: command.handles,
+                ..Default::default()
+            });
+            added.context("the card refused the framebuffer (ADDFB2)")?;
+            Ok(Self {
+                card,
+                id: command.fb_id,
+            })
+        }
+
+        /// What the kernel says of the framebuffer to this process, which
+        /// is no handle to its buffers unless it is root or DRM master.
+        pub(crate) fn describe(&self) -> anyhow::Result<(u32, u32, Option<u64>, u32, bool)> {
+            let framebuffer = self.card.framebuffer(self.id)?;
+            let handed = framebuffer.handles[0] != 0;
+            self.card.close_handles(&framebuffer);
+            Ok((
+                framebuffer.pixel_format,
+                framebuffer.pitches[0],
+                (framebuffer.flags & DRM_MODE_FB_MODIFIERS != 0).then_some(framebuffer.modifier[0]),
+                framebuffer.width,
+                handed,
+            ))
+        }
+
+        /// The framebuffer as the coordinator sends the login screen's
+        /// helper the one a CRTC shows: described, its planes exported.
+        pub(crate) fn read(&self) -> anyhow::Result<(FrameInfo, Vec<OwnedFd>)> {
+            let (framebuffer, fds) = export_framebuffer(&self.card, self.id)?;
+            let modifier =
+                (framebuffer.flags & DRM_MODE_FB_MODIFIERS != 0).then_some(framebuffer.modifier[0]);
+            let size = (framebuffer.width, framebuffer.height);
+            let info = FrameInfo {
+                shown: Shown {
+                    framebuffer: self.id,
+                    cursor: None,
+                },
+                fourcc: framebuffer.pixel_format,
+                modifier,
+                mappable: mappable(&self.card.driver, modifier),
+                width: framebuffer.width,
+                height: framebuffer.height,
+                visible: visible_part(size, (0, 0), size),
+                planes: (0..fds.len())
+                    .map(|plane| Layout {
+                        offset: framebuffer.offsets[plane],
+                        pitch: framebuffer.pitches[plane],
+                    })
+                    .collect(),
+                cursor: None,
+            };
+            Ok((info, fds))
+        }
+
+        pub(crate) fn driver(&self) -> &str {
+            &self.card.driver
+        }
+    }
+
+    impl Drop for Framebuffer {
+        fn drop(&mut self) {
+            let mut id = self.id;
+            let _ = ioctl(self.card.fd(), DRM_IOCTL_MODE_RMFB, &mut id);
+        }
+    }
+
+    /// A handle on `card` to the DMA-BUF `fd`.
+    fn import(card: BorrowedFd<'_>, fd: BorrowedFd<'_>) -> std::io::Result<u32> {
+        use std::os::fd::AsRawFd;
+        let mut prime = PrimeHandle {
+            handle: 0,
+            flags: 0,
+            fd: fd.as_fd().as_raw_fd(),
+        };
+        ioctl(card, DRM_IOCTL_PRIME_FD_TO_HANDLE, &mut prime)?;
+        Ok(prime.handle)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

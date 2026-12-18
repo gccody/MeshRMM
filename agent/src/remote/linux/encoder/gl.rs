@@ -1,23 +1,35 @@
-//! Converting DMA-BUF frames to YUV on the GPU that encodes them, with EGL
-//! and OpenGL ES 3. A frame is imported as an EGL image, which costs no
-//! copy, and drawn into planes of the picture's size: luma and interleaved
-//! chroma (NV12) in 4:2:0, or three full planes in 4:4:4. The shaders do
-//! what the CPU conversion does (`Picture::convert`): the BT.709
-//! limited-range matrix with the same coefficients, bilinear sampling when
-//! a frame is scaled down, and chroma averaged over each 2x2 block.
+//! Converting DMA-BUF frames to YUV on a GPU, with EGL and OpenGL ES 3. A
+//! frame is imported as an EGL image, which costs no copy, and drawn into
+//! planes of the picture's size: luma and interleaved chroma (NV12) in
+//! 4:2:0, or three full planes in 4:4:4. The shaders do what the CPU
+//! conversion does (`Picture::convert`): the BT.709 limited-range matrix
+//! with the same coefficients, bilinear sampling when a frame is scaled
+//! down, and chroma averaged over each 2x2 block.
+//!
+//! The planes are drawn into textures of the converter's own, which NVENC
+//! copies from or which are read back into memory, or into the planes of a
+//! buffer someone else allocated, such as a VA-API surface, imported as EGL
+//! images too.
+//!
+//! The GPU is a CUDA device, through NVIDIA's EGL, or the device of a DRM
+//! render node: EGL's device of that node (`EGL_EXT_device_drm_render_node`,
+//! or `EGL_EXT_device_drm` and the node's primary node), or failing that
+//! GBM's platform on the node.
 //!
 //! `libEGL.so.1` is loaded when first needed; OpenGL ES functions come from
 //! `eglGetProcAddress`, which libglvnd and every current driver answer for
 //! core functions too.
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::ChromaMode;
 
 use crate::remote::linux::dmabuf::{
-    DRM_FORMAT_MOD_INVALID, DmaBufFormat, DmaBufFrame, RGB_FORMATS,
+    DRM_FORMAT_GR88, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_R8, DRM_FORMAT_RG88, DmaBufFormat,
+    DmaBufFrame, RGB_FORMATS,
 };
 
 type EglDisplay = *mut c_void;
@@ -37,7 +49,9 @@ const EGL_CONTEXT_MAJOR_VERSION: EglInt = 0x3098;
 const EGL_CONTEXT_MINOR_VERSION: EglInt = 0x30FB;
 const EGL_PLATFORM_DEVICE_EXT: c_uint = 0x313F;
 const EGL_CUDA_DEVICE_NV: EglInt = 0x323A;
+const EGL_DRM_DEVICE_FILE_EXT: EglInt = 0x3233;
 const EGL_DRM_RENDER_NODE_FILE_EXT: EglInt = 0x3377;
+const EGL_PLATFORM_GBM_KHR: c_uint = 0x31D7;
 const EGL_LINUX_DMA_BUF_EXT: c_uint = 0x3270;
 const EGL_LINUX_DRM_FOURCC_EXT: EglInt = 0x3271;
 const EGL_IMAGE_PRESERVED_KHR: EglInt = 0x30D2;
@@ -71,6 +85,11 @@ const GL_COMPILE_STATUS: c_uint = 0x8B81;
 const GL_LINK_STATUS: c_uint = 0x8B82;
 const GL_TRIANGLES: c_uint = 0x0004;
 const GL_PACK_ALIGNMENT: c_uint = 0x0D05;
+const GL_READ_FRAMEBUFFER: c_uint = 0x8CA8;
+const GL_RED: c_uint = 0x1903;
+const GL_RG: c_uint = 0x8227;
+const GL_IMPLEMENTATION_COLOR_READ_TYPE: c_uint = 0x8B9A;
+const GL_IMPLEMENTATION_COLOR_READ_FORMAT: c_uint = 0x8B9B;
 const GL_NO_ERROR: c_uint = 0;
 
 /// The EGL functions used, loaded once for the life of the process.
@@ -245,6 +264,8 @@ struct Gl {
     draw_arrays: unsafe extern "C" fn(c_uint, c_int, c_int),
     pixel_storei: unsafe extern "C" fn(c_uint, c_int),
     read_pixels: unsafe extern "C" fn(c_int, c_int, c_int, c_int, c_uint, c_uint, *mut c_void),
+    read_buffer: unsafe extern "C" fn(c_uint),
+    get_integerv: unsafe extern "C" fn(c_uint, *mut c_int),
     finish: unsafe extern "C" fn(),
 }
 
@@ -305,19 +326,24 @@ impl Gl {
             draw_arrays: function!("glDrawArrays"),
             pixel_storei: function!("glPixelStorei"),
             read_pixels: function!("glReadPixels"),
+            read_buffer: function!("glReadBuffer"),
+            get_integerv: function!("glGetIntegerv"),
             finish: function!("glFinish"),
         })
     }
 }
 
-/// Which GPU to convert on: the one that encodes.
-#[derive(Debug, Clone)]
+/// Which GPU to convert on.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Device {
     /// The CUDA device of this ordinal, through NVIDIA's EGL.
     Cuda(i32),
     /// The GPU of this render node, such as `/dev/dri/renderD128`.
-    #[allow(dead_code)]
-    RenderNode(std::path::PathBuf),
+    RenderNode(PathBuf),
+    /// The GPU of this render node through GBM's platform only, which
+    /// [`Device::RenderNode`] falls back to: for tests of that fallback.
+    #[cfg(test)]
+    Gbm(PathBuf),
 }
 
 /// A program and the locations of its uniforms.
@@ -328,6 +354,19 @@ struct Program {
     /// The source's size in texels.
     size: c_int,
     grayscale: c_int,
+    /// Whether to write the chroma's two differences the other way round.
+    swap: c_int,
+}
+
+/// One drawing of a picture: `program` into the first `outputs`
+/// attachments of `framebuffer`, over a viewport of this size.
+#[derive(Clone, Copy)]
+struct Pass<'a> {
+    program: &'a Program,
+    framebuffer: c_uint,
+    viewport: (u32, u32),
+    outputs: usize,
+    swap: bool,
 }
 
 /// A frame imported as a texture, kept while its buffer comes back.
@@ -351,6 +390,24 @@ struct ImportKey {
 /// The most buffers kept imported; a compositor's screencast cycles
 /// through a few.
 const MAX_IMPORTS: usize = 8;
+
+/// The planes of a buffer someone else allocated, imported to draw into,
+/// kept while the buffer is in use.
+struct Destination {
+    /// Which buffer: the caller's name for it, never reused.
+    key: u64,
+    images: Vec<EglImage>,
+    textures: Vec<c_uint>,
+    framebuffers: Vec<c_uint>,
+    /// Each plane's size.
+    sizes: Vec<(u32, u32)>,
+    /// Whether the chroma plane was imported as `RG88`, by a driver that
+    /// imports no `GR88`.
+    swapped: bool,
+}
+
+/// The most such buffers kept imported: an encoder's pictures take turns.
+const MAX_DESTINATIONS: usize = 4;
 
 /// Textures a picture is drawn into, kept while its size stays.
 pub(super) struct Targets {
@@ -378,6 +435,8 @@ pub(super) struct Converter {
     display: EglDisplay,
     context: EglContext,
     formats: Vec<DmaBufFormat>,
+    /// Every format the GPU imports.
+    importable: Vec<u32>,
     luma: Program,
     chroma: Program,
     full: Program,
@@ -389,6 +448,12 @@ pub(super) struct Converter {
     generations: u64,
     /// An RGBA texture and framebuffer to read frames back through.
     readback: Option<(u32, u32, c_uint, c_uint)>,
+    /// Buffers drawn into, the most recently used last.
+    destinations: Vec<Destination>,
+    /// Pixels read back in a format other than the plane's.
+    scratch: Vec<u8>,
+    /// Interleaved chroma read back, before it is split.
+    interleaved: Vec<u8>,
 }
 
 // SAFETY: the context is made current on the calling thread for each call
@@ -440,13 +505,19 @@ void main() {
 
 /// NV12's chroma: each pixel covers a 2x2 block of picture pixels, whose
 /// colours are averaged, as the CPU averages them.
+/// `swap` writes the red difference first, into a plane imported as
+/// `RG88`, which names its bytes the other way round from `GR88`.
 const CHROMA_SHADER: &str = "
+uniform int swap;
 layout(location = 0) out vec2 uv;
 void main() {
     vec2 centre = gl_FragCoord.xy * 2.0;
     vec3 sum = rgb(centre + vec2(-0.5, -0.5)) + rgb(centre + vec2(0.5, -0.5))
         + rgb(centre + vec2(-0.5, 0.5)) + rgb(centre + vec2(0.5, 0.5));
     uv = chroma(sum / 4.0);
+    if (swap != 0) {
+        uv = uv.yx;
+    }
 }
 ";
 
@@ -516,7 +587,7 @@ impl Converter {
                 unsafe { (egl.get_error)() }
             )));
         }
-        let formats = match query_formats(egl, display) {
+        let (formats, importable) = match query_formats(egl, display) {
             Ok(formats) => formats,
             Err(error) => {
                 // SAFETY: the context belongs to the display.
@@ -554,6 +625,7 @@ impl Converter {
             display,
             context,
             formats,
+            importable,
             luma,
             chroma,
             full,
@@ -563,6 +635,9 @@ impl Converter {
             targets: None,
             generations: 0,
             readback: None,
+            destinations: Vec::new(),
+            scratch: Vec::new(),
+            interleaved: Vec::new(),
         })
     }
 
@@ -595,9 +670,170 @@ impl Converter {
         copy: impl FnOnce(Planes<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         let _current = self.current()?;
+        self.draw_targets(frame, (width, height), chroma, grayscale)?;
+        copy(Planes {
+            targets: self.targets.as_ref().expect("drawn above"),
+        })
+    }
+
+    /// Converts `frame` as [`convert`](Self::convert) does and reads the
+    /// planes back into `planes`, luma first, each packed row after row:
+    /// what the CPU conversion would have written.
+    pub(super) fn convert_to_memory(
+        &mut self,
+        frame: &DmaBufFrame<'_>,
+        (width, height): (u32, u32),
+        chroma: ChromaMode,
+        grayscale: bool,
+        planes: [&mut Vec<u8>; 3],
+    ) -> anyhow::Result<()> {
+        let _current = self.current()?;
+        self.draw_targets(frame, (width, height), chroma, grayscale)?;
+        let targets = self.targets.as_ref().expect("drawn above");
+        let [y, u, v] = planes;
+        let gl = &self.gl;
+        let scratch = &mut self.scratch;
+        read_plane(
+            gl,
+            targets.framebuffers[0],
+            0,
+            (width, height),
+            1,
+            y,
+            scratch,
+        )?;
+        match chroma {
+            ChromaMode::Yuv420 => {
+                let mut interleaved = std::mem::take(&mut self.interleaved);
+                let size = (width / 2, height / 2);
+                let read = read_plane(
+                    gl,
+                    targets.framebuffers[1],
+                    0,
+                    size,
+                    2,
+                    &mut interleaved,
+                    scratch,
+                );
+                u.clear();
+                v.clear();
+                for pair in interleaved.chunks_exact(2) {
+                    u.push(pair[0]);
+                    v.push(pair[1]);
+                }
+                self.interleaved = interleaved;
+                read?;
+            }
+            ChromaMode::Yuv444 => {
+                read_plane(
+                    gl,
+                    targets.framebuffers[0],
+                    1,
+                    (width, height),
+                    1,
+                    u,
+                    scratch,
+                )?;
+                read_plane(
+                    gl,
+                    targets.framebuffers[0],
+                    2,
+                    (width, height),
+                    1,
+                    v,
+                    scratch,
+                )?;
+            }
+        }
+        check_error(&self.gl, "reading the picture back")
+    }
+
+    /// Draws `frame` into the planes of a buffer someone else allocated: a
+    /// 4:2:0 picture of `width` by `height`, its luma into `planes[0]`
+    /// (`R8`) and its interleaved chroma into `planes[1]` (`GR88`, blue
+    /// difference first). Planes larger than the picture, as an encoder's
+    /// surfaces aligned to its blocks are, are filled to their edges with
+    /// the picture's last column and row. `key` names the buffer, whose
+    /// planes stay imported while it is drawn into again.
+    pub(super) fn convert_into(
+        &mut self,
+        frame: &DmaBufFrame<'_>,
+        (width, height): (u32, u32),
+        grayscale: bool,
+        key: u64,
+        planes: [&DmaBufFrame<'_>; 2],
+    ) -> anyhow::Result<()> {
+        let _current = self.current()?;
+        let source = self.import(frame)?;
+        let index = self.destination(key, planes)?;
+        let destination = &self.destinations[index];
+        let passes = [
+            Pass {
+                program: &self.luma,
+                framebuffer: destination.framebuffers[0],
+                viewport: destination.sizes[0],
+                outputs: 1,
+                swap: false,
+            },
+            Pass {
+                program: &self.chroma,
+                framebuffer: destination.framebuffers[1],
+                viewport: destination.sizes[1],
+                outputs: 1,
+                swap: destination.swapped,
+            },
+        ];
+        self.draw(source, frame, (width, height), grayscale, &passes)
+    }
+
+    /// Imports `frame` and draws it into the converter's own planes.
+    fn draw_targets(
+        &mut self,
+        frame: &DmaBufFrame<'_>,
+        (width, height): (u32, u32),
+        chroma: ChromaMode,
+        grayscale: bool,
+    ) -> anyhow::Result<()> {
         let source = self.import(frame)?;
         self.prepare_targets(width, height, chroma)?;
         let targets = self.targets.as_ref().expect("prepared above");
+        let pass = |program, framebuffer, viewport, outputs| Pass {
+            program,
+            framebuffer,
+            viewport,
+            outputs,
+            swap: false,
+        };
+        let passes = match chroma {
+            ChromaMode::Yuv420 => vec![
+                pass(&self.luma, targets.framebuffers[0], (width, height), 1),
+                pass(
+                    &self.chroma,
+                    targets.framebuffers[1],
+                    (width / 2, height / 2),
+                    1,
+                ),
+            ],
+            ChromaMode::Yuv444 => vec![pass(
+                &self.full,
+                targets.framebuffers[0],
+                (width, height),
+                3,
+            )],
+        };
+        self.draw(source, frame, (width, height), grayscale, &passes)
+    }
+
+    /// Draws the imported `source`, which is `frame`, as a picture of
+    /// `width` by `height`, in `passes`, then waits for the GPU.
+    fn draw(
+        &self,
+        source: c_uint,
+        frame: &DmaBufFrame<'_>,
+        (width, height): (u32, u32),
+        grayscale: bool,
+        passes: &[Pass<'_>],
+    ) -> anyhow::Result<()> {
         let gl = &self.gl;
         // The source's extent: the frame, or when it is only cropped to
         // even sides, as the CPU conversion does, the cropped part.
@@ -611,26 +847,20 @@ impl Converter {
             extent.0 as f32 / width as f32,
             extent.1 as f32 / height as f32,
         );
-        let passes: Vec<(&Program, c_uint, u32, u32, usize)> = match chroma {
-            ChromaMode::Yuv420 => vec![
-                (&self.luma, targets.framebuffers[0], width, height, 1),
-                (
-                    &self.chroma,
-                    targets.framebuffers[1],
-                    width / 2,
-                    height / 2,
-                    1,
-                ),
-            ],
-            ChromaMode::Yuv444 => vec![(&self.full, targets.framebuffers[0], width, height, 3)],
-        };
         // SAFETY: the context is current, and every object is this
         // context's.
         unsafe {
             (gl.bind_vertex_array)(self.vertex_array);
             (gl.active_texture)(GL_TEXTURE0);
             (gl.bind_texture)(GL_TEXTURE_2D, source);
-            for (program, framebuffer, width, height, outputs) in passes {
+            for pass in passes {
+                let Pass {
+                    program,
+                    framebuffer,
+                    viewport: (width, height),
+                    outputs,
+                    swap,
+                } = *pass;
                 (gl.bind_framebuffer)(GL_FRAMEBUFFER, framebuffer);
                 let buffers: Vec<c_uint> = (0..outputs as c_uint)
                     .map(|index| GL_COLOR_ATTACHMENT0 + index)
@@ -641,13 +871,13 @@ impl Converter {
                 (gl.uniform2f)(program.scale, scale.0, scale.1);
                 (gl.uniform2f)(program.size, frame.width as f32, frame.height as f32);
                 (gl.uniform1i)(program.grayscale, c_int::from(grayscale));
+                (gl.uniform1i)(program.swap, c_int::from(swap));
                 (gl.draw_arrays)(GL_TRIANGLES, 0, 3);
             }
             (gl.bind_framebuffer)(GL_FRAMEBUFFER, 0);
             (gl.finish)();
         }
-        check_error(gl, "converting a frame")?;
-        copy(Planes { targets })
+        check_error(gl, "converting a frame")
     }
 
     /// Reads `frame` back into `pixels` as RGBX rows of `width * 4` bytes.
@@ -764,6 +994,122 @@ impl Converter {
         Ok(texture)
     }
 
+    /// The index of the destination `key` in `destinations`, importing
+    /// `planes` for it unless they already are.
+    fn destination(&mut self, key: u64, planes: [&DmaBufFrame<'_>; 2]) -> anyhow::Result<usize> {
+        if let Some(index) = self.destinations.iter().position(|known| known.key == key) {
+            let destination = self.destinations.remove(index);
+            self.destinations.push(destination);
+            return Ok(self.destinations.len() - 1);
+        }
+        if self.destinations.len() >= MAX_DESTINATIONS {
+            let oldest = self.destinations.remove(0);
+            self.release_destination(oldest);
+        }
+        let mut destination = Destination {
+            key,
+            images: Vec::new(),
+            textures: Vec::new(),
+            framebuffers: Vec::new(),
+            sizes: Vec::new(),
+            swapped: false,
+        };
+        let made = (|| {
+            for (plane, fourcc) in planes.into_iter().zip([DRM_FORMAT_R8, DRM_FORMAT_GR88]) {
+                if plane.fourcc != fourcc {
+                    bail!(
+                        "a picture's plane is format {:#x}, not {fourcc:#x}",
+                        plane.fourcc
+                    );
+                }
+                // The same bytes, their channels named the other way round.
+                let mut plane = *plane;
+                if fourcc == DRM_FORMAT_GR88
+                    && !self.importable.contains(&DRM_FORMAT_GR88)
+                    && self.importable.contains(&DRM_FORMAT_RG88)
+                {
+                    plane.fourcc = DRM_FORMAT_RG88;
+                    destination.swapped = true;
+                }
+                self.renderable(plane.fourcc, plane.modifier)?;
+                let image = self.create_image(&plane)?;
+                destination.images.push(image);
+                let gl = &self.gl;
+                let mut texture = 0;
+                let mut framebuffer = 0;
+                // SAFETY: the context is current, and the image was just
+                // created.
+                unsafe {
+                    (gl.gen_textures)(1, &mut texture);
+                    (gl.bind_texture)(GL_TEXTURE_2D, texture);
+                    (gl.image_target_texture)(GL_TEXTURE_2D, image);
+                    destination.textures.push(texture);
+                    (gl.gen_framebuffers)(1, &mut framebuffer);
+                    (gl.bind_framebuffer)(GL_FRAMEBUFFER, framebuffer);
+                    (gl.framebuffer_texture_2d)(
+                        GL_FRAMEBUFFER,
+                        GL_COLOR_ATTACHMENT0,
+                        GL_TEXTURE_2D,
+                        texture,
+                        0,
+                    );
+                    destination.framebuffers.push(framebuffer);
+                }
+                destination.sizes.push((plane.width, plane.height));
+                complete(gl)?;
+                check_error(gl, "importing a picture's plane")?;
+            }
+            anyhow::Ok(())
+        })();
+        if let Err(error) = made {
+            self.release_destination(destination);
+            return Err(error);
+        }
+        self.destinations.push(destination);
+        Ok(self.destinations.len() - 1)
+    }
+
+    /// Fails when this GPU imports `fourcc` with `modifier` only to sample,
+    /// not to draw into.
+    fn renderable(&self, fourcc: u32, modifier: u64) -> anyhow::Result<()> {
+        if modifier == DRM_FORMAT_MOD_INVALID {
+            return Ok(());
+        }
+        let modifiers = query_modifiers(self.egl, self.display, fourcc);
+        if modifiers.contains(&(modifier, true)) && !modifiers.contains(&(modifier, false)) {
+            bail!("this GPU only samples format {fourcc:#x} with modifier {modifier:#x}");
+        }
+        Ok(())
+    }
+
+    fn release_destination(&self, destination: Destination) {
+        // SAFETY: the objects are this converter's, and the context is
+        // current.
+        unsafe {
+            (self.gl.delete_framebuffers)(
+                destination.framebuffers.len() as c_int,
+                destination.framebuffers.as_ptr(),
+            );
+            (self.gl.delete_textures)(
+                destination.textures.len() as c_int,
+                destination.textures.as_ptr(),
+            );
+            for image in destination.images {
+                (self.egl.destroy_image)(self.display, image);
+            }
+        }
+    }
+
+    /// Stops drawing into the buffer `key` names, which is going away.
+    pub(super) fn forget(&mut self, key: u64) {
+        if let Some(index) = self.destinations.iter().position(|known| known.key == key)
+            && let Ok(_current) = self.current()
+        {
+            let destination = self.destinations.remove(index);
+            self.release_destination(destination);
+        }
+    }
+
     /// `frame` as an EGL image.
     fn create_image(&self, frame: &DmaBufFrame<'_>) -> anyhow::Result<EglImage> {
         let mut attributes = vec![
@@ -818,6 +1164,16 @@ impl Converter {
             );
         }
         Ok(image)
+    }
+
+    /// The modifiers this GPU draws `fourcc` buffers in.
+    #[cfg(test)]
+    pub(super) fn renderable_modifiers(&self, fourcc: u32) -> Vec<u64> {
+        query_modifiers(self.egl, self.display, fourcc)
+            .into_iter()
+            .filter(|&(_, external)| !external)
+            .map(|(modifier, _)| modifier)
+            .collect()
     }
 
     /// Fills `frame`'s buffer with `rgba`, rows of red, green, blue and
@@ -992,6 +1348,9 @@ impl Drop for Converter {
             for import in std::mem::take(&mut self.imports) {
                 self.release(import);
             }
+            for destination in std::mem::take(&mut self.destinations) {
+                self.release_destination(destination);
+            }
             if let Some(targets) = self.targets.take() {
                 self.delete_targets(targets);
             }
@@ -1076,6 +1435,48 @@ fn initialized_display(egl: &Egl, device: &Device) -> anyhow::Result<EglDisplay>
 
 /// The display of `device`.
 fn open_display(egl: &Egl, device: &Device) -> anyhow::Result<EglDisplay> {
+    let node = match device {
+        Device::Cuda(_) => None,
+        Device::RenderNode(node) => Some(node),
+        #[cfg(test)]
+        Device::Gbm(node) => return gbm_display(egl, node),
+    };
+    let found = devices(egl)?.into_iter().find(|&candidate| match device {
+        Device::Cuda(ordinal) => {
+            let mut value: EglAttrib = -1;
+            // SAFETY: the device is EGL's; NVIDIA's EGL answers with the
+            // CUDA ordinal, others fail.
+            let queried =
+                unsafe { (egl.query_device_attrib)(candidate, EGL_CUDA_DEVICE_NV, &mut value) };
+            queried != 0 && value == *ordinal as EglAttrib
+        }
+        Device::RenderNode(node) => device_is_node(egl, candidate, node),
+        #[cfg(test)]
+        Device::Gbm(_) => false,
+    });
+    match (found, node) {
+        (Some(found), _) => {
+            let attributes = [EGL_NONE];
+            // SAFETY: the device is EGL's, and the attribute list ends with
+            // EGL_NONE.
+            let display = unsafe {
+                (egl.get_platform_display)(EGL_PLATFORM_DEVICE_EXT, found, attributes.as_ptr())
+            };
+            if display.is_null() {
+                bail!("EGL could not open a display on {device:?}");
+            }
+            Ok(display)
+        }
+        // A driver whose EGL lists no device for the node may still open
+        // it through GBM.
+        (None, Some(node)) => gbm_display(egl, node)
+            .with_context(|| format!("EGL lists no device for {}", node.display())),
+        (None, None) => bail!("EGL lists no device for {device:?}"),
+    }
+}
+
+/// EGL's devices.
+fn devices(egl: &Egl) -> anyhow::Result<Vec<EglDevice>> {
     let mut count = 0;
     // SAFETY: a null list asks for the count.
     if unsafe { (egl.query_devices)(0, std::ptr::null_mut(), &mut count) } == 0 || count <= 0 {
@@ -1087,36 +1488,88 @@ fn open_display(egl: &Egl, device: &Device) -> anyhow::Result<EglDisplay> {
         bail!("EGL could not list the GPUs");
     }
     devices.truncate(count.max(0) as usize);
-    let found = devices.into_iter().find(|&candidate| match device {
-        Device::Cuda(ordinal) => {
-            let mut value: EglAttrib = -1;
-            // SAFETY: the device is EGL's; NVIDIA's EGL answers with the
-            // CUDA ordinal, others fail.
-            let queried =
-                unsafe { (egl.query_device_attrib)(candidate, EGL_CUDA_DEVICE_NV, &mut value) };
-            queried != 0 && value == *ordinal as EglAttrib
-        }
-        Device::RenderNode(path) => {
-            // SAFETY: as above; the string is EGL's own or null.
-            let node =
-                unsafe { (egl.query_device_string)(candidate, EGL_DRM_RENDER_NODE_FILE_EXT) };
-            // SAFETY: a non-null result is NUL-terminated.
-            !node.is_null()
-                && std::path::Path::new(&*unsafe { CStr::from_ptr(node) }.to_string_lossy())
-                    == path.as_path()
-        }
-    });
-    let Some(found) = found else {
-        bail!("EGL lists no device for {device:?}");
+    Ok(devices)
+}
+
+/// Whether EGL's `device` is the GPU of render node `node`: it names the
+/// node, or a primary node (`/dev/dri/card*`) of the same device.
+fn device_is_node(egl: &Egl, device: EglDevice, node: &Path) -> bool {
+    let file = |name: EglInt| {
+        // SAFETY: the device is EGL's; the string is EGL's own, or null
+        // where the device has no such file.
+        let file = unsafe { (egl.query_device_string)(device, name) };
+        // SAFETY: a non-null result is NUL-terminated.
+        (!file.is_null())
+            .then(|| PathBuf::from(&*unsafe { CStr::from_ptr(file) }.to_string_lossy()))
     };
-    let attributes = [EGL_NONE];
-    // SAFETY: the device is EGL's, and the attribute list ends with
-    // EGL_NONE.
-    let display =
-        unsafe { (egl.get_platform_display)(EGL_PLATFORM_DEVICE_EXT, found, attributes.as_ptr()) };
-    if display.is_null() {
-        bail!("EGL could not open a display on {device:?}");
+    if let Some(render_node) = file(EGL_DRM_RENDER_NODE_FILE_EXT) {
+        return render_node == node;
     }
+    file(EGL_DRM_DEVICE_FILE_EXT).is_some_and(|primary| same_device(&primary, node))
+}
+
+/// Whether two DRM nodes are of the same GPU.
+fn same_device(a: &Path, b: &Path) -> bool {
+    let device = |node: &Path| {
+        let name = node.file_name()?;
+        std::fs::canonicalize(Path::new("/sys/class/drm").join(name).join("device")).ok()
+    };
+    device(a).is_some_and(|device_a| Some(device_a) == device(b))
+}
+
+/// libgbm, for GBM's platform.
+struct Gbm {
+    _library: libloading::Library,
+    create_device: unsafe extern "C" fn(c_int) -> *mut c_void,
+}
+
+// SAFETY: a plain C function, callable from any thread.
+unsafe impl Send for Gbm {}
+unsafe impl Sync for Gbm {}
+
+fn gbm() -> anyhow::Result<&'static Gbm> {
+    static GBM: OnceLock<Result<Gbm, String>> = OnceLock::new();
+    GBM.get_or_init(|| {
+        // SAFETY: loading libgbm runs its initializers only.
+        let library = unsafe { libloading::Library::new("libgbm.so.1") }
+            .map_err(|error| format!("GBM (libgbm.so.1) is not installed: {error}"))?;
+        // SAFETY: gbm_create_device has this signature.
+        let create_device = *unsafe { library.get(b"gbm_create_device\0") }
+            .map_err(|error| format!("libgbm has no gbm_create_device: {error}"))?;
+        Ok(Gbm {
+            _library: library,
+            create_device,
+        })
+    })
+    .as_ref()
+    .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+/// A display on render node `node` through GBM's platform. The node and
+/// GBM's device stay open for the life of the process, as the display does.
+fn gbm_display(egl: &Egl, node: &Path) -> anyhow::Result<EglDisplay> {
+    let gbm = gbm()?;
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(node)
+        .with_context(|| format!("could not open {}", node.display()))?;
+    // SAFETY: the descriptor is open, and stays open as long as the device.
+    let device = unsafe { (gbm.create_device)(file.as_raw_fd()) };
+    if device.is_null() {
+        bail!("GBM could not open {}", node.display());
+    }
+    let attributes = [EGL_NONE];
+    // SAFETY: the GBM device is valid for the life of the process; the
+    // attribute list ends with EGL_NONE.
+    let display =
+        unsafe { (egl.get_platform_display)(EGL_PLATFORM_GBM_KHR, device, attributes.as_ptr()) };
+    if display.is_null() {
+        bail!("EGL could not open a display on GBM's {}", node.display());
+    }
+    // The display needs both for as long as it lives, which is as long as
+    // the process.
+    std::mem::forget(file);
     Ok(display)
 }
 
@@ -1137,7 +1590,8 @@ fn display_extensions(egl: &Egl, display: EglDisplay) -> String {
 /// lists linear buffers so, and samples them as black.
 /// [`DRM_FORMAT_MOD_INVALID`], a buffer whose modifier isn't named, is
 /// offered only by a driver that lists no modifiers for the format.
-fn query_formats(egl: &Egl, display: EglDisplay) -> anyhow::Result<Vec<DmaBufFormat>> {
+/// Also every format the display imports at all.
+fn query_formats(egl: &Egl, display: EglDisplay) -> anyhow::Result<(Vec<DmaBufFormat>, Vec<u32>)> {
     let mut count = 0;
     // SAFETY: a null list asks for the count.
     if unsafe { (egl.query_dmabuf_formats)(display, 0, std::ptr::null_mut(), &mut count) } == 0 {
@@ -1156,44 +1610,17 @@ fn query_formats(egl: &Egl, display: EglDisplay) -> anyhow::Result<Vec<DmaBufFor
         if !supported.contains(&(fourcc as EglInt)) {
             continue;
         }
-        let mut count = 0;
-        // SAFETY: null lists ask for the count.
-        let listed = unsafe {
-            (egl.query_dmabuf_modifiers)(
-                display,
-                fourcc as EglInt,
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut count,
-            )
-        } != 0;
-        let mut modifiers = vec![0_u64; count.max(0) as usize];
-        let mut external = vec![0 as EglBoolean; count.max(0) as usize];
-        // SAFETY: both lists hold `count` entries.
-        let listed = listed
-            && unsafe {
-                (egl.query_dmabuf_modifiers)(
-                    display,
-                    fourcc as EglInt,
-                    count,
-                    modifiers.as_mut_ptr(),
-                    external.as_mut_ptr(),
-                    &mut count,
-                )
-            } != 0;
-        let usable: Vec<u64> = if listed && count > 0 {
-            modifiers
-                .into_iter()
-                .zip(external)
-                .take(count as usize)
-                .filter(|&(_, external)| external == 0)
-                .map(|(modifier, _)| modifier)
-                .collect()
-        } else {
+        let listed = query_modifiers(egl, display, fourcc);
+        let usable: Vec<u64> = if listed.is_empty() {
             // Without modifiers, the buffer is imported as its driver laid
             // it out.
             vec![DRM_FORMAT_MOD_INVALID]
+        } else {
+            listed
+                .into_iter()
+                .filter(|&(_, external)| !external)
+                .map(|(modifier, _)| modifier)
+                .collect()
         };
         if usable.is_empty() {
             continue;
@@ -1206,7 +1633,122 @@ fn query_formats(egl: &Egl, display: EglDisplay) -> anyhow::Result<Vec<DmaBufFor
     if formats.is_empty() {
         bail!("EGL on this GPU imports none of the RGB formats screencasts use");
     }
-    Ok(formats)
+    let importable = supported.into_iter().map(|fourcc| fourcc as u32).collect();
+    Ok((formats, importable))
+}
+
+/// The modifiers the display imports `fourcc` with, each with whether it
+/// imports it only as an external texture, which is sampled and never drawn
+/// into. Empty when it lists none.
+fn query_modifiers(egl: &Egl, display: EglDisplay, fourcc: u32) -> Vec<(u64, bool)> {
+    let mut count = 0;
+    // SAFETY: null lists ask for the count.
+    let listed = unsafe {
+        (egl.query_dmabuf_modifiers)(
+            display,
+            fourcc as EglInt,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut count,
+        )
+    } != 0;
+    if !listed || count <= 0 {
+        return Vec::new();
+    }
+    let mut modifiers = vec![0_u64; count as usize];
+    let mut external = vec![0 as EglBoolean; count as usize];
+    // SAFETY: both lists hold `count` entries.
+    let listed = unsafe {
+        (egl.query_dmabuf_modifiers)(
+            display,
+            fourcc as EglInt,
+            count,
+            modifiers.as_mut_ptr(),
+            external.as_mut_ptr(),
+            &mut count,
+        )
+    } != 0;
+    if !listed {
+        return Vec::new();
+    }
+    modifiers
+        .into_iter()
+        .zip(external)
+        .take(count.max(0) as usize)
+        .map(|(modifier, external)| (modifier, external != 0))
+        .collect()
+}
+
+/// Reads the plane drawn into attachment `attachment` of `framebuffer`, of
+/// `width` by `height` pixels of `channels` bytes, into `plane`, packed.
+/// OpenGL ES reads any colour buffer as RGBA, and one or two-channel ones
+/// as such too where the driver says so; otherwise the RGBA pixels, read
+/// into `scratch`, are narrowed.
+fn read_plane(
+    gl: &Gl,
+    framebuffer: c_uint,
+    attachment: c_uint,
+    (width, height): (u32, u32),
+    channels: usize,
+    plane: &mut Vec<u8>,
+    scratch: &mut Vec<u8>,
+) -> anyhow::Result<()> {
+    let (width, height) = (width as usize, height as usize);
+    plane.resize(width * height * channels, 0);
+    let (mut format, mut kind) = (0, 0);
+    // SAFETY: the context is current and the framebuffer its own; the
+    // queries write one integer each.
+    unsafe {
+        (gl.bind_framebuffer)(GL_READ_FRAMEBUFFER, framebuffer);
+        (gl.read_buffer)(GL_COLOR_ATTACHMENT0 + attachment);
+        (gl.get_integerv)(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &mut format);
+        (gl.get_integerv)(GL_IMPLEMENTATION_COLOR_READ_TYPE, &mut kind);
+    }
+    let native = if channels == 1 { GL_RED } else { GL_RG };
+    let direct = format as c_uint == native && kind as c_uint == GL_UNSIGNED_BYTE;
+    if direct {
+        // SAFETY: `plane` holds the whole plane at an alignment of 1.
+        unsafe {
+            (gl.pixel_storei)(GL_PACK_ALIGNMENT, 1);
+            (gl.read_pixels)(
+                0,
+                0,
+                width as c_int,
+                height as c_int,
+                native,
+                GL_UNSIGNED_BYTE,
+                plane.as_mut_ptr().cast(),
+            );
+        }
+    } else {
+        scratch.resize(width * height * 4, 0);
+        // SAFETY: `scratch` holds the whole plane as RGBA.
+        unsafe {
+            (gl.pixel_storei)(GL_PACK_ALIGNMENT, 4);
+            (gl.read_pixels)(
+                0,
+                0,
+                width as c_int,
+                height as c_int,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                scratch.as_mut_ptr().cast(),
+            );
+        }
+        for (target, pixel) in plane
+            .chunks_exact_mut(channels)
+            .zip(scratch.chunks_exact(4))
+        {
+            target.copy_from_slice(&pixel[..channels]);
+        }
+    }
+    // SAFETY: as above.
+    unsafe {
+        (gl.read_buffer)(GL_COLOR_ATTACHMENT0);
+        (gl.bind_framebuffer)(GL_FRAMEBUFFER, 0);
+    }
+    check_error(gl, "reading a plane back")
 }
 
 /// The inode of a descriptor, which tells DMA-BUFs apart.
@@ -1346,6 +1888,7 @@ fn link(gl: &Gl, vertex: c_uint, fragment: &str) -> anyhow::Result<Program> {
             scale: uniform(c"scale"),
             size: uniform(c"size"),
             grayscale: uniform(c"grayscale"),
+            swap: uniform(c"swap"),
         })
     }
 }

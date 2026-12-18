@@ -455,7 +455,7 @@ impl Session {
         if (picture.width as u32, picture.height as u32) != (running.width, running.height) {
             bail!("the picture is not the size the NVENC session encodes");
         }
-        let (input, buffer_fmt, mapped) = match picture.device() {
+        let (input, buffer_fmt, mapped) = match picture.cuda() {
             Some(device) => {
                 let (input, format) = self.map(device)?;
                 (input, format, Some(input))

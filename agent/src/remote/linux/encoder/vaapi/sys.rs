@@ -100,7 +100,14 @@ pub(super) const VA_ENC_PACKED_HEADER_TYPE_SLICE: u32 = 3;
 pub(super) const VA_FOURCC_NV12: u32 = 0x3231_564e;
 pub(super) const VA_LSB_FIRST: u32 = 1;
 pub(super) const VA_SURFACE_ATTRIB_PIXEL_FORMAT: c_int = 1;
+pub(super) const VA_SURFACE_ATTRIB_USAGE_HINT: c_int = 8;
 pub(super) const VA_SURFACE_ATTRIB_ALIGNMENT_SIZE: c_int = 10;
+pub(super) const VA_SURFACE_ATTRIB_USAGE_HINT_ENCODER: i32 = 0x2;
+pub(super) const VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT: i32 = 0x20;
+/// `vaExportSurfaceHandle`'s memory type and flags (`va.h`).
+pub(super) const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
+pub(super) const VA_EXPORT_SURFACE_READ_WRITE: u32 = 0x3;
+pub(super) const VA_EXPORT_SURFACE_SEPARATE_LAYERS: u32 = 0x4;
 pub(super) const VA_SURFACE_ATTRIB_SETTABLE: u32 = 2;
 pub(super) const VA_GENERIC_VALUE_TYPE_INTEGER: c_int = 1;
 
@@ -174,6 +181,40 @@ pub(super) struct VAImage {
     pub entry_bytes: i32,
     pub component_order: [i8; 4],
     pub va_reserved: [u32; 4],
+}
+
+/// One DRM object of an exported surface.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct VADRMPRIMEObject {
+    pub fd: c_int,
+    pub size: u32,
+    pub drm_format_modifier: u64,
+}
+
+/// One layer of an exported surface: a DRM format, and where each of its
+/// planes is.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct VADRMPRIMELayer {
+    pub drm_format: u32,
+    pub num_planes: u32,
+    pub object_index: [u32; 4],
+    pub offset: [u32; 4],
+    pub pitch: [u32; 4],
+}
+
+/// `VADRMPRIMESurfaceDescriptor` (`va_drmcommon.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct VADRMPRIMESurfaceDescriptor {
+    pub fourcc: u32,
+    pub width: u32,
+    pub height: u32,
+    pub num_objects: u32,
+    pub objects: [VADRMPRIMEObject; 4],
+    pub num_layers: u32,
+    pub layers: [VADRMPRIMELayer; 4],
 }
 
 #[repr(C)]
@@ -632,6 +673,17 @@ pub(super) type VaDeriveImage =
 pub(super) type VaCreateImage =
     unsafe extern "C" fn(VADisplay, *mut VAImageFormat, c_int, c_int, *mut VAImage) -> VAStatus;
 pub(super) type VaDestroyImage = unsafe extern "C" fn(VADisplay, VAImageID) -> VAStatus;
+pub(super) type VaGetImage = unsafe extern "C" fn(
+    VADisplay,
+    VASurfaceID,
+    c_int,
+    c_int,
+    c_uint,
+    c_uint,
+    VAImageID,
+) -> VAStatus;
+pub(super) type VaExportSurfaceHandle =
+    unsafe extern "C" fn(VADisplay, VASurfaceID, u32, u32, *mut c_void) -> VAStatus;
 pub(super) type VaPutImage = unsafe extern "C" fn(
     VADisplay,
     VASurfaceID,
@@ -666,6 +718,12 @@ const _: () = {
     assert!(size_of::<VAGenericValue>() == 16);
     assert!(offset_of!(VAGenericValue, value) == 8);
     assert!(size_of::<VASurfaceAttrib>() == 24);
+    assert!(size_of::<VADRMPRIMEObject>() == 16);
+    assert!(size_of::<VADRMPRIMELayer>() == 56);
+    assert!(size_of::<VADRMPRIMESurfaceDescriptor>() == 312);
+    assert!(offset_of!(VADRMPRIMESurfaceDescriptor, objects) == 16);
+    assert!(offset_of!(VADRMPRIMESurfaceDescriptor, num_layers) == 80);
+    assert!(offset_of!(VADRMPRIMESurfaceDescriptor, layers) == 84);
     assert!(offset_of!(VASurfaceAttrib, value) == 8);
 
     assert!(size_of::<VAEncSequenceParameterBufferH264>() == 1132);

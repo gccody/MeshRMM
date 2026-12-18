@@ -30,6 +30,16 @@ pub(crate) const DRM_FORMAT_RGBA8888: u32 = fourcc(b"RA24");
 pub(crate) const DRM_FORMAT_BGRX8888: u32 = fourcc(b"BX24");
 pub(crate) const DRM_FORMAT_BGRA8888: u32 = fourcc(b"BA24");
 
+/// One-channel and two-channel formats: the luma and interleaved chroma
+/// planes of an NV12 picture, as a VA-API surface's layers are named.
+/// `GR88` is red, then green, in memory.
+pub(crate) const DRM_FORMAT_R8: u32 = fourcc(b"R8  ");
+pub(crate) const DRM_FORMAT_GR88: u32 = fourcc(b"GR88");
+/// The same bytes as `GR88`, named green, then red.
+pub(crate) const DRM_FORMAT_RG88: u32 = fourcc(b"RG88");
+/// An NV12 picture's two planes as one format.
+pub(crate) const DRM_FORMAT_NV12: u32 = fourcc(b"NV12");
+
 /// Every format the encoder may be asked to import.
 pub(crate) const RGB_FORMATS: [u32; 8] = [
     DRM_FORMAT_XRGB8888,
