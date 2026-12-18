@@ -193,7 +193,7 @@ combined size must be one the encoder and decoder support. A Mac Agent
 captures each monitor in its own stream and draws them into one picture,
 scaling a view larger than 3840 × 2160 down to fit, and a Linux Agent offers
 it in X11 sessions, scaling it down to fit its encoder: 3840 × 2160 in
-software, larger with NVENC.
+software, larger with NVENC or VA-API.
 
 Choosing a session selects its primary monitor. The service looks for
 arriving and departing sessions every five seconds; a Linux Agent lists the

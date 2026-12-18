@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use anyhow::{Context, bail};
 use meshrmm_protocol::{ChromaMode, Codec};
 
-use super::Picture;
+use super::{Limits, Picture};
 
 /// The libraries, loaded once; they stay loaded for the life of the process.
 struct Library {
@@ -112,13 +112,6 @@ fn check(status: sys::NvEncStatus, call: &str) -> anyhow::Result<()> {
 /// A function NVENC's function list must have.
 fn function<T>(function: Option<T>, name: &str) -> anyhow::Result<T> {
     function.with_context(|| format!("the NVIDIA driver has no {name}"))
-}
-
-/// The largest and smallest pictures an encoder takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Limits {
-    pub max: (u32, u32),
-    pub min: (u32, u32),
 }
 
 /// An NVENC session on its own CUDA context, opened and checked for the
@@ -719,11 +712,4 @@ fn configure(
             hevc.vui = vui;
         }
     }
-}
-
-/// Whether an NVIDIA GPU here encodes with NVENC; tests that need one skip
-/// without it.
-#[cfg(test)]
-pub(super) fn available() -> bool {
-    Session::open(Codec::H264, ChromaMode::Yuv420).is_ok()
 }

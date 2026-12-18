@@ -33,8 +33,9 @@ A Mac Agent captures with ScreenCaptureKit and encodes with VideoToolbox; see
 [macOS Agent](macos-agent.md). A Linux Agent captures through the session's
 display server into shared memory, converts frames to YUV on the CPU, and
 encodes them with NVENC on an NVIDIA GPU, H.265 or H.264 in 4:2:0 or 4:4:4 at
-up to 60 frames a second, or otherwise H.264 4:2:0 in software with
-OpenH264, at up to 30; see [Linux Agent](linux-agent.md) and
+up to 60 frames a second, with VA-API on an Intel or AMD GPU, H.265 or H.264
+in 4:2:0 at up to 60, or otherwise H.264 4:2:0 in software with OpenH264, at
+up to 30; see [Linux Agent](linux-agent.md) and
 [platform parity](platform-parity.md#remote-session-video).
 
 ## Capture on Windows
@@ -71,8 +72,8 @@ Three things that compilation does not catch, found on real hardware:
 
 The Agent streams the display's real resolution, cropped by at most one row
 or column for NV12, at 60 FPS by default. A Linux Agent scales a display down
-to fit its encoder's largest picture: what NVENC reports, or 3840 × 2160 for
-OpenH264.
+to fit its encoder's largest picture: what NVENC or VA-API reports, or
+3840 × 2160 for OpenH264.
 
 ## Codecs and negotiation
 
@@ -187,8 +188,8 @@ Software H.264 4:2:0 is the last resort at both ends.
   Media Foundation there, so the Agent creates the transform directly through
   COM. See
   [restart and Safe Mode](maintenance-controls.md#restart-and-safe-mode).
-  A Linux Agent without NVENC, or whose NVENC failed on the profile,
-  encodes with the bundled OpenH264 at up to 30 FPS
+  A Linux Agent without NVENC or VA-API, or whose hardware encoder failed
+  on the profile, encodes with the bundled OpenH264 at up to 30 FPS
   (`agent/src/remote/linux/encoder.rs`).
 - **Windows viewer.** Without an H.264 hardware decoder transform it uses
   Microsoft's H.264 decoder, which decodes with DXVA when the GPU can and in

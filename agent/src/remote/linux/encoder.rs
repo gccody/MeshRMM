@@ -1,7 +1,8 @@
 //! Encoding of captured frames: in hardware with NVENC on NVIDIA GPUs
-//! (`nvenc`), H.264 or H.265 in 4:2:0 or 4:4:4 at up to 60 frames a second,
-//! and otherwise in software with OpenH264, H.264 4:2:0 at up to 30. Both
-//! are configured like the other platforms' encoders: real time, screen
+//! (`nvenc`), H.264 or H.265 in 4:2:0 or 4:4:4, or with VA-API on Intel,
+//! AMD and other GPUs (`vaapi`), H.264 or H.265 in 4:2:0, at up to 60 frames
+//! a second; otherwise in software with OpenH264, H.264 4:2:0 at up to 30.
+//! All are configured like the other platforms' encoders: real time, screen
 //! content, no frame reordering and keyframes only on request.
 //!
 //! Frames are converted on the CPU to planar YUV with the BT.709
@@ -11,10 +12,14 @@
 //! screen that stops changing is encoded again for a while to sharpen it, as
 //! on Windows and macOS (`StaticRefinement`).
 //!
-//! A hardware encoder that fails is not used again by this process for that
-//! codec and chroma: H.264 4:2:0 goes on in software, and other profiles end
-//! the stream so the next start offers the viewer another.
+//! NVENC is tried first, then VA-API: a computer with an NVIDIA GPU and
+//! another uses NVENC, which also encodes 4:4:4. A hardware encoder that
+//! fails is not used again by this process for that codec and chroma: H.264
+//! 4:2:0 goes on in software, and other profiles end the stream, so the next
+//! start tries the other hardware encoder, or offers the viewer another
+//! profile.
 mod nvenc;
+mod vaapi;
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -111,7 +116,87 @@ pub(crate) struct EncoderSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EncoderKind {
     Nvenc,
+    Vaapi,
     OpenH264,
+}
+
+/// The hardware encoders, in the order they are tried.
+const HARDWARE: [EncoderKind; 2] = [EncoderKind::Nvenc, EncoderKind::Vaapi];
+
+/// The largest and smallest pictures a hardware encoder takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Limits {
+    pub max: (u32, u32),
+    pub min: (u32, u32),
+}
+
+/// A hardware encoder's session, opened and checked for the codec and
+/// chroma, and initialized once the picture size is known.
+enum Hardware {
+    Nvenc(nvenc::Session),
+    Vaapi(vaapi::Session),
+}
+
+impl Hardware {
+    fn open(kind: EncoderKind, codec: Codec, chroma: ChromaMode) -> anyhow::Result<Self> {
+        match kind {
+            EncoderKind::Nvenc => nvenc::Session::open(codec, chroma).map(Self::Nvenc),
+            EncoderKind::Vaapi => vaapi::Session::open(codec, chroma).map(Self::Vaapi),
+            EncoderKind::OpenH264 => bail!("OpenH264 is not a hardware encoder"),
+        }
+    }
+
+    fn kind(&self) -> EncoderKind {
+        match self {
+            Self::Nvenc(_) => EncoderKind::Nvenc,
+            Self::Vaapi(_) => EncoderKind::Vaapi,
+        }
+    }
+
+    fn limits(&self) -> Limits {
+        match self {
+            Self::Nvenc(session) => session.limits(),
+            Self::Vaapi(session) => session.limits(),
+        }
+    }
+
+    fn initialize(
+        &mut self,
+        width: u32,
+        height: u32,
+        frames_per_second: u32,
+        bits_per_second: u32,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Nvenc(session) => {
+                session.initialize(width, height, frames_per_second, bits_per_second)
+            }
+            Self::Vaapi(session) => {
+                session.initialize(width, height, frames_per_second, bits_per_second)
+            }
+        }
+    }
+
+    /// Encodes `picture` into `output`, as a keyframe when `keyframe`.
+    /// Returns whether the encoded picture is a keyframe.
+    fn encode(
+        &mut self,
+        picture: &Picture,
+        keyframe: bool,
+        output: &mut Vec<u8>,
+    ) -> anyhow::Result<bool> {
+        match self {
+            Self::Nvenc(session) => session.encode(picture, keyframe, output),
+            Self::Vaapi(session) => session.encode(picture, keyframe, output),
+        }
+    }
+
+    fn set_bitrate(&mut self, frames_per_second: u32, bits_per_second: u32) -> anyhow::Result<()> {
+        match self {
+            Self::Nvenc(session) => session.set_bitrate(frames_per_second, bits_per_second),
+            Self::Vaapi(session) => session.set_bitrate(frames_per_second, bits_per_second),
+        }
+    }
 }
 
 /// What a started encoder produces, which the stream announces.
@@ -634,55 +719,64 @@ struct Shared {
     wake: Condvar,
 }
 
-/// The codecs and chroma NVENC failed on in this process; they are not
-/// tried with it again.
-static HARDWARE_FAILURES: Mutex<Vec<(Codec, ChromaMode)>> = Mutex::new(Vec::new());
+/// The hardware encoders that failed on a codec and chroma in this
+/// process; they are not tried for them again.
+static HARDWARE_FAILURES: Mutex<Vec<(EncoderKind, Codec, ChromaMode)>> = Mutex::new(Vec::new());
 
-fn hardware_failed(codec: Codec, chroma: ChromaMode) -> bool {
+fn hardware_failed(kind: EncoderKind, codec: Codec, chroma: ChromaMode) -> bool {
     HARDWARE_FAILURES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .contains(&(codec, chroma))
+        .contains(&(kind, codec, chroma))
 }
 
-fn remember_hardware_failure(codec: Codec, chroma: ChromaMode, error: &anyhow::Error) {
-    tracing::warn!(?codec, ?chroma, error = ?error, "NVENC failed; this profile will not use it again");
+fn remember_hardware_failure(
+    kind: EncoderKind,
+    codec: Codec,
+    chroma: ChromaMode,
+    error: &anyhow::Error,
+) {
+    tracing::warn!(encoder = ?kind, ?codec, ?chroma, error = ?error, "the hardware encoder failed; this profile will not use it again");
     let mut failures = HARDWARE_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
-    if !failures.contains(&(codec, chroma)) {
-        failures.push((codec, chroma));
+    if !failures.contains(&(kind, codec, chroma)) {
+        failures.push((kind, codec, chroma));
     }
 }
 
-/// The encoder for `settings`: NVENC when the GPU has one for the codec and
+/// The encoder for `settings`: the first hardware encoder for the codec and
 /// chroma, otherwise OpenH264 for H.264 4:2:0. Other profiles fail without
 /// hardware, so the stream starts with the next one the viewer takes.
-fn choose(settings: &EncoderSettings) -> anyhow::Result<(StreamProfile, Option<nvenc::Session>)> {
+fn choose(settings: &EncoderSettings) -> anyhow::Result<(StreamProfile, Option<Hardware>)> {
     let (codec, chroma) = (settings.codec, settings.chroma);
-    let software = codec == Codec::H264 && chroma == ChromaMode::Yuv420;
-    let hardware = if hardware_failed(codec, chroma) {
-        Err(anyhow::anyhow!("NVENC failed on this profile before"))
-    } else {
-        nvenc::Session::open(codec, chroma)
-    };
-    match hardware {
-        Ok(session) => {
-            let profile = StreamProfile {
-                kind: EncoderKind::Nvenc,
-                codec,
-                chroma,
-                frames_per_second: settings.frames_per_second.clamp(1, MAX_FRAMES_PER_SECOND),
-                max_size: session.limits().max,
-            };
-            Ok((profile, Some(session)))
+    let mut reasons = Vec::new();
+    for kind in HARDWARE {
+        let opened = if hardware_failed(kind, codec, chroma) {
+            Err(anyhow::anyhow!("it failed on this profile before"))
+        } else {
+            Hardware::open(kind, codec, chroma)
+        };
+        match opened {
+            Ok(session) => {
+                let profile = StreamProfile {
+                    kind,
+                    codec,
+                    chroma,
+                    frames_per_second: settings.frames_per_second.clamp(1, MAX_FRAMES_PER_SECOND),
+                    max_size: session.limits().max,
+                };
+                return Ok((profile, Some(session)));
+            }
+            Err(error) => reasons.push(format!("{kind:?}: {error:#}")),
         }
-        Err(error) if software => {
-            tracing::info!(error = %format!("{error:#}"), "no hardware encoder; encoding in software");
-            Ok((StreamProfile::software(settings.frames_per_second), None))
-        }
-        Err(error) => Err(error.context(format!(
-            "no hardware encoder for {codec:?} {chroma:?}, which software encoding does not offer"
-        ))),
     }
+    let reasons = reasons.join("; ");
+    if codec == Codec::H264 && chroma == ChromaMode::Yuv420 {
+        tracing::info!(error = %reasons, "no hardware encoder; encoding in software");
+        return Ok((StreamProfile::software(settings.frames_per_second), None));
+    }
+    bail!(
+        "no hardware encoder for {codec:?} {chroma:?}, which software encoding does not offer ({reasons})"
+    )
 }
 
 /// Encodes what a capture submits until it is dropped.
@@ -700,11 +794,12 @@ impl VideoEncoder {
         Self::start_profile(settings, profile, session, sink)
     }
 
-    /// Starts encoding as `profile` says, with `session` when it is NVENC's.
+    /// Starts encoding as `profile` says, with `session` when it is a
+    /// hardware encoder's.
     fn start_profile(
         settings: EncoderSettings,
         profile: StreamProfile,
-        session: Option<nvenc::Session>,
+        session: Option<Hardware>,
         sink: FrameSink,
     ) -> anyhow::Result<Self> {
         tracing::info!(
@@ -838,7 +933,7 @@ fn configuration(frames_per_second: u32, bits_per_second: u32) -> EncoderConfig 
 enum Engine {
     /// Boxed: OpenH264's encoder is large.
     Software(Box<Encoder>),
-    Nvenc(nvenc::Session),
+    Hardware(Hardware),
 }
 
 impl Engine {
@@ -872,7 +967,7 @@ impl Engine {
                 Ok((!output.is_empty())
                     .then_some(matches!(frame_type, FrameType::IDR | FrameType::I)))
             }
-            Self::Nvenc(session) => {
+            Self::Hardware(session) => {
                 let keyframe = session.encode(picture, keyframe, output)?;
                 Ok((!output.is_empty()).then_some(keyframe))
             }
@@ -883,9 +978,9 @@ impl Engine {
     fn set_bitrate(&mut self, frames_per_second: u32, bits_per_second: u32) {
         match self {
             Self::Software(encoder) => set_software_bitrate(encoder, bits_per_second),
-            Self::Nvenc(session) => {
+            Self::Hardware(session) => {
                 if let Err(error) = session.set_bitrate(frames_per_second, bits_per_second) {
-                    tracing::warn!(bits_per_second, error = ?error, "NVENC refused a bitrate change");
+                    tracing::warn!(encoder = ?session.kind(), bits_per_second, error = ?error, "the hardware encoder refused a bitrate change");
                 }
             }
         }
@@ -896,9 +991,10 @@ impl Engine {
 struct Engines {
     codec: Codec,
     chroma: ChromaMode,
-    hardware: bool,
+    /// The hardware encoder in use, until it fails.
+    hardware: Option<EncoderKind>,
     /// The session opened when the encoder started, for the first size.
-    opened: Option<nvenc::Session>,
+    opened: Option<Hardware>,
 }
 
 impl Engines {
@@ -928,42 +1024,42 @@ impl Engines {
         frames_per_second: u32,
         bits_per_second: u32,
     ) -> anyhow::Result<Engine> {
-        if !self.hardware {
+        let Some(kind) = self.hardware else {
             return Self::software(frames_per_second, bits_per_second);
-        }
+        };
         let opened = match self.opened.take() {
             Some(session) => Ok(session),
-            None => nvenc::Session::open(self.codec, self.chroma),
+            None => Hardware::open(kind, self.codec, self.chroma),
         };
         let initialized = opened.and_then(|mut session| {
             let limits = session.limits();
             let (width, height) = (size.0 as u32, size.1 as u32);
             if width < limits.min.0 || height < limits.min.1 {
-                // Smaller than NVENC encodes: no fault of the GPU's.
+                // Smaller than the hardware encodes: no fault of the GPU's.
                 return Ok(Err(session));
             }
             session.initialize(width, height, frames_per_second, bits_per_second)?;
             Ok(Ok(session))
         });
         match initialized {
-            Ok(Ok(session)) => Ok(Engine::Nvenc(session)),
+            Ok(Ok(session)) => Ok(Engine::Hardware(session)),
             Ok(Err(_)) if self.software_takes(size) => {
-                self.hardware = false;
+                self.hardware = None;
                 Self::software(frames_per_second, bits_per_second)
             }
             Ok(Err(session)) => bail!(
-                "the picture is {}x{}, smaller than NVENC encodes ({}x{})",
+                "the picture is {}x{}, smaller than {kind:?} encodes ({}x{})",
                 size.0,
                 size.1,
                 session.limits().min.0,
                 session.limits().min.1
             ),
             Err(error) => {
-                remember_hardware_failure(self.codec, self.chroma, &error);
+                remember_hardware_failure(kind, self.codec, self.chroma, &error);
                 if !self.software_takes(size) {
-                    return Err(error.context("NVENC could not start"));
+                    return Err(error.context(format!("{kind:?} could not start")));
                 }
-                self.hardware = false;
+                self.hardware = None;
                 Self::software(frames_per_second, bits_per_second)
             }
         }
@@ -974,7 +1070,7 @@ fn encode_frames(
     shared: &Shared,
     settings: EncoderSettings,
     profile: StreamProfile,
-    session: Option<nvenc::Session>,
+    session: Option<Hardware>,
     sink: &FrameSink,
 ) -> anyhow::Result<()> {
     let mut frames_per_second = profile.frames_per_second;
@@ -983,7 +1079,7 @@ fn encode_frames(
     let mut engines = Engines {
         codec: profile.codec,
         chroma: profile.chroma,
-        hardware: session.is_some(),
+        hardware: session.as_ref().map(Hardware::kind),
         opened: session,
     };
     let mut engine: Option<(Engine, (usize, usize))> = None;
@@ -1033,7 +1129,7 @@ fn encode_frames(
         }
         let size = (last.width, last.height);
         if engine.as_ref().is_none_or(|(_, encoded)| *encoded != size) {
-            // Close an NVENC session before opening the next.
+            // Close a hardware session before opening the next.
             drop(engine.take());
             let created = engines.create(size, frames_per_second, bits_per_second)?;
             if matches!(created, Engine::Software(_))
@@ -1063,14 +1159,18 @@ fn encode_frames(
         }
         let encoded = match current.encode(&last, keyframe, &mut output) {
             Ok(encoded) => encoded,
-            Err(error) if matches!(current, Engine::Nvenc(_)) => {
+            Err(error) if matches!(current, Engine::Hardware(_)) => {
+                let kind = match current {
+                    Engine::Hardware(session) => session.kind(),
+                    Engine::Software(_) => unreachable!("matched a hardware engine"),
+                };
                 // Drop the session before anything else uses the GPU.
                 engine = None;
-                remember_hardware_failure(profile.codec, profile.chroma, &error);
+                remember_hardware_failure(kind, profile.codec, profile.chroma, &error);
                 if !engines.software_takes(size) {
-                    return Err(error.context("NVENC stopped"));
+                    return Err(error.context(format!("{kind:?} stopped")));
                 }
-                engines.hardware = false;
+                engines.hardware = None;
                 owed_keyframe = true;
                 continue;
             }
@@ -1595,19 +1695,39 @@ mod tests {
         total as f64 / a.len() as f64
     }
 
-    /// NVENC, when this computer has it; tests that need it pass without.
-    fn nvenc() -> bool {
-        let available = nvenc::available();
-        if !available {
-            eprintln!("skipped: no NVIDIA GPU with NVENC");
-        }
-        available
+    /// An encoder started on the hardware encoder `kind`, when this
+    /// computer has one for the codec and chroma; tests that need one pass
+    /// without.
+    fn start_hardware(kind: EncoderKind, settings: EncoderSettings) -> Option<VideoEncoder> {
+        let session = match Hardware::open(kind, settings.codec, settings.chroma) {
+            Ok(session) => session,
+            Err(error) => {
+                eprintln!(
+                    "skipped {kind:?} {:?} {:?}: {error:#}",
+                    settings.codec, settings.chroma
+                );
+                return None;
+            }
+        };
+        let profile = StreamProfile {
+            kind,
+            codec: settings.codec,
+            chroma: settings.chroma,
+            frames_per_second: settings.frames_per_second.clamp(1, MAX_FRAMES_PER_SECOND),
+            max_size: session.limits().max,
+        };
+        let (sink, units) = collect();
+        RECEIVER.with(|receiver| *receiver.borrow_mut() = Some(units));
+        Some(VideoEncoder::start_profile(settings, profile, Some(session), sink).unwrap())
     }
 
     #[test]
     fn without_hardware_only_h264_4_2_0_starts_in_software() {
-        if nvenc::available() {
-            eprintln!("skipped: this computer has NVENC");
+        if let Some(kind) = HARDWARE
+            .into_iter()
+            .find(|&kind| Hardware::open(kind, Codec::H264, ChromaMode::Yuv420).is_ok())
+        {
+            eprintln!("skipped: this computer has {kind:?}");
             return;
         }
         let encoder = start(settings(Codec::H264, ChromaMode::Yuv420, 60), None).unwrap();
@@ -1623,13 +1743,18 @@ mod tests {
     }
 
     #[test]
-    fn nvenc_streams_h264_the_linux_viewer_decodes() {
-        if !nvenc() {
-            return;
+    fn hardware_streams_h264_the_linux_viewer_decodes() {
+        for kind in HARDWARE {
+            hardware_streams_h264(kind);
         }
-        let encoder = start(settings(Codec::H264, ChromaMode::Yuv420, 60), None).unwrap();
+    }
+
+    fn hardware_streams_h264(kind: EncoderKind) {
+        let Some(encoder) = start_hardware(kind, settings(Codec::H264, ChromaMode::Yuv420, 60))
+        else {
+            return;
+        };
         let profile = encoder.profile();
-        assert_eq!(profile.kind, EncoderKind::Nvenc);
         assert_eq!(profile.frames_per_second, 60);
         let (width, height) = (1920, 1080);
         let units = exercise(&encoder, width, height);
@@ -1647,14 +1772,20 @@ mod tests {
             &BandPool::new(4),
         );
         let difference = mean_difference(&pictures[0].1, &expected.y);
-        assert!(difference < 12.0, "the keyframe differs by {difference}");
+        assert!(
+            difference < 12.0,
+            "{kind:?}: the keyframe differs by {difference}"
+        );
     }
 
     #[test]
-    fn nvenc_changes_the_bitrate_live() {
-        if !nvenc() {
-            return;
+    fn hardware_changes_the_h264_bitrate_live() {
+        for kind in HARDWARE {
+            hardware_changes_the_bitrate(kind);
         }
+    }
+
+    fn hardware_changes_the_bitrate(kind: EncoderKind) {
         let (width, height) = (640, 360);
         // Frames that change everywhere, in a range the quantizer can trade
         // against the bitrate.
@@ -1694,7 +1825,9 @@ mod tests {
         };
         let mut high = settings(Codec::H264, ChromaMode::Yuv420, 60);
         high.bitrate_bits_per_second = 20_000_000;
-        let encoder = start(high, None).unwrap();
+        let Some(encoder) = start_hardware(kind, high) else {
+            return;
+        };
         let before = average(&encoder, &frames[..30]);
         encoder.set_bitrate(2_000_000);
         // Rate control needs a few frames to settle at the new rate.
@@ -1704,19 +1837,19 @@ mod tests {
         drop(encoder);
         let mut low = high;
         low.bitrate_bits_per_second = 2_000_000;
-        let encoder = start(low, None).unwrap();
+        let encoder = start_hardware(kind, low).unwrap();
         average(&encoder, &frames[..35]);
         let started_low = average(&encoder, &frames[35..]);
         eprintln!(
-            "{before} bytes a frame at 20 Mbit/s, {after} after the change to 2, {started_low} started at 2"
+            "{kind:?}: {before} bytes a frame at 20 Mbit/s, {after} after the change to 2, {started_low} started at 2"
         );
         assert!(
             after * 3 < before,
-            "{after} bytes a frame after the change, {before} before"
+            "{kind:?}: {after} bytes a frame after the change, {before} before"
         );
         assert!(
             after < started_low * 3 / 2 && started_low < after * 3 / 2,
-            "{after} bytes a frame after the change, {started_low} started at that rate"
+            "{kind:?}: {after} bytes a frame after the change, {started_low} started at that rate"
         );
     }
 
@@ -1737,8 +1870,10 @@ mod tests {
             Codec::H264 => "h264",
             Codec::H265 => "hevc",
         };
-        let path =
-            std::env::temp_dir().join(format!("meshrmm-nvenc-{}-{format}.bin", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "meshrmm-encoded-{}-{format}.bin",
+            std::process::id()
+        ));
         let stream: Vec<u8> = units.iter().flat_map(|unit| unit.data.clone()).collect();
         std::fs::write(&path, stream).unwrap();
         let probe = Command::new("ffprobe")
@@ -1783,11 +1918,23 @@ mod tests {
     }
 
     #[test]
-    fn nvenc_streams_h265_and_4_4_4_where_the_gpu_can() {
-        if !nvenc() {
-            return;
+    fn hardware_streams_what_ffmpeg_decodes() {
+        for kind in HARDWARE {
+            hardware_streams_what_ffmpeg_decodes_on(kind);
         }
+    }
+
+    /// H.264 and H.265 in each chroma the GPU encodes, BT.709 as the stream
+    /// says.
+    fn hardware_streams_what_ffmpeg_decodes_on(kind: EncoderKind) {
         for (codec, chroma, width, height, expected) in [
+            (
+                Codec::H264,
+                ChromaMode::Yuv420,
+                1920,
+                1080,
+                "codec_name=h264|profile=High|width=1920|height=1080|pix_fmt=yuv420p|color_range=tv|color_space=bt709",
+            ),
             (
                 Codec::H265,
                 ChromaMode::Yuv420,
@@ -1818,25 +1965,23 @@ mod tests {
                 "codec_name=hevc|profile=Main|width=5120|height=2880|pix_fmt=yuv420p|color_range=tv|color_space=bt709",
             ),
         ] {
-            let label = format!("{codec:?} {chroma:?} {width}x{height}");
-            let encoder = match start(settings(codec, chroma, 60), None) {
-                Ok(encoder) => encoder,
-                Err(error) => {
-                    eprintln!("skipped {label}: {error:#}");
-                    continue;
-                }
+            let label = format!("{kind:?} {codec:?} {chroma:?} {width}x{height}");
+            let Some(encoder) = start_hardware(kind, settings(codec, chroma, 60)) else {
+                continue;
             };
             let profile = encoder.profile();
             assert_eq!(
                 (profile.kind, profile.codec, profile.chroma),
-                (EncoderKind::Nvenc, codec, chroma),
+                (kind, codec, chroma),
                 "{label}"
             );
-            assert_eq!(
-                profile.encoded_size(width as u32, height as u32),
-                (width as u32, height as u32),
-                "{label}"
-            );
+            let size = profile.encoded_size(width as u32, height as u32);
+            if size != (width as u32, height as u32) {
+                // NVENC keeps 5K in H.265; some VA-API drivers stop at 4K.
+                assert_ne!(kind, EncoderKind::Nvenc, "{label} is encoded at {size:?}");
+                eprintln!("skipped {label}: {kind:?} encodes it at {size:?}");
+                continue;
+            }
             let units = exercise(&encoder, width, height);
             drop(encoder);
             let Some(read) = ffmpeg_reads(codec, chroma, &units) else {
