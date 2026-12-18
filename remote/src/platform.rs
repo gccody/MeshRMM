@@ -387,9 +387,15 @@ impl ControlSink {
             .ok()
             .and_then(|mut s| s.error.take())
     }
+    /// Whether the device can black out its screens. Linux display servers
+    /// let no window cover everything else.
+    pub fn blackout_available(&self) -> bool {
+        self.maintenance_state().available
+            && self.device_platform() != Some(meshrmm_protocol::DevicePlatform::Linux)
+    }
     pub fn toggle_blackout(&self) {
         let state = self.maintenance_state();
-        if state.available {
+        if self.blackout_available() {
             self.send(meshrmm_protocol::SessionMessage::SetBlackout {
                 enabled: !state.blacked_out,
             });

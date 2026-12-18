@@ -100,7 +100,7 @@ impl RemoteView {
             sel!(toggleBlackout:),
             Some(maintenance.blacked_out),
         );
-        blackout.setEnabled(maintenance.available);
+        blackout.setEnabled(control.blackout_available());
         menu.addItem(&blackout);
         let idle = self.menu_item(
             if control.allow_idle_override() {
