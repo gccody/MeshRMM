@@ -323,7 +323,7 @@ echo "$1" >> "$(dirname "$0")/calls"
 for last; do :; done
 case "$1" in
     --version) echo "rcodesign 0.29.0" ;;
-    analyze-certificate) printf '# Certificate 0\nTeam ID:                     ABCDE12345\nGuessed Certificate Profile: DeveloperIdApplication\n' ;;
+    analyze-certificate) printf '# Certificate 0\nTeam ID:                     ABCDE12345\nSigned by Apple?:            true\nGuessed Certificate Profile: DeveloperIdApplication\n' ;;
     sign) {sign} ;;
     notary-submit) echo ticket > "$last/Contents/CodeResources" ;;
     *) exit 2 ;;
