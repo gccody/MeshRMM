@@ -294,8 +294,8 @@ impl Signer {
 }
 
 /// Checks that rcodesign runs and that `config.certificate` opens with its
-/// password and starts with a Developer ID Application certificate. Returns
-/// rcodesign's version and the certificate's team.
+/// password and starts with a Developer ID Application certificate Apple
+/// issued. Returns rcodesign's version and the certificate's team.
 pub fn check_certificate(config: &MacosSigningConfig) -> anyhow::Result<(String, String)> {
     let version = rcodesign(config, ["--version"])?;
     let analysis = rcodesign(
@@ -311,7 +311,23 @@ pub fn check_certificate(config: &MacosSigningConfig) -> anyhow::Result<(String,
     .context(
         "rcodesign could not open the certificate; check its password, and that the file uses legacy encryption (openssl pkcs12 -export -legacy)",
     )?;
-    // rcodesign signs with the file's first certificate.
+    let team = developer_id_team(&analysis, &config.certificate)?;
+    if let Some(key) = &config.notary_api_key {
+        fs::metadata(key).with_context(|| {
+            format!(
+                "could not read downloads.macos_signing.notary_api_key {}",
+                key.display()
+            )
+        })?;
+    }
+    Ok((version.trim().to_owned(), team))
+}
+
+/// The team of the certificate rcodesign analyzed, if it's one the server can
+/// sign and notarize with: a Developer ID Application certificate Apple
+/// issued. rcodesign signs with the file's first certificate, which its
+/// analysis lists first.
+fn developer_id_team(analysis: &str, certificate: &Path) -> anyhow::Result<String> {
     let field = |name: &str| {
         analysis
             .lines()
@@ -321,21 +337,17 @@ pub fn check_certificate(config: &MacosSigningConfig) -> anyhow::Result<(String,
     if field("Guessed Certificate Profile:").as_deref() != Some(DEVELOPER_ID_PROFILE) {
         bail!(
             "the first certificate in {} isn't a Developer ID Application certificate; export the certificate and its private key alone",
-            config.certificate.display()
+            certificate.display()
         );
     }
-    if let Some(key) = &config.notary_api_key {
-        fs::metadata(key).with_context(|| {
-            format!(
-                "could not read downloads.macos_signing.notary_api_key {}",
-                key.display()
-            )
-        })?;
+    // rcodesign refuses to sign for notarization with any other.
+    if field("Signed by Apple?:").as_deref() != Some("true") {
+        bail!(
+            "the certificate in {} wasn't issued by Apple; create a Developer ID Application certificate in your Apple Developer account",
+            certificate.display()
+        );
     }
-    Ok((
-        version.trim().to_owned(),
-        field("Team ID:").unwrap_or_default(),
-    ))
+    Ok(field("Team ID:").unwrap_or_default())
 }
 
 /// Runs rcodesign and returns what it printed. A failure's error ends with
@@ -513,6 +525,39 @@ fn mode(_: &Path) -> io::Result<u32> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// What rcodesign 0.29 prints for a certificate, with `signed_by_apple`
+    /// and `profile` filled in.
+    fn analysis(signed_by_apple: bool, profile: &str) -> String {
+        format!(
+            "# Certificate 0\n\n\
+             Subject CN:                  Developer ID Application: Example (ABCDE12345)\n\
+             Team ID:                     ABCDE12345\n\
+             Signed by Apple?:            {signed_by_apple}\n\
+             Guessed Certificate Profile: {profile}\n\
+             Is Apple Root CA?:           false\n"
+        )
+    }
+
+    #[test]
+    fn signs_with_a_developer_id_certificate_apple_issued() {
+        let certificate = Path::new("/etc/meshrmm/developer-id.p12");
+        assert_eq!(
+            developer_id_team(&analysis(true, DEVELOPER_ID_PROFILE), certificate).unwrap(),
+            "ABCDE12345"
+        );
+        let error = developer_id_team(&analysis(false, DEVELOPER_ID_PROFILE), certificate)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("wasn't issued by Apple"), "{error}");
+        let error = developer_id_team(&analysis(true, "AppleDevelopment"), certificate)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("isn't a Developer ID Application certificate"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn packing_keeps_the_bundle_and_its_executable_bit() {
