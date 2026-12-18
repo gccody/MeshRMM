@@ -109,6 +109,13 @@ pub(crate) fn x11_session() -> bool {
     !wayland_session() && std::env::var_os("DISPLAY").is_some()
 }
 
+/// Whether this process's session is GNOME's, which takes a session's
+/// own input through Mutter's remote desktop interface.
+pub(crate) fn gnome_session() -> bool {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    desktop.split(':').any(|name| name == "GNOME") || mutter::available()
+}
+
 /// The capture backend for this process's session. A Wayland compositor
 /// captures one output at a time; All displays is added to it, composited
 /// from a capture of each.
@@ -127,7 +134,7 @@ fn detect_wayland() -> anyhow::Result<Box<dyn Backend>> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let mut globals = wayland::Globals::list()?;
     let login_window = super::sessions::login_window();
-    if desktop.split(':').any(|name| name == "GNOME") || mutter::available() {
+    if gnome_session() {
         // GNOME Shell refuses Mutter's screencast at GDM's login screen,
         // which the coordinator reads from the display controller instead.
         if login_window && kms::available() {

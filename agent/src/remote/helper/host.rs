@@ -437,6 +437,17 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         Request::PlanTyping(text) => return Ok(Reply::Typing(input.plan_typing(&text))),
         #[cfg(target_os = "linux")]
         Request::RestoreKeyboard => input.restore_keyboard(),
+        #[cfg(target_os = "linux")]
+        Request::TypeIntoLocker(plan) => {
+            // The console's session takes keys from the coordinator's uinput
+            // devices; only a session with a display server of its own is
+            // typed into from here.
+            anyhow::ensure!(
+                super::platform::display::offered_session().is_some(),
+                "The console's session is typed into by the coordinator"
+            );
+            input.type_into_locker(&plan)?;
+        }
         Request::ReleaseInput => input.release_all()?,
         Request::Annotate(annotation) => input.annotate(annotation)?,
         Request::SetWallpaperHidden(hidden) => input.set_wallpaper_hidden(hidden)?,

@@ -150,8 +150,9 @@ hasn't been tried.
   (`gtkgreet`, `regreet`).
 - **Lock screens:** GNOME's.
 - **Screen lockers** of wlroots compositors and Hyprland (`swaylock`,
-  `gtklock`, `hyprlock`, `waylock`), and KDE Plasma's lock screen
-  (`kscreenlocker_greet`), which are typed into instead (see below).
+  `gtklock`, `hyprlock`, `waylock`), of X11 (`i3lock`, `xsecurelock`),
+  and KDE Plasma's lock screen (`kscreenlocker_greet`) on Wayland and X11,
+  which are typed into instead (see below).
 - **polkit dialogs** of an agent in a process of its own: GNOME's
   (`polkit-gnome-authentication-agent-1`, as Xfce and others use), KDE's
   and MATE's.
@@ -183,58 +184,73 @@ SDDM draws its login screen on every monitor, a window with a password
 field on each. Only the window on the monitor that has the keyboard is
 active, and only its fields are filled.
 
-swaylock and the other `ext-session-lock` lockers draw their prompt
-themselves and aren't on the accessibility bus, so the Agent types the
-password into them instead. So it does into Plasma's lock screen, which
-joins the bus only while a screen reader is on and, like KWin, keeps the
-user's other processes from reading its executable and environment, so it
-can't be told from any other program there. The session's helper counts a
-locker as the prompt only when all of these hold:
+swaylock and the other `ext-session-lock` lockers, and i3lock and
+xsecurelock on X11, draw their prompt themselves and aren't on the
+accessibility bus, so the Agent types the password into them instead. So
+it does into Plasma's lock screen, which joins the bus only while a screen
+reader is on and, like KWin, keeps the user's other processes from reading
+its executable and environment, so it can't be told from any other program
+there. The session's helper counts a locker as the prompt only when all of
+these hold:
 
-- the process's name is one of those programs';
+- the process's name is one of those programs', and the program locks this
+  kind of session: the `ext-session-lock` lockers Wayland's, i3lock and
+  xsecurelock X11's;
 - it runs as the session's user;
 - it has run for at least a second, so one that is starting or is about to
   exit doesn't count;
-- for an `ext-session-lock` locker: it runs from a file that root owns and
-  nobody else can change, and is connected to the session's own
-  compositor: its `WAYLAND_DISPLAY` names the helper's socket, or, when its
-  environment can't be read, its cgroup is the session's logind scope;
-- for Plasma's lock screen: a KWin of the same user started it, and logind
-  has the session locked, which KWin tells it.
+- for the other lockers: it runs from a file that root owns and nobody
+  else can change, and is connected to the session's own display server:
+  its `WAYLAND_DISPLAY` names the helper's socket or its `DISPLAY` the
+  helper's display, or, when its environment can't be read, its cgroup is
+  the session's logind scope;
+- for Plasma's lock screen: the session's KWin started it on Wayland, its
+  ksmserver on X11, and logind has the session locked, which they tell it.
 
 A locker takes all of the keyboard input while it locks, so nothing else
 can receive what is typed. The helper plans the password's keys in the
-session's keyboard layout and refuses one that the layout can't type
-without remapping a key. The coordinator, as root, then checks the plan
-against the password: no control characters, every character planned, and
-no more strokes than two for each character. It also checks the locker's
-process itself: that it runs one of those programs from a file that root
-owns and nobody else can change, as the session's user, and, when its
-environment names a logind session, in the helper's. It then clears
-whatever the locker holds, types the password's keys and presses Enter,
-through the uinput virtual keyboard. Escape clears the `ext-session-lock`
-lockers. On Plasma's lock screen Escape hides the prompt and turns the
-screens off, and the first key after the prompt faded out only wakes it, so
-the coordinator presses End three times, Shift+Home and Backspace, keys
-that type nothing and mean the same in every layout. Only a technician's
-request types, as with every other fill. swaylock 1.8.4 on sway 1.11,
-gtklock 4.0.0, hyprlock 0.9.2 on Hyprland 0.53.3 and Plasma 6.6's
-lock screen (KWin 6.6.7) have been unlocked this way, Plasma's also with
-text left in its field and its prompt faded out. Ubuntu 26.04 doesn't
-package waylock, which hasn't been tried.
+keymap they will be read with, and refuses a password that the keymap can't
+type without remapping a key. The coordinator, as root, then checks the
+plan against the password: no control characters, every character planned,
+and no more strokes than two for each character. It also checks the
+locker's process itself (`agent/src/remote/linux/screen_locker.rs`):
 
-uinput reaches only the console, so a session that another display server
-serves is refused. Of those, the Agent offers only X11 sessions and GNOME's
-(see [Other sessions](linux-agent.md#other-sessions)), which have no such
-lockers. A wlroots or KWin session off the console, such as a headless
-sway, isn't offered at all: the Agent can't inject input there yet, since
-it doesn't use the virtual keyboard and pointer protocols of wlroots and
-Hyprland (`zwp_virtual_keyboard_v1`, `zwlr_virtual_pointer_v1`) or KWin's
-fake input, so there is no remote session there to fill. The virtual
-keyboard protocol does reach a locker: `wtype` unlocked hyprlock through
-it. Typing through it in such a session would take that input first, with
-the session's own keymap uploaded so the planned keys still type the
-password.
+- it runs one of those programs from a file that root owns and nobody else
+  can change, as the session's user;
+- when its environment names a logind session, it is the helper's;
+- the program locks the kind of display server the helper serves;
+- the display server its environment names is the helper's, unless KWin
+  handed it its connection (`WAYLAND_SOCKET`), as KWin does Plasma's lock
+  screen; an X11 locker must name its display.
+
+It then clears whatever the locker holds, types the password's keys and
+presses Enter: through the uinput virtual keyboard on the console, and off
+it, where uinput doesn't reach, through the session's helper, into the
+session's own display server: XTEST on X11, a `zwp_virtual_keyboard_v1`
+on sway and Hyprland, KWin's `org_kde_kwin_fake_input`. The virtual
+keyboard carries a keymap of the helper's own, the session's where the
+compositor has one, and its keys are planned in that keymap, so a headless
+compositor with no keyboard of its own is typed into too. Escape clears
+swaylock, hyprlock, waylock, i3lock and xsecurelock; xsecurelock's Escape
+closes its prompt, and the next key opens it again, empty. gtklock's field
+is a GTK entry that Escape leaves as it is, so the coordinator presses End,
+Shift+Home and Backspace. On Plasma's lock screen Escape hides the prompt
+and turns the screens off, and the first key after the prompt faded out
+only wakes it, so the coordinator presses End twice more first. These keys
+type nothing and mean the same in every layout. Only a technician's
+request types, as with every other fill.
+
+Unlocked this way on Ubuntu 26.04, each with text left in its field:
+swaylock 1.8.4 on sway 1.11, gtklock 4.0.0, hyprlock 0.9.2 on Hyprland
+0.53.3, waylock 1.5.0 (built from source with Zig 0.15, which Ubuntu
+packages; later releases need Zig 0.16 or 0.17), i3lock 2.16 and
+xsecurelock 1.9, and Plasma 6.6's lock screen (KWin 6.6.7) on Wayland and
+on X11. Off the console: swaylock, gtklock and waylock in a headless sway,
+Plasma's lock screen in a `kwin_wayland --virtual`, and i3lock and
+xsecurelock in an `Xvfb` running i3, each started over SSH. An i3lock
+started on that `Xvfb` from another login was refused. light-locker hands
+the lock to LightDM's greeter, a login screen filled through the
+accessibility bus, so it isn't typed into.
 
 Qt programs (SDDM, KDE's polkit agent) join the accessibility bus only
 while a screen reader is on. At the login screen, where the helper runs as

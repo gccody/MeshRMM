@@ -81,6 +81,12 @@ pub(crate) enum Request {
     /// Unbinds the spare keys bound for the last `PlanTyping`.
     #[cfg(target_os = "linux")]
     RestoreKeyboard,
+    /// Presses these keys, which clear the session's screen locker, type a
+    /// password and submit it, through the session's own display server:
+    /// the coordinator checked the locker the helper's `TypePassword` named,
+    /// and uinput doesn't reach a session offered as one of its own.
+    #[cfg(target_os = "linux")]
+    TypeIntoLocker(crate::remote::linux::layout::KeyPlan),
     ReleaseInput,
     Annotate(Annotation),
     SetWallpaperHidden(bool),

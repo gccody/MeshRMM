@@ -114,11 +114,14 @@ pub(crate) enum Injection {
 #[cfg(target_os = "linux")]
 type Injector = Box<dyn Fn(Injection) -> anyhow::Result<()> + Send + Sync>;
 
-/// Checks the screen locker process `pid` of the user `uid` in the logind
-/// session given.
+/// Checks the screen locker process `pid` against what the coordinator
+/// knows of the session whose helper found it.
 #[cfg(target_os = "linux")]
 type LockerCheck = Box<
-    dyn Fn(u32, u32, Option<&str>) -> anyhow::Result<super::platform::screen_locker::Program>
+    dyn Fn(
+            u32,
+            &super::platform::screen_locker::Owner,
+        ) -> anyhow::Result<super::platform::screen_locker::Program>
         + Send
         + Sync,
 >;
@@ -339,6 +342,8 @@ impl Registry {
             session: Mutex::default(),
             approval: Mutex::default(),
             credentials: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            server: OnceLock::new(),
         });
         tracing::info!(
             uid,
@@ -592,9 +597,21 @@ pub(crate) struct Connection {
     /// dialog the coordinator asked for is answered: a helper can't save a
     /// credential nobody requested.
     credentials: Mutex<Option<mpsc::Sender<Option<protocol::Credential>>>>,
+    /// The display server of the helper's session, as the session
+    /// supervisor gave it to the helper: what a screen locker the helper
+    /// finds must be a client of.
+    #[cfg(target_os = "linux")]
+    server: OnceLock<super::platform::screen_locker::Server>,
 }
 
 impl Connection {
+    /// Records the display server of the helper's session, which the
+    /// session supervisor started it on.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_server(&self, server: super::platform::screen_locker::Server) {
+        let _ = self.server.set(server);
+    }
+
     /// The ID of the session it is offered as.
     #[cfg(target_os = "linux")]
     fn offered_id(&self) -> Option<&str> {
@@ -2113,9 +2130,10 @@ impl Remote {
     /// Types `password` into `locker`, the screen locker of `helper`'s
     /// session, with the keys the helper planned: first the keys that clear
     /// what the locker holds, which depend on its program, and Enter after.
-    /// The coordinator checks the locker's program itself, as root. uinput
-    /// reaches only the console's session, which the console's helper
-    /// serves.
+    /// The coordinator checks the locker itself, as root, against the
+    /// session it started the helper in. uinput reaches only the console's
+    /// session; a session offered as one of its own is typed into by its
+    /// helper, through its display server, once the locker checks out.
     #[cfg(target_os = "linux")]
     fn type_password(
         &self,
@@ -2125,11 +2143,8 @@ impl Remote {
         locker: u32,
     ) -> anyhow::Result<()> {
         use super::platform::layout::{self, KeyPlan, Stroke};
+        use super::platform::screen_locker::Owner;
         const KEY_ENTER: u16 = 28;
-        anyhow::ensure!(
-            helper.offered.is_none(),
-            "This session's screen locker can't be typed into from here; type the password"
-        );
         anyhow::ensure!(
             !password.is_empty() && !password.chars().any(char::is_control),
             "This password can't be typed into a screen locker"
@@ -2141,19 +2156,30 @@ impl Remote {
                 && layout::within_limits(&plan, password.chars().count()),
             "The session planned keys that don't type the password"
         );
-        let program = (self.registry.locker)(locker, helper.uid, helper.login_session.as_deref())?;
+        let owner = Owner {
+            uid: helper.uid,
+            session: helper.login_session.clone(),
+            server: helper.server.get().cloned(),
+        };
+        let program = (self.registry.locker)(locker, &owner)?;
         tracing::info!(
             pid = locker,
             ?program,
+            offered = helper.offered.as_ref().map(DesktopSession::label),
             "typing a credential into a screen locker"
         );
         let mut strokes = program.clearing_keys();
         strokes.extend(plan.strokes);
         strokes.push(Stroke::plain(KEY_ENTER));
-        (self.registry.inject)(Injection::Credential(KeyPlan {
+        let keys = KeyPlan {
             strokes,
             ..KeyPlan::default()
-        }))
+        };
+        if helper.offered.is_some() {
+            helper.call(Request::TypeIntoLocker(keys))?;
+            return Ok(());
+        }
+        (self.registry.inject)(Injection::Credential(keys))
     }
 }
 
@@ -2748,19 +2774,21 @@ mod tests {
     }
 
     /// The screen lockers of the tests: process 10, an `ext-session-lock`
-    /// locker of user A in its session, and 20, Plasma's lock screen.
+    /// locker of user A in its session, 20, Plasma's lock screen there, and
+    /// 40, an i3lock of user C on the X display `:10`.
     #[cfg(target_os = "linux")]
     fn fake_locker(
         pid: u32,
-        uid: u32,
-        session: Option<&str>,
+        owner: &super::super::platform::screen_locker::Owner,
     ) -> anyhow::Result<super::super::platform::screen_locker::Program> {
-        use super::super::platform::screen_locker::Program;
-        anyhow::ensure!(uid == A.uid && session == Some(A.session), "not A's locker");
+        use super::super::platform::screen_locker::{Program, Server};
+        let of =
+            |seat: Seat| owner.uid == seat.uid && owner.session.as_deref() == Some(seat.session);
         match pid {
-            10 => Ok(Program::SessionLock),
-            20 => Ok(Program::Plasma),
-            _ => anyhow::bail!("not a screen locker"),
+            10 if of(A) => Ok(Program::SessionLock),
+            20 if of(A) => Ok(Program::Plasma),
+            40 if of(C) && owner.server == Some(Server::X11(":10".into())) => Ok(Program::I3lock),
+            _ => anyhow::bail!("not a screen locker of this session"),
         }
     }
 
@@ -3092,6 +3120,44 @@ mod tests {
         plan(KeyPlan::us("p\nw"), 10);
         assert!(input.fill_credential("admin", "p\nw").is_err());
         assert_eq!(injected.credentials(), typed_so_far);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_offered_sessions_screen_locker_is_typed_into_by_its_helper() {
+        use super::super::platform::layout::{KeyPlan, Stroke};
+        use super::super::platform::screen_locker::Server;
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let xrdp = FakeHelper::connect_offered(&registry, C);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let input = HelperInput(Arc::clone(&remote));
+        start(&remote, None).unwrap();
+        start(&remote, Some(OFFERED_DISPLAY)).unwrap();
+        a.received();
+        xrdp.received();
+        *xrdp.locker.lock().unwrap() = Some((KeyPlan::us("pw"), 40));
+
+        // Until the supervisor said which display the session is on, the
+        // locker can't be checked, and nothing is typed.
+        assert!(input.fill_credential("admin", "pw").is_err());
+        assert_eq!(names(&xrdp.received()), ["FillCredential"]);
+
+        xrdp.connection.set_server(Server::X11(":10".into()));
+        input.fill_credential("admin", "pw").unwrap();
+        let requests = xrdp.received();
+        assert_eq!(names(&requests), ["FillCredential", "TypeIntoLocker"]);
+        let Request::TypeIntoLocker(keys) = &requests[1] else {
+            unreachable!()
+        };
+        // Escape, P, W, Enter, through the session's own display server:
+        // the coordinator's uinput devices reach only the console.
+        assert_eq!(keys.strokes, [1, 25, 17, 28].map(Stroke::plain).to_vec());
+        assert!(injected.credentials().is_empty());
     }
 
     fn typed(username: &str, password: &str) -> Event {
