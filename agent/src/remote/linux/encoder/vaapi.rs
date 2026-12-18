@@ -9,23 +9,31 @@
 //! configured as the other platforms' encoders are: constant bitrate with a
 //! single-frame buffer, no B-frames or reordering, one reference picture,
 //! and keyframes only on request, each with the parameter sets before it.
-//! Pictures are converted on the CPU and copied into an NV12 surface; the
-//! driver encodes from it into a reconstructed surface, which the next
-//! picture refers to.
+//! Pictures converted on the CPU are copied into an NV12 surface of the
+//! session's; the driver encodes from it into a reconstructed surface,
+//! which the next picture refers to. A DMA-BUF frame is instead converted on
+//! the GPU straight into a surface of the picture's own (`SurfacePicture`),
+//! exported as DMA-BUFs (`vaExportSurfaceHandle`, its luma and chroma as
+//! separate `R8` and `GR88` layers) and drawn into through EGL, and the
+//! driver encodes from that surface: the frame never reaches memory.
 mod headers;
 mod sys;
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::fs::File;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{ChromaMode, Codec};
 
 use super::{Limits, Picture};
+use crate::remote::linux::dmabuf::{
+    DRM_FORMAT_GR88, DRM_FORMAT_NV12, DRM_FORMAT_R8, DmaBufFrame, DmaBufPlane,
+};
 use headers::{
     H264Profile, H264Slice, H264Stream, HevcSlice, HevcSliceType, HevcStream, HevcTools, Packed,
 };
@@ -64,6 +72,9 @@ struct Library {
     create_image: sys::VaCreateImage,
     destroy_image: sys::VaDestroyImage,
     put_image: sys::VaPutImage,
+    get_image: sys::VaGetImage,
+    /// libva 2.1 and later.
+    export_surface_handle: Option<sys::VaExportSurfaceHandle>,
     _va: libloading::Library,
     _drm: libloading::Library,
 }
@@ -120,6 +131,11 @@ fn load() -> anyhow::Result<Library> {
             create_image: *va.get(b"vaCreateImage\0")?,
             destroy_image: *va.get(b"vaDestroyImage\0")?,
             put_image: *va.get(b"vaPutImage\0")?,
+            get_image: *va.get(b"vaGetImage\0")?,
+            export_surface_handle: va
+                .get(b"vaExportSurfaceHandle\0")
+                .ok()
+                .map(|symbol| *symbol),
             _va: va,
             _drm: drm,
         })
@@ -139,14 +155,44 @@ unsafe extern "C" fn log_message(_: *mut c_void, message: *const c_char) {
 }
 
 /// An initialized VA display on one render node, terminated when dropped.
+/// Sessions and the surfaces pictures are converted into share it: a
+/// surface is encoded only on the display it belongs to.
 struct Display {
     library: &'static Library,
     display: sys::VADisplay,
+    path: PathBuf,
     /// Open for as long as the display uses it.
     _device: File,
 }
 
+// SAFETY: libva's drivers serialize calls on a display themselves (Intel's
+// and Mesa's lock each entry point), as ffmpeg relies on when its decoding
+// threads share one; each surface, context and buffer here is used by one
+// thread at a time.
+unsafe impl Send for Display {}
+unsafe impl Sync for Display {}
+
+/// The displays open, by render node, so a session opened while surfaces
+/// of an earlier one's display live shares that display.
+static DISPLAYS: Mutex<Vec<Weak<Display>>> = Mutex::new(Vec::new());
+
 impl Display {
+    /// The display on render node `path`: the open one, or a new one.
+    fn shared(library: &'static Library, path: &Path) -> anyhow::Result<Arc<Self>> {
+        let mut displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+        displays.retain(|display| display.strong_count() > 0);
+        if let Some(display) = displays
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|display| display.path == path)
+        {
+            return Ok(display);
+        }
+        let display = Arc::new(Self::open(library, path)?);
+        displays.push(Arc::downgrade(&display));
+        Ok(display)
+    }
+
     fn open(library: &'static Library, path: &Path) -> anyhow::Result<Self> {
         let device = File::options()
             .read(true)
@@ -162,6 +208,7 @@ impl Display {
         let display = Self {
             library,
             display,
+            path: path.to_owned(),
             _device: device,
         };
         // SAFETY: the display is valid, and the callback is a function that
@@ -583,7 +630,7 @@ pub(super) struct Session {
     config: sys::VAConfigID,
     running: Option<Box<Running>>,
     /// Dropped after the config and anything running on it.
-    display: Display,
+    display: Arc<Display>,
 }
 
 // SAFETY: the session is used by one thread at a time, which libva allows
@@ -753,7 +800,7 @@ impl Session {
     }
 
     fn open_on(library: &'static Library, path: &Path, codec: Codec) -> anyhow::Result<Self> {
-        let display = Display::open(library, path)?;
+        let display = Display::shared(library, path)?;
         let capabilities = probe(&display, codec)?;
         let mut packed = sys::VA_ENC_PACKED_HEADER_SEQUENCE;
         if capabilities.packed_slices {
@@ -822,6 +869,26 @@ impl Session {
         }
     }
 
+    /// What converting pictures on the GPU straight into surfaces this
+    /// session, and the sessions after it on the same GPU, encode needs.
+    pub(super) fn surfaces(&self) -> Surfaces {
+        Surfaces {
+            display: Arc::clone(&self.display),
+            codec: self.codec,
+            capabilities: self.capabilities,
+        }
+    }
+
+    /// Whether the session encodes `picture`'s own surface: it is on the
+    /// session's display, and of the size the session encodes.
+    pub(super) fn takes(&self, picture: &SurfacePicture) -> bool {
+        self.running.as_ref().is_some_and(|running| {
+            Arc::ptr_eq(&picture.display, &self.display)
+                && picture.coded == running.coded
+                && picture.size == (running.width, running.height)
+        })
+    }
+
     /// Starts encoding `width` by `height` pictures. A session encodes one
     /// size; another size needs another session.
     pub(super) fn initialize(
@@ -847,32 +914,13 @@ impl Session {
         }
         let frames_per_second = frames_per_second.max(1);
         let bits_per_second = bits_per_second.max(1);
-        let capabilities = &self.capabilities;
-        let (stream, coded) = match self.codec {
-            Codec::H264 => {
-                let stream = H264Stream::new(
-                    capabilities.h264_profile,
-                    width,
-                    height,
-                    frames_per_second,
-                    bits_per_second,
-                );
-                let coded = (stream.width_in_mbs() * 16, stream.height_in_mbs() * 16);
-                (Stream::H264(stream), coded)
-            }
-            Codec::H265 => {
-                let stream = HevcStream::new(
-                    width,
-                    height,
-                    capabilities.alignment,
-                    frames_per_second,
-                    bits_per_second,
-                    capabilities.hevc_tools,
-                );
-                let coded = (stream.coded_width, stream.coded_height);
-                (Stream::Hevc(stream), coded)
-            }
-        };
+        let (stream, coded) = stream(
+            self.codec,
+            &self.capabilities,
+            (width, height),
+            frames_per_second,
+            bits_per_second,
+        );
         let mut running = Box::new(Running {
             width,
             height,
@@ -900,7 +948,7 @@ impl Session {
 
     /// Creates the surfaces, the context and the output buffer.
     fn create(&self, running: &mut Running) -> anyhow::Result<()> {
-        let display = &self.display;
+        let display = &*self.display;
         let library = display.library;
         let (width, height) = running.coded;
         let mut attribute = sys::VASurfaceAttrib {
@@ -980,8 +1028,22 @@ impl Session {
         if (picture.width as u32, picture.height as u32) != (running.width, running.height) {
             bail!("the picture is not the size the VA-API session encodes");
         }
-        let display = &self.display;
-        upload(display, running, picture)?;
+        let display = &*self.display;
+        // The picture's own surface, converted into on the GPU, or the
+        // session's, which the picture is copied into.
+        let input = match picture.surface() {
+            Some(surface)
+                if Arc::ptr_eq(&surface.display, &self.display)
+                    && surface.coded == running.coded =>
+            {
+                surface.surface
+            }
+            Some(_) => bail!("the picture's surface is not one the VA-API session encodes"),
+            None => {
+                upload(display, running, picture)?;
+                running.input
+            }
+        };
         let idr = keyframe || running.reference.is_none();
         if idr {
             running.since_idr = 0;
@@ -996,7 +1058,7 @@ impl Session {
         // SAFETY: the context, surfaces and buffers are this display's; the
         // buffers stay alive until the picture has ended.
         unsafe {
-            let status = (library.begin_picture)(display.display, running.context, running.input);
+            let status = (library.begin_picture)(display.display, running.context, input);
             display.check(status, "vaBeginPicture")?;
             let status = (library.render_picture)(
                 display.display,
@@ -1008,7 +1070,7 @@ impl Session {
             let ended = (library.end_picture)(display.display, running.context);
             display.check(status, "vaRenderPicture")?;
             display.check(ended, "vaEndPicture")?;
-            let status = (library.sync_surface)(display.display, running.input);
+            let status = (library.sync_surface)(display.display, input);
             display.check(status, "vaSyncSurface")?;
         }
         drop(buffers);
@@ -1044,7 +1106,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let display = &self.display;
+        let display = &*self.display;
         let library = display.library;
         // SAFETY: everything destroyed is this display's and no longer in
         // use; invalid IDs were never created.
@@ -1434,6 +1496,446 @@ fn hevc_slice(
     parameters
 }
 
+/// The stream a session encodes pictures of `size` as, and its coded
+/// size, which its surfaces have.
+fn stream(
+    codec: Codec,
+    capabilities: &Capabilities,
+    (width, height): (u32, u32),
+    frames_per_second: u32,
+    bits_per_second: u32,
+) -> (Stream, (u32, u32)) {
+    match codec {
+        Codec::H264 => {
+            let stream = H264Stream::new(
+                capabilities.h264_profile,
+                width,
+                height,
+                frames_per_second,
+                bits_per_second,
+            );
+            let coded = (stream.width_in_mbs() * 16, stream.height_in_mbs() * 16);
+            (Stream::H264(stream), coded)
+        }
+        Codec::H265 => {
+            let stream = HevcStream::new(
+                width,
+                height,
+                capabilities.alignment,
+                frames_per_second,
+                bits_per_second,
+                capabilities.hevc_tools,
+            );
+            let coded = (stream.coded_width, stream.coded_height);
+            (Stream::Hevc(stream), coded)
+        }
+    }
+}
+
+/// Makes surfaces that sessions on one GPU encode, for pictures converted
+/// on that GPU straight into them.
+#[derive(Clone)]
+pub(super) struct Surfaces {
+    display: Arc<Display>,
+    codec: Codec,
+    capabilities: Capabilities,
+}
+
+/// Names each surface picture, for the converter that draws into it.
+static SURFACE_KEYS: AtomicU64 = AtomicU64::new(1);
+
+impl Surfaces {
+    /// The render node of the GPU, which the converter must draw on.
+    pub(super) fn render_node(&self) -> &Path {
+        &self.display.path
+    }
+
+    /// A surface for a `width` by `height` picture, at the size a session
+    /// encoding that size codes, exported to be drawn into.
+    pub(super) fn picture(&self, width: u32, height: u32) -> anyhow::Result<SurfacePicture> {
+        let display = &*self.display;
+        let library = display.library;
+        let export = library
+            .export_surface_handle
+            .context("libva is older than 2.1 and exports no surfaces")?;
+        let (_, coded) = stream(self.codec, &self.capabilities, (width, height), 30, 1);
+        let mut attributes = [
+            sys::VASurfaceAttrib {
+                type_: sys::VA_SURFACE_ATTRIB_PIXEL_FORMAT,
+                flags: sys::VA_SURFACE_ATTRIB_SETTABLE,
+                value: sys::VAGenericValue {
+                    type_: sys::VA_GENERIC_VALUE_TYPE_INTEGER,
+                    value: sys::VAGenericValueUnion {
+                        i: sys::VA_FOURCC_NV12 as i32,
+                    },
+                },
+            },
+            sys::VASurfaceAttrib {
+                type_: sys::VA_SURFACE_ATTRIB_USAGE_HINT,
+                flags: sys::VA_SURFACE_ATTRIB_SETTABLE,
+                value: sys::VAGenericValue {
+                    type_: sys::VA_GENERIC_VALUE_TYPE_INTEGER,
+                    value: sys::VAGenericValueUnion {
+                        i: sys::VA_SURFACE_ATTRIB_USAGE_HINT_ENCODER
+                            | sys::VA_SURFACE_ATTRIB_USAGE_HINT_EXPORT,
+                    },
+                },
+            },
+        ];
+        let mut surface = sys::VA_INVALID_SURFACE;
+        // SAFETY: the display is initialized; one surface ID is written.
+        let status = unsafe {
+            (library.create_surfaces)(
+                display.display,
+                sys::VA_RT_FORMAT_YUV420,
+                coded.0,
+                coded.1,
+                &mut surface,
+                1,
+                attributes.as_mut_ptr(),
+                attributes.len() as c_uint,
+            )
+        };
+        display.check(status, "vaCreateSurfaces")?;
+        let mut picture = SurfacePicture {
+            display: Arc::clone(&self.display),
+            surface,
+            size: (width, height),
+            coded,
+            key: SURFACE_KEYS.fetch_add(1, Ordering::Relaxed),
+            fds: Vec::new(),
+            layers: Vec::new(),
+        };
+        let mut descriptor = sys::VADRMPRIMESurfaceDescriptor::default();
+        // SAFETY: the surface is this display's; the descriptor is the
+        // structure DRM_PRIME_2 fills in.
+        let status = unsafe {
+            export(
+                display.display,
+                surface,
+                sys::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                sys::VA_EXPORT_SURFACE_READ_WRITE | sys::VA_EXPORT_SURFACE_SEPARATE_LAYERS,
+                (&raw mut descriptor).cast(),
+            )
+        };
+        display.check(status, "vaExportSurfaceHandle")?;
+        // The descriptors are ours to close, whatever is wrong with them.
+        for object in descriptor
+            .objects
+            .iter()
+            .take((descriptor.num_objects as usize).min(4))
+        {
+            if object.fd >= 0 {
+                // SAFETY: libva opened the descriptor for the caller.
+                picture.fds.push(unsafe { OwnedFd::from_raw_fd(object.fd) });
+            }
+        }
+        anyhow::ensure!(
+            picture.fds.len() == descriptor.num_objects as usize,
+            "libva exported {} objects with {} descriptors",
+            descriptor.num_objects,
+            picture.fds.len()
+        );
+        picture.layers = nv12_layers(&descriptor)?.to_vec();
+        tracing::debug!(
+            width,
+            height,
+            ?coded,
+            layers = ?picture.layers,
+            "exported a VA-API surface to convert pictures into"
+        );
+        Ok(picture)
+    }
+}
+
+/// One plane of a surface's layer: the object it is in, its offset and its
+/// pitch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayerPlane {
+    object: usize,
+    offset: u32,
+    pitch: u32,
+}
+
+/// A layer of an exported NV12 surface, as an EGL image imports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Layer {
+    fourcc: u32,
+    width: u32,
+    height: u32,
+    modifier: u64,
+    /// The layer's planes: one, and a compressed layout's metadata after it.
+    planes: Vec<LayerPlane>,
+}
+
+/// The luma (`R8`) and interleaved chroma (`GR88`) layers of an exported
+/// NV12 surface. A driver that ignored the request for separate layers
+/// gives one NV12 layer of two planes, which are split the same way.
+fn nv12_layers(descriptor: &sys::VADRMPRIMESurfaceDescriptor) -> anyhow::Result<[Layer; 2]> {
+    let (width, height) = (descriptor.width, descriptor.height);
+    if descriptor.fourcc != sys::VA_FOURCC_NV12 {
+        bail!("the surface is format {:#x}, not NV12", descriptor.fourcc);
+    }
+    let objects = descriptor.num_objects as usize;
+    if objects == 0 || objects > 4 {
+        bail!("the surface was exported as {objects} objects");
+    }
+    let plane = |layer: &sys::VADRMPRIMELayer, index: usize| -> anyhow::Result<LayerPlane> {
+        let object = layer.object_index[index] as usize;
+        if object >= objects {
+            bail!("a plane is in object {object} of {objects}");
+        }
+        Ok(LayerPlane {
+            object,
+            offset: layer.offset[index],
+            pitch: layer.pitch[index],
+        })
+    };
+    let modifier = |plane: &LayerPlane| descriptor.objects[plane.object].drm_format_modifier;
+    let chroma_size = (width.div_ceil(2), height.div_ceil(2));
+    let layers = &descriptor.layers[..(descriptor.num_layers as usize).min(4)];
+    match layers {
+        [luma, chroma]
+            if luma.drm_format == DRM_FORMAT_R8 && chroma.drm_format == DRM_FORMAT_GR88 =>
+        {
+            let mut made = Vec::new();
+            for (layer, (width, height)) in [(luma, (width, height)), (chroma, chroma_size)] {
+                let count = layer.num_planes as usize;
+                if count == 0 || count > 4 {
+                    bail!("a layer has {count} planes");
+                }
+                let planes = (0..count)
+                    .map(|index| plane(layer, index))
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                made.push(Layer {
+                    fourcc: layer.drm_format,
+                    width,
+                    height,
+                    modifier: modifier(&planes[0]),
+                    planes,
+                });
+            }
+            let [luma, chroma]: [Layer; 2] = made.try_into().expect("two layers");
+            Ok([luma, chroma])
+        }
+        [composed] if composed.drm_format == DRM_FORMAT_NV12 && composed.num_planes == 2 => {
+            let (luma, chroma) = (plane(composed, 0)?, plane(composed, 1)?);
+            Ok([
+                Layer {
+                    fourcc: DRM_FORMAT_R8,
+                    width,
+                    height,
+                    modifier: modifier(&luma),
+                    planes: vec![luma],
+                },
+                Layer {
+                    fourcc: DRM_FORMAT_GR88,
+                    width: chroma_size.0,
+                    height: chroma_size.1,
+                    modifier: modifier(&chroma),
+                    planes: vec![chroma],
+                },
+            ])
+        }
+        _ => bail!(
+            "the surface's layers are {:x?}, not NV12's luma and chroma",
+            layers
+                .iter()
+                .map(|layer| (layer.drm_format, layer.num_planes))
+                .collect::<Vec<_>>()
+        ),
+    }
+}
+
+/// A picture's own NV12 surface, which it is converted into on the GPU and
+/// encoded from, exported as DMA-BUFs to draw into.
+pub(super) struct SurfacePicture {
+    display: Arc<Display>,
+    surface: sys::VASurfaceID,
+    /// The picture's size, and the surface's.
+    size: (u32, u32),
+    coded: (u32, u32),
+    /// Unique to this surface, for the converter that draws into it.
+    key: u64,
+    /// The exported objects.
+    fds: Vec<OwnedFd>,
+    /// Luma, then chroma.
+    layers: Vec<Layer>,
+}
+
+// SAFETY: the surface belongs to the display, which any thread may use;
+// one thread at a time uses the picture.
+unsafe impl Send for SurfacePicture {}
+
+impl SurfacePicture {
+    /// The picture's size.
+    pub(super) fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    pub(super) fn key(&self) -> u64 {
+        self.key
+    }
+
+    /// Runs `draw` with the luma and chroma layers as DMA-BUF frames.
+    pub(super) fn with_planes<T>(&self, draw: impl FnOnce([&DmaBufFrame<'_>; 2]) -> T) -> T {
+        let planes = |layer: &Layer| -> Vec<DmaBufPlane<'_>> {
+            layer
+                .planes
+                .iter()
+                .map(|plane| DmaBufPlane {
+                    fd: self.fds[plane.object].as_fd(),
+                    offset: plane.offset,
+                    stride: plane.pitch,
+                })
+                .collect()
+        };
+        let (luma_planes, chroma_planes) = (planes(&self.layers[0]), planes(&self.layers[1]));
+        let frame = |layer: &Layer, planes| DmaBufFrame {
+            fourcc: layer.fourcc,
+            modifier: layer.modifier,
+            width: layer.width,
+            height: layer.height,
+            planes,
+            timestamp_us: 0,
+        };
+        let luma = frame(&self.layers[0], &luma_planes);
+        let chroma = frame(&self.layers[1], &chroma_planes);
+        draw([&luma, &chroma])
+    }
+
+    /// Reads the picture back from the surface into `picture`'s planes, as
+    /// the driver will encode it.
+    pub(super) fn download(&self, picture: &mut Picture) -> anyhow::Result<()> {
+        let display = &*self.display;
+        let library = display.library;
+        // SAFETY: the surface is this display's.
+        let status = unsafe { (library.sync_surface)(display.display, self.surface) };
+        display.check(status, "vaSyncSurface")?;
+        let mut image: sys::VAImage = sys::zeroed();
+        // The surface's own memory, where the driver lets an image be
+        // derived from it; otherwise a copy.
+        // SAFETY: the surface is this display's; `image` is an out value.
+        let derived = unsafe { (library.derive_image)(display.display, self.surface, &mut image) };
+        if derived != sys::VA_STATUS_SUCCESS || image.format.fourcc != sys::VA_FOURCC_NV12 {
+            if derived == sys::VA_STATUS_SUCCESS {
+                // SAFETY: derived above, unmapped.
+                unsafe { (library.destroy_image)(display.display, image.image_id) };
+            }
+            let mut format: sys::VAImageFormat = sys::zeroed();
+            format.fourcc = sys::VA_FOURCC_NV12;
+            format.byte_order = sys::VA_LSB_FIRST;
+            format.bits_per_pixel = 12;
+            // SAFETY: the display is initialized; `image` is an out value.
+            let status = unsafe {
+                (library.create_image)(
+                    display.display,
+                    &mut format,
+                    self.coded.0 as c_int,
+                    self.coded.1 as c_int,
+                    &mut image,
+                )
+            };
+            display.check(status, "vaCreateImage")?;
+            // SAFETY: the surface and the image are this display's, and of
+            // the same size.
+            let status = unsafe {
+                (library.get_image)(
+                    display.display,
+                    self.surface,
+                    0,
+                    0,
+                    self.coded.0,
+                    self.coded.1,
+                    image.image_id,
+                )
+            };
+            if let Err(error) = display.check(status, "vaGetImage") {
+                // SAFETY: created above.
+                unsafe { (library.destroy_image)(display.display, image.image_id) };
+                return Err(error);
+            }
+        }
+        let read = (|| {
+            let mut mapped = ptr::null_mut();
+            // SAFETY: the image's buffer is this display's.
+            let status = unsafe { (library.map_buffer)(display.display, image.buf, &mut mapped) };
+            display.check(status, "vaMapBuffer")?;
+            anyhow::ensure!(!mapped.is_null(), "vaMapBuffer gave no memory");
+            // SAFETY: a mapped image's buffer holds `data_size` bytes until
+            // it is unmapped.
+            let data = unsafe {
+                std::slice::from_raw_parts(mapped.cast::<u8>(), image.data_size as usize)
+            };
+            let split = split_nv12(
+                data,
+                [
+                    (image.offsets[0] as usize, image.pitches[0] as usize),
+                    (image.offsets[1] as usize, image.pitches[1] as usize),
+                ],
+                self.size,
+                picture,
+            );
+            // SAFETY: mapped above.
+            let status = unsafe { (library.unmap_buffer)(display.display, image.buf) };
+            split?;
+            display.check(status, "vaUnmapBuffer")
+        })();
+        // SAFETY: the image is this display's and unmapped.
+        unsafe { (library.destroy_image)(display.display, image.image_id) };
+        read
+    }
+}
+
+impl Drop for SurfacePicture {
+    fn drop(&mut self) {
+        let mut surface = self.surface;
+        // SAFETY: the surface is this display's and nothing encodes or
+        // reads it any more; the exported descriptors close after it.
+        unsafe { (self.display.library.destroy_surfaces)(self.display.display, &mut surface, 1) };
+    }
+}
+
+/// Reads a `width` by `height` picture out of NV12 `data`, whose luma and
+/// interleaved chroma planes start at the offsets with the pitches given,
+/// into `picture`'s planes.
+fn split_nv12(
+    data: &[u8],
+    [(luma_offset, luma_pitch), (chroma_offset, chroma_pitch)]: [(usize, usize); 2],
+    (width, height): (u32, u32),
+    picture: &mut Picture,
+) -> anyhow::Result<()> {
+    let (width, height) = (width as usize, height as usize);
+    let fits = |offset: usize, pitch: usize, rows: usize| {
+        pitch >= width && rows > 0 && offset + pitch * (rows - 1) + width <= data.len()
+    };
+    if width < 2 || height < 2 || !fits(luma_offset, luma_pitch, height) {
+        bail!("the surface's luma does not hold a {width}x{height} picture");
+    }
+    if !fits(chroma_offset, chroma_pitch, height / 2) {
+        bail!("the surface's chroma does not hold a {width}x{height} picture");
+    }
+    picture.width = width;
+    picture.height = height;
+    picture.chroma = ChromaMode::Yuv420;
+    picture.y.clear();
+    for row in 0..height {
+        picture
+            .y
+            .extend_from_slice(&data[luma_offset + row * luma_pitch..][..width]);
+    }
+    picture.u.clear();
+    picture.v.clear();
+    for row in 0..height / 2 {
+        let line = &data[chroma_offset + row * chroma_pitch..][..width];
+        for pair in line.chunks_exact(2) {
+            picture.u.push(pair[0]);
+            picture.v.push(pair[1]);
+        }
+    }
+    Ok(())
+}
+
 /// Copies `picture` into the session's NV12 input surface, padding the
 /// coded size beyond it with its edges. Writes into the surface where the
 /// driver lets an image be derived from it, and otherwise through an image
@@ -1683,5 +2185,201 @@ mod tests {
         assert_eq!(poc(&h264, 65_536), 131_072);
         // Past what a signed count holds, it wraps to zero, not below.
         assert!(poc(&hevc, u32::MAX) >= 0);
+    }
+
+    /// Layers of an export: each `(format, [(object, offset, pitch)])`.
+    type Layers<'a> = &'a [(u32, &'a [(u32, u32, u32)])];
+
+    /// A descriptor as a driver exports an NV12 surface of `width` by
+    /// `height` in `layers`, each `(format, [(object, offset, pitch)])`.
+    fn descriptor(
+        width: u32,
+        height: u32,
+        objects: &[u64],
+        layers: Layers<'_>,
+    ) -> sys::VADRMPRIMESurfaceDescriptor {
+        let mut descriptor = sys::VADRMPRIMESurfaceDescriptor {
+            fourcc: sys::VA_FOURCC_NV12,
+            width,
+            height,
+            num_objects: objects.len() as u32,
+            num_layers: layers.len() as u32,
+            ..Default::default()
+        };
+        for (index, &modifier) in objects.iter().enumerate() {
+            descriptor.objects[index] = sys::VADRMPRIMEObject {
+                fd: 10 + index as i32,
+                size: 1 << 22,
+                drm_format_modifier: modifier,
+            };
+        }
+        for (index, &(format, planes)) in layers.iter().enumerate() {
+            let layer = &mut descriptor.layers[index];
+            layer.drm_format = format;
+            layer.num_planes = planes.len() as u32;
+            for (plane, &(object, offset, pitch)) in planes.iter().enumerate() {
+                layer.object_index[plane] = object;
+                layer.offset[plane] = offset;
+                layer.pitch[plane] = pitch;
+            }
+        }
+        descriptor
+    }
+
+    #[test]
+    fn exported_layers_map_to_luma_and_chroma_planes() {
+        const Y_TILED: u64 = 0x0100_0000_0000_0002;
+        // Intel's and AMD's separate layers: luma, then chroma after it in
+        // the same object, the chroma half the size, rounded up.
+        let separate = descriptor(
+            1921,
+            1081,
+            &[Y_TILED],
+            &[
+                (DRM_FORMAT_R8, &[(0, 0, 2048)]),
+                (DRM_FORMAT_GR88, &[(0, 2048 * 1088, 2048)]),
+            ],
+        );
+        let [luma, chroma] = nv12_layers(&separate).unwrap();
+        assert_eq!(
+            luma,
+            Layer {
+                fourcc: DRM_FORMAT_R8,
+                width: 1921,
+                height: 1081,
+                modifier: Y_TILED,
+                planes: vec![LayerPlane {
+                    object: 0,
+                    offset: 0,
+                    pitch: 2048
+                }],
+            }
+        );
+        assert_eq!(
+            (chroma.fourcc, chroma.width, chroma.height),
+            (DRM_FORMAT_GR88, 961, 541)
+        );
+        assert_eq!(chroma.planes[0].offset, 2048 * 1088);
+        // A compressed layout's metadata stays with its layer, each plane
+        // in its own object with that object's modifier.
+        const CCS: u64 = 0x0100_0000_0000_0006;
+        let compressed = descriptor(
+            64,
+            64,
+            &[CCS, CCS],
+            &[
+                (DRM_FORMAT_R8, &[(0, 0, 128), (1, 0, 64)]),
+                (DRM_FORMAT_GR88, &[(0, 8192, 128), (1, 4096, 64)]),
+            ],
+        );
+        let [luma, chroma] = nv12_layers(&compressed).unwrap();
+        assert_eq!(luma.planes.len(), 2);
+        assert_eq!(chroma.planes[1].object, 1);
+        assert_eq!(chroma.modifier, CCS);
+        // A driver that composed the layers anyway: its two planes split.
+        let composed = descriptor(
+            64,
+            64,
+            &[0],
+            &[(DRM_FORMAT_NV12, &[(0, 0, 64), (0, 4096, 64)])],
+        );
+        let [luma, chroma] = nv12_layers(&composed).unwrap();
+        assert_eq!((luma.fourcc, luma.planes[0].offset), (DRM_FORMAT_R8, 0));
+        assert_eq!(
+            (chroma.fourcc, chroma.width, chroma.planes[0].offset),
+            (DRM_FORMAT_GR88, 32, 4096)
+        );
+    }
+
+    #[test]
+    fn exports_other_than_nv12_luma_and_chroma_are_refused() {
+        let layers: Layers<'_> = &[
+            (DRM_FORMAT_R8, &[(0, 0, 64)]),
+            (DRM_FORMAT_GR88, &[(0, 4096, 64)]),
+        ];
+        // P010, as a 10-bit surface would be.
+        let mut other = descriptor(64, 64, &[0], layers);
+        other.fourcc = 0x3031_3050;
+        assert!(nv12_layers(&other).is_err());
+        // Layers in the wrong order, or a plane in an object not exported.
+        let swapped = descriptor(
+            64,
+            64,
+            &[0],
+            &[
+                (DRM_FORMAT_GR88, &[(0, 4096, 64)]),
+                (DRM_FORMAT_R8, &[(0, 0, 64)]),
+            ],
+        );
+        assert!(nv12_layers(&swapped).is_err());
+        let missing = descriptor(
+            64,
+            64,
+            &[0],
+            &[
+                (DRM_FORMAT_R8, &[(0, 0, 64)]),
+                (DRM_FORMAT_GR88, &[(1, 0, 64)]),
+            ],
+        );
+        assert!(nv12_layers(&missing).is_err());
+        // No objects, or a layer with no planes.
+        assert!(nv12_layers(&descriptor(64, 64, &[], layers)).is_err());
+        let empty = descriptor(
+            64,
+            64,
+            &[0],
+            &[(DRM_FORMAT_R8, &[]), (DRM_FORMAT_GR88, &[(0, 4096, 64)])],
+        );
+        assert!(nv12_layers(&empty).is_err());
+        // A composed layer needs both its planes.
+        let half = descriptor(64, 64, &[0], &[(DRM_FORMAT_NV12, &[(0, 0, 64)])]);
+        assert!(nv12_layers(&half).is_err());
+    }
+
+    #[test]
+    fn a_surface_reads_back_into_the_pictures_planes() {
+        // A 4x2 picture in a surface coded at 8x4, pitch 16, its chroma
+        // after the luma's four rows.
+        let (pitch, chroma_offset) = (16, 64);
+        let mut data = vec![0xee_u8; chroma_offset + pitch * 2];
+        for row in 0..2 {
+            for column in 0..4 {
+                data[row * pitch + column] = (10 * row + column) as u8;
+            }
+        }
+        // One row of chroma: two blue and red differences, interleaved.
+        data[chroma_offset..chroma_offset + 4].copy_from_slice(&[100, 200, 101, 201]);
+        let mut picture = Picture::default();
+        split_nv12(
+            &data,
+            [(0, pitch), (chroma_offset, pitch)],
+            (4, 2),
+            &mut picture,
+        )
+        .unwrap();
+        assert_eq!((picture.width, picture.height), (4, 2));
+        assert_eq!(picture.chroma, ChromaMode::Yuv420);
+        assert_eq!(picture.y, [0, 1, 2, 3, 10, 11, 12, 13]);
+        assert_eq!(picture.u, [100, 101]);
+        assert_eq!(picture.v, [200, 201]);
+        // An image too small for the picture is refused, not read past.
+        assert!(
+            split_nv12(
+                &data[..66],
+                [(0, pitch), (chroma_offset, pitch)],
+                (4, 2),
+                &mut picture
+            )
+            .is_err()
+        );
+        assert!(
+            split_nv12(
+                &data,
+                [(0, 2), (chroma_offset, pitch)],
+                (4, 2),
+                &mut picture
+            )
+            .is_err()
+        );
     }
 }

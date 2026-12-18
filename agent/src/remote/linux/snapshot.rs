@@ -164,7 +164,7 @@ mod tests {
     #[test]
     #[ignore = "captures the session's screen"]
     fn streams_the_main_display_from_gpu_memory() {
-        let (on_gpu, in_memory) = stream_through_the_gpu(true);
+        let (on_gpu, in_memory) = stream_through_the_gpu(true, false);
         assert!(on_gpu > 0, "frames came in GPU memory");
         assert_eq!(in_memory, 0, "no frame came through memory");
     }
@@ -174,16 +174,28 @@ mod tests {
     #[test]
     #[ignore = "captures the session's screen"]
     fn falls_back_to_frames_in_memory_when_gpu_frames_fail() {
-        let (on_gpu, in_memory) = stream_through_the_gpu(false);
+        let (on_gpu, in_memory) = stream_through_the_gpu(false, false);
         assert_eq!(on_gpu, 1, "the first refused frame renegotiates");
         assert!(in_memory > 0, "frames came through memory after it");
     }
 
+    /// As the first, encoding in software (OpenH264), as on a computer
+    /// without NVENC or VA-API: the frames stay DMA-BUFs and the GPU that
+    /// drew them converts them into memory.
+    #[test]
+    #[ignore = "captures the session's screen"]
+    fn streams_the_main_display_from_gpu_memory_to_a_software_encoder() {
+        let (on_gpu, in_memory) = stream_through_the_gpu(true, true);
+        assert!(on_gpu > 0, "frames came in GPU memory");
+        assert_eq!(in_memory, 0, "no frame came through memory");
+    }
+
     /// Streams the main display for three seconds, handing GPU frames to
-    /// the encoder when `accept`, refusing them otherwise. Checks the first
-    /// keyframe shows the screen; returns how many frames came in GPU
-    /// memory and how many in memory.
-    fn stream_through_the_gpu(accept: bool) -> (usize, usize) {
+    /// the encoder when `accept`, refusing them otherwise, and encoding in
+    /// software when `software`. Checks the first keyframe shows the
+    /// screen; returns how many frames came in GPU memory and how many in
+    /// memory.
+    fn stream_through_the_gpu(accept: bool, software: bool) -> (usize, usize) {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use crate::remote::linux::dmabuf::{DmaBufFrame, GpuFrames};
@@ -193,19 +205,22 @@ mod tests {
         let outputs = backend.outputs().unwrap();
         let output = super::super::display::choose(&outputs, None).unwrap();
         let (sender, units) = mpsc::channel();
+        let settings = EncoderSettings {
+            frames_per_second: 60,
+            bitrate_bits_per_second: 8_000_000,
+            grayscale: false,
+            codec: meshrmm_protocol::Codec::H264,
+            chroma: meshrmm_protocol::ChromaMode::Yuv420,
+        };
+        let sink = Arc::new(move |unit| {
+            let _ = sender.send(unit);
+        });
         let encoder = Arc::new(
-            VideoEncoder::start(
-                EncoderSettings {
-                    frames_per_second: 60,
-                    bitrate_bits_per_second: 8_000_000,
-                    grayscale: false,
-                    codec: meshrmm_protocol::Codec::H264,
-                    chroma: meshrmm_protocol::ChromaMode::Yuv420,
-                },
-                Arc::new(move |unit| {
-                    let _ = sender.send(unit);
-                }),
-            )
+            if software {
+                VideoEncoder::start_in_software(settings, sink)
+            } else {
+                VideoEncoder::start(settings, sink)
+            }
             .unwrap(),
         );
         let formats = encoder

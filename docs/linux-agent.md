@@ -24,12 +24,15 @@ With a graphical session on the computer's screen, remote sessions too:
   through KWin's, and wlroots compositors such as sway and Hyprland through
   wlr-screencopy. With NVIDIA's proprietary driver (520 or later), NVENC
   encodes the frames as H.264 or H.265, in 4:4:4 where the GPU can, at up to
-  60 frames a second. On GNOME and KDE Plasma on Wayland, NVENC's frames stay
-  in GPU memory: PipeWire hands over DMA-BUFs, which OpenGL ES converts to
-  YUV for NVENC through CUDA, which needs `libEGL` and NVIDIA's EGL
-  driver. On Intel and AMD GPUs, VA-API encodes them as H.264
+  60 frames a second. On Intel and AMD GPUs, VA-API encodes them as H.264
   or H.265 4:2:0 at up to 60 frames a second, where Intel's media driver
-  or Mesa's VA-API driver is installed. Elsewhere OpenH264 encodes them in
+  or Mesa's VA-API driver is installed. On GNOME and KDE Plasma on
+  Wayland, PipeWire hands over DMA-BUFs, which OpenGL ES converts to YUV on
+  the GPU that drew them, through `libEGL` and that GPU's EGL driver: into
+  CUDA memory for NVENC, into VA-API's own surfaces for VA-API, and back
+  into memory for OpenH264. The first frame each way is checked against the
+  CPU's conversion; a way that fails is dropped for the next. Elsewhere
+  OpenH264 encodes them in
   software as H.264 4:2:0, at up to 30 frames a second, scaling a display
   larger than 3840 × 2160 down to fit. **All displays** shows every monitor
   in one view: X11 captures the root window's area around them, and Wayland
@@ -43,9 +46,8 @@ With a graphical session on the computer's screen, remote sessions too:
   screen shows through DRM/KMS and hands it to the login screen's helper
   (see [Processes](#processes)), which encodes it like any other capture.
   The helper reads a buffer laid out linearly, as in virtual machines, on
-  the CPU, and imports any other layout on the GPU through EGL, which only
-  an encoder that takes GPU frames does; a GPU that tiles the screen's
-  buffer with no such encoder leaves GDM unviewable, as before. Once someone
+  the CPU, and imports any other layout, such as NVIDIA's tiled ones, on
+  the GPU through EGL, converting it there for NVENC, VA-API or OpenH264. Once someone
   signs in, the session follows them to their desktop and the login
   screen's buffers are no longer read. X11
   sessions, GNOME's included, show their login and lock screens, and so do

@@ -6,9 +6,11 @@
 //! content, no frame reordering and keyframes only on request.
 //!
 //! Frames are converted to planar YUV with the BT.709 limited-range matrix
-//! the Windows software encoder uses: on the CPU, or for a DMA-BUF frame
-//! with NVENC, on the GPU (`gpu`), which keeps the frame in GPU memory
-//! from the compositor to the encoder. They are encoded on their own
+//! the Windows software encoder uses: on the CPU, or for a DMA-BUF frame on
+//! the GPU (`gpu`). With NVENC or VA-API that keeps the frame in GPU memory
+//! from the compositor to the encoder; with OpenH264 the converted planes
+//! are read back, which costs a third of reading back the frame and no
+//! conversion on the CPU. They are encoded on their own
 //! thread, newest first: a frame that arrives while another is
 //! being encoded replaces any that is still waiting. After a keyframe, a
 //! screen that stops changing is encoded again for a while to sharpen it, as
@@ -256,15 +258,34 @@ struct Picture {
     v: Vec<u8>,
     timestamp_us: u64,
     /// GPU memory for pictures converted on the GPU, kept for the next.
-    device: Option<nvenc::DevicePicture>,
+    device: Option<DeviceMemory>,
     /// Whether the picture is in `device` rather than the planes.
     on_device: bool,
 }
 
+/// A picture's GPU memory, which an encoder reads.
+enum DeviceMemory {
+    /// Device memory NVENC reads.
+    Cuda(nvenc::DevicePicture),
+    /// A surface VA-API encodes.
+    Surface(vaapi::SurfacePicture),
+}
+
 impl Picture {
-    /// The picture in GPU memory, when it is there.
-    fn device(&self) -> Option<&nvenc::DevicePicture> {
-        self.device.as_ref().filter(|_| self.on_device)
+    /// The picture in NVENC's device memory, when it is there.
+    fn cuda(&self) -> Option<&nvenc::DevicePicture> {
+        match self.device.as_ref().filter(|_| self.on_device) {
+            Some(DeviceMemory::Cuda(device)) => Some(device),
+            _ => None,
+        }
+    }
+
+    /// The picture in a VA-API surface, when it is there.
+    fn surface(&self) -> Option<&vaapi::SurfacePicture> {
+        match self.device.as_ref().filter(|_| self.on_device) {
+            Some(DeviceMemory::Surface(surface)) => Some(surface),
+            _ => None,
+        }
     }
 
     /// Brings a picture in GPU memory into the planes, for an encoder that
@@ -822,12 +843,10 @@ pub(crate) struct VideoEncoder {
     profile: StreamProfile,
     pool: BandPool,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// Takes DMA-BUF frames, with an encoder on a GPU that can.
+    /// Takes DMA-BUF frames, with a GPU that can.
     gpu: Option<Mutex<gpu::GpuInput>>,
     /// The DMA-BUF formats `gpu` imports.
     dmabuf_formats: Option<Arc<[DmaBufFormat]>>,
-    /// Set once converting on the GPU failed; frames are then read back.
-    conversion_failed: AtomicBool,
 }
 
 impl VideoEncoder {
@@ -851,22 +870,20 @@ impl VideoEncoder {
             frames_per_second = profile.frames_per_second,
             "starting the video encoder"
         );
-        let gpu = (profile.kind == EncoderKind::Nvenc)
-            .then(|| match gpu::GpuInput::for_nvenc() {
-                Ok(gpu) => Some(gpu),
-                Err(error) => {
-                    tracing::info!(error = %format!("{error:#}"), "DMA-BUF frames can't be converted on the GPU; frames come through memory");
-                    None
-                }
-            })
-            .flatten();
+        let gpu = match gpu_input(profile.kind, session.as_ref()) {
+            Ok(gpu) => Some(gpu),
+            Err(error) => {
+                tracing::info!(error = %format!("{error:#}"), "DMA-BUF frames can't be converted on a GPU; frames come through memory");
+                None
+            }
+        };
         let dmabuf_formats = gpu
             .as_ref()
             .map(|gpu| Arc::<[DmaBufFormat]>::from(gpu.formats()));
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             wake: Condvar::new(),
-            device_input: AtomicBool::new(gpu.is_some()),
+            device_input: AtomicBool::new(session.is_some()),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -890,8 +907,17 @@ impl VideoEncoder {
             thread: Some(thread),
             gpu: gpu.map(Mutex::new),
             dmabuf_formats,
-            conversion_failed: AtomicBool::new(false),
         })
+    }
+
+    /// An encoder that encodes in software, whatever hardware there is.
+    #[cfg(test)]
+    pub(crate) fn start_in_software(
+        settings: EncoderSettings,
+        sink: FrameSink,
+    ) -> anyhow::Result<Self> {
+        let profile = StreamProfile::software(settings.frames_per_second);
+        Self::start_profile(settings, profile, None, sink)
     }
 
     /// The DMA-BUF formats and modifiers [`submit_dmabuf`](Self::submit_dmabuf)
@@ -901,8 +927,8 @@ impl VideoEncoder {
     }
 
     /// Converts a DMA-BUF `frame` and queues it in place of any frame still
-    /// waiting: on the GPU when the encoder reads GPU memory, otherwise
-    /// read back and converted on the CPU. Returns `false` when the frame
+    /// waiting: on the GPU, into the GPU memory the encoder reads when it
+    /// does, otherwise into memory (`gpu`). Returns `false` when the frame
     /// could not be imported, so the capture should send frames in memory.
     pub(crate) fn submit_dmabuf(&self, frame: &DmaBufFrame<'_>) -> bool {
         let Some(gpu) = &self.gpu else {
@@ -912,53 +938,34 @@ impl VideoEncoder {
             return true;
         }
         let mut gpu = gpu.lock().unwrap_or_else(|e| e.into_inner());
-        if self.shared.device_input.load(Ordering::SeqCst)
-            && !self.conversion_failed.load(Ordering::SeqCst)
-        {
-            let mut picture = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .spare
-                .take()
-                .unwrap_or_default();
-            let converted = gpu.convert(
-                frame,
-                &mut picture,
-                self.settings.grayscale,
-                self.profile.chroma,
-                self.profile.max_size,
-            );
-            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            match converted {
-                Ok(()) => {
-                    state.spare = state.pending.replace(picture);
-                    drop(state);
-                    self.shared.wake.notify_one();
-                    return true;
-                }
-                Err(error) => {
-                    state.spare = Some(picture);
-                    drop(state);
-                    tracing::warn!(error = %format!("{error:#}"), "could not convert a frame on the GPU; reading frames back instead");
-                    self.conversion_failed.store(true, Ordering::SeqCst);
-                }
-            }
-        }
-        match gpu.read(frame) {
-            Ok(pixels) => {
-                self.submit(&RawFrame {
-                    data: pixels,
-                    width: frame.width,
-                    height: frame.height,
-                    stride: frame.width as usize * 4,
-                    layout: PixelLayout::Rgbx,
-                    timestamp_us: frame.timestamp_us,
-                });
+        let mut picture = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spare
+            .take()
+            .unwrap_or_default();
+        let submitted = gpu.submit(
+            frame,
+            &mut picture,
+            self.shared.device_input.load(Ordering::SeqCst),
+            self.settings.grayscale,
+            self.profile.chroma,
+            self.profile.max_size,
+            &self.pool,
+        );
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        match submitted {
+            Ok(()) => {
+                state.spare = state.pending.replace(picture);
+                drop(state);
+                self.shared.wake.notify_one();
                 true
             }
             Err(error) => {
+                state.spare = Some(picture);
+                drop(state);
                 tracing::warn!(error = %format!("{error:#}"), "could not read a DMA-BUF frame back");
                 false
             }
@@ -1058,6 +1065,24 @@ fn configuration(frames_per_second: u32, bits_per_second: u32) -> EncoderConfig 
         .vui(VuiConfig::bt709())
 }
 
+/// What takes DMA-BUF frames for an encoder of `kind`: the GPU NVENC
+/// encodes on, converting into its device memory; the GPU a VA-API
+/// `session` encodes on, converting into its surfaces; otherwise, or when
+/// those can't be used, a GPU that converts them into memory.
+fn gpu_input(kind: EncoderKind, session: Option<&Hardware>) -> anyhow::Result<gpu::GpuInput> {
+    let device = match (kind, session) {
+        (EncoderKind::Nvenc, _) => gpu::GpuInput::for_nvenc(),
+        (EncoderKind::Vaapi, Some(Hardware::Vaapi(session))) => {
+            gpu::GpuInput::for_vaapi(session.surfaces())
+        }
+        _ => return gpu::GpuInput::for_memory(),
+    };
+    device.or_else(|error| {
+        tracing::info!(error = %format!("{error:#}"), encoder = ?kind, "DMA-BUF frames can't be converted into the encoder's GPU memory; converting them into memory");
+        gpu::GpuInput::for_memory()
+    })
+}
+
 /// An encoder working at one picture size.
 enum Engine {
     /// Boxed: OpenH264's encoder is large.
@@ -1100,6 +1125,17 @@ impl Engine {
                 let keyframe = session.encode(picture, keyframe, output)?;
                 Ok((!output.is_empty()).then_some(keyframe))
             }
+        }
+    }
+
+    /// Whether the engine encodes `picture` from where it is in GPU memory.
+    fn takes(&self, picture: &Picture) -> bool {
+        match self {
+            Self::Hardware(Hardware::Nvenc(_)) => picture.cuda().is_some(),
+            Self::Hardware(Hardware::Vaapi(session)) => picture
+                .surface()
+                .is_some_and(|surface| session.takes(surface)),
+            Self::Software(_) => false,
         }
     }
 
@@ -1276,9 +1312,11 @@ fn encode_frames(
             );
         }
         let (current, _) = engine.as_mut().expect("the engine was just created");
-        let reads_device = matches!(current, Engine::Hardware(Hardware::Nvenc(_)));
+        // A hardware encoder reads the GPU memory DMA-BUF frames are
+        // converted into for it.
+        let reads_device = matches!(current, Engine::Hardware(_));
         shared.device_input.store(reads_device, Ordering::SeqCst);
-        if !reads_device {
+        if last.on_device && !current.takes(&last) {
             last.download()
                 .context("could not copy a picture from the GPU")?;
         }
@@ -2150,6 +2188,143 @@ mod tests {
             }
             let swapped = mean_difference(u, &picture.v);
             assert!(swapped > 40.0, "{label}: U is like V ({swapped})");
+        }
+    }
+
+    /// Submits a DMA-BUF of each layout the GPU offers to `encoder`, which
+    /// converts them on the GPU of `node`, and checks each encoded picture
+    /// looks like the CPU's conversion of the frame.
+    fn encodes_dmabuf_frames(encoder: &VideoEncoder, node: &std::path::Path, label: &str) {
+        let (width, height) = (1280_usize, 720_usize);
+        let pixels = gpu::tests::desktop(width, height);
+        let buffers = {
+            let mut gpu = encoder
+                .gpu
+                .as_ref()
+                .expect("the encoder takes DMA-BUF frames")
+                .lock()
+                .unwrap();
+            gpu::tests::buffers_on(node, &mut gpu, width as u32, height as u32, &pixels)
+        };
+        assert!(!buffers.is_empty(), "{label}: no buffer could be made");
+        let mut expected = Picture::default();
+        expected.convert(
+            &frame(&pixels, width as u32, height as u32, PixelLayout::Bgrx),
+            false,
+            ChromaMode::Yuv420,
+            encoder.profile().max_size,
+            &BandPool::new(4),
+        );
+        for buffer in &buffers {
+            let modifier = buffer.with_frame(|frame| frame.modifier);
+            assert!(
+                buffer.with_frame(|frame| encoder.submit_dmabuf(frame)),
+                "{label}: modifier {modifier:#x} was refused"
+            );
+            encoder.request_keyframe();
+            let mut units = Vec::new();
+            while let Some(unit) = RECEIVER.with(|receiver| {
+                receiver
+                    .borrow()
+                    .as_ref()
+                    .and_then(|receiver| receiver.recv_timeout(Duration::from_millis(700)).ok())
+            }) {
+                units.push(unit);
+            }
+            let keyframe = units
+                .iter()
+                .position(|unit| unit.keyframe)
+                .unwrap_or_else(|| panic!("{label}: no keyframe for modifier {modifier:#x}"));
+            let pictures = decode_like_the_linux_viewer(&units[keyframe..]);
+            let (size, luma) = pictures.last().expect("the stream decodes");
+            assert_eq!(*size, (width, height), "{label}");
+            let difference = mean_difference(luma, &expected.y);
+            eprintln!(
+                "{label}, modifier {modifier:#x}: luma differs by {difference:.2} on average"
+            );
+            assert!(
+                difference < 6.0,
+                "{label}, modifier {modifier:#x}: the picture differs by {difference}"
+            );
+        }
+        assert!(encoder.failure().is_none(), "{:?}", encoder.failure());
+    }
+
+    #[test]
+    fn software_encodes_dmabuf_frames_converted_on_the_gpu() {
+        let Some(node) = gpu::gbm::nvidia_render_node() else {
+            eprintln!("skipped: no NVIDIA render node to make DMA-BUFs on");
+            return;
+        };
+        let encoder = start(
+            settings(Codec::H264, ChromaMode::Yuv420, 30),
+            Some(StreamProfile::software(30)),
+        )
+        .unwrap();
+        assert_eq!(encoder.profile().kind, EncoderKind::OpenH264);
+        assert!(
+            encoder.dmabuf_formats().is_some(),
+            "an encoder in software takes DMA-BUF frames on a GPU"
+        );
+        encodes_dmabuf_frames(&encoder, &node, "OpenH264");
+    }
+
+    /// VA-API's zero-copy: DMA-BUF frames converted on the GPU straight
+    /// into the session's surfaces, which the first frame checks against
+    /// the CPU's conversion. Run on a computer with an Intel or AMD GPU
+    /// whose VA-API driver encodes, as a user with access to its render
+    /// node:
+    /// `cargo test -p meshrmm-agent -- --ignored --nocapture vaapi_encodes_dmabuf_frames`
+    #[test]
+    #[ignore = "needs an Intel or AMD GPU whose VA-API driver encodes"]
+    fn vaapi_encodes_dmabuf_frames_converted_into_its_surfaces() {
+        for codec in [Codec::H264, Codec::H265] {
+            let Some(encoder) =
+                start_hardware(EncoderKind::Vaapi, settings(codec, ChromaMode::Yuv420, 60))
+            else {
+                panic!("this computer has no VA-API encoder for {codec:?}");
+            };
+            let node = {
+                let gpu = encoder
+                    .gpu
+                    .as_ref()
+                    .expect("the encoder takes DMA-BUF frames")
+                    .lock()
+                    .unwrap();
+                assert!(
+                    gpu.converts_into_surfaces(),
+                    "{codec:?}: DMA-BUF frames are not converted into VA-API surfaces"
+                );
+                gpu.surfaces_node().unwrap()
+            };
+            if codec == Codec::H264 {
+                encodes_dmabuf_frames(&encoder, &node, "VA-API H.264");
+            } else {
+                // The decoder here reads H.264 only: H.265 is checked by
+                // the route check, and by encoding without failing.
+                let pixels = gpu::tests::desktop(1280, 720);
+                let buffers = {
+                    let mut gpu = encoder.gpu.as_ref().unwrap().lock().unwrap();
+                    gpu::tests::buffers_on(&node, &mut gpu, 1280, 720, &pixels)
+                };
+                for buffer in &buffers {
+                    assert!(buffer.with_frame(|frame| encoder.submit_dmabuf(frame)));
+                    RECEIVER.with(|receiver| {
+                        receiver
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("an encoded frame")
+                    });
+                }
+                assert!(encoder.failure().is_none(), "{:?}", encoder.failure());
+            }
+            let gpu = encoder.gpu.as_ref().unwrap().lock().unwrap();
+            assert!(
+                gpu.device_route_trusted(),
+                "{codec:?}: the surface converted into differs from the CPU's conversion, or failed; the log says how"
+            );
         }
     }
 }

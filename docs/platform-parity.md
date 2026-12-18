@@ -443,18 +443,28 @@ yet.
   Its headers are checked against ffmpeg's parsers, and its driver
   parameters follow ffmpeg's VA-API encoders, but none of its tests has
   had a VA-API encoder to run on; they pass by skipping without one.
-- **Frames reach VA-API through the CPU.** On GNOME and KDE Plasma on
-  Wayland with NVENC, the Agent asks PipeWire for DMA-BUF frames, imports
-  them into EGL, converts them to YUV with OpenGL ES and copies the planes
-  into CUDA memory NVENC reads, so frames stay on the GPU from compositor to
-  encoder (`agent/src/remote/linux/encoder/gpu.rs`). A DMA-BUF the Agent
-  can't import renegotiates the screencast to shared memory. VA-API, X11
-  (MIT-SHM) and wlroots compositors (wlr-screencopy) still deliver frames in
-  shared memory, which the Agent converts to YUV on the CPU and copies into
-  the VA-API surface or NVENC's input buffer. With VA-API on Wayland, GPU
-  frames aren't asked for. VA-API would need the conversion to render into
-  its surfaces, exported as DMA-BUFs. On NVIDIA, the driver marks linear
-  DMA-BUFs external-only, so only tiled modifiers are offered.
+- **Wayland frames stay on the GPU where the encoder allows.** On GNOME
+  and KDE Plasma on Wayland, and at a login screen read from the display
+  controller, the Agent takes DMA-BUF frames, imports them into EGL on the
+  GPU that drew them and converts them to YUV with OpenGL ES
+  (`agent/src/remote/linux/encoder/gpu.rs`). With NVENC the planes are
+  copied into CUDA memory NVENC reads. With VA-API they are drawn straight
+  into the encoder's own surface, exported as DMA-BUFs
+  (`vaExportSurfaceHandle`), so no frame passes through the CPU. With
+  OpenH264, or when that fails, the YUV planes are read back into memory;
+  the GPU still does the conversion, and the EGL display comes from the
+  buffer's DRM render node, so this works on any GPU with an EGL driver.
+  The first frame on each path is also converted on the CPU and compared;
+  a path that fails or differs beyond the conversion's rounding is logged
+  and dropped for the rest of the process, for the next one down. A
+  DMA-BUF no path imports renegotiates the screencast to shared memory.
+  X11 (MIT-SHM) and wlroots compositors (wlr-screencopy) still deliver
+  frames in shared memory, converted to YUV on the CPU. On NVIDIA, the
+  driver marks linear DMA-BUFs external-only, so only tiled modifiers are
+  offered. VA-API's path into its surfaces has not run on an Intel or AMD
+  GPU in development: its first-frame check keeps a wrong picture from
+  being sent, and its test (`cargo test -p meshrmm-agent -- --ignored
+  vaapi_encodes_dmabuf_frames`) needs such a GPU.
 - **Linux scales displays larger than the encoder's largest picture** down
   to fit, keeping their shape. NVENC and VA-API report their own limits.
   NVENC's are 4096 × 4096 for H.264 and 8192 × 8192 for H.265 on current
@@ -522,8 +532,8 @@ yet.
   come at the stream's rate when the screen changes; while GDM has turned
   the screen off, the viewer shows black until its input wakes it. A
   linearly laid out buffer is read on the CPU; another layout, such as
-  NVIDIA's or Intel's tiled ones, needs an encoder that imports GPU frames
-  through EGL, or the login screen can't be viewed. The pointer, on a plane of its own, is drawn
+  NVIDIA's or Intel's tiled ones, is imported on the GPU through EGL and
+  converted there for whichever encoder runs, NVENC, VA-API or OpenH264. The pointer, on a plane of its own, is drawn
   in only on the CPU path, and a rotated display is sent unrotated. The same
   reading serves a Wayland login screen whose compositor has no capture
   interface the Agent can use, or KDE's when KWin still refuses. Other
