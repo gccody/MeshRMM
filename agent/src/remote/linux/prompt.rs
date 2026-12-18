@@ -13,6 +13,12 @@
 //! password-text role that shows and takes text; the credential is set on
 //! those objects through their EditableText interface, never typed, so
 //! nothing else can receive it.
+//!
+//! swaylock and the other `ext-session-lock` lockers draw their prompt
+//! themselves and aren't on the accessibility bus. While one holds the
+//! session locked (`screen_locker.rs`), it is the prompt, and the compositor
+//! sends the keyboard to it alone: the coordinator types the password there
+//! and presses Enter.
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -97,8 +103,19 @@ impl Prompts {
 
     /// Whether a prompt the credential could fill shows.
     pub(crate) fn showing(&mut self) -> bool {
-        self.with_bus(|prompts, bus| prompts.find(bus).map(|_| ()))
-            .is_ok()
+        self.locker().is_some()
+            || self
+                .with_bus(|prompts, bus| prompts.find(bus).map(|_| ()))
+                .is_ok()
+    }
+
+    /// The screen locker that holds this session locked, if one does: the
+    /// prompt, which the credential is typed into.
+    pub(crate) fn locker(&self) -> Option<super::screen_locker::Locker> {
+        if self.login_window {
+            return None;
+        }
+        super::screen_locker::find()
     }
 
     /// Sets `username`, when the prompt has a username field, and
@@ -321,7 +338,7 @@ fn connection_process(
 }
 
 /// A path's owner and mode, not following a last symbolic link.
-fn owner(path: &Path) -> Option<(u32, u32)> {
+pub(super) fn owner(path: &Path) -> Option<(u32, u32)> {
     std::fs::symlink_metadata(path)
         .ok()
         .map(|metadata| (metadata.uid(), metadata.mode()))

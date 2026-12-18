@@ -155,7 +155,7 @@ png = "0.18.1"
 postcard = { version = "1.1.3", features = ["use-std"] }
 quick-xml = "0.41"
 wayland-client = "0.31.15"
-wayland-protocols = { version = "0.32.13", features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 wayland-protocols-plasma = { version = "0.3.12", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 x11rb = { version = "0.13.2", features = ["damage", "randr", "screensaver", "shm", "xfixes", "xinput", "xkb", "xtest"] }

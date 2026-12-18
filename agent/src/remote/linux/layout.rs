@@ -98,16 +98,8 @@ pub(crate) fn type_text(
     while !rest.is_empty() {
         let planned = plan(rest);
         let (length, rebound) = (planned.length.min(rest.len()), planned.rebound);
-        // A session helper is a process of the session's user, and the root
-        // coordinator presses what it plans: no more than a dead key and a
-        // key, each with at most three modifiers, a character.
         let characters = rest.get(..length).map_or(0, |part| part.chars().count());
-        if planned.strokes.len() > 2 * characters
-            || planned
-                .strokes
-                .iter()
-                .any(|stroke| stroke.modifiers.len() > 3)
-        {
+        if !within_limits(&planned, characters) {
             if rebound {
                 restore();
             }
@@ -129,6 +121,18 @@ pub(crate) fn type_text(
         rest = &rest[length..];
     }
     Ok(())
+}
+
+/// Whether a session's plan for `characters` characters presses no more
+/// keys than they need. A session helper is a process of the session's
+/// user, and the root coordinator presses what it plans: no more than a dead
+/// key and a key, each with at most three modifiers, a character.
+pub(crate) fn within_limits(plan: &KeyPlan, characters: usize) -> bool {
+    plan.strokes.len() <= 2 * characters
+        && plan
+            .strokes
+            .iter()
+            .all(|stroke| stroke.modifiers.len() <= 3)
 }
 
 /// Whether text may type `character`: anything but a control character,

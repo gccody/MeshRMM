@@ -108,6 +108,21 @@ impl SessionKeyboard {
         Ok(plan)
     }
 
+    /// The keys that type all of `password` in the session's layout, which
+    /// must be read: a US keyboard's keys, or a character left out, would
+    /// type another password.
+    pub(crate) fn plan_password(&mut self, password: &str) -> anyhow::Result<KeyPlan> {
+        self.restore();
+        let plan = self
+            .plan_in_layout(password)
+            .context("Could not read the session's keyboard layout")?;
+        if plan.rebound || plan.skipped > 0 || plan.length != password.len() {
+            self.restore();
+            anyhow::bail!("The session's keyboard layout can't type the password");
+        }
+        Ok(plan)
+    }
+
     /// Unbinds the spare keycodes bound for the last plan.
     pub(crate) fn restore(&mut self) {
         if let Some(bound) = self.bound.take()

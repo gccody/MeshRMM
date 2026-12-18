@@ -95,6 +95,9 @@ pub(crate) enum Injection {
     Type(DisplayId, super::platform::layout::KeyPlan),
     /// Ctrl+V, after the session pasted files onto this display.
     Paste(DisplayId),
+    /// Keys that type a password into the screen locker of the console's
+    /// session, which reads the keyboard alone, and submit it.
+    Credential(super::platform::layout::KeyPlan),
     /// Release every key and button the coordinator is holding for a helper.
     Release,
 }
@@ -116,6 +119,7 @@ fn uinput_injector() -> Injector {
             Injection::Input(input) => controller.apply(input),
             Injection::Type(display_id, plan) => controller.type_plan(display_id, &plan),
             Injection::Paste(display_id) => press_paste(&mut controller, display_id),
+            Injection::Credential(plan) => controller.type_into_locker(&plan),
             Injection::Release => controller.release_all(),
         }
     })
@@ -1995,13 +1999,73 @@ impl Remote {
             helper.login_window || helper.uid == saved.entered_by,
             "These credentials were saved in another user's session: they fill only that user's prompts and the login screen"
         );
-        let filled = helper.run(Request::FillCredential(protocol::Credential {
-            username: saved.username.clone(),
-            password: saved.password.clone(),
-        }));
+        let filled = self.fill_prompt(
+            &helper,
+            protocol::Credential {
+                username: saved.username.clone(),
+                password: saved.password.clone(),
+            },
+        );
         // Its error is in the key icon's tooltip, as on Windows.
         self.autofill.filled(&filled);
         Ok(())
+    }
+
+    /// Fills `credential` into the prompt `helper`'s session shows. A Linux
+    /// screen locker such as swaylock draws its own prompt, which only the
+    /// keyboard reaches: the helper finds it and plans the password's keys
+    /// in the session's layout, and the coordinator types them there.
+    fn fill_prompt(
+        &self,
+        helper: &Connection,
+        credential: protocol::Credential,
+    ) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        let password = zeroize::Zeroizing::new(credential.password.clone());
+        match helper.call(Request::FillCredential(credential))? {
+            #[cfg(target_os = "linux")]
+            Reply::TypePassword(plan) => self.type_password(helper, &password, plan),
+            _ => Ok(()),
+        }
+    }
+
+    /// Types `password` into the screen locker of `helper`'s session with
+    /// the keys it planned: Escape first, which clears whatever the locker
+    /// holds, and Enter after. uinput reaches only the console's session,
+    /// which the console's helper serves.
+    #[cfg(target_os = "linux")]
+    fn type_password(
+        &self,
+        helper: &Connection,
+        password: &str,
+        plan: super::platform::layout::KeyPlan,
+    ) -> anyhow::Result<()> {
+        use super::platform::layout::{self, KeyPlan, Stroke};
+        const KEY_ESC: u16 = 1;
+        const KEY_ENTER: u16 = 28;
+        anyhow::ensure!(
+            helper.offered.is_none(),
+            "This session's screen locker can't be typed into from here; type the password"
+        );
+        anyhow::ensure!(
+            !password.is_empty() && !password.chars().any(char::is_control),
+            "This password can't be typed into a screen locker"
+        );
+        anyhow::ensure!(
+            plan.skipped == 0
+                && !plan.rebound
+                && plan.length == password.len()
+                && layout::within_limits(&plan, password.chars().count()),
+            "The session planned keys that don't type the password"
+        );
+        let mut strokes = Vec::with_capacity(plan.strokes.len() + 2);
+        strokes.push(Stroke::plain(KEY_ESC));
+        strokes.extend(plan.strokes);
+        strokes.push(Stroke::plain(KEY_ENTER));
+        (self.registry.inject)(Injection::Credential(KeyPlan {
+            strokes,
+            ..KeyPlan::default()
+        }))
     }
 }
 
@@ -2116,12 +2180,13 @@ impl ScreenInput for HelperInput {
             "Wait for the remote user to answer the credential request first"
         );
         // The helper of the session the viewer shows.
-        self.0
-            .follow_target()?
-            .run(Request::FillCredential(protocol::Credential {
+        self.0.fill_prompt(
+            &*self.0.follow_target()?,
+            protocol::Credential {
                 username: username.to_owned(),
                 password: password.to_owned(),
-            }))
+            },
+        )
     }
     fn start_audio(
         &self,
@@ -2544,6 +2609,19 @@ mod tests {
                 .collect()
         }
 
+        /// The keys typed into screen lockers, in order.
+        fn credentials(&self) -> Vec<Vec<super::super::platform::layout::Stroke>> {
+            self.log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|injection| match injection {
+                    Injection::Credential(plan) => Some(plan.strokes.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
         /// How many times the coordinator released its held keys and buttons.
         fn releases(&self) -> usize {
             self.log
@@ -2602,6 +2680,10 @@ mod tests {
         /// A clone of the helper's socket, to send events or close the
         /// connection in a test.
         socket: UnixStream,
+        /// The keys the helper plans for a password to fill, as when a
+        /// screen locker is the session's prompt.
+        #[cfg(target_os = "linux")]
+        locker: Arc<Mutex<Option<super::super::platform::layout::KeyPlan>>>,
     }
 
     impl FakeHelper {
@@ -2647,6 +2729,10 @@ mod tests {
             // connection as a helper that exits would.
             let socket = helper.try_clone().unwrap();
             let (received, requests) = mpsc::channel();
+            #[cfg(target_os = "linux")]
+            let locker = Arc::new(Mutex::new(None));
+            #[cfg(target_os = "linux")]
+            let planned = Arc::clone(&locker);
             std::thread::spawn(move || {
                 let mut calls = BufReader::new(helper.try_clone().unwrap());
                 while let Ok(Some(call)) = protocol::read::<Call>(&mut calls) {
@@ -2654,6 +2740,12 @@ mod tests {
                         Request::Start { .. } => started_in(offered.as_ref()),
                         #[cfg(target_os = "linux")]
                         Request::Displays => Reply::Displays(vec![display_in(offered.as_ref())]),
+                        #[cfg(target_os = "linux")]
+                        Request::FillCredential(_) => planned
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .map_or(Reply::Done, Reply::TypePassword),
                         _ => Reply::Done,
                     };
                     // Reported before the reply, so whoever has the reply
@@ -2674,6 +2766,8 @@ mod tests {
                 connection,
                 requests,
                 socket,
+                #[cfg(target_os = "linux")]
+                locker,
             }
         }
 
@@ -2830,6 +2924,48 @@ mod tests {
         assert!(!prompt_ready());
         assert_eq!(names(&a.received()), ["EndSession"]);
         assert_eq!(names(&b.received()), ["BeginSession", "FillCredential"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_screen_lockers_password_is_typed_after_escape_and_submitted() {
+        use super::super::platform::layout::{KeyPlan, Stroke};
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let input = HelperInput(Arc::clone(&remote));
+        start(&remote, None).unwrap();
+        a.received();
+        let plan = |plan: KeyPlan| *a.locker.lock().unwrap() = Some(plan);
+
+        plan(KeyPlan::us("pw"));
+        input.fill_credential("admin", "pw").unwrap();
+        // Escape, P, W, Enter.
+        let typed = [1, 25, 17, 28].map(Stroke::plain).to_vec();
+        assert_eq!(injected.credentials(), std::slice::from_ref(&typed));
+        assert_eq!(names(&a.received()), ["FillCredential"]);
+
+        // Keys for another password, more keys than it needs, or a password
+        // that would press Enter part way are refused, and nothing is typed.
+        plan(KeyPlan::us("pw2"));
+        assert!(input.fill_credential("admin", "pw").is_err());
+        plan(KeyPlan {
+            strokes: vec![Stroke::plain(25); 5],
+            length: 2,
+            ..KeyPlan::default()
+        });
+        assert!(input.fill_credential("admin", "pw").is_err());
+        let mut skipped = KeyPlan::us("pw");
+        skipped.skipped = 1;
+        plan(skipped);
+        assert!(input.fill_credential("admin", "pw").is_err());
+        plan(KeyPlan::us("p\nw"));
+        assert!(input.fill_credential("admin", "p\nw").is_err());
+        assert_eq!(injected.credentials(), [typed]);
     }
 
     fn typed(username: &str, password: &str) -> Event {

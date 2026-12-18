@@ -465,6 +465,21 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
                 active.load(Ordering::SeqCst),
                 "The remote session isn't using this session"
             );
+            #[cfg(target_os = "linux")]
+            if let Some(locker) = served
+                .prompts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .locker()
+            {
+                tracing::info!(
+                    executable = %locker.executable.display(),
+                    "typing a credential into a screen locker"
+                );
+                return Ok(Reply::TypePassword(
+                    input.plan_password(&credential.password)?,
+                ));
+            }
             served
                 .prompts
                 .lock()
