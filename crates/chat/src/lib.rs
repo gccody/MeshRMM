@@ -32,6 +32,8 @@ struct State {
     visible: bool,
     unread: usize,
     draft: String,
+    /// Who the other side is, as incoming messages say.
+    peer: String,
 }
 impl State {
     fn append(&mut self, who: &str, text: &str, outgoing: bool) {
@@ -68,14 +70,17 @@ impl State {
 #[derive(Clone, Default)]
 pub struct ChatSession {
     state: Arc<Mutex<State>>,
-    peer: String,
 }
 impl ChatSession {
     pub fn with_peer(peer: &str) -> Self {
-        Self {
-            peer: peer.to_owned(),
-            ..Self::default()
-        }
+        let chat = Self::default();
+        chat.set_peer(peer);
+        chat
+    }
+    /// Names the other side for the messages it sends from now on, as when a
+    /// new technician connects.
+    pub fn set_peer(&self, peer: &str) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).peer = peer.to_owned();
     }
     pub fn set_available(&self, available: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -108,15 +113,12 @@ impl ChatSession {
             return;
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.append(
-            if self.peer.is_empty() {
-                "Agent user"
-            } else {
-                &self.peer
-            },
-            &text,
-            false,
-        );
+        let peer = if state.peer.is_empty() {
+            "Agent user".to_owned()
+        } else {
+            state.peer.clone()
+        };
+        state.append(&peer, &text, false);
         if !state.visible {
             state.unread = state.unread.saturating_add(1);
         }
@@ -295,6 +297,20 @@ mod popup_tests {
         assert_eq!(chat.unread(), 1);
         assert_eq!(chat.transcript(), ["Viewer: Hello 👋"]);
     }
+    #[test]
+    fn a_new_peer_names_the_messages_it_sends() {
+        let chat = ChatSession::with_peer("Ada");
+        chat.receive("Hi".into());
+        chat.clone().set_peer("Grace");
+        chat.receive("Hello".into());
+        let from: Vec<_> = chat
+            .messages()
+            .into_iter()
+            .map(|message| message.from)
+            .collect();
+        assert_eq!(from, ["Ada", "Grace"]);
+    }
+
     #[test]
     fn messages_say_who_wrote_them() {
         let chat = ChatSession::with_peer("Ada");

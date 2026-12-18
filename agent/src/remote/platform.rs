@@ -205,6 +205,9 @@ impl PlatformScreenStreamer {
         connection_notification: Option<super::connection_notification::ConnectionNotification>,
         credential_store: std::path::PathBuf,
     ) -> Self {
+        let direct_chat = meshrmm_chat::ChatSession::with_peer(
+            &meshrmm_protocol::session_viewer_name(&viewer_name),
+        );
         let (inner, connection_notification) = if capture_as_active_user {
             (
                 CaptureBackend::Desktop(Box::new(
@@ -249,7 +252,7 @@ impl PlatformScreenStreamer {
                     Box::new(meshrmm_file_transfer::windows::drop_files),
                 )
             }),
-            direct_chat: meshrmm_chat::ChatSession::with_peer("Viewer"),
+            direct_chat,
             direct_input: Arc::new(Mutex::new(super::input::WindowsInputController::new())),
             // Service workers live in non-interactive Session 0. Their clipboard
             // is neither the user's clipboard nor a safe place to perform

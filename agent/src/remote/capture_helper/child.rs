@@ -959,7 +959,8 @@ pub(super) fn run_chat_child(
     show_banner: bool,
 ) -> anyhow::Result<()> {
     let output = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
-    let chat = meshrmm_chat::ChatSession::with_peer("Viewer");
+    let chat =
+        meshrmm_chat::ChatSession::with_peer(&meshrmm_protocol::session_viewer_name(&viewer_name));
     let _indicator =
         crate::remote::indicator::SessionIndicator::show(&viewer_name, chat.clone(), show_banner)?;
     emit_child_event(&output, ChildEvent::InputStarted)?;
