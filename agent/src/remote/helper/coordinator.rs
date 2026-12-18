@@ -1430,11 +1430,11 @@ impl Remote {
                 .to_string()
                 .starts_with(super::platform::GNOME_CAPTURE_REFUSED)
         });
-        let Some(session) = helper
-            .login_session
-            .clone()
-            .filter(|_| refused && !helper.login_window)
-        else {
+        if refused && helper.login_window {
+            return started
+                .map_err(|error| error.context(crate::remote::sender_failure::SignInScreen));
+        }
+        let Some(session) = helper.login_session.clone().filter(|_| refused) else {
             return started;
         };
         super::platform::sessions::Logind::connect()?

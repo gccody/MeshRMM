@@ -304,3 +304,8 @@ test("displays are listed by desktop session, numbered within each", () => {
   assert.equal(sessionLabel("Background"), "Background");
   assert.equal(sessionLabel({ Graphical: { id: "c2", user: "bob", kind: "wayland" } }), "bob (wayland)");
 });
+
+test("a device at its sign-in screen says so", () => {
+  assert.match(signalErrorText("the device shows its sign-in screen", "sign_in_required"), /sign-in screen.*Someone has to sign in at the device/);
+  assert.equal(disposition({ kind: "agent", message: "", code: "sign_in_required" }, true, 0, 0), "retry");
+});

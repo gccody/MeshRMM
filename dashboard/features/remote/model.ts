@@ -284,6 +284,8 @@ export function signalErrorText(message: string, code: string | undefined): stri
       return "The device refused this browser’s identity.";
     case "capture_unavailable":
       return "The device couldn’t capture its screen.";
+    case "sign_in_required":
+      return "The device is at its sign-in screen, which its desktop doesn’t let MeshRMM show. Someone has to sign in at the device before you connect.";
     default: {
       const text = message.trim();
       if (!text) return "The device ended the session.";

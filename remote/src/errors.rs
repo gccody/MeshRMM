@@ -157,6 +157,9 @@ pub fn user_message(error: &anyhow::Error) -> String {
         Cause::Session(FailureKind::AgentReported(Some(SignalErrorCode::ConnectionDeclined))) => {
             "The person at the remote computer declined the connection."
         }
+        Cause::Session(FailureKind::AgentReported(Some(SignalErrorCode::SignInRequired))) => {
+            "The remote computer is at its sign-in screen, which its desktop doesn't let MeshRMM show. Someone has to sign in at the computer before you connect."
+        }
         Cause::Session(FailureKind::AgentReported(Some(SignalErrorCode::IdentityMismatch))) => {
             // The receiver turns this code into an identity error; kept for completeness.
             "The device's identity did not match the identity this viewer trusts, so the connection was stopped. If the device was reinstalled, trust its new identity first."
@@ -258,6 +261,7 @@ mod tests {
             FailureKind::AgentReported(Some(SignalErrorCode::IdentityMismatch)),
             FailureKind::AgentReported(Some(SignalErrorCode::CaptureUnavailable)),
             FailureKind::AgentReported(Some(SignalErrorCode::ConnectionDeclined)),
+            FailureKind::AgentReported(Some(SignalErrorCode::SignInRequired)),
             FailureKind::AgentReported(Some(SignalErrorCode::Unknown)),
         ];
         for kind in kinds {
