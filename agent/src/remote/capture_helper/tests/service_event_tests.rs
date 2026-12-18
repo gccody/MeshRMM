@@ -287,3 +287,28 @@ fn forged_event_before_start_fails_startup() {
     assert!(result.startup.is_err());
     assert!(matches!(result.status, Some(Err(_))));
 }
+
+#[test]
+fn helper_log_lines_keep_their_level() {
+    assert_eq!(
+        helper_log_line(
+            "2026-12-18T02:00:00.123456Z  INFO meshrmm-desktop-capture meshrmm_agent::remote: sent 30 frames"
+        ),
+        Some((
+            tracing::Level::INFO,
+            "meshrmm-desktop-capture meshrmm_agent::remote: sent 30 frames"
+        ))
+    );
+    assert_eq!(
+        helper_log_line("2026-12-18T02:00:00.123456Z ERROR main x: failed").map(|(level, _)| level),
+        Some(tracing::Level::ERROR)
+    );
+    // What isn't the helper's log stays a warning.
+    assert_eq!(
+        helper_log_line("thread 'main' panicked at src/main.rs:1:1:"),
+        None
+    );
+    assert_eq!(helper_log_line("error: something info went wrong"), None);
+    assert_eq!(helper_log_line("2026-12-18T02:00:00Z"), None);
+    assert_eq!(helper_log_line("2026-12-18T02:00:00Z LOUD message"), None);
+}
