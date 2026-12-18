@@ -565,6 +565,7 @@ impl crate::remote::linux::input::DisplayServerInput for MutterInput {
         x: i32,
         y: i32,
         display: &meshrmm_protocol::Display,
+        _desktop: (i32, i32, u32, u32),
     ) -> anyhow::Result<()> {
         let (stream, x, y) = {
             let remote = REMOTE_INPUT.lock().unwrap_or_else(|e| e.into_inner());

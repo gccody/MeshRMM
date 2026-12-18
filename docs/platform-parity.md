@@ -409,7 +409,7 @@ yet.
 | Quality presets, grayscale Ultra data saver | Yes | Yes | Yes |
 | Choose a monitor | Yes | Yes | Yes |
 | All displays in one view | Yes | Yes | X11, GNOME, KDE and wlroots, at mixed scales too |
-| Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, another seat's |
+| Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, KWin, sway and Hyprland off the console, another seat's |
 | Follows the user to sign-in, lock and UAC screens | Yes | Lock screen yes; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland's login screen from the display controller, its lock screen by unlocking |
 | Follows a switch of user at the console | Yes | Yes | Yes |
 | Virtual monitor when none is connected | Yes (SudoVDA), x64 only | Yes (`CGVirtualDisplay`), not run on a Mac | Partly: GNOME, KDE and sway; not X11 |
@@ -501,15 +501,25 @@ yet.
   as Windows offers Remote Desktop sessions, named by user and kind, such
   as `alice (xrdp :10)`: xrdp and VNC sessions, an X server a user runs
   outside logind (`Xvfb`, a `vncserver` started from a shell), GNOME remote
-  login and headless sessions (Wayland with no seat), and the active
-  session of another seat. Their helpers capture them as any session, and
-  inject the viewer's input into their display server, which reads no
-  uinput device: XTEST on X11, Mutter's remote desktop session on GNOME
-  (`agent/src/remote/linux/sessions.rs`, `agent/src/remote/linux/xtest.rs`).
+  login and headless sessions (Wayland with no seat), a KWin, sway or
+  Hyprland session off `seat0` (a headless sway or a `kwin_wayland
+  --virtual` started over SSH, KRdp's), and the active session of another
+  seat, named by compositor and socket, such as `alice (sway wayland-1)`.
+  Their helpers capture them as any session, and inject the viewer's input
+  into their display server, which reads no uinput device: XTEST on X11,
+  Mutter's remote desktop session on GNOME, a `zwp_virtual_keyboard_v1`
+  and a `zwlr_virtual_pointer_v1` on sway and Hyprland, and
+  `org_kde_kwin_fake_input` on KWin, which KWin lends the Agent because its
+  desktop file asks for it (`agent/src/remote/linux/sessions.rs`,
+  `agent/src/remote/linux/xtest.rs`,
+  `agent/src/remote/linux/wayland_input.rs`). A logind session of type
+  `tty`, as greetd's greeters start one for a typed command and `startx`
+  leaves one, counts as the Wayland or X11 session whose compositor or X
+  server runs in it (`agent/src/remote/linux/compositors.rs`).
   Not offered: the other sessions on `seat0`, which wait on their virtual
   terminals and draw nothing until switched to; a login screen off
-  `seat0`; Wayland sessions off `seat0` whose compositor is not GNOME's,
-  which have no way in for input; and X servers run as root. As for Remote
+  `seat0`; Wayland sessions off `seat0` of other compositors, such as
+  Weston, which have no way in for input; and X servers run as root. As for Remote
   Desktop sessions, audio and Ctrl+Alt+Del are the console's, and close
   actions act on the console's user.
   A Mac offers only the console. WindowServer composites only the session
@@ -579,8 +589,21 @@ yet.
   keeping the session awake. Without a GPU hyprlock draws only black, but
   it still locks and takes the password. ReGreet 0.5.0, built from source
   and run in sway, is followed and filled like gtkgreet; gtklock 4.0.0 is
-  recognised, approves a connection while it locks and is filled; Ubuntu
-  26.04 doesn't package waylock, which hasn't been tried. When SDDM's KWin
+  recognised, approves a connection while it locks and is filled; waylock
+  1.5.0, built from source with Ubuntu's Zig 0.15 (later releases need Zig
+  0.16 or 0.17, which Ubuntu 26.04 doesn't package), is recognised and
+  filled. Off the console, a headless sway 1.11 and a `kwin_wayland
+  --virtual` of Plasma 6.6.7, each started over SSH, were viewed, driven
+  and filled: swaylock, gtklock and waylock in the sway, Plasma's lock
+  screen in the KWin. KWin lends a session started that way its screencast
+  only with OpenGL compositing, which this GPU-less VM got only from Mesa's
+  software renderer, and its fake input only once the user's KService cache
+  lists the Agent's desktop file, which `kbuildsycoca6` builds only with
+  Plasma's `XDG_MENU_PREFIX`: a Plasma session sets both. Hyprland
+  couldn't start off the console without a GPU, so its virtual keyboard
+  and pointer were tried only through sway's. Plasma started from
+  gtkgreet's typed command, and Plasma on X11 from `startx`, both logind
+  `tty` sessions, were viewed and their lock screens filled. When SDDM's KWin
   refuses its screencast, the login screen is read from the display
   controller as GDM's is, each monitor placed and scaled as KWin places it
   (`agent/src/remote/linux/capture/kms.rs`). All displays and the pointer on each monitor were checked on
@@ -746,11 +769,14 @@ yet.
   locked and idle. Greeters report no idle time to logind, so X11 sessions
   use the X server's; a Wayland greeter that sets no idle hint keeps asking
   until the timeout (`agent/src/remote/linux/approval.rs`). swaylock and
-  the other `ext-session-lock` lockers (gtklock, hyprlock, waylock) tell
-  logind nothing, so the session also counts as locked while one of them
-  runs in it. That means a copy that root installed, run by the session's
-  user, connected to the session's compositor, and running for at least a
-  second (`agent/src/remote/linux/screen_locker.rs`). wlroots compositors
+  the other `ext-session-lock` lockers (gtklock, hyprlock, waylock), and on
+  X11 i3lock and xsecurelock, tell logind nothing, so the session also
+  counts as locked while one of them runs in it. That means a copy that
+  root installed, run by the session's user, connected to the session's
+  compositor or X server, and running for at least a second
+  (`agent/src/remote/linux/screen_locker.rs`). Plasma's lock screen sets
+  logind's hint on Wayland and X11 alike. light-locker hands the lock to
+  LightDM's greeter, which is a login screen. wlroots compositors
   and Hyprland set no idle hint either, so a Wayland session also counts
   the input idle time its compositor reports through `ext-idle-notify-v1`
   (`agent/src/remote/linux/wayland_idle.rs`).
@@ -836,11 +862,12 @@ yet.
   screen reader flag on for the fill and off again, and KDE's polkit dialog
   is filled only while the desktop's accessibility support is on. The
   lockers of wlroots compositors and Hyprland (swaylock, gtklock, hyprlock,
-  waylock) aren't on the bus at all, and Plasma's lock screen can't be told
-  from other programs there: the Agent types the password into them
-  through its virtual keyboard and presses Enter, once the coordinator has
-  checked the locker's process as root. uinput reaches only the console,
-  and the Agent offers no wlroots or KWin session off it. Linux lock
+  waylock) and X11's i3lock and xsecurelock aren't on the bus at all, and
+  Plasma's lock screen can't be told from other programs there: the Agent
+  types the password into them and presses Enter, once the coordinator has
+  checked the locker's process as root, through uinput on the console and
+  through the session's display server off it (XTEST, a virtual keyboard,
+  KWin's fake input). Linux lock
   screens and polkit agents run as the signed-in user, as does the helper
   that fills them, so that user could read a credential filled there; on
   Windows and macOS they can't. See [credential

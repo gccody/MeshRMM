@@ -234,11 +234,24 @@ impl Devices {
 /// server reads no uinput device: an xrdp, VNC or headless session, or
 /// another seat's. Keys and buttons are evdev codes.
 pub(crate) trait DisplayServerInput: Send {
+    /// Makes the input devices the display server gives keys to, where it
+    /// has its own, before anything reads its keymap: a Wayland session with
+    /// no keyboard has none until the Agent's virtual keyboard joins.
+    fn prepare(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn key(&mut self, code: u16, pressed: bool) -> anyhow::Result<()>;
     fn button(&mut self, code: u16, pressed: bool) -> anyhow::Result<()>;
     /// Moves the pointer to a point of the desktop's logical layout on
-    /// `display`, the display the viewer sees.
-    fn move_to(&mut self, x: i32, y: i32, display: &Display) -> anyhow::Result<()>;
+    /// `display`, the display the viewer sees. `desktop` is the bounding box
+    /// of every display, as [`display::bounds`] gives it.
+    fn move_to(
+        &mut self,
+        x: i32,
+        y: i32,
+        display: &Display,
+        desktop: (i32, i32, u32, u32),
+    ) -> anyhow::Result<()>;
     /// Turns the wheel by whole notches: up and right are positive.
     fn wheel(&mut self, horizontal: i32, vertical: i32) -> anyhow::Result<()>;
 }
@@ -444,10 +457,16 @@ impl InputController {
                 .active_display
                 .clone()
                 .context("remote input arrived before a display was selected")?;
+            let desktop = display::bounds(&self.displays).unwrap_or((
+                display.x,
+                display.y,
+                display.width,
+                display.height,
+            ));
             let Sink::DisplayServer(display_server) = &mut self.sink else {
                 unreachable!("the sink is the display server");
             };
-            return display_server.move_to(x.round() as i32, y.round() as i32, &display);
+            return display_server.move_to(x.round() as i32, y.round() as i32, &display, desktop);
         }
         let (x, y) = self.position(x, y)?;
         self.pointer_events(&[(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)])
@@ -569,6 +588,15 @@ impl InputController {
             );
         }
         Ok(())
+    }
+
+    /// Makes the display server's input devices, where it has its own
+    /// (`DisplayServerInput::prepare`).
+    pub(crate) fn prepare(&mut self) -> anyhow::Result<()> {
+        match &mut self.sink {
+            Sink::Uinput(_) => Ok(()),
+            Sink::DisplayServer(display_server) => display_server.prepare(),
+        }
     }
 
     /// Taps Shift, which types nothing and wakes a screen that blanked or

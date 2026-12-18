@@ -121,8 +121,9 @@ With a graphical session on the computer's screen, remote sessions too:
   whether the session is locked or at the login screen, and an X11 session's
   X server how long it has had no input (otherwise logind's idle hint). The
   lockers of wlroots compositors and Hyprland (swaylock, gtklock, hyprlock,
-  waylock) tell logind nothing, so a session in which one of them runs
-  counts as locked, and a Wayland session's compositor reports its idle
+  waylock), and X11's i3lock and xsecurelock, tell logind nothing, so a
+  session in which one of them runs counts as locked, and a Wayland
+  session's compositor reports its idle
   time through `ext-idle-notify-v1`. A console with no session at all, as
   on a server, counts as locked and idle.
 - **[Maintenance controls](maintenance-controls.md).** Blocking the user's
@@ -180,16 +181,35 @@ Remote Desktop sessions:
 | A user's own `Xvfb`, `Xephyr` or `Xnest` | its process, serving no logind session | `Xvfb :99` | XTEST |
 | GNOME remote login (GNOME 46 and later) | a logind Wayland session with no seat, marked remote | `GNOME remote login` | Mutter's remote desktop session |
 | GNOME headless (`gnome-shell --headless`) | a logind Wayland session with no seat | `GNOME headless` | Mutter's remote desktop session |
-| Another seat's active session | a logind session on a seat other than `seat0` | the seat, `seat1` | XTEST; GNOME through Mutter |
+| KDE Plasma off the console (KRdp, `kwin_wayland --virtual`) | a logind Wayland session not on `seat0` whose KWin listens on a socket | `KWin wayland-0` | KWin's `org_kde_kwin_fake_input` |
+| sway or Hyprland off the console (a headless sway) | a logind Wayland session not on `seat0` whose compositor listens on a socket | `sway wayland-1` | `zwp_virtual_keyboard_v1`, `zwlr_virtual_pointer_v1` |
+| Another seat's active session | a logind session on a seat other than `seat0` | the seat, `seat1` | XTEST; GNOME through Mutter; KWin, sway and Hyprland as off the console |
+
+A logind session of type `tty`, which greetd's greeters start for a typed
+command and SSH logins are, counts as a Wayland session when a compositor
+listens in it, and as an X11 session when an X server runs in it, as
+`startx` leaves one. The Agent finds a compositor by the Wayland socket it
+listens on (`/run/user/<uid>/wayland-*`), and its session by its cgroup's
+`session-N.scope`, else its `XDG_SESSION_ID`
+(`agent/src/remote/linux/compositors.rs`). A session's helper is given that
+compositor's socket, so a user with two compositors, each in its own
+session, has two helpers, each on its own compositor.
 
 Choosing one of its displays moves the session there: capture, input,
 clipboard, files and chat use that session's helper, and the console's
 helper is left as when the console changes. The viewer's input goes to the
 session's own display server, which reads none of the coordinator's uinput
 devices: XTEST makes the X server deliver it from its `Virtual core XTEST`
-devices, which the session's helper then counts as the viewer's, and a GNOME
+devices, which the session's helper then counts as the viewer's, a GNOME
 session's capture runs inside a Mutter remote desktop session that also
-takes the input, as GNOME's own remote desktop server does. The helper runs
+takes the input, as GNOME's own remote desktop server does, and sway,
+Hyprland and KWin take it from a virtual keyboard and pointer of the
+helper's own, as `wtype` and KDE Connect send theirs
+(`agent/src/remote/linux/wayland_input.rs`). A virtual keyboard carries
+the session's keymap, or where the compositor has no keyboard yet, as a
+headless sway may not, the one `XKB_DEFAULT_LAYOUT` names, else a US
+keyboard's; text and passwords are planned in the keymap it carries. KWin
+reads its fake input with its own keymap. The helper runs
 as the session's user, so it reaches no other session. Audio and
 Ctrl+Alt+Del are the console's, Block input blocks the computer's own
 keyboard and pointer, and close actions act on the console's user. When such a session ends, the remote session shows the console again
@@ -200,15 +220,18 @@ offered session.
 Not offered: the other sessions on `seat0`, such as a user switched away
 from, which wait on their virtual terminals and draw nothing until they are
 switched to; a login screen off `seat0`, such as GNOME's remote login
-greeter; Wayland sessions off `seat0` whose compositor is not GNOME's
-(KDE's KRdp, a headless sway), where the Agent can't inject input yet: it
-doesn't use wlroots' and Hyprland's virtual keyboard and pointer protocols
-(`zwp_virtual_keyboard_v1`, `zwlr_virtual_pointer_v1`) or KWin's fake
-input; another seat's inactive session; and X servers run as root,
-which serve no user's desktop.
+greeter; Wayland sessions off `seat0` of other compositors, such as
+Weston, which offer no way in for input; another seat's inactive session;
+and X servers run as root, which serve no user's desktop.
 
-KWin lends its screencast interface only to programs a desktop file names,
-so the installer adds `/usr/share/applications/meshrmm-agent.desktop`.
+KWin lends its screencast interface and its fake input only to programs a
+desktop file names, so the installer adds
+`/usr/share/applications/meshrmm-agent.desktop`. KWin looks the file up in
+the user's KService cache, which lists applications only when it was
+built with Plasma's `XDG_MENU_PREFIX`; a Plasma session sets it, but a bare
+`kwin_wayland` started over SSH doesn't, and is lent neither until the
+user runs `XDG_MENU_PREFIX=plasma- kbuildsycoca6`. Its screencast needs
+OpenGL compositing too.
 SDDM's Wayland login screen runs a KWin of its own as the `sddm` user,
 which finds desktop files only through `${XDG_MENU_PREFIX}applications.menu`.
 SDDM sets no prefix and Kubuntu ships only `plasma-applications.menu`, so

@@ -13,6 +13,7 @@
 pub(crate) mod approval;
 mod capture;
 mod chat_window;
+mod compositors;
 pub(crate) mod credential_dialog;
 mod cursor;
 pub(crate) mod display;
@@ -39,6 +40,7 @@ pub(crate) mod tray;
 pub(crate) mod ui;
 mod wallpaper;
 mod wayland_idle;
+mod wayland_input;
 mod window;
 mod xkb;
 pub(crate) mod xtest;

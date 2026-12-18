@@ -135,7 +135,13 @@ impl DisplayServerInput for Xtest {
 
     /// X11 places displays in the root window's coordinates, so the point
     /// is the root window's.
-    fn move_to(&mut self, x: i32, y: i32, _display: &Display) -> anyhow::Result<()> {
+    fn move_to(
+        &mut self,
+        x: i32,
+        y: i32,
+        _display: &Display,
+        _desktop: (i32, i32, u32, u32),
+    ) -> anyhow::Result<()> {
         let clamp = |value: i32| value.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
         // Detail 0 makes the motion absolute.
         self.fake(xproto::MOTION_NOTIFY_EVENT, 0, clamp(x), clamp(y))
@@ -243,7 +249,9 @@ pub(crate) mod tests {
             height: 600,
             primary: true,
         };
-        xtest.move_to(123, 456, &display).unwrap();
+        xtest
+            .move_to(123, 456, &display, (0, 0, 1280, 1024))
+            .unwrap();
         xtest.sync();
         let pointer = connection.query_pointer(root).unwrap().reply().unwrap();
         assert_eq!((pointer.root_x, pointer.root_y), (123, 456));

@@ -14,11 +14,19 @@
 //! so they are not offered. A session with a display server of its own,
 //! which draws while it is not on the console, is offered as a session of
 //! its own (see [`Placement`]): xrdp and VNC sessions, an X server run
-//! outside logind, a GNOME remote login or headless session, and the active
-//! session of another seat. Its helper captures it, and injects the viewer's
-//! input into its display server itself: XTEST on X11, Mutter's remote
-//! desktop interface on GNOME. uinput devices reach only seat0's display
-//! server.
+//! outside logind, a GNOME remote login or headless session, a sway,
+//! Hyprland or KWin session off seat0 such as a headless sway started over
+//! SSH, and the active session of another seat. Its helper captures it, and
+//! injects the viewer's input into its display server itself: XTEST on X11,
+//! Mutter's remote desktop interface on GNOME, a virtual keyboard and
+//! pointer on sway and Hyprland, and fake input on KWin. uinput devices
+//! reach only seat0's display server.
+//!
+//! logind records the type `tty` for a session whose display manager or
+//! command named none, as gtkgreet's free-text command and an SSH login
+//! do. Such a session counts as a Wayland session while a compositor of its
+//! own listens on a Wayland socket (`compositors.rs`), and as an X11 one
+//! while an X server runs in it.
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -32,6 +40,8 @@ use anyhow::{Context, bail};
 use meshrmm_protocol::DesktopSession;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
+use super::compositors::{self, Compositor};
+use super::screen_locker::Server;
 use crate::remote::helper::coordinator::{Connection, Registry};
 
 const LOGIN1: &str = "org.freedesktop.login1";
@@ -106,6 +116,9 @@ pub(crate) struct Session {
     pub logind: bool,
     /// The virtual terminal it is on, when it is on one.
     pub vt: Option<u32>,
+    /// The compositor that draws it, for a Wayland session whose
+    /// compositor listens on a socket of its own.
+    pub compositor: Option<Compositor>,
 }
 
 /// What a graphical session is to a remote session.
@@ -119,13 +132,15 @@ pub(crate) enum Placement {
     Own(String),
     /// It draws nothing the Agent can capture and drive: an inactive session
     /// on another seat, a login screen off seat0, or a Wayland session off
-    /// seat0 whose compositor is not GNOME's.
+    /// seat0 whose compositor is none of GNOME's, KWin, sway and Hyprland.
     Unavailable,
 }
 
 impl Session {
     /// The session from logind's description of it: `None` unless it runs
-    /// a display server and is not closing.
+    /// a display server, or may (a user's or login screen's session of type
+    /// `tty`, until [`resolve`] finds its display server), and is not
+    /// closing.
     fn from_logind(
         id: String,
         uid: u32,
@@ -146,14 +161,20 @@ impl Session {
                 .unwrap_or(false)
         };
         let kind = text("Type");
-        if !matches!(kind.as_str(), "x11" | "wayland") || text("State") == "closing" {
+        let class = text("Class");
+        let may_draw = match kind.as_str() {
+            "x11" | "wayland" => true,
+            "tty" => matches!(class.as_str(), "user" | "user-early" | "greeter"),
+            _ => false,
+        };
+        if !may_draw || text("State") == "closing" {
             return None;
         }
         Some(Self {
             id,
             uid,
             user,
-            greeter: text("Class") == "greeter",
+            greeter: class == "greeter",
             display: text("Display"),
             kind,
             seat,
@@ -166,6 +187,7 @@ impl Session {
                 .get("VTNr")
                 .and_then(|value| u32::try_from(value).ok())
                 .filter(|&vt| vt > 0),
+            compositor: None,
         })
     }
 
@@ -185,6 +207,7 @@ impl Session {
             desktop: String::new(),
             logind: false,
             vt: None,
+            compositor: None,
         }
     }
 
@@ -197,11 +220,17 @@ impl Session {
         if self.greeter {
             return Placement::Unavailable;
         }
-        let gnome = self
-            .desktop
-            .split(':')
-            .any(|desktop| desktop.eq_ignore_ascii_case("gnome"));
-        let drivable = self.kind == "x11" || gnome;
+        let compositor = (self.kind == "wayland")
+            .then(|| {
+                compositors::drivable(
+                    self.compositor
+                        .as_ref()
+                        .map(|compositor| compositor.program.as_str()),
+                    &self.desktop,
+                )
+            })
+            .flatten();
+        let drivable = self.kind == "x11" || compositor.is_some();
         if !self.seat.is_empty() {
             // Another seat's active session draws on that seat's monitors.
             return if self.active && drivable {
@@ -213,18 +242,74 @@ impl Session {
         if self.kind == "x11" {
             return Placement::Own(x11_kind(&self.service, &self.display, x_server));
         }
-        if gnome {
-            return Placement::Own(
+        match compositor {
+            Some("GNOME") => Placement::Own(
                 if self.remote {
                     "GNOME remote login"
                 } else {
                     "GNOME headless"
                 }
                 .to_owned(),
-            );
+            ),
+            // sway, Hyprland or KWin, by its socket: `sway wayland-1`.
+            Some(name) => Placement::Own(match &self.compositor {
+                Some(compositor) => format!("{name} {}", compositor.socket_name()),
+                None => name.to_owned(),
+            }),
+            None => Placement::Unavailable,
         }
-        Placement::Unavailable
     }
+
+    /// The display server the session's helper is started on, from the
+    /// environment it is given.
+    fn server(&self, environment: &HashMap<String, String>) -> Option<Server> {
+        if self.kind == "wayland" {
+            let display = environment.get("WAYLAND_DISPLAY")?;
+            let socket = std::path::Path::new(display);
+            Some(Server::Wayland(if socket.is_absolute() {
+                socket.to_owned()
+            } else {
+                runtime_directory(self.uid).join(socket)
+            }))
+        } else {
+            environment.get("DISPLAY").cloned().map(Server::X11)
+        }
+    }
+}
+
+/// The sessions logind listed, with what it can't tell: the compositor of
+/// each Wayland session, and the display server of each session of type
+/// `tty`, which is left out unless it runs one. `compositors` and `servers`
+/// are the computer's Wayland compositors and X servers.
+fn resolve(logind: Vec<Session>, compositors: &[Compositor], servers: &[XServer]) -> Vec<Session> {
+    logind
+        .into_iter()
+        .filter_map(|mut session| {
+            // The session's own compositor: the first started, should a
+            // program in it run another, nested one.
+            session.compositor = compositors
+                .iter()
+                .filter(|compositor| {
+                    compositor.uid == session.uid
+                        && compositor.session.as_deref() == Some(session.id.as_str())
+                })
+                .min_by_key(|compositor| compositor.pid)
+                .cloned();
+            if session.kind != "tty" {
+                return Some(session);
+            }
+            if session.compositor.is_some() {
+                session.kind = "wayland".to_owned();
+            } else {
+                let server = servers
+                    .iter()
+                    .find(|server| server.session.as_deref() == Some(session.id.as_str()))?;
+                session.kind = "x11".to_owned();
+                session.display = server.display.clone();
+            }
+            Some(session)
+        })
+        .collect()
 }
 
 /// What an X11 session off seat0 is, by the PAM service that opened it or
@@ -262,6 +347,9 @@ pub(crate) struct XServer {
     pub on_terminal: bool,
     /// Whether it is xrdp's Xorg, which reads xrdp's configuration.
     pub xrdp: bool,
+    /// The logind session it runs in, as `startx` runs one in a text
+    /// console's session.
+    pub session: Option<String>,
 }
 
 impl XServer {
@@ -303,6 +391,7 @@ impl XServer {
             authority: value_of("-auth"),
             on_terminal,
             xrdp,
+            session: None,
         })
     }
 }
@@ -336,7 +425,9 @@ pub(crate) fn x_servers(proc: &std::path::Path) -> Vec<XServer> {
         .filter_map(|entry| {
             let uid = entry.metadata().ok()?.uid();
             let command_line = std::fs::read(entry.path().join("cmdline")).ok()?;
-            XServer::parse(uid, &command_line)
+            let mut server = XServer::parse(uid, &command_line)?;
+            server.session = compositors::session_of(&entry.path());
+            Some(server)
         })
         .collect()
 }
@@ -395,6 +486,17 @@ impl Logind {
 
     /// The sessions that run a display server.
     pub(crate) fn graphical_sessions(&self) -> anyhow::Result<Vec<Session>> {
+        let proc = std::path::Path::new("/proc");
+        self.graphical_sessions_with(&compositors::compositors(proc), &x_servers(proc))
+    }
+
+    /// The sessions that run a display server, of the computer's Wayland
+    /// `compositors` and X `servers`.
+    fn graphical_sessions_with(
+        &self,
+        compositors: &[Compositor],
+        servers: &[XServer],
+    ) -> anyhow::Result<Vec<Session>> {
         let listed: Vec<(String, u32, String, String, OwnedObjectPath)> = self
             .bus
             .call_method(
@@ -415,7 +517,7 @@ impl Logind {
             };
             sessions.extend(Session::from_logind(id, uid, user, seat, &properties));
         }
-        Ok(sessions)
+        Ok(resolve(sessions, compositors, servers))
     }
 
     /// The ID of seat0's active session.
@@ -575,7 +677,11 @@ fn every_session(
 
 impl Supervisor {
     fn poll(&mut self) -> anyhow::Result<()> {
-        let logind = self.logind.graphical_sessions()?;
+        let proc = std::path::Path::new("/proc");
+        let servers = x_servers(proc);
+        let logind = self
+            .logind
+            .graphical_sessions_with(&compositors::compositors(proc), &servers)?;
         let active = self.logind.active_session()?;
         let console = active.filter(|id| logind.iter().any(|session| session.id == *id));
         let mut current = CONSOLE.lock().unwrap_or_else(|e| e.into_inner());
@@ -587,7 +693,6 @@ impl Supervisor {
             *current = console;
         }
         drop(current);
-        let servers = x_servers(std::path::Path::new("/proc"));
         let sessions = every_session(logind, &servers);
 
         // Helpers whose session ended or changed what it is offered as, or
@@ -708,10 +813,17 @@ impl Supervisor {
             session.uid,
             offered.clone(),
         );
+        // An X server outside logind has no logind session for a screen
+        // locker's environment to name.
+        let login_session = session.logind.then(|| id.clone());
+        let server = session.server(&environment);
         std::thread::Builder::new()
             .name("meshrmm-helper-attach".into())
-            .spawn(move || match registry.attach(coordinator, uid, Some(id.clone()), attached_as) {
+            .spawn(move || match registry.attach(coordinator, uid, login_session, attached_as) {
                 Ok(attached) => {
+                    if let Some(server) = server {
+                        attached.set_server(server);
+                    }
                     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(attached);
                 }
                 Err(error) => {
@@ -941,6 +1053,19 @@ fn session_environment(
             None => fallback_environment(session)?,
         },
     );
+    // A Wayland session is its own compositor's, whichever socket its
+    // processes name. sway tells only the programs it starts where its IPC
+    // socket is, which it names by its user and process.
+    if let Some(compositor) = &session.compositor
+        && compositor.socket.parent() == Some(runtime_directory(session.uid).as_path())
+    {
+        chosen.insert("WAYLAND_DISPLAY".to_owned(), compositor.socket_name());
+        let ipc = runtime_directory(session.uid)
+            .join(format!("sway-ipc.{}.{}.sock", session.uid, compositor.pid));
+        if compositor.program == "sway" && !chosen.contains_key("SWAYSOCK") && ipc.exists() {
+            chosen.insert("SWAYSOCK".to_owned(), ipc.to_string_lossy().into_owned());
+        }
+    }
     // An X11 session's display comes from logind when its processes say none.
     if session.kind == "x11" && !session.display.is_empty() {
         chosen
@@ -1002,8 +1127,9 @@ fn session_variables(
 /// the session's own processes, 2 for the user's service manager, 1 for
 /// another of the user's processes, `None` for one that belongs to another
 /// session or, in an X11 session whose display is known, names another
-/// display. An X server outside logind has no session of its own, so the
-/// processes of the shell that started it count.
+/// display, or in a Wayland session whose compositor is known, another
+/// compositor's socket. An X server outside logind has no session of its
+/// own, so the processes of the shell that started it count.
 fn environment_rank(
     session: &Session,
     environment: &HashMap<String, String>,
@@ -1014,6 +1140,19 @@ fn environment_rank(
         && environment
             .get("DISPLAY")
             .is_some_and(|display| !same_display(display, &session.display))
+    {
+        return None;
+    }
+    if let Some(compositor) = &session.compositor
+        && environment.get("WAYLAND_DISPLAY").is_some_and(|display| {
+            let socket = std::path::Path::new(display);
+            let socket = if socket.is_absolute() {
+                socket.to_owned()
+            } else {
+                runtime_directory(session.uid).join(socket)
+            };
+            socket != compositor.socket
+        })
     {
         return None;
     }
@@ -1190,6 +1329,7 @@ mod tests {
             desktop: String::new(),
             logind: true,
             vt: None,
+            compositor: None,
         };
         let names = |session: &Session| {
             let mut names: Vec<String> = session_variables(session, environment.clone())
@@ -1234,6 +1374,7 @@ mod tests {
             desktop: String::new(),
             logind: true,
             vt: None,
+            compositor: None,
         };
         let mut environment = HashMap::new();
         environment.insert("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned());
@@ -1333,8 +1474,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(gdm.vt, Some(1));
-        // Sessions without a display server, or closing ones, are left out.
-        assert!(logind_session("", &[("Type", Value::from("tty"))]).is_none());
+        // Sessions without a display server, or closing ones, are left out;
+        // a user's session of type `tty` may run one (`resolve`).
+        assert!(logind_session("", &[("Type", Value::from("unspecified"))]).is_none());
+        assert!(
+            logind_session(
+                "",
+                &[
+                    ("Type", Value::from("tty")),
+                    ("Class", Value::from("manager"))
+                ]
+            )
+            .is_none()
+        );
+        assert_eq!(
+            logind_session(
+                "",
+                &[("Type", Value::from("tty")), ("Class", Value::from("user"))]
+            )
+            .map(|session| session.kind),
+            Some("tty".to_owned())
+        );
         assert!(
             logind_session(
                 "seat0",
@@ -1422,15 +1582,32 @@ mod tests {
             gnome(false).placement(None),
             Placement::Own("GNOME headless".into())
         );
-        // A Wayland compositor off seat0 that the Agent cannot drive.
-        let sway = session(
+        // sway, Hyprland and KWin off seat0 are driven through their own
+        // input protocols, and named by their socket when it is known.
+        let mut sway = session(
             "",
             &[
                 ("Type", Value::from("wayland")),
                 ("Desktop", Value::from("sway")),
             ],
         );
-        assert_eq!(sway.placement(None), Placement::Unavailable);
+        assert_eq!(sway.placement(None), Placement::Own("sway".into()));
+        sway.compositor = Some(compositor("sway", 1000, "wayland-1", Some("7")));
+        assert_eq!(
+            sway.placement(None),
+            Placement::Own("sway wayland-1".into())
+        );
+        let mut kwin = session("", &[("Type", Value::from("wayland"))]);
+        kwin.compositor = Some(compositor("kwin_wayland", 1000, "wayland-0", Some("7")));
+        assert_eq!(
+            kwin.placement(None),
+            Placement::Own("KWin wayland-0".into())
+        );
+        // A Wayland compositor off seat0 that the Agent cannot drive.
+        let mut weston = session("", &[("Type", Value::from("wayland"))]);
+        assert_eq!(weston.placement(None), Placement::Unavailable);
+        weston.compositor = Some(compositor("weston", 1000, "wayland-1", Some("7")));
+        assert_eq!(weston.placement(None), Placement::Unavailable);
         // A login screen off seat0.
         let greeter = session(
             "",
@@ -1452,6 +1629,155 @@ mod tests {
         };
         assert_eq!(seat1(true).placement(None), Placement::Own("seat1".into()));
         assert_eq!(seat1(false).placement(None), Placement::Unavailable);
+    }
+
+    fn compositor(program: &str, uid: u32, socket: &str, session: Option<&str>) -> Compositor {
+        Compositor {
+            pid: 4000 + uid,
+            uid,
+            program: program.to_owned(),
+            socket: PathBuf::from(format!("/run/user/{uid}/{socket}")),
+            session: session.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_tty_session_counts_as_the_display_server_it_runs() {
+        let tty = |id: &str, seat: &str, class: &str| {
+            Session::from_logind(
+                id.to_owned(),
+                1000,
+                "alice".to_owned(),
+                seat.to_owned(),
+                &logind_properties(&[
+                    ("Type", Value::from("tty")),
+                    ("Class", Value::from(class)),
+                    ("State", Value::from("active")),
+                    ("Active", Value::from(true)),
+                ]),
+            )
+        };
+        // A service manager's session never draws.
+        assert!(tty("9", "", "manager").is_none());
+        let sessions: Vec<Session> = [
+            // Plasma from gtkgreet's free-text command, on the console.
+            tty("3", "seat0", "user"),
+            // A headless sway started over SSH.
+            tty("5", "", "user"),
+            // startx from a text console.
+            tty("6", "seat0", "user"),
+            // A plain SSH login.
+            tty("8", "", "user"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let compositors = [
+            compositor("kwin_wayland", 1000, "wayland-0", Some("3")),
+            compositor("sway", 1000, "wayland-1", Some("5")),
+            // Another user's compositor in no session of theirs.
+            compositor("sway", 1001, "wayland-1", Some("8")),
+        ];
+        let mut startx = x_server("/usr/lib/xorg/Xorg :1 vt2 -keeptty").unwrap();
+        startx.session = Some("6".into());
+        let resolved = resolve(sessions, &compositors, &[startx]);
+        let kinds: Vec<(&str, &str, &str)> = resolved
+            .iter()
+            .map(|session| {
+                (
+                    session.id.as_str(),
+                    session.kind.as_str(),
+                    session.display.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("3", "wayland", ""),
+                ("5", "wayland", ""),
+                ("6", "x11", ":1")
+            ]
+        );
+        // Plasma on the console is the console; the headless sway is a
+        // session of its own.
+        assert_eq!(resolved[0].placement(None), Placement::Seat0);
+        assert_eq!(
+            resolved[1].placement(None),
+            Placement::Own("sway wayland-1".into())
+        );
+        assert_eq!(resolved[2].placement(None), Placement::Seat0);
+    }
+
+    #[test]
+    fn a_wayland_sessions_compositor_is_its_own_first_one() {
+        let session = logind_session(
+            "",
+            &[
+                ("Type", Value::from("wayland")),
+                ("State", Value::from("online")),
+            ],
+        )
+        .unwrap();
+        let mut nested = compositor("sway", 1000, "wayland-2", Some("7"));
+        nested.pid = 9000;
+        let resolved = resolve(
+            vec![session],
+            &[nested, compositor("Hyprland", 1000, "wayland-1", Some("7"))],
+            &[],
+        );
+        assert_eq!(
+            resolved[0].compositor.as_ref().map(Compositor::socket_name),
+            Some("wayland-1".into())
+        );
+        assert_eq!(
+            resolved[0].placement(None),
+            Placement::Own("Hyprland wayland-1".into())
+        );
+    }
+
+    #[test]
+    fn a_wayland_sessions_environment_names_its_own_compositor() {
+        let mut session = logind_session(
+            "",
+            &[
+                ("Type", Value::from("wayland")),
+                ("State", Value::from("online")),
+            ],
+        )
+        .unwrap();
+        session.compositor = Some(compositor("sway", 1000, "wayland-1", Some("7")));
+        let environment = |display: &str| {
+            HashMap::from([
+                ("WAYLAND_DISPLAY".to_owned(), display.to_owned()),
+                ("XDG_SESSION_ID".to_owned(), "7".to_owned()),
+            ])
+        };
+        assert_eq!(
+            environment_rank(&session, &environment("wayland-1"), || false),
+            Some(3)
+        );
+        assert_eq!(
+            environment_rank(&session, &environment("/run/user/1000/wayland-1"), || false),
+            Some(3)
+        );
+        // The service manager, which the console's compositor told of its
+        // own socket.
+        assert_eq!(
+            environment_rank(&session, &environment("wayland-0"), || true),
+            None
+        );
+        // The helper is started on that compositor, which a locker must be
+        // a client of.
+        assert_eq!(
+            session.server(&environment("wayland-1")),
+            Some(Server::Wayland("/run/user/1000/wayland-1".into()))
+        );
+        session.kind = "x11".into();
+        assert_eq!(
+            session.server(&HashMap::from([("DISPLAY".to_owned(), ":3".to_owned())])),
+            Some(Server::X11(":3".into()))
+        );
     }
 
     #[test]

@@ -11,11 +11,17 @@ use anyhow::{Context as _, bail};
 
 /// `XKB_KEYMAP_FORMAT_TEXT_V1` and `XKB_COMPOSE_FORMAT_TEXT_V1`.
 const FORMAT_TEXT_V1: c_int = 1;
+const KEY_UP: c_int = 0;
 const KEY_DOWN: c_int = 1;
+/// `XKB_STATE_MODS_DEPRESSED`, `_LATCHED`, `_LOCKED` and
+/// `XKB_STATE_LAYOUT_EFFECTIVE`.
+const MODS_DEPRESSED: c_int = 1 << 0;
+const MODS_LATCHED: c_int = 1 << 1;
+const MODS_LOCKED: c_int = 1 << 2;
+const LAYOUT_EFFECTIVE: c_int = 1 << 7;
 const COMPOSE_COMPOSED: c_int = 2;
 
 /// `struct xkb_rule_names`.
-#[cfg(test)]
 #[repr(C)]
 struct RuleNames {
     rules: *const c_char,
@@ -34,10 +40,8 @@ struct Api {
     context_unref: unsafe extern "C" fn(*mut c_void),
     keymap_new_from_string:
         unsafe extern "C" fn(*mut c_void, *const c_char, c_int, c_int) -> *mut c_void,
-    #[cfg(test)]
     keymap_new_from_names:
         unsafe extern "C" fn(*mut c_void, *const RuleNames, c_int) -> *mut c_void,
-    #[cfg(test)]
     keymap_get_as_string: unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_char,
     keymap_unref: unsafe extern "C" fn(*mut c_void),
     keymap_min_keycode: unsafe extern "C" fn(*mut c_void) -> u32,
@@ -48,6 +52,8 @@ struct Api {
     state_update_mask: unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32) -> c_int,
     state_update_key: unsafe extern "C" fn(*mut c_void, u32, c_int) -> c_int,
     state_key_get_one_sym: unsafe extern "C" fn(*mut c_void, u32) -> u32,
+    state_serialize_mods: unsafe extern "C" fn(*mut c_void, c_int) -> u32,
+    state_serialize_layout: unsafe extern "C" fn(*mut c_void, c_int) -> u32,
     keysym_to_utf32: unsafe extern "C" fn(u32) -> u32,
     utf32_to_keysym: unsafe extern "C" fn(u32) -> u32,
     compose_table_new_from_locale:
@@ -97,9 +103,7 @@ fn load() -> anyhow::Result<Api> {
         context_new: symbol!("xkb_context_new"),
         context_unref: symbol!("xkb_context_unref"),
         keymap_new_from_string: symbol!("xkb_keymap_new_from_string"),
-        #[cfg(test)]
         keymap_new_from_names: symbol!("xkb_keymap_new_from_names"),
-        #[cfg(test)]
         keymap_get_as_string: symbol!("xkb_keymap_get_as_string"),
         keymap_unref: symbol!("xkb_keymap_unref"),
         keymap_min_keycode: symbol!("xkb_keymap_min_keycode"),
@@ -110,6 +114,8 @@ fn load() -> anyhow::Result<Api> {
         state_update_mask: symbol!("xkb_state_update_mask"),
         state_update_key: symbol!("xkb_state_update_key"),
         state_key_get_one_sym: symbol!("xkb_state_key_get_one_sym"),
+        state_serialize_mods: symbol!("xkb_state_serialize_mods"),
+        state_serialize_layout: symbol!("xkb_state_serialize_layout"),
         keysym_to_utf32: symbol!("xkb_keysym_to_utf32"),
         utf32_to_keysym: symbol!("xkb_utf32_to_keysym"),
         compose_table_new_from_locale: symbol!("xkb_compose_table_new_from_locale"),
@@ -175,7 +181,6 @@ impl Context {
 
     /// Compiles the keymap of the XKB layouts and variants named, with the
     /// system's xkeyboard-config.
-    #[cfg(test)]
     pub(super) fn keymap_from_names(&self, layout: &str, variant: &str) -> anyhow::Result<Keymap> {
         let [rules, model, layout, variant] =
             ["evdev", "pc105", layout, variant].map(|name| CString::new(name).unwrap());
@@ -239,7 +244,6 @@ impl Keymap {
     }
 
     /// The keymap's text, as a Wayland compositor sends it.
-    #[cfg(test)]
     pub(super) fn text(&self) -> String {
         // SAFETY: the keymap is valid; the string is malloc'ed and freed here.
         unsafe {
@@ -308,6 +312,72 @@ impl State<'_> {
 }
 
 impl Drop for State<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the state is released once.
+        unsafe { (self.api.state_unref)(self.raw) };
+    }
+}
+
+/// A keyboard's modifiers and layout as `wl_keyboard.modifiers` carries
+/// them: depressed, latched and locked modifiers, and the layout (group).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Modifiers {
+    pub(super) depressed: u32,
+    pub(super) latched: u32,
+    pub(super) locked: u32,
+    pub(super) group: u32,
+}
+
+/// A keyboard state that follows the keys pressed on a keyboard of the
+/// keymap it was made from, as a display server's does: a Wayland virtual
+/// keyboard has to tell the compositor its modifiers itself. libxkbcommon's
+/// state holds its own reference to the keymap, so it outlives the
+/// [`Keymap`] wrapper.
+pub(super) struct TrackedState {
+    api: &'static Api,
+    raw: *mut c_void,
+}
+
+// SAFETY: the state is owned by this wrapper alone, used from one thread at
+// a time.
+unsafe impl Send for TrackedState {}
+
+impl TrackedState {
+    /// A state of `keymap` with no key down, in its first layout.
+    pub(super) fn new(keymap: &Keymap) -> anyhow::Result<Self> {
+        // SAFETY: the keymap is valid; the state takes a reference to it.
+        let raw = unsafe { (keymap.api.state_new)(keymap.raw) };
+        if raw.is_null() {
+            bail!("libxkbcommon could not create a keyboard state");
+        }
+        Ok(Self {
+            api: keymap.api,
+            raw,
+        })
+    }
+
+    /// Presses or releases `keycode` (an XKB keycode: evdev's plus 8), and
+    /// returns whether the modifiers or layout changed.
+    pub(super) fn key(&mut self, keycode: u32, pressed: bool) -> bool {
+        let direction = if pressed { KEY_DOWN } else { KEY_UP };
+        // SAFETY: the state is valid; an unknown keycode changes nothing.
+        unsafe { (self.api.state_update_key)(self.raw, keycode, direction) != 0 }
+    }
+
+    pub(super) fn modifiers(&self) -> Modifiers {
+        // SAFETY: the state is valid.
+        unsafe {
+            Modifiers {
+                depressed: (self.api.state_serialize_mods)(self.raw, MODS_DEPRESSED),
+                latched: (self.api.state_serialize_mods)(self.raw, MODS_LATCHED),
+                locked: (self.api.state_serialize_mods)(self.raw, MODS_LOCKED),
+                group: (self.api.state_serialize_layout)(self.raw, LAYOUT_EFFECTIVE),
+            }
+        }
+    }
+}
+
+impl Drop for TrackedState {
     fn drop(&mut self) {
         // SAFETY: the state is released once.
         unsafe { (self.api.state_unref)(self.raw) };

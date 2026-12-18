@@ -218,6 +218,14 @@ impl SessionKeymap {
     fn read() -> anyhow::Result<Self> {
         if capture::x11_session() {
             Self::x11()
+        } else if let Some(text) = super::wayland_input::virtual_keymap() {
+            // The helper's own virtual keyboard types the keys.
+            Ok(Self {
+                text,
+                layout: 0,
+                locked_mods: 0,
+                x11: None,
+            })
         } else if capture::wayland_session() {
             Ok(Self {
                 text: wayland_keymap()?,
@@ -265,7 +273,7 @@ impl SessionKeymap {
 }
 
 /// The keymap a Wayland compositor sends its clients' keyboards.
-fn wayland_keymap() -> anyhow::Result<String> {
+pub(super) fn wayland_keymap() -> anyhow::Result<String> {
     use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat};
     use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 

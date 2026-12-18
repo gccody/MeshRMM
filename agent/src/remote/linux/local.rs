@@ -642,12 +642,16 @@ impl LocalInput {
 
     /// Injects the viewer's input through the session's display server
     /// rather than uinput, for a session whose display server reads no
-    /// uinput device: XTEST on X11, Mutter's remote desktop session on GNOME.
+    /// uinput device: XTEST on X11, Mutter's remote desktop session on GNOME,
+    /// and on other Wayland compositors a virtual keyboard and pointer, or
+    /// KWin's fake input (`wayland_input.rs`).
     pub(crate) fn inject_into_display_server(&self) {
         let display_server: Box<dyn input::DisplayServerInput> = if capture::x11_session() {
             Box::new(super::xtest::Xtest::new())
-        } else {
+        } else if capture::gnome_session() {
             Box::new(capture::MutterInput)
+        } else {
+            Box::new(super::wayland_input::WaylandInput::new())
         };
         *self.controller.lock().unwrap_or_else(|e| e.into_inner()) =
             input::InputController::through(display_server);
@@ -656,6 +660,7 @@ impl LocalInput {
     /// The keys that type the start of `text` in the session's keyboard
     /// layout (`keyboard.rs`).
     pub(crate) fn plan_typing(&self, text: &str) -> KeyPlan {
+        self.prepare_input();
         self.keyboard
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -665,10 +670,35 @@ impl LocalInput {
     /// The keys that type all of `password` in the session's keyboard
     /// layout, for a screen locker (`keyboard.rs`).
     pub(crate) fn plan_password(&self, password: &str) -> anyhow::Result<KeyPlan> {
+        self.prepare_input();
         self.keyboard
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .plan_password(password)
+    }
+
+    /// Makes the display server's input devices before the session's
+    /// keymap is read: the keymap a compositor with no keyboard of its own
+    /// sends is the Agent's virtual keyboard's.
+    fn prepare_input(&self) {
+        if let Err(error) = self
+            .controller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prepare()
+        {
+            tracing::debug!(
+                error = format!("{error:#}"),
+                "could not make the session's input devices"
+            );
+        }
+    }
+
+    /// Types a planned password into the screen locker of this session,
+    /// through its display server, once the coordinator checked the locker:
+    /// for a session whose display server reads no uinput device.
+    pub(crate) fn type_into_locker(&self, plan: &KeyPlan) -> anyhow::Result<()> {
+        self.controller()?.type_into_locker(plan)
     }
 
     /// Unbinds the spare keys bound for the last plan.
