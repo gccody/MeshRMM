@@ -330,7 +330,7 @@ impl LocalInput {
         Ok(Self {
             controller,
             files: Mutex::default(),
-            chat: meshrmm_chat::ChatSession::with_peer("Viewer"),
+            chat: meshrmm_chat::ChatSession::default(),
             keep_awake: Mutex::new(None),
             wallpaper: Mutex::default(),
             clipboard: meshrmm_clipboard::ClipboardSync::new(false)
@@ -360,6 +360,8 @@ impl LocalInput {
             .blackout_message
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = session.blackout_message.clone();
+        self.chat
+            .set_peer(&meshrmm_protocol::session_viewer_name(&session.viewer_name));
         match ui::SessionIndicator::show(
             &session.viewer_name,
             self.chat.clone(),
