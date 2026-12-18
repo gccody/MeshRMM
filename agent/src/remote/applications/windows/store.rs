@@ -41,6 +41,7 @@ pub(super) fn uninstall(program: &Program) -> Attempt {
 }
 
 fn remove(program: &Program) -> windows::core::Result<Attempt> {
+    crate::win32::keep_mta();
     let manager = PackageManager::new()?;
     let packages = store_apps::listed(&manager)?
         .into_iter()
