@@ -342,7 +342,14 @@ fn end_one(info: &ProcessInfo, deadline: &Deadline) -> Result<(), ToolError> {
                 ),
             ));
         }
-        TerminateProcess(handle.0, 1).map_err(|error| tool_error(&error, &info.name))?;
+        if let Err(error) = TerminateProcess(handle.0, 1) {
+            // Windows refuses to end a process that has already exited, with
+            // access denied; it's gone, as asked.
+            if WaitForSingleObject(handle.0, 0) == WAIT_OBJECT_0 {
+                return Ok(());
+            }
+            return Err(tool_error(&error, &info.name));
+        }
         let wait = EXIT_WAIT.min(deadline.left());
         // An ended process may take a moment to go; it is ending regardless.
         let _ = WaitForSingleObject(handle.0, wait.as_millis() as u32) == WAIT_OBJECT_0;
