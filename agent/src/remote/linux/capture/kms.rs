@@ -7,7 +7,15 @@
 //! flip to a new buffer for every frame they draw. A buffer the encoder can
 //! import goes to it as a DMA-BUF; otherwise a linear buffer is mapped and
 //! read. The pointer, on a plane of its own, is drawn into frames read
-//! that way when the viewer wants it.
+//! that way when the viewer wants it, so a frame that shows it is read
+//! rather than imported when it can be.
+//!
+//! A display controller scans out what the panel shows: a monitor GNOME
+//! rotates or flips is turned back to the desktop's orientation on the CPU,
+//! so only linear buffers of such monitors can be read. GDM blanks its
+//! screens after a short idle time; while a capture runs, GNOME's session
+//! manager is told the login screen is busy, which keeps them lit and turns
+//! on those it blanked.
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -108,7 +116,41 @@ impl Backend for Kms {
         settings: CaptureSettings,
         sink: FrameSink,
     ) -> anyhow::Result<Box<dyn Stream>> {
-        KmsStream::start(output, settings, sink)
+        let transform = self
+            .mutter
+            .as_ref()
+            .and_then(|mutter| {
+                mutter
+                    .transforms()
+                    .inspect_err(|error| {
+                        tracing::debug!(
+                            error = format!("{error:#}"),
+                            "Mutter did not say how its displays are turned"
+                        );
+                    })
+                    .ok()
+            })
+            .and_then(|transforms| transforms.get(&output.name).copied())
+            .unwrap_or(0);
+        let lit = self.mutter.as_ref().and_then(|mutter| {
+            mutter
+                .keep_lit()
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "could not keep the login screen lit"
+                    );
+                })
+                .ok()
+        });
+        let mut stream = KmsStream::start(output, settings, sink, transform, lit)?;
+        stream.turn_watch = self.mutter.clone().map(|mutter| TurnWatch {
+            mutter,
+            connector: output.name.clone(),
+            transform,
+            checked: Instant::now(),
+        });
+        Ok(Box::new(stream))
     }
 }
 
@@ -123,14 +165,55 @@ struct Shared {
 struct KmsStream {
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
+    turn_watch: Option<TurnWatch>,
 }
+
+/// How a display GNOME turns is shown upright: the display controller
+/// keeps the buffer's size when the compositor turns the picture in it, so
+/// only GNOME says that it did.
+struct TurnWatch {
+    mutter: super::mutter::Mutter,
+    connector: String,
+    /// What the stream undoes.
+    transform: u32,
+    checked: Instant,
+}
+
+impl TurnWatch {
+    /// Whether GNOME turned the display another way since the stream
+    /// started, asked at most once a second.
+    fn turned(&mut self) -> Option<u32> {
+        if self.checked.elapsed() < TURN_CHECK_INTERVAL {
+            return None;
+        }
+        self.checked = Instant::now();
+        let now = self
+            .mutter
+            .transforms()
+            .ok()?
+            .get(&self.connector)
+            .copied()
+            .unwrap_or(0);
+        (now != self.transform).then_some(now)
+    }
+}
+
+/// How often a stream asks GNOME how its display is turned.
+const TURN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long a capture start waits for a blanked screen to light up.
+const WAKE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a screen that went dark is turned on again.
+const WAKE_INTERVAL: Duration = Duration::from_secs(2);
 
 impl KmsStream {
     fn start(
         output: &Output,
         settings: CaptureSettings,
         sink: FrameSink,
-    ) -> anyhow::Result<Box<dyn Stream>> {
+        transform: u32,
+        lit: Option<super::mutter::KeepLit>,
+    ) -> anyhow::Result<Self> {
         let shared = Arc::new(Shared {
             stopped: AtomicBool::new(false),
             capture_cursor: AtomicBool::new(settings.capture_cursor),
@@ -144,12 +227,20 @@ impl KmsStream {
             connector: output.name.clone(),
             size: (output.width, output.height),
             dark_sent: false,
+            transform,
             gpu: settings.gpu.clone(),
             sink,
             scratch: Vec::new(),
+            turned: Vec::new(),
             shown: None,
+            lit,
+            woken: None,
         };
-        reader.next(&shared)?;
+        // A screen that was blanked takes a moment to light up.
+        let deadline = Instant::now() + WAKE_TIMEOUT;
+        while !reader.next(&shared, Instant::now() >= deadline)? {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let interval = Duration::from_secs(1) / settings.frames_per_second.max(1);
         let thread_shared = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -158,7 +249,7 @@ impl KmsStream {
                 let shared = thread_shared;
                 while !shared.stopped.load(Ordering::SeqCst) {
                     let started = Instant::now();
-                    if let Err(error) = reader.next(&shared) {
+                    if let Err(error) = reader.next(&shared, true) {
                         *shared.ended.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(format!("{error:#}"));
                         return;
@@ -167,22 +258,37 @@ impl KmsStream {
                 }
             })
             .context("could not start the login screen's capture")?;
-        tracing::info!("capturing the login screen from the display controller");
-        Ok(Box::new(Self {
+        tracing::info!(
+            connector = output.name,
+            transform,
+            "capturing the login screen from the display controller"
+        );
+        Ok(Self {
             shared,
             thread: Some(thread),
-        }))
+            turn_watch: None,
+        })
     }
 }
 
 impl Stream for KmsStream {
     fn poll_ended(&mut self) -> Option<anyhow::Error> {
-        self.shared
+        if let Some(reason) = self
+            .shared
             .ended
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
-            .map(|reason| anyhow::anyhow!(reason))
+        {
+            return Some(anyhow::anyhow!(reason));
+        }
+        let watch = self.turn_watch.as_mut()?;
+        let now = watch.turned()?;
+        Some(anyhow::anyhow!(
+            "GNOME turned the login screen's display {} (transform {} to {now}); capturing it again",
+            watch.connector,
+            watch.transform
+        ))
     }
 
     fn set_cursor_capture(&mut self, enabled: bool) -> bool {
@@ -208,18 +314,29 @@ struct Reader {
     size: (u32, u32),
     /// Whether the black picture was sent.
     dark_sent: bool,
+    /// How the compositor turned or flipped the picture for the display
+    /// (`MetaMonitorTransform`), undone before frames are delivered.
+    transform: u32,
     /// Where frames the encoder can import go, until it fails to.
     gpu: Option<GpuFrames>,
     sink: FrameSink,
     /// A copy of the screen, for drawing the pointer into.
     scratch: Vec<u8>,
+    /// The screen turned back to the desktop's orientation.
+    turned: Vec<u8>,
     /// The buffers last delivered.
     shown: Option<kms::Shown>,
+    /// Keeps GNOME's screens lit while the capture runs.
+    lit: Option<super::mutter::KeepLit>,
+    /// When a dark screen was last turned on.
+    woken: Option<Instant>,
 }
 
 impl Reader {
     /// Asks for the screen and delivers it. Returns whether a frame came.
-    fn next(&mut self, shared: &Shared) -> anyhow::Result<bool> {
+    /// A dark screen is turned on; until it lights up, the first request
+    /// that may (`dark_frame`) delivers a black picture.
+    fn next(&mut self, shared: &Shared, dark_frame: bool) -> anyhow::Result<bool> {
         let cursor = shared.capture_cursor.load(Ordering::SeqCst);
         if shared.fresh.swap(false, Ordering::SeqCst) {
             self.shown = None;
@@ -229,11 +346,19 @@ impl Reader {
             cursor,
             shown: self.shown,
         })?;
+        if let Reply::Dark = reply
+            && let Some(lit) = &self.lit
+            && self
+                .woken
+                .is_none_or(|woken| woken.elapsed() >= WAKE_INTERVAL)
+        {
+            self.woken = Some(Instant::now());
+            lit.wake();
+        }
         match reply {
-            // Nothing was ever sent, so the screen is dark, as when the login
-            // screen blanked it: a black picture lets the stream start, and the
-            // technician's input lights the screen.
-            Reply::Unchanged if self.shown.is_none() && !self.dark_sent => {
+            // Nothing was ever sent and the screen is dark: a black picture
+            // lets the stream start, and the screen's next picture follows.
+            Reply::Dark if dark_frame && self.shown.is_none() && !self.dark_sent => {
                 self.dark_sent = true;
                 let (width, height) = self.size;
                 self.scratch.clear();
@@ -248,7 +373,7 @@ impl Reader {
                 });
                 Ok(true)
             }
-            Reply::Unchanged => Ok(false),
+            Reply::Unchanged | Reply::Dark => Ok(false),
             Reply::Frame(info) => {
                 anyhow::ensure!(
                     fds.len() == info.planes.len() + usize::from(info.cursor.is_some()),
@@ -270,7 +395,13 @@ impl Reader {
     fn deliver(&mut self, info: &FrameInfo, fds: &[OwnedFd], cursor: bool) -> anyhow::Result<()> {
         let timestamp_us = crate::remote::linux::monotonic_timestamp_us();
         let modifier = info.modifier.unwrap_or(DRM_FORMAT_MOD_INVALID);
-        if let Some(gpu) = &self.gpu
+        // The encoder takes the buffer as the panel shows it, with no
+        // pointer: a turned display, or a pointer the viewer wants drawn
+        // in, is read on the CPU instead when the buffer can be mapped.
+        let pointer = cursor && info.cursor.is_some();
+        let import = self.transform == 0 && !(pointer && info.mappable);
+        if import
+            && let Some(gpu) = &self.gpu
             && gpu
                 .formats
                 .iter()
@@ -303,6 +434,13 @@ impl Reader {
             self.gpu = None;
         }
         if !info.mappable {
+            if self.transform != 0 {
+                bail!(
+                    "{}: GNOME turns this display (transform {}), and its buffer is laid out for the GPU (modifier {modifier:#x}); the Agent turns only buffers it can read on the CPU",
+                    crate::remote::linux::UNCAPTURABLE,
+                    self.transform
+                );
+            }
             bail!(
                 "{}: the login screen's buffer is laid out for the GPU (modifier {modifier:#x}) and the encoder can't import it",
                 crate::remote::linux::UNCAPTURABLE
@@ -331,7 +469,7 @@ impl Reader {
             .cursor
             .filter(|_| cursor)
             .zip(fds.get(info.planes.len()));
-        let Some((pointer, pointer_fd)) = pointer else {
+        if pointer.is_none() && self.transform == 0 {
             (self.sink)(&RawFrame {
                 data: bytes,
                 width: visible.width,
@@ -341,7 +479,7 @@ impl Reader {
                 timestamp_us,
             });
             return Ok(());
-        };
+        }
         let row = visible.width as usize * 4;
         self.scratch.clear();
         for line in 0..visible.height as usize {
@@ -349,25 +487,85 @@ impl Reader {
             self.scratch.extend_from_slice(&bytes[from..from + row]);
         }
         drop(mapping);
-        if let Err(error) = draw_pointer(
-            &mut self.scratch,
-            (visible.width, visible.height),
-            layout,
-            &pointer,
-            pointer_fd,
-        ) {
+        if let Some((pointer, pointer_fd)) = pointer
+            && let Err(error) = draw_pointer(
+                &mut self.scratch,
+                (visible.width, visible.height),
+                layout,
+                &pointer,
+                pointer_fd,
+            )
+        {
             tracing::debug!(error = format!("{error:#}"), "could not draw the pointer");
         }
+        if self.transform == 0 {
+            (self.sink)(&RawFrame {
+                data: &self.scratch,
+                width: visible.width,
+                height: visible.height,
+                stride: row,
+                layout,
+                timestamp_us,
+            });
+            return Ok(());
+        }
+        let (width, height) = untransform(
+            &self.scratch,
+            (visible.width, visible.height),
+            self.transform,
+            &mut self.turned,
+        );
         (self.sink)(&RawFrame {
-            data: &self.scratch,
-            width: visible.width,
-            height: visible.height,
-            stride: row,
+            data: &self.turned,
+            width,
+            height,
+            stride: width as usize * 4,
             layout,
             timestamp_us,
         });
         Ok(())
     }
+}
+
+/// Turns `picture`, a tightly packed 32-bit `size` picture of what a
+/// display shows, back into the desktop's orientation, into `turned`: the
+/// compositor turned and flipped the desktop by `transform`
+/// (`MetaMonitorTransform`: 1 to 3 quarter turns counterclockwise, 4 to 7
+/// the same after a flip around the vertical axis). Returns its size.
+fn untransform(
+    picture: &[u8],
+    size: (u32, u32),
+    transform: u32,
+    turned: &mut Vec<u8>,
+) -> (u32, u32) {
+    let (width, height) = (size.0 as usize, size.1 as usize);
+    let quarter_turns = transform % 4;
+    let flipped = transform % 8 >= 4;
+    // The desktop's size: a quarter turn either way swaps the sides.
+    let (out_width, out_height) = if quarter_turns % 2 == 1 {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    turned.clear();
+    turned.resize(out_width * out_height * 4, 0);
+    for y in 0..out_height {
+        for x in 0..out_width {
+            // Where the desktop's (x, y) is on the display: flipped first,
+            // then turned counterclockwise, a quarter at a time.
+            let (mut sx, mut sy) = (if flipped { out_width - 1 - x } else { x }, y);
+            let mut side = out_width;
+            let mut other = out_height;
+            for _ in 0..quarter_turns {
+                (sx, sy) = (sy, side - 1 - sx);
+                std::mem::swap(&mut side, &mut other);
+            }
+            let from = (sy * width + sx) * 4;
+            let to = (y * out_width + x) * 4;
+            turned[to..to + 4].copy_from_slice(&picture[from..from + 4]);
+        }
+    }
+    (out_width as u32, out_height as u32)
 }
 
 /// How a DRM format's 32-bit pixels lie in memory, for the formats read on
@@ -466,6 +664,42 @@ fn blend_pointer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture whose pixels are numbered row by row.
+    fn numbered(width: u32, height: u32) -> Vec<u8> {
+        (0..width * height)
+            .flat_map(|pixel| [pixel as u8, 0, 0, 0])
+            .collect()
+    }
+
+    fn pixels(turned: &[u8]) -> Vec<u8> {
+        turned.chunks(4).map(|pixel| pixel[0]).collect()
+    }
+
+    #[test]
+    fn a_display_turned_a_quarter_is_shown_upright() {
+        // GNOME's transform 1 on a 3x2 panel: the desktop is 2 wide and 3
+        // tall, its top along the panel's left edge and its right edge
+        // along the panel's top, as a virtio-gpu panel showed GDM.
+        //   panel:  0 1 2      desktop:  3 0
+        //           3 4 5                4 1
+        //                                5 2
+        let mut turned = Vec::new();
+        let size = untransform(&numbered(3, 2), (3, 2), 1, &mut turned);
+        assert_eq!(size, (2, 3));
+        assert_eq!(pixels(&turned), [3, 0, 4, 1, 5, 2]);
+    }
+
+    #[test]
+    fn half_and_three_quarter_turns_undo_their_own() {
+        let mut turned = Vec::new();
+        assert_eq!(untransform(&numbered(3, 2), (3, 2), 2, &mut turned), (3, 2));
+        assert_eq!(pixels(&turned), [5, 4, 3, 2, 1, 0]);
+        assert_eq!(untransform(&numbered(3, 2), (3, 2), 3, &mut turned), (2, 3));
+        assert_eq!(pixels(&turned), [2, 5, 1, 4, 0, 3]);
+        assert_eq!(untransform(&numbered(3, 2), (3, 2), 0, &mut turned), (3, 2));
+        assert_eq!(pixels(&turned), [0, 1, 2, 3, 4, 5]);
+    }
 
     #[test]
     fn drm_formats_map_to_their_byte_order() {

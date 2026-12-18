@@ -172,6 +172,9 @@ export type SessionSnapshot = {
   path: ConnectionPath | null;
   // The device is typing text it was sent.
   typing: boolean;
+  // Why video waits while the console moves to another session, as when
+  // someone signs in at the login screen: a passing state, not a problem.
+  switching: string | null;
   settings: SessionSettings;
   idleMinutes: number | null;
   notice: Notice | null;
@@ -238,6 +241,9 @@ type Attempt = {
   configurations: number;
   capabilitiesSent: boolean;
   presentedAt: number | null;
+  // Frames drawn when the console last moved to another session; one more
+  // means video is back.
+  drawnAtSwitch: number;
   paused: boolean;
   pendingMove: { displayId: DisplayId; x: number; y: number } | null;
   timers: number[];
@@ -369,6 +375,7 @@ export class RemoteSession {
     cursor: "Default",
     path: null,
     typing: false,
+    switching: null,
     settings: savedSettings(),
     idleMinutes: null,
     notice: null,
@@ -500,7 +507,7 @@ export class RemoteSession {
     if (this.#bootstrap) endOnServer(this.#bootstrap);
     this.#close(null);
     this.#wake?.();
-    this.#update({ status: { state: "ended", message: "You ended the session.", byUser: true } });
+    this.#update({ status: { state: "ended", message: "You ended the session.", byUser: true }, switching: null });
     this.#dispose();
   }
 
@@ -837,7 +844,7 @@ export class RemoteSession {
     this.#ended = true;
     if (this.#bootstrap && failure.kind !== "superseded") endOnServer(this.#bootstrap);
     this.#close(null);
-    this.#update({ status: { state: "ended", message: failureText(failure), byUser: false } });
+    this.#update({ status: { state: "ended", message: failureText(failure), byUser: false }, switching: null });
     this.#dispose();
   }
 
@@ -884,7 +891,7 @@ export class RemoteSession {
       const delay = this.#backoff.delay();
       this.#failingSince ??= Date.now();
       let reconnecting = { state: "reconnecting", title: RECONNECT_TITLES[reconnectReason(failure)], since: this.#failingSince } as const;
-      this.#update({ status: { ...reconnecting, retryAt: null }, path: null });
+      this.#update({ status: { ...reconnecting, retryAt: null }, path: null, switching: null });
       // Resuming gives both ends new relay credentials and has the Agent
       // start its side again; the wait gives it time to.
       const resumed = await resume(bootstrap);
@@ -974,6 +981,7 @@ export class RemoteSession {
         configurations: 0,
         capabilitiesSent: false,
         presentedAt: null,
+        drawnAtSwitch: 0,
         paused: false,
         pendingMove: null,
         timers: [],
@@ -991,6 +999,7 @@ export class RemoteSession {
         maintenance: { available: false, inputBlocked: false, blackedOut: false },
         credentials: null,
         agentPointerDisplay: null,
+        switching: null,
         chat: { ...this.#snapshot.chat, available: false },
       });
       attempt.presenter.attach(this.#canvas);
@@ -1332,6 +1341,9 @@ export class RemoteSession {
       this.#update({ maintenance: { available: true, inputBlocked: message.MaintenanceState.agent_input_blocked, blackedOut: message.MaintenanceState.blacked_out } });
     } else if ("MaintenanceError" in message) {
       this.#update({ notice: problemNotice(`Maintenance control failed: ${message.MaintenanceError.reason}`) });
+    } else if ("Switching" in message) {
+      attempt.drawnAtSwitch = attempt.presenter.stats.drawn;
+      this.#update({ switching: message.Switching.reason });
     }
   }
 
@@ -1344,6 +1356,9 @@ export class RemoteSession {
     attempt.configurations += 1;
     const { displays, active_display_id: activeDisplayId, stream_id: streamId, format } = configuration;
     attempt.streams.set(streamId, format);
+    // A new stream is the new session's video, whichever of it and the
+    // Agent's word that the switch is over comes first.
+    if (this.#snapshot.switching !== null) this.#update({ switching: null });
     // Annotations can't be drawn on the background desktop.
     const active = displays.find((display) => display.id === activeDisplayId);
     const annotating = this.#snapshot.annotating && active?.session !== "Background";
@@ -1412,6 +1427,8 @@ export class RemoteSession {
     const now = nowUs();
     const received = attempt.receiver.poll(now);
     this.#decode(attempt, received.frames, received.requestKeyframe);
+    // Video came back without word from the Agent.
+    if (this.#snapshot.switching !== null && attempt.presenter.stats.drawn > attempt.drawnAtSwitch) this.#update({ switching: null });
     const streamId = attempt.keyframes.poll(now);
     if (streamId !== null) this.#send(attempt, { RequestKeyframe: { stream_id: streamId } });
   }

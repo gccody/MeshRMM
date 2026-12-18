@@ -106,6 +106,9 @@ pub(crate) enum Injection {
     Credential(super::platform::layout::KeyPlan),
     /// Release every key and button the coordinator is holding for a helper.
     Release,
+    /// Tap Shift, which wakes a login screen that blanked or drew its idle
+    /// curtain: display servers lift both on input alone.
+    Wake,
 }
 
 #[cfg(target_os = "linux")]
@@ -136,6 +139,7 @@ fn uinput_injector() -> Injector {
             Injection::Paste(display_id) => press_paste(&mut controller, display_id),
             Injection::Credential(plan) => controller.type_into_locker(&plan),
             Injection::Release => controller.release_all(),
+            Injection::Wake => controller.wake(),
         }
     })
 }
@@ -162,6 +166,10 @@ fn press_paste(
     }
     Ok(())
 }
+
+/// What the technician is told as the console moves to another session,
+/// until capture shows it or the Agent says what it waits for.
+const SWITCHING: &str = "Another session took the console. The remote session moves to it.";
 
 /// Who holds the console, whose helper a remote session uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1008,8 +1016,9 @@ pub(crate) struct Remote {
     check_password: fn(&str, &str) -> anyhow::Result<()>,
     /// The session whose helper the remote session waits for.
     waiting: Mutex<Option<Target>>,
-    /// What the technician is still to be told.
-    notice: Mutex<Option<String>>,
+    /// Why video waits for the session that took the console, while it
+    /// does: a passing state the viewer shows until capture resumes there.
+    switching: Mutex<Option<String>>,
     /// The offered session the viewer picked, whose helper the session uses
     /// instead of the console's.
     #[cfg(target_os = "linux")]
@@ -1134,7 +1143,7 @@ impl Remote {
             ui: Mutex::new(ui),
             moved: AtomicBool::new(false),
             waiting: Mutex::default(),
-            notice: Mutex::default(),
+            switching: Mutex::default(),
             #[cfg(target_os = "linux")]
             offered: Mutex::default(),
             #[cfg(target_os = "linux")]
@@ -1164,8 +1173,7 @@ impl Remote {
                     ?target,
                     "the offered session the remote session showed has no helper any more; showing the console"
                 );
-                *self.notice.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(target.waiting_notice());
+                self.set_switching(Some(target.waiting_notice()));
                 *offered = None;
                 self.moved.store(true, Ordering::SeqCst);
             }
@@ -1188,6 +1196,35 @@ impl Remote {
         let target = self.target();
         self.leave(current.take(), &target);
         self.attach(&mut current, target)
+    }
+
+    /// Says why video waits for the session that took the console, or with
+    /// `None` that it no longer does.
+    fn set_switching(&self, reason: Option<String>) {
+        let mut switching = self.switching.lock().unwrap_or_else(|e| e.into_inner());
+        if *switching != reason {
+            tracing::info!(
+                reason = reason.as_deref(),
+                "the remote session's switch to the console's session"
+            );
+            *switching = reason;
+        }
+    }
+
+    /// A capture start that failed while the session switches: the viewer
+    /// is told why it still waits, and capture control tries again.
+    fn still_switching(&self, error: &anyhow::Error) {
+        let switching = self
+            .switching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if switching {
+            self.set_switching(Some(format!(
+                "The session that took the console can't be shown yet: {error:#}. The remote \
+                 session keeps trying."
+            )));
+        }
     }
 
     /// Fails when another remote session took `helper` over: this one was
@@ -1239,8 +1276,7 @@ impl Remote {
                     ?target,
                     "the session to show has no session helper yet; waiting for it"
                 );
-                *self.notice.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(target.waiting_notice());
+                self.set_switching(Some(target.waiting_notice()));
                 *waiting = Some(target);
             }
             return Err(error);
@@ -1448,7 +1484,8 @@ impl Remote {
         });
         #[cfg(target_os = "linux")]
         let started = self.start_unlocked(&helper, started, display_id, settings);
-        match started? {
+        let started = started.inspect_err(|error| self.still_switching(error))?;
+        match started {
             Reply::Started {
                 displays,
                 active_display,
@@ -1456,6 +1493,7 @@ impl Remote {
                 virtual_display,
             } => {
                 self.moved.store(false, Ordering::SeqCst);
+                self.set_switching(None);
                 *self.capturing.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(Arc::clone(&helper));
                 #[cfg(target_os = "linux")]
@@ -1470,6 +1508,16 @@ impl Remote {
                     // into its own display server.
                     if helper.offered.is_none() {
                         self.inject_active_display(active_display.clone(), shown.clone());
+                    }
+                    // A login screen sitting idle has blanked, or GNOME's
+                    // shows a black curtain that only input lifts; its
+                    // helper keeps it from going idle again while it is
+                    // shown (`capture::kms`).
+                    if helper.login_window
+                        && helper.offered.is_none()
+                        && let Err(error) = (self.registry.inject)(Injection::Wake)
+                    {
+                        tracing::warn!(error = ?error, "could not wake the login screen");
                     }
                     (self.offer_with(&helper, shown), active_display)
                 };
@@ -1611,6 +1659,12 @@ impl Remote {
         };
         if capturing.closed.load(Ordering::SeqCst) {
             forget();
+            // An offered session that ended gives way to the console: the
+            // restart is a switch, which the viewer shows as one.
+            #[cfg(target_os = "linux")]
+            if let Some(id) = capturing.offered_id() {
+                self.set_switching(Some(Target::Offered(id.to_owned()).waiting_notice()));
+            }
             return Some(anyhow::anyhow!("the session helper disconnected"));
         }
         if !capturing.serves(&self.events) {
@@ -1632,6 +1686,7 @@ impl Remote {
         let target = self.target();
         if !target.served_by(&capturing) {
             self.leave(current.take(), &target);
+            self.set_switching(Some(SWITCHING.to_owned()));
             // A paused session moves now, so that what goes on besides the
             // video, such as chat and the clipboard, follows the console.
             let next = if self.paused.load(Ordering::SeqCst) {
@@ -1639,6 +1694,9 @@ impl Remote {
             } else {
                 None
             };
+            if next.is_some() {
+                self.set_switching(None);
+            }
             *self.capturing.lock().unwrap_or_else(|e| e.into_inner()) = next;
             return Some(anyhow::anyhow!("another session took the console"));
         }
@@ -2259,16 +2317,14 @@ impl ScreenInput for HelperInput {
     fn set_blackout(&self, enabled: bool) -> anyhow::Result<()> {
         self.0.done(Request::SetBlackout(enabled))
     }
-    fn maintenance_state(&self) -> Option<meshrmm_protocol::SessionMessage> {
-        if let Some(reason) = self
-            .0
-            .notice
+    fn switching(&self) -> Option<String> {
+        self.0
+            .switching
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            return Some(meshrmm_protocol::SessionMessage::MaintenanceError { reason });
-        }
+            .clone()
+    }
+    fn maintenance_state(&self) -> Option<meshrmm_protocol::SessionMessage> {
         let state = *self
             .0
             .events
@@ -3444,19 +3500,26 @@ mod tests {
         let input = HelperInput(Arc::clone(&remote));
         start(&remote, Some(DisplayId(7))).unwrap();
         a.received();
-        assert!(!is_notice(input.maintenance_state()));
+        assert_eq!(input.switching(), None);
 
         *console.lock().unwrap() = C.console();
         assert!(remote.poll_ended().is_some());
+        assert_eq!(input.switching().as_deref(), Some(SWITCHING));
         assert_eq!(names(&a.received()), ["EndSession"]);
         assert!(start(&remote, Some(DisplayId(7))).is_err());
-        // The technician is told once, and the session goes on: input has
-        // nowhere to go, but does not fail.
-        assert!(is_notice(input.maintenance_state()));
+        // The technician is told why the video waits, and the session goes
+        // on: input has nowhere to go, but does not fail. Nothing is
+        // reported as a failure.
+        let waiting = input.switching().unwrap();
+        assert!(
+            waiting.contains("Another session took the console"),
+            "{waiting}"
+        );
+        assert!(!is_notice(input.maintenance_state()));
         input.apply(click(true)).unwrap();
         input.apply(click(false)).unwrap();
         assert!(start(&remote, Some(DisplayId(7))).is_err());
-        assert!(!is_notice(input.maintenance_state()));
+        assert_eq!(input.switching(), Some(waiting));
         assert!(a.received().is_empty());
         // Input had nowhere to go: the coordinator injected nothing.
         #[cfg(target_os = "linux")]
@@ -3484,6 +3547,8 @@ mod tests {
         assert_eq!(names(&c.received()), ["Input"]);
         assert!(remote.poll_ended().is_none());
         assert!(a.received().is_empty());
+        // Capture shows the session that took the console: the wait is over.
+        assert_eq!(input.switching(), None);
     }
 
     #[test]
@@ -3949,8 +4014,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(remote.poll_ended().is_some());
-        // The restart shows the console's main display, and the technician
-        // is told why.
+        // The restart shows the console's main display; the technician is
+        // told why until it does.
+        assert!(input.switching().is_some());
         let started = start(&remote, Some(OFFERED_DISPLAY)).unwrap();
         assert_eq!(started.active_display.session, DesktopSession::Console);
         let requests = a.received();
@@ -3962,7 +4028,8 @@ mod tests {
                 ..
             }
         ));
-        assert!(is_notice(input.maintenance_state()));
+        assert_eq!(input.switching(), None);
+        assert!(!is_notice(input.maintenance_state()));
         assert!(input.is_console_session());
     }
 

@@ -124,7 +124,8 @@ pub fn is_activity(message: &SessionMessage) -> bool {
         | SessionMessage::AgentPointerDisplay { .. }
         | SessionMessage::CredentialState(_)
         | SessionMessage::DeviceState { .. }
-        | SessionMessage::Typing { .. } => false,
+        | SessionMessage::Typing { .. }
+        | SessionMessage::Switching { .. } => false,
     }
 }
 
@@ -324,6 +325,9 @@ mod tests {
             },
             SessionMessage::MaintenanceError {
                 reason: "failed".into(),
+            },
+            SessionMessage::Switching {
+                reason: Some("Someone signed in".into()),
             },
             SessionMessage::AgentPointerDisplay {
                 display_id: Some(display_id),

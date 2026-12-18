@@ -68,6 +68,7 @@ test("the fixture has every kind of message the browser viewer handles", () => {
     "SetChroma", "VideoProfileRejected", "SendSecureAttention", "SetVideoPaused", "SetPreventIdleLock", "SetSessionCloseAction",
     "SetClearClipboardOnClose", "SetDisplayBorder", "SetWallpaperHidden", "SetRecording", "SetCursorCapture", "SetHeadlessResolution",
     "SetAgentInputBlocked", "SetBlackout", "PromptForCredentials", "AutofillCredentials", "ForgetCredentials", "Annotate", "Restart",
+    "Switching",
   ]) {
     assert.ok(covered.has(name), name);
   }

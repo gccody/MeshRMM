@@ -201,7 +201,13 @@ Choosing a session selects its primary monitor. The service looks for
 arriving and departing sessions every five seconds; a Linux Agent lists the
 other sessions' monitors as often. When the session
 changes, the capture, input, clipboard, file transfer and chat helpers move
-together, and a switch that fails goes back to the previous session. Console
+together, and a switch that fails goes back to the previous session. When
+another session takes the console, as when someone signs in at the login
+screen, signs out or a greeter starts again, the viewer shows **Switching
+sessions…** with the reason until video of the new session arrives, then
+clears it by itself; the Windows and macOS viewers show it in their
+reconnect overlay and the Windows viewer's title. Only a failure that lasts
+is reported as one. Console
 audio and Ctrl+Alt+Del are unavailable while viewing a Remote Desktop
 session, a Linux session other than the console's, or the background
 desktop.

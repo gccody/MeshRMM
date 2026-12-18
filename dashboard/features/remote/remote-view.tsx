@@ -302,6 +302,16 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
             )}
             {snapshot.diagnostics && <pre className="remote-diagnostics">{snapshot.diagnostics.join("\n")}</pre>}
             {!live && <StatusOverlay session={session} status={status} agent={agent} onConnectAgain={onConnectAgain} />}
+            {live && snapshot.switching !== null && (
+              // Goes by itself once the new session's video comes.
+              <div className="remote-overlay" role="status">
+                <div>
+                  <LoaderCircle size={22} className="spin" aria-hidden="true" />
+                  <strong>Switching sessions…</strong>
+                  <span>{snapshot.switching}</span>
+                </div>
+              </div>
+            )}
           </div>
           {chat.open && <ChatPanel session={session} chat={chat} deviceName={agent.name} />}
         </div>

@@ -364,6 +364,22 @@
   },
   {
     "message": {
+      "Switching": {
+        "reason": "Another session took the console. The remote session moves to it."
+      }
+    },
+    "postcard": "300141416e6f746865722073657373696f6e20746f6f6b2074686520636f6e736f6c652e205468652072656d6f74652073657373696f6e206d6f76657320746f2069742e"
+  },
+  {
+    "message": {
+      "Switching": {
+        "reason": null
+      }
+    },
+    "postcard": "3000"
+  },
+  {
+    "message": {
       "SetPreventIdleLock": {
         "enabled": true
       }

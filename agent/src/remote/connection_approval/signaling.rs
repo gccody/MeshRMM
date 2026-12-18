@@ -20,6 +20,12 @@ use crate::remote::config::ExecutionMode;
 const HELPER_GRACE: Duration = Duration::from_secs(5);
 /// How often a lost signaling connection is tried again while waiting.
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
+/// How often a prompt that could not be shown is tried again while waiting,
+/// as when the viewer reconnects before the session's helper is back after
+/// an Agent restart. Only Linux and macOS ask a helper that may not be up
+/// yet; Windows launches a helper of its own for each prompt.
+const PROMPT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const PROMPT_RETRIES: bool = cfg!(unix);
 
 /// Whether the connection may go ahead: asks the user unless this session
 /// was already answered. A denial is reported to the viewer.
@@ -60,6 +66,11 @@ async fn ask_while_signaling(
     let mut socket = None;
     let mut reconnect = tokio::time::interval(RECONNECT_INTERVAL);
     reconnect.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut retry = tokio::time::interval_at(
+        Instant::now() + PROMPT_RETRY_INTERVAL,
+        PROMPT_RETRY_INTERVAL,
+    );
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let waiting = SignalMessage::AwaitingApproval {
             remaining_seconds: remaining_seconds(prompt.timeout, started.elapsed()),
@@ -69,11 +80,33 @@ async fn ask_while_signaling(
                 Ok(decision) => return Ok((decision, socket)),
                 Err(error) => {
                     // Nobody can answer a prompt that is not shown, so the
-                    // policy's timeout still applies.
+                    // policy's timeout still applies; it is shown again once
+                    // it can be.
                     tracing::warn!(error = ?error, "the connection approval prompt failed");
                     asking = Prompt::Unavailable;
                 }
             },
+            // The session's helper may not be up yet, as after an Agent
+            // restart: show the prompt as soon as it is, for the time left.
+            _ = retry.tick(), if PROMPT_RETRIES && matches!(asking, Prompt::Unavailable) => {
+                let left = prompt.timeout.saturating_sub(started.elapsed());
+                if !left.is_zero() {
+                    let remaining = ApprovalPrompt {
+                        timeout: left,
+                        ..prompt.clone()
+                    };
+                    match Prompt::try_start(&remaining, mode) {
+                        Ok(shown) => {
+                            tracing::info!(
+                                remaining_seconds = left.as_secs(),
+                                "showed the connection approval prompt once it could be"
+                            );
+                            asking = shown;
+                        }
+                        Err(error) => tracing::debug!(error = ?error, "the connection approval prompt still can't be shown"),
+                    }
+                }
+            }
             () = tokio::time::sleep_until(deadline) => {
                 tracing::warn!("the connection approval prompt did not answer in time");
                 return Ok((Decision::TimedOut, socket));
@@ -165,9 +198,17 @@ enum Prompt {
 
 impl Prompt {
     fn start(prompt: &ApprovalPrompt, mode: ExecutionMode) -> Self {
+        Self::try_start(prompt, mode).unwrap_or_else(|error| {
+            tracing::warn!(error = ?error, "could not show the connection approval prompt yet; trying again");
+            Self::Unavailable
+        })
+    }
+
+    /// Starts the prompt, or tells why it can't be shown yet.
+    fn try_start(prompt: &ApprovalPrompt, mode: ExecutionMode) -> anyhow::Result<Self> {
         #[cfg(target_os = "linux")]
         if mode == ExecutionMode::Service && crate::remote::linux::sessions::console_unattended() {
-            return Self::Unattended;
+            return Ok(Self::Unattended);
         }
         // The installed Agent asks through the helper in the console's session.
         #[cfg(windows)]
@@ -177,23 +218,17 @@ impl Prompt {
         let helper = (mode == ExecutionMode::Service)
             .then(|| crate::remote::helper::coordinator::ApprovalRequest::start(prompt));
         if let Some(helper) = helper {
-            return match helper {
-                Ok(helper) => Self::Helper(helper),
-                Err(error) => {
-                    tracing::warn!(error = ?error, "could not start the connection approval prompt");
-                    Self::Unavailable
-                }
-            };
+            return helper.map(Self::Helper);
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancelled);
         let prompt = prompt.clone();
-        Self::InProcess {
+        Ok(Self::InProcess {
             answer: tokio::task::spawn_blocking(move || {
                 super::ask(&prompt, || stop.load(Ordering::Acquire))
             }),
             cancelled,
-        }
+        })
     }
 
     async fn answer(&mut self) -> anyhow::Result<Decision> {

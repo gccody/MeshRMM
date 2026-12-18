@@ -41,13 +41,30 @@ With a graphical session on the computer's screen, remote sessions too:
   login screen and while its screen is locked. When the console's session
   is locked, the Agent unlocks it through logind, so the technician sees the
   desktop, and locks it again when the remote session ends; the session
-  banner tells the user. GNOME's Wayland login screen (GDM) is read from the
+  banner tells the user. A lock during the remote session is handled the same
+  way: the helper checks the session's `LockedHint` every second, and when
+  it is set, capture restarts, meets GNOME's refusal and unlocks the session
+  as at the start. Showing the lock screen instead was ruled out: GNOME
+  captures none, reading it from the display controller would show the
+  signed-in user's screen to a helper that has no business with it, and the
+  technician would still have to type the user's password. GNOME's Wayland login screen (GDM) is read from the
   display controller instead: the root coordinator reads the buffer the
   screen shows through DRM/KMS and hands it to the login screen's helper
   (see [Processes](#processes)), which encodes it like any other capture.
   The helper reads a buffer laid out linearly, as in virtual machines, on
   the CPU, and imports any other layout, such as NVIDIA's tiled ones, on
-  the GPU through EGL, converting it there for NVENC, VA-API or OpenH264. Once someone
+  the GPU through EGL, converting it there for NVENC, VA-API or OpenH264.
+  Each monitor is read from its own CRTC, so Display 1, Display 2 and All
+  displays all show GDM. A monitor GNOME turns keeps its buffer's size and
+  holds the picture turned, so the helper asks Mutter how each monitor is
+  turned and turns the picture back on the CPU; a turned monitor whose
+  buffer only the GPU can read fails with a clear message, and turning a
+  monitor while it is shown restarts its capture. The pointer comes from
+  the display's cursor plane and is drawn in on the CPU. While GDM is
+  shown, the helper tells GNOME's session manager the login screen is busy,
+  so it neither dims nor blanks it, and a screen that blanked already is
+  turned on again; the coordinator taps Shift when the capture starts, which
+  lifts the black curtain GDM draws over an idle login screen. Once someone
   signs in, the session follows them to their desktop and the login
   screen's buffers are no longer read. X11
   sessions, GNOME's included, show their login and lock screens, and so do
@@ -96,6 +113,9 @@ With a graphical session on the computer's screen, remote sessions too:
 - **Company policy.** The session banner is a notification that stays until
   the session ends. The connection notification is a notification too, and
   the approval prompt a window of the helper's own, like the chat window.
+  A request that comes while the console's session has no helper, as just
+  after the Agent restarts, tries again every second and shows the prompt
+  as soon as the helper is back, with the time left of the request's own.
   A login screen usually runs no notification service, so it shows neither
   notification. logind tells the Agent
   whether the session is locked or at the login screen, and an X11 session's

@@ -188,6 +188,7 @@ export type SessionMessage =
   | { AgentPointerDisplay: { display_id: DisplayId | null } }
   | { CredentialState: CredentialState }
   | { Stop: { reason: string } }
+  | { Switching: { reason: string | null } }
   // Either way.
   | { Clipboard: { text: string } }
   | { ClipboardChunk: { offset: number; total: number; data: Uint8Array } }
@@ -349,6 +350,7 @@ const sessionMessage: Codec<SessionMessage> = variants<SessionMessage>({
   Typing: [45, struct({ active: bool })],
   DisplayCatalog: [46, struct({ displays: vec(display) })],
   SetVideoPaused: [47, struct({ paused: bool })],
+  Switching: [48, struct({ reason: option(string) })],
 });
 
 const clipboardContent = struct<ClipboardContent>({

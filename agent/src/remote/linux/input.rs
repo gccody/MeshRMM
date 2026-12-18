@@ -571,6 +571,13 @@ impl InputController {
         Ok(())
     }
 
+    /// Taps Shift, which types nothing and wakes a screen that blanked or
+    /// went idle.
+    pub(crate) fn wake(&mut self) -> anyhow::Result<()> {
+        self.send_key(keymap::KEY_LEFTSHIFT, 1)?;
+        self.send_key(keymap::KEY_LEFTSHIFT, 0)
+    }
+
     pub(crate) fn release_all(&mut self) -> anyhow::Result<()> {
         if matches!(self.sink, Sink::Uinput(None)) {
             return Ok(());
