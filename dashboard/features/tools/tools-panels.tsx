@@ -54,7 +54,7 @@ import {
   startupLabel,
   visibleServices,
 } from "./lists";
-import type { Tool } from "./model";
+import { endingText, type Tool } from "./model";
 import { RegistryPanel } from "./registry-panel";
 import { controlService, endProcesses, listProcesses, listServices, setServiceStartup } from "./tools-api";
 
@@ -351,7 +351,7 @@ function EndDialog({ agent, confirming, returnFocus, onClose, onEnded }: {
   const title = processes.length === 1 ? `End ${processes[0].name}?` : tree ? `End ${processes.at(-1)?.name} and ${processes.length - 1} it started?` : `End ${processes.length} processes?`;
   return (
     <ActionDialog id={`${id}-title`} title={title} busy={busy} onClose={onClose} returnFocus={returnFocus}>
-      <p>{processes.length === 1 ? "This process ends" : "These processes end"}, without saving their work. {agent.platform === "windows" ? "Windows stops each at once." : "Each is asked to stop, and killed if it hasn’t after 5 seconds."}</p>
+      <p>{endingText(processes.length === 1, agent.platform === "windows")}</p>
       <ul className="file-delete-list tools-end-list">
         {processes.map((process) => <li key={process.pid}><strong>{process.name}</strong> · PID {process.pid}{process.user ? ` · ${process.user}` : ""}</li>)}
       </ul>

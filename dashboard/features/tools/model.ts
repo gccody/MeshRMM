@@ -47,3 +47,10 @@ export const toolsPagePath = (deviceId: string, tool: Tool = "processes") =>
 
 export const parseTool = (value: string | null): Tool | null =>
   TOOLS.find((tool) => tool === value) ?? null;
+
+/** What the End process confirmation says happens to one process or several. */
+export function endingText(one: boolean, windows: boolean): string {
+  const ends = one ? "This process ends, without saving its work." : "These processes end, without saving their work.";
+  if (windows) return `${ends} Windows stops ${one ? "it" : "each"} at once.`;
+  return `${ends} ${one ? "It’s" : "Each is"} asked to stop, and killed if it hasn’t after 5 seconds.`;
+}

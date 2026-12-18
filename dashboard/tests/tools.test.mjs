@@ -14,7 +14,7 @@ import {
   startupLabel,
   visibleServices,
 } from "../features/tools/lists.ts";
-import { canManageTool, canViewTool, parseTool, toolsPagePath, unavailableReason } from "../features/tools/model.ts";
+import { canManageTool, canViewTool, endingText, parseTool, toolsPagePath, unavailableReason } from "../features/tools/model.ts";
 
 const process = (pid, parent, name, extra = {}) => ({
   pid,
@@ -127,4 +127,11 @@ test("numbers and errors read plainly", () => {
   assert.equal(formatCpu(55.5), "56%");
   assert.match(errorHelp("device_timeout"), /refresh/);
   assert.equal(errorHelp("access_denied"), null);
+});
+
+test("the End process confirmation speaks of one process in the singular", () => {
+  assert.equal(endingText(true, false), "This process ends, without saving its work. It’s asked to stop, and killed if it hasn’t after 5 seconds.");
+  assert.equal(endingText(true, true), "This process ends, without saving its work. Windows stops it at once.");
+  assert.equal(endingText(false, false), "These processes end, without saving their work. Each is asked to stop, and killed if it hasn’t after 5 seconds.");
+  assert.equal(endingText(false, true), "These processes end, without saving their work. Windows stops each at once.");
 });
