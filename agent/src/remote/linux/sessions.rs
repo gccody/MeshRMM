@@ -913,8 +913,14 @@ fn session_environment(
     } else {
         "DISPLAY"
     };
-    let mut best: Option<(u8, HashMap<String, String>)> = None;
+    let agent = std::env::current_exe().ok();
+    let mut candidates: Vec<(u8, HashMap<String, String>)> = Vec::new();
     for pid in processes_of(session.uid) {
+        // The Agent's own helpers carry what an earlier helper was given,
+        // gaps included.
+        if agent.is_some() && std::fs::read_link(format!("/proc/{pid}/exe")).ok() == agent {
+            continue;
+        }
         let Ok(raw) = std::fs::read(format!("/proc/{pid}/environ")) else {
             continue;
         };
@@ -924,16 +930,14 @@ fn session_environment(
         else {
             continue;
         };
-        if environment.contains_key(needed)
-            && best.as_ref().is_none_or(|(ranked, _)| rank > *ranked)
-        {
-            best = Some((rank, environment));
+        if environment.contains_key(needed) {
+            candidates.push((rank, environment));
         }
     }
     let mut chosen = session_variables(
         session,
-        match best {
-            Some((_, environment)) => environment,
+        match most_telling(candidates, needed) {
+            Some(environment) => environment,
             None => fallback_environment(session)?,
         },
     );
@@ -945,6 +949,32 @@ fn session_environment(
     }
     if let Some(authority) = server.and_then(|server| server.authority.clone()) {
         chosen.entry("XAUTHORITY".to_owned()).or_insert(authority);
+    }
+    Some(chosen)
+}
+
+/// The best ranked of the session's `candidates`, each naming the display in
+/// `needed`, with the session variables it lacks taken from the others on
+/// the same display, best ranked first. A process started early in the
+/// session may have its display before the desktop's name: GNOME's user
+/// manager gains `XDG_CURRENT_DESKTOP` only once gnome-session imports it.
+fn most_telling(
+    mut candidates: Vec<(u8, HashMap<String, String>)>,
+    needed: &str,
+) -> Option<HashMap<String, String>> {
+    // Stable, so among equals the first process found stays first.
+    candidates.sort_by(|(left, _), (right, _)| right.cmp(left));
+    let mut candidates = candidates.into_iter().map(|(_, environment)| environment);
+    let mut chosen = candidates.next()?;
+    let display = chosen.get(needed).cloned();
+    for other in candidates.filter(|other| other.get(needed) == display.as_ref()) {
+        for name in SESSION_VARIABLES {
+            if !chosen.contains_key(*name)
+                && let Some(value) = other.get(*name)
+            {
+                chosen.insert((*name).to_owned(), value.clone());
+            }
+        }
     }
     Some(chosen)
 }
@@ -1093,6 +1123,43 @@ pub(crate) fn run_helper() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use zbus::zvariant::Value;
+
+    fn environment(entries: &[(&str, &str)]) -> HashMap<String, String> {
+        entries
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_best_environment_takes_what_it_lacks_from_the_same_display() {
+        let early = environment(&[("WAYLAND_DISPLAY", "wayland-0"), ("XDG_SESSION_ID", "10")]);
+        let manager = environment(&[
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("XDG_CURRENT_DESKTOP", "ubuntu:GNOME"),
+            ("PATH", "/usr/bin"),
+        ]);
+        let elsewhere = environment(&[
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("SWAYSOCK", "/run/user/1000/sway.sock"),
+        ]);
+        let chosen = most_telling(
+            vec![(2, manager), (1, elsewhere), (3, early)],
+            "WAYLAND_DISPLAY",
+        )
+        .unwrap();
+        assert_eq!(chosen["XDG_SESSION_ID"], "10", "the best ranked is kept");
+        assert_eq!(chosen["XDG_CURRENT_DESKTOP"], "ubuntu:GNOME");
+        assert!(
+            !chosen.contains_key("PATH"),
+            "only session variables are taken"
+        );
+        assert!(
+            !chosen.contains_key("SWAYSOCK"),
+            "nothing comes from another display"
+        );
+        assert!(most_telling(Vec::new(), "WAYLAND_DISPLAY").is_none());
+    }
 
     #[test]
     fn reads_a_process_environment() {
@@ -1488,12 +1555,6 @@ mod tests {
 
     #[test]
     fn an_x11_sessions_environment_comes_from_processes_on_its_display() {
-        let environment = |entries: &[(&str, &str)]| -> HashMap<String, String> {
-            entries
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                .collect()
-        };
         let xrdp = logind_session(
             "",
             &[

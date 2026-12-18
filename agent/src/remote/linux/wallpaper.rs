@@ -4,10 +4,16 @@
 //! each desktop to its plain color wallpaper; the settings it replaced are
 //! saved in the user's cache first, so a helper that stopped mid-session
 //! restores them when it starts again.
+//!
+//! Hiding the wallpaper only saves bandwidth, and viewers ask for it by
+//! default, so where it can't be done it is skipped rather than reported as
+//! a failure: at a login screen, whose background belongs to the greeter,
+//! and on other desktops (sway, Hyprland and the like). The coordinator asks
+//! again in the session the console moves to.
 use std::path::PathBuf;
 use std::process::Command;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 /// The settings the wallpaper had, by desktop.
@@ -31,7 +37,9 @@ pub(crate) struct Wallpaper {
 impl Wallpaper {
     pub(crate) fn set_hidden(&mut self, hidden: bool) -> anyhow::Result<()> {
         if hidden && self.saved.is_none() {
-            let saved = hide()?;
+            let Some(saved) = hide()? else {
+                return Ok(());
+            };
             if let Some(path) = state_file() {
                 let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
                 let _ = std::fs::write(&path, serde_json::to_vec(&saved)?);
@@ -91,7 +99,11 @@ fn desktop() -> String {
     std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()
 }
 
-fn hide() -> anyhow::Result<Saved> {
+fn hide() -> anyhow::Result<Option<Saved>> {
+    if super::sessions::login_window() {
+        tracing::info!("the wallpaper is left alone at a login screen");
+        return Ok(None);
+    }
     let desktop = desktop();
     if desktop.contains("GNOME") || desktop.contains("Unity") {
         let current = output("gsettings", &["get", GNOME_SCHEMA, "picture-options"])?;
@@ -99,7 +111,7 @@ fn hide() -> anyhow::Result<Saved> {
             "gsettings",
             &["set", GNOME_SCHEMA, "picture-options", "none"],
         )?;
-        return Ok(Saved::Gnome(current));
+        return Ok(Some(Saved::Gnome(current)));
     }
     if desktop.contains("XFCE") {
         // xfdesktop reads a style per monitor connector and workspace, and
@@ -137,15 +149,19 @@ fn hide() -> anyhow::Result<Saved> {
             )?;
             saved.push((property, current));
         }
-        return Ok(Saved::Xfce(saved));
+        return Ok(Some(Saved::Xfce(saved)));
     }
     if desktop.contains("KDE") {
         let saved = plasma_script(KDE_HIDE)?;
-        return Ok(Saved::Kde(
+        return Ok(Some(Saved::Kde(
             serde_json::from_str(&saved).context("Plasma listed its desktops unreadably")?,
-        ));
+        )));
     }
-    bail!("hiding the wallpaper is available on GNOME, KDE Plasma and Xfce desktops")
+    tracing::info!(
+        desktop,
+        "hiding the wallpaper is available on GNOME, KDE Plasma and Xfce desktops; it is left alone here"
+    );
+    Ok(None)
 }
 
 /// The X server's monitor names, such as `Virtual-1`.
