@@ -1299,8 +1299,22 @@ pub async fn send_json(socket: &mut Ws, value: serde_json::Value) {
 impl Agent {
     /// Opens the Agent's control connection.
     pub async fn connect(&self, server: &Server) -> Result<Ws, u16> {
+        self.connect_to(server, &format!("/v1/agents/{}/connect", self.device_id))
+            .await
+    }
+
+    /// Opens the control connection of an Agent that says it runs `version`.
+    pub async fn connect_as(&self, server: &Server, version: &str) -> Result<Ws, u16> {
+        self.connect_to(
+            server,
+            &format!("/v1/agents/{}/connect?version={version}", self.device_id),
+        )
+        .await
+    }
+
+    async fn connect_to(&self, server: &Server, path: &str) -> Result<Ws, u16> {
         ws(
-            &server.ws_url(&format!("/v1/agents/{}/connect", self.device_id)),
+            &server.ws_url(path),
             &[("authorization", &format!("Bearer {}", self.token))],
         )
         .await

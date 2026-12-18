@@ -4,8 +4,15 @@ pub use meshrmm_signaling_client::authenticated_websocket;
 use meshrmm_signaling_client::{ReconnectBackoff, endpoint_url, handshake_status};
 use url::Url;
 
+/// The control connection, which tells the server the running Agent's
+/// version.
 pub fn agent_connection_url(server: &str, device_id: &str) -> anyhow::Result<Url> {
-    endpoint_url(server, &["v1", "agents", device_id, "connect"], &[], true)
+    endpoint_url(
+        server,
+        &["v1", "agents", device_id, "connect"],
+        &[("version", meshrmm_self_update::CURRENT_VERSION)],
+        true,
+    )
 }
 
 /// A session peer's sockets: its signaling, and its tunnel to the TURN

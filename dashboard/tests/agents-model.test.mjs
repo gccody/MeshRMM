@@ -154,3 +154,21 @@ test("sorts devices by a column, either way, with devices missing it last", () =
   assert.deepEqual(order("enrolled"), ["2", "4", "1", "3"]);
   assert.deepEqual(order("enrolled", true), ["1", "4", "2", "3"]);
 });
+
+test("devices carry the Agent version their last update check reported", () => {
+  const desk = { id: "a", name: "Desk", platform: "linux", connected: true };
+  assert.equal(parseAgentEvent({ type: "agent_upsert", revision: 1, agent: { ...desk, agent_version: "0.6.1" } })?.agent.agent_version, "0.6.1");
+  assert.ok(parseAgentEvent({ type: "agent_upsert", revision: 1, agent: { ...desk, agent_version: null } }));
+  assert.equal(parseAgentEvent({ type: "agent_upsert", revision: 1, agent: { ...desk, agent_version: 6 } }), null);
+});
+
+test("devices sort by Agent version in release order, devices without one last", () => {
+  const agents = [
+    { id: "a", name: "A", platform: "linux", connected: true, agent_version: "0.10.0" },
+    { id: "b", name: "B", platform: "linux", connected: true, agent_version: null },
+    { id: "c", name: "C", platform: "linux", connected: true, agent_version: "0.9.2" },
+  ];
+  const order = (descending) => sortAgents(agents, { key: "agent_version", descending }, new Map()).map((agent) => agent.id);
+  assert.deepEqual(order(false), ["c", "a", "b"]);
+  assert.deepEqual(order(true), ["a", "c", "b"]);
+});

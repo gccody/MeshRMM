@@ -13,10 +13,10 @@ export const NO_COMPANY = "none";
 
 // What the list is ordered by. "status" is online devices first, then by
 // name, as the list starts.
-export type DeviceSortKey = "status" | "name" | "company" | "os" | "ip" | "model" | "serial" | "enrolled";
+export type DeviceSortKey = "status" | "name" | "company" | "os" | "ip" | "model" | "serial" | "agent_version" | "enrolled";
 export type DeviceSort = { key: DeviceSortKey; descending: boolean };
 export const DEFAULT_DEVICE_SORT: DeviceSort = { key: "status", descending: false };
-const SORT_KEYS: readonly DeviceSortKey[] = ["status", "name", "company", "os", "ip", "model", "serial", "enrolled"];
+const SORT_KEYS: readonly DeviceSortKey[] = ["status", "name", "company", "os", "ip", "model", "serial", "agent_version", "enrolled"];
 
 // Tags' IDs (devices with any, or all, of them), or none for every device.
 // `field` keeps the devices whose custom field matches, which the server
@@ -81,12 +81,12 @@ export function serializeDeviceFilters({ query, status, company, tags, tagMatch,
   return search ? `?${search}` : "";
 }
 
-// What the search box matches: the device's name, ID and tags' names, and
-// from its system information its operating system, manufacturer, model,
-// serial number and IP addresses.
-export function searchText(agent: Pick<Agent, "id" | "name" | "system" | "tag_ids">, tags: readonly Tag[] = []) {
+// What the search box matches: the device's name, ID, tags' names and Agent
+// version, and from its system information its operating system,
+// manufacturer, model, serial number and IP addresses.
+export function searchText(agent: Pick<Agent, "id" | "name" | "system" | "tag_ids" | "agent_version">, tags: readonly Tag[] = []) {
   const system = agent.system;
-  const parts = [agent.name, agent.id, ...tagsOf(agent.tag_ids, tags).map((tag) => tag.name)];
+  const parts = [agent.name, agent.id, ...tagsOf(agent.tag_ids, tags).map((tag) => tag.name), agent.agent_version ?? ""];
   if (system) {
     parts.push(system.os, system.manufacturer ?? "", system.model ?? "", system.serial_number ?? "", system.public_ip ?? "", ...system.ip_addresses);
   }

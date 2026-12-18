@@ -1050,6 +1050,7 @@ mod tests {
                 platform: "linux".into(),
                 connected: true,
                 updating_to: None,
+                agent_version: None,
                 company_id: None,
                 tag_ids: vec![],
                 notes_revision: 0,

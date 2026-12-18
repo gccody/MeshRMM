@@ -138,3 +138,12 @@ test("keeps a column sort in the URL, either way, and leaves the default out", (
   assert.equal(parseDeviceFilters(new URLSearchParams("sort=status")).sort, undefined);
   assert.deepEqual(parseDeviceFilters(new URLSearchParams("sort=-status")).sort, { key: "status", descending: true });
 });
+
+test("the search matches a device's Agent version", () => {
+  const agents = [
+    { id: "a", name: "Desk", connected: true, agent_version: "0.6.1" },
+    { id: "b", name: "Laptop", connected: true, agent_version: "0.5.0" },
+    { id: "c", name: "Server", connected: false },
+  ];
+  assert.deepEqual(filterAgents(agents, { ...DEFAULT_DEVICE_FILTERS, query: "0.6" }).map((agent) => agent.id), ["a"]);
+});
