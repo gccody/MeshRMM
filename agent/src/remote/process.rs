@@ -582,17 +582,19 @@ pub(crate) mod scope {
     /// `command` in a scope of its own when systemd can start one, stopped
     /// by systemd after `limit` should the Agent no longer be there to.
     pub(super) fn wrap(command: Command, limit: Duration) -> Command {
-        if available() {
-            wrapped(command, limit)
-        } else {
-            command
+        match scopes() {
+            Scopes::Unavailable => command,
+            Scopes::Literal => wrapped(command, limit, true),
+            Scopes::Plain => wrapped(command, limit, false),
         }
     }
 
-    pub(super) fn wrapped(command: Command, limit: Duration) -> Command {
+    /// `literal` keeps systemd from expanding `$NAME` and `${NAME}` in the
+    /// command line, which systemd 254 and later do unless told not to.
+    pub(super) fn wrapped(command: Command, limit: Duration, literal: bool) -> Command {
         let mut scoped = Command::new(SYSTEMD_RUN);
         scoped
-            .args(arguments(limit))
+            .args(arguments(limit, literal))
             .arg("--")
             .arg(command.get_program())
             .args(command.get_args());
@@ -608,48 +610,79 @@ pub(crate) mod scope {
         scoped
     }
 
-    fn arguments(limit: Duration) -> [String; 6] {
-        [
+    fn arguments(limit: Duration, literal: bool) -> Vec<String> {
+        let mut arguments = vec![
             "--scope".into(),
             "--quiet".into(),
             "--collect".into(),
             "--no-ask-password".into(),
+        ];
+        if literal {
+            arguments.push("--expand-environment=no".into());
+        }
+        arguments.extend([
             "--description=MeshRMM Agent package work".into(),
             format!(
                 "--property=RuntimeMaxSec={}",
                 limit.saturating_add(SCOPE_GRACE).as_secs()
             ),
-        ]
+        ]);
+        arguments
+    }
+
+    /// How systemd starts scopes for the Agent.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Scopes {
+        /// It doesn't: the Agent isn't root, the computer wasn't booted with
+        /// systemd, or its systemd can't stop a scope at a limit.
+        Unavailable,
+        /// With the command line kept as it is. systemd 254 and later would
+        /// otherwise expand `${Package}` in dpkg-query's format to nothing.
+        Literal,
+        /// Before systemd 254, which neither expands the command line nor
+        /// knows the option to keep it.
+        Plain,
     }
 
     /// Whether systemd starts scopes for the Agent: as root, booted with
-    /// systemd, and one recent enough to stop a scope at its limit. Found out
-    /// once, by starting one.
-    pub(crate) fn available() -> bool {
-        static AVAILABLE: OnceLock<bool> = OnceLock::new();
-        *AVAILABLE.get_or_init(|| {
-            let available = probe();
-            if available {
-                tracing::info!(
-                    "package managers run in systemd scopes, so they outlive an Agent restart"
-                );
+    /// systemd, and one recent enough to stop a scope at its limit.
+    #[cfg(test)]
+    pub(super) fn available() -> bool {
+        scopes() != Scopes::Unavailable
+    }
+
+    /// Found out once, by starting scopes.
+    fn scopes() -> Scopes {
+        static SCOPES: OnceLock<Scopes> = OnceLock::new();
+        *SCOPES.get_or_init(|| {
+            let scopes = if probe(true) {
+                Scopes::Literal
+            } else if probe(false) {
+                Scopes::Plain
             } else {
+                Scopes::Unavailable
+            };
+            if scopes == Scopes::Unavailable {
                 tracing::info!(
                     "systemd can't start scopes here; package managers stop with the Agent's service"
                 );
+            } else {
+                tracing::info!(
+                    "package managers run in systemd scopes, so they outlive an Agent restart"
+                );
             }
-            available
+            scopes
         })
     }
 
-    fn probe() -> bool {
+    fn probe(literal: bool) -> bool {
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } != 0 || !Path::new("/run/systemd/system").is_dir() {
             return false;
         }
         let mut probe = Command::new(SYSTEMD_RUN);
         probe
-            .args(arguments(Duration::from_secs(60)))
+            .args(arguments(Duration::from_secs(60), literal))
             .arg("--")
             .arg("true")
             .stdin(Stdio::null())
@@ -884,7 +917,7 @@ mod tests {
             .env("DEBIAN_FRONTEND", "noninteractive")
             .env_remove("TERM")
             .current_dir("/");
-        let scoped = scope::wrapped(command, Duration::from_secs(30 * 60));
+        let scoped = scope::wrapped(command, Duration::from_secs(30 * 60), true);
         assert_eq!(scoped.get_program(), "systemd-run");
         assert_eq!(
             scoped
@@ -896,6 +929,8 @@ mod tests {
                 "--quiet",
                 "--collect",
                 "--no-ask-password",
+                // systemd 254 and later would expand `${Package}` otherwise.
+                "--expand-environment=no",
                 "--description=MeshRMM Agent package work",
                 // systemd stops it a minute after the Agent would have.
                 "--property=RuntimeMaxSec=1860",
@@ -936,6 +971,11 @@ mod tests {
         let ran = run(command, Duration::from_secs(30)).unwrap();
         assert_ne!(ran.stdout, ours);
         assert!(ran.stdout.trim_end().ends_with(".scope"), "{}", ran.stdout);
+        // The command line arrives as written, as dpkg-query's format needs.
+        let mut echo = Command::new("/bin/echo");
+        echo.arg("${Package} $HOME");
+        let ran = run(echo, Duration::from_secs(30)).unwrap();
+        assert_eq!(ran.stdout, "${Package} $HOME\n");
         // The limit still stops it, and what it started.
         let mut slow = Command::new("/bin/sh");
         slow.args(["-c", "sleep 30 & sleep 30"]);
