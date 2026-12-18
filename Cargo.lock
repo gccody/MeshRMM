@@ -3548,6 +3548,7 @@ dependencies = [
  "objc2-video-toolbox",
  "openh264",
  "openh264-sys2",
+ "png",
  "postcard",
  "quick-xml",
  "rustls",

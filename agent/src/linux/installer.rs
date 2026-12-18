@@ -7,7 +7,8 @@
 //! that user's `~/.local/state/meshrmm/agent`.
 //!
 //! KDE's KWin lends its screencast interface only to programs a desktop file
-//! names, so the installer adds one for the Agent.
+//! names, so the installer adds one for the Agent. The entry also gives the
+//! Agent's windows their icon in docks and window switchers.
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -22,6 +23,9 @@ pub(crate) const EXECUTABLE: &str = "/opt/meshrmm/meshrmm-agent";
 pub(crate) const SERVICE: &str = "meshrmm-agent.service";
 const UNIT: &str = "/etc/systemd/system/meshrmm-agent.service";
 const DESKTOP_FILE: &str = "/usr/share/applications/meshrmm-agent.desktop";
+/// The icon the desktop entry names, which docks and window switchers show
+/// for the Agent's windows.
+const ICON_FILE: &str = "/opt/meshrmm/meshrmm-agent.png";
 
 /// Replaces `path` atomically with a file only its owner can read.
 pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
@@ -112,6 +116,10 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
     install_executable()?;
     replace_file(&config_path, &serde_json::to_vec_pretty(&config)?)?;
     write_public_file(Path::new(UNIT), unit(&config_path).as_bytes())?;
+    write_public_file(
+        Path::new(ICON_FILE),
+        &crate::remote::linux::tray::icon_png()?,
+    )?;
     write_public_file(Path::new(DESKTOP_FILE), desktop_file().as_bytes())?;
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", SERVICE])?;
@@ -369,6 +377,8 @@ Type=Application
 Name=MeshRMM Agent
 Comment=Remote support for this computer
 Exec={EXECUTABLE}
+Icon={ICON_FILE}
+StartupWMClass=meshrmm-agent
 NoDisplay=true
 X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input
 "
@@ -459,6 +469,7 @@ mod tests {
         ));
         assert!(unit.contains("Restart=always"));
         assert!(desktop_file().contains("Exec=/opt/meshrmm/meshrmm-agent\n"));
+        assert!(desktop_file().contains("Icon=/opt/meshrmm/meshrmm-agent.png\n"));
     }
 
     #[test]

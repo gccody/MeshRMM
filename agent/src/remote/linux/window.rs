@@ -167,12 +167,8 @@ fn start() -> anyhow::Result<EventLoopProxy<Command>> {
 
 /// The window icon, from the tray's.
 fn icon() -> Option<Icon> {
-    let (width, height, argb) = super::tray::pixmap_from_ico(super::tray::ICON)?;
-    let rgba = argb
-        .chunks_exact(4)
-        .flat_map(|pixel| [pixel[1], pixel[2], pixel[3], pixel[0]])
-        .collect();
-    Icon::from_rgba(rgba, width as u32, height as u32).ok()
+    let (width, height, rgba) = super::tray::icon_rgba()?;
+    Icon::from_rgba(rgba, width, height).ok()
 }
 
 struct Open {
