@@ -55,10 +55,7 @@ struct DebugState {
     received_fps: f64,
     decode_fps: Option<f64>,
     present_fps: Option<f64>,
-    rtt_ms: Option<f64>,
-    available_incoming_bitrate_bps: Option<f64>,
     receive_bitrate_bps: Option<f64>,
-    packets_received: u32,
     bytes_received: u64,
     frames_received: u64,
     incomplete_frames_dropped: u64,
@@ -96,10 +93,7 @@ impl DebugInfo {
                 received_fps: 0.0,
                 decode_fps: None,
                 present_fps: None,
-                rtt_ms: None,
-                available_incoming_bitrate_bps: None,
                 receive_bitrate_bps: None,
-                packets_received: 0,
                 bytes_received: 0,
                 frames_received: 0,
                 incomplete_frames_dropped: 0,
@@ -166,12 +160,10 @@ impl DebugInfo {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Records the ICE transport's bytes received, the one network counter
+    /// webrtc-rs keeps, and the selected candidates.
     pub fn update_network(
         &self,
-        rtt_ms: f64,
-        available_incoming_bitrate_bps: f64,
-        packets_received: u32,
         bytes_received: u64,
         local_candidate: impl Into<String>,
         remote_candidate: impl Into<String>,
@@ -189,9 +181,6 @@ impl DebugInfo {
                 }
             }
             debug.network_sample = Some((now, bytes_received));
-            debug.rtt_ms = Some(rtt_ms);
-            debug.available_incoming_bitrate_bps = Some(available_incoming_bitrate_bps);
-            debug.packets_received = packets_received;
             debug.bytes_received = bytes_received;
             debug.local_candidate = local_candidate.into();
             debug.remote_candidate = remote_candidate.into();
@@ -256,13 +245,6 @@ impl DebugInfo {
         let Ok(debug) = self.state.lock() else {
             return "MeshRMM debug information unavailable".into();
         };
-        let rtt = debug
-            .rtt_ms
-            .map_or_else(|| "--".into(), |value| format!("{value:.1} ms"));
-        let available_bandwidth = debug.available_incoming_bitrate_bps.map_or_else(
-            || "--".into(),
-            |value| format!("{:.2} Mbps", value / 1_000_000.0),
-        );
         let receive_bandwidth = debug.receive_bitrate_bps.map_or_else(
             || "--".into(),
             |value| format!("{:.2} Mbps", value / 1_000_000.0),
@@ -282,8 +264,8 @@ impl DebugInfo {
              Remote: {}\n\
              ICE pair: {}\n\
              Channels: control={} video={}\n\
-             RTT: {}  Bandwidth: receive={} available={}\n\
-             Network received: {} packets / {}\n\
+             Bandwidth: receive={}\n\
+             Network received: {}\n\
              Display: {}  Stream: {} @ {} fps\n\
              Codec: {}\n\
              FPS: receive={:.1} decode={} present={}\n\
@@ -301,10 +283,7 @@ impl DebugInfo {
             debug.selected_pair,
             debug.control_channel,
             debug.video_channel,
-            rtt,
             receive_bandwidth,
-            available_bandwidth,
-            debug.packets_received,
             format_bytes(debug.bytes_received),
             debug.display,
             debug.stream,
@@ -362,9 +341,20 @@ mod tests {
         assert!(text.contains("TURN relay"));
         assert!(text.contains("Stream: 1920x1080 @ 60 fps"));
         assert!(text.contains("Codec: H.264 / AVC"));
-        assert!(text.contains("Bandwidth: receive=-- available=--"));
+        assert!(text.contains("Bandwidth: receive=--\n"));
         assert!(text.contains("FPS:"));
         assert!(text.contains("Drops:"));
+    }
+
+    #[test]
+    fn the_receive_bitrate_comes_from_the_bytes_received() {
+        let debug = DebugInfo::new("session-123");
+        debug.update_network(0, "local", "remote", "P2P / direct");
+        std::thread::sleep(Duration::from_millis(20));
+        debug.update_network(1_048_576, "local", "remote", "P2P / direct");
+        let text = debug.render();
+        assert!(!text.contains("Bandwidth: receive=--"));
+        assert!(text.contains("Network received: 1.00 MiB\n"));
     }
 
     #[test]

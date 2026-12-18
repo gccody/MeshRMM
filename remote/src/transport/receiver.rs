@@ -659,6 +659,15 @@ async fn update_network_stats(
             ),
         );
     }
+    // webrtc-ice leaves the candidate pair's counters, round-trip time
+    // included, at zero; the ICE transport counts the bytes.
+    let bytes_received = reports
+        .values()
+        .find_map(|report| match report {
+            StatsReportType::Transport(transport) => Some(transport.bytes_received as u64),
+            _ => None,
+        })
+        .unwrap_or_default();
     for report in reports.into_values() {
         if let StatsReportType::CandidatePair(pair) = report
             && pair.nominated
@@ -672,25 +681,10 @@ async fn update_network_stats(
                 .cloned()
                 .unwrap_or_else(|| (pair.remote_candidate_id.clone(), false));
             let path = connection_path(local.1, remote.1, tunneled);
-            debug.update_network(
-                pair.current_round_trip_time * 1_000.0,
-                pair.available_incoming_bitrate,
-                pair.packets_received,
-                pair.bytes_received,
-                local.0,
-                remote.0,
-                path,
-            );
-            if !log {
-                continue;
+            debug.update_network(bytes_received, local.0, remote.0, path);
+            if log {
+                tracing::info!(bytes_received, path, "WebRTC network statistics");
             }
-            tracing::info!(
-                rtt_ms = pair.current_round_trip_time * 1_000.0,
-                available_incoming_bitrate = pair.available_incoming_bitrate,
-                packets_received = pair.packets_received,
-                bytes_received = pair.bytes_received,
-                "WebRTC network statistics"
-            );
         }
     }
 }
