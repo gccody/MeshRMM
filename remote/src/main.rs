@@ -14,6 +14,7 @@ mod input;
 #[cfg(windows)]
 mod install;
 mod launch_status;
+mod local_network;
 mod matroska;
 mod platform;
 mod preferences;

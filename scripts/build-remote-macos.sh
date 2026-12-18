@@ -108,6 +108,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     </array>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>MeshRMM Remote connects to MeshRMM servers and remote computers on your local network.</string>
 </dict>
 </plist>
 PLIST

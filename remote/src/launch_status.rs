@@ -14,6 +14,9 @@ pub enum LaunchStatus {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     ClosingPreviousViewer,
     RequestingSession,
+    /// macOS asks the user whether the viewer may reach the local network,
+    /// and the viewer waits for the answer.
+    WaitingForLocalNetwork,
     CheckingForUpdate,
     DownloadingUpdate {
         version: String,
@@ -46,6 +49,7 @@ impl LaunchStatus {
                 "Closing the viewer already open for this computer…".to_owned()
             }
             Self::RequestingSession => "Requesting a remote session…".to_owned(),
+            Self::WaitingForLocalNetwork => "Waiting for permission to reach your local network. Click Allow when macOS asks, or turn on MeshRMM Remote in System Settings → Privacy & Security → Local Network.".to_owned(),
             Self::CheckingForUpdate => "Checking for a viewer update…".to_owned(),
             Self::DownloadingUpdate {
                 version,
