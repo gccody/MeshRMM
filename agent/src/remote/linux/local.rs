@@ -662,6 +662,15 @@ impl LocalInput {
             .plan(text)
     }
 
+    /// The keys that type all of `password` in the session's keyboard
+    /// layout, for a screen locker (`keyboard.rs`).
+    pub(crate) fn plan_password(&self, password: &str) -> anyhow::Result<KeyPlan> {
+        self.keyboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .plan_password(password)
+    }
+
     /// Unbinds the spare keys bound for the last plan.
     pub(crate) fn restore_keyboard(&self) {
         self.keyboard

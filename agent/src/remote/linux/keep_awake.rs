@@ -4,8 +4,10 @@
 //! freedesktop screensaver interface. The inhibition ends when it is
 //! released or when this connection closes. Where neither interface exists,
 //! as on Xfce, the X server's screen saver is reset every half minute, which
-//! the X screen lockers watch, and power management is inhibited. A Wayland
-//! login screen has neither interface, and no lock to keep away.
+//! the X screen lockers watch, and power management is inhibited. sway and
+//! the other wlroots compositors offer no idle interface on D-Bus: there the
+//! helper maps a surface that carries a Wayland idle inhibitor
+//! (`wayland_idle.rs`). A Wayland login screen has no lock to keep away.
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -25,6 +27,10 @@ enum Release {
     Nothing,
     Gnome(u32),
     ScreenSaver(u32),
+    /// A Wayland idle inhibitor, released when it drops.
+    Wayland {
+        _inhibitor: super::wayland_idle::Inhibitor,
+    },
     /// The X11 reset thread, stopped when the sender drops, and the power
     /// management inhibition, if any.
     X11 {
@@ -55,11 +61,26 @@ impl KeepAwake {
                 release,
             });
         }
-        if super::sessions::login_window() && super::capture::wayland_session() {
-            return Ok(Self {
-                bus: None,
-                release: Release::Nothing,
-            });
+        if super::capture::wayland_session() {
+            if super::sessions::login_window() {
+                return Ok(Self {
+                    bus: None,
+                    release: Release::Nothing,
+                });
+            }
+            match super::wayland_idle::Inhibitor::new() {
+                Ok(inhibitor) => {
+                    return Ok(Self {
+                        bus: None,
+                        release: Release::Wayland {
+                            _inhibitor: inhibitor,
+                        },
+                    });
+                }
+                Err(error) => {
+                    tracing::debug!(error = ?error, "the compositor can't inhibit idleness");
+                }
+            }
         }
         if std::env::var_os("DISPLAY").is_none() {
             bail!("this desktop does not let the Agent keep the session awake");
@@ -152,7 +173,9 @@ impl Drop for KeepAwake {
                 "UnInhibit",
                 &(cookie,),
             ),
-            Release::X11 { power: None, .. } | Release::Nothing => return,
+            Release::X11 { power: None, .. } | Release::Wayland { .. } | Release::Nothing => {
+                return;
+            }
         };
     }
 }

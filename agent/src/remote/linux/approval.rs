@@ -16,8 +16,8 @@ const POLL: Duration = Duration::from_millis(250);
 /// when `cancelled` says the caller gave up.
 pub(crate) fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Option<Decision> {
     let started = Instant::now();
-    let lock_state = LockState::connect();
-    let automatic = || {
+    let mut lock_state = LockState::connect(Some(prompt.lock_idle));
+    let mut automatic = || {
         let (locked, idle) = lock_state.read();
         automatic_decision(prompt, started.elapsed(), locked, idle)
     };
@@ -61,7 +61,7 @@ pub(crate) fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Opti
 
 /// Whether this session is locked or at a login screen.
 pub(crate) fn session_locked() -> bool {
-    LockState::connect().read().0
+    LockState::connect(None).read().0
 }
 
 /// The prompt's window, which counts down to the automatic answer.
@@ -129,14 +129,22 @@ impl super::window::View for ApprovalView {
 /// A login screen counts as locked, as on Windows. logind has the lock and
 /// idle hints the screen locker and the desktop set, but a login screen sets
 /// neither, and a desktop's idle hint starts only after its own idle delay,
-/// so an X11 session uses the X server's idle time instead.
+/// so an X11 session uses the X server's idle time instead. swaylock and the
+/// other `ext-session-lock` lockers tell logind nothing, and neither do
+/// wlroots compositors, so a running locker counts as locked
+/// (`screen_locker.rs`) and a compositor's idle notifications say whether
+/// the seat has been idle long enough (`wayland_idle.rs`).
 struct LockState {
     session: Option<zbus::blocking::Proxy<'static>>,
     x11: Option<(x11rb::rust_connection::RustConnection, u32)>,
+    wayland: Option<super::wayland_idle::IdleWatch>,
 }
 
 impl LockState {
-    fn connect() -> Self {
+    /// Connects to what tells the state. `idle_threshold` is the idle time
+    /// that matters, which a Wayland compositor is asked to watch for;
+    /// without it, only whether the session is locked is read.
+    fn connect(idle_threshold: Option<Duration>) -> Self {
         use x11rb::connection::Connection;
         let session = std::env::var("XDG_SESSION_ID")
             .ok()
@@ -148,16 +156,32 @@ impl LockState {
                 let root = connection.setup().roots[screen].root;
                 (connection, root)
             });
-        Self { session, x11 }
+        let wayland = idle_threshold
+            .filter(|_| super::capture::wayland_session())
+            .and_then(|threshold| {
+                super::wayland_idle::IdleWatch::new(threshold)
+                    .inspect_err(|error| tracing::debug!(error = ?error, "could not watch the compositor's idle time"))
+                    .ok()
+            });
+        Self {
+            session,
+            x11,
+            wayland,
+        }
     }
 
-    fn read(&self) -> (bool, Duration) {
+    fn read(&mut self) -> (bool, Duration) {
         let (locked, logind_idle) = self
             .session
             .as_ref()
             .and_then(|session| read_logind(session).ok())
             .unwrap_or((false, Duration::ZERO));
-        let idle = self.x11_idle().unwrap_or(logind_idle);
+        let locked = locked || super::screen_locker::find().is_some();
+        let idle = match (self.x11_idle(), self.wayland.as_mut()) {
+            (Some(idle), _) => idle,
+            (None, Some(wayland)) => wayland.idle().max(logind_idle),
+            (None, None) => logind_idle,
+        };
         (locked, idle)
     }
 

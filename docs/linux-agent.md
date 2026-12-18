@@ -80,12 +80,18 @@ With a graphical session on the computer's screen, remote sessions too:
   A login screen usually runs no notification service, so it shows neither
   notification. logind tells the Agent
   whether the session is locked or at the login screen, and an X11 session's
-  X server how long it has had no input (otherwise logind's idle hint). A
-  console with no session at all, as on a server, counts as locked and idle.
+  X server how long it has had no input (otherwise logind's idle hint). The
+  lockers of wlroots compositors and Hyprland (swaylock, gtklock, hyprlock,
+  waylock) tell logind nothing, so a session in which one of them runs
+  counts as locked, and a Wayland session's compositor reports its idle
+  time through `ext-idle-notify-v1`. A console with no session at all, as
+  on a server, counts as locked and idle.
 - **[Maintenance controls](maintenance-controls.md).** Blocking the user's
   keyboard and mouse grabs their input devices. Prevent idle lock inhibits
-  the session's idle timer; sway offers no way to, so it can't be kept
-  awake. Hide wallpaper works on GNOME, KDE Plasma and
+  the session's idle timer. Where the desktop has no D-Bus interface for
+  that, as on sway or on Hyprland without hypridle, the helper holds an
+  idle inhibitor on a transparent pixel of its own on the background
+  layer. Hide wallpaper works on GNOME, KDE Plasma and
   Xfce. Linux display servers can't show the user a window that capture
   leaves out, so there is no blackout, display border or annotation drawing.
 - **Session close actions.** Locking goes through logind, which asks the

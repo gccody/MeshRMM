@@ -531,7 +531,13 @@ yet.
   and SDDM 0.21 on Wayland, and with greetd 0.10.3 and gtkgreet 0.8 in
   cage 0.2.1 and in sway 1.11, and swaylock 1.8.4: video, thumbnails,
   input, following the user from the login screen into their desktop, and
-  filling gtkgreet. Hyprland, ReGreet and other lockers haven't been tried.
+  filling gtkgreet and swaylock. Hyprland 0.53.3 with hyprlock 0.9.2 and
+  hypridle 0.1.7 works the same way: video and thumbnails through
+  wlr-screencopy, input, filling hyprlock, approval while it locks, and
+  keeping the session awake. Without a GPU hyprlock draws only black, but
+  it still locks and takes the password. ReGreet isn't packaged for Ubuntu
+  26.04 and hasn't been tried; gtklock and waylock are recognised but
+  haven't been tried either.
 - **Virtual monitor.** Windows adds one through SudoVDA, an Indirect
   Display Driver the Agent bundles. A Mac's session helper adds one with
   CoreGraphics' private `CGVirtualDisplay` classes, which need nothing
@@ -665,7 +671,7 @@ yet.
 | Annotations | Yes | Yes | No |
 | Black out the screens | Yes, Windows 10 2004 or newer | Yes | No |
 | Block the user's keyboard and mouse | Yes | Yes, needs Accessibility; the pointer still moves on screen | Yes |
-| Prevent idle lock | Yes | Yes | Partly: not sway |
+| Prevent idle lock | Yes | Yes | Yes |
 | Hide wallpaper | Yes | Yes | Partly: GNOME, KDE Plasma, Unity and Xfce |
 | On close: lock | Yes | Yes | Partly: needs the desktop's screen locker |
 | On close: log out | Yes | Yes, apps with unsaved work can still ask | Yes |
@@ -690,13 +696,27 @@ yet.
   login screen counts as locked, and seat0 with no session at all counts as
   locked and idle. Greeters report no idle time to logind, so X11 sessions
   use the X server's; a Wayland greeter that sets no idle hint keeps asking
-  until the timeout (`agent/src/remote/linux/approval.rs`). swaylock tells
-  logind nothing, so a sway session it locks counts as unlocked.
+  until the timeout (`agent/src/remote/linux/approval.rs`). swaylock and
+  the other `ext-session-lock` lockers (gtklock, hyprlock, waylock) tell
+  logind nothing, so the session also counts as locked while one of them
+  runs in it. That means a copy that root installed, run by the session's
+  user, connected to the session's compositor, and running for at least a
+  second (`agent/src/remote/linux/screen_locker.rs`). wlroots compositors
+  and Hyprland set no idle hint either, so a Wayland session also counts
+  the input idle time its compositor reports through `ext-idle-notify-v1`
+  (`agent/src/remote/linux/wayland_idle.rs`).
 - **Prevent idle lock on Linux** asks GNOME's session manager or the
   freedesktop screensaver interface to inhibit idleness, and on X11 without
-  either resets the X screen saver. sway offers neither, so a sway session
-  can't be kept awake. A Wayland login screen doesn't lock and needs
-  nothing (`agent/src/remote/linux/keep_awake.rs`).
+  either resets the X screen saver. sway offers neither, and Hyprland offers
+  the screensaver interface only while hypridle runs. On those compositors
+  the helper maps a surface of its own instead: one transparent pixel on
+  the background layer through `wlr-layer-shell`, which takes no input,
+  with an `idle-inhibit-unstable-v1` inhibitor on it. Idle daemons such as
+  swayidle and hypridle then don't run their timeouts, so they don't start
+  the locker. The inhibitor is made once the surface is mapped, because
+  Hyprland ignores an inhibitor that was made on a surface not yet visible
+  (`agent/src/remote/linux/wayland_idle.rs`). A Wayland login screen
+  doesn't lock and needs nothing (`agent/src/remote/linux/keep_awake.rs`).
 - **Hide wallpaper on Linux** is set through `gsettings` (GNOME, Unity) or
   `xfconf-query` (Xfce), and on KDE Plasma by switching each desktop to the
   plain color wallpaper through a Plasma shell script. The wlroots
@@ -763,7 +783,10 @@ yet.
   open and which hands what is typed back to it, so the Linux Agent fills
   only GNOME's login and lock screens and refuses its dialogs. Qt prompts
   (SDDM, KDE's polkit agent, Plasma's lock screen) are on the accessibility
-  bus only while the desktop's accessibility support is on. Linux lock
+  bus only while the desktop's accessibility support is on. The lockers of
+  wlroots compositors and Hyprland (swaylock, gtklock, hyprlock, waylock)
+  aren't on the bus at all: the Agent types the password into them through
+  its virtual keyboard and presses Enter. Linux lock
   screens and polkit agents run as the signed-in user, as does the helper
   that fills them, so that user could read a credential filled there; on
   Windows and macOS they can't. See [credential

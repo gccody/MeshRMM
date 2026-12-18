@@ -26,6 +26,8 @@ use super::layout::{KeyPlan, Stroke};
 const AXIS_MAX: i32 = 65_535;
 /// The gap between typed keys.
 const TYPING_INTERVAL: std::time::Duration = std::time::Duration::from_millis(4);
+/// How long new devices are given before their first event.
+const NEW_DEVICE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 /// A wheel notch in the viewer's units, as Windows counts them.
 const WHEEL_NOTCH: i32 = 120;
 
@@ -312,6 +314,10 @@ impl InputController {
             let files = UinputFiles::open()
                 .context("remote input is unavailable: the Agent could not open /dev/uinput")?;
             *devices = Some(Devices::create(files)?);
+            // Display servers open a new device when udev announces it,
+            // and lose what it sends before: a password typed into a screen
+            // locker as the session's first input would lose its first keys.
+            std::thread::sleep(NEW_DEVICE_SETTLE);
         }
         Ok(devices.as_ref().expect("the devices were just created"))
     }
@@ -536,6 +542,12 @@ impl InputController {
         plan: &KeyPlan,
     ) -> anyhow::Result<()> {
         self.check_display(display_id)?;
+        self.press_plan(plan)
+    }
+
+    /// Types a password into the screen locker of the console's session,
+    /// whichever display it shows on (`prompt.rs`).
+    pub(crate) fn type_into_locker(&mut self, plan: &KeyPlan) -> anyhow::Result<()> {
         self.press_plan(plan)
     }
 
