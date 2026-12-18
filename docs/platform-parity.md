@@ -61,7 +61,7 @@ yet.
 | Uptime | Yes | Yes | Yes |
 | Volumes | Fixed drives with a letter | Local writable volumes and `/` | Local block devices, once each |
 | Screen thumbnail | Yes | Yes | Partly: none without a graphical session, none of GNOME's Wayland login or lock screen |
-| Thumbnail of the sign-in and lock screens | Yes, UAC prompts too | Lock screen yes, while its display is on; not the login window on macOS 27 | X11 yes; GNOME Wayland no |
+| Thumbnail of the sign-in and lock screens | Yes, UAC prompts too | Lock screen yes, while its display is on; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland no |
 | [Alerts](alerts.md) | Yes | Yes | Yes |
 | [Service monitors and restarts](monitors.md) | Service Control Manager, by name or display name | launchd system domain only | systemd units |
 | Process monitors and ending processes | Yes | Yes | Yes |
@@ -77,6 +77,8 @@ yet.
   its Wayland login screen and while the screen is locked
   (`agent/src/remote/linux/capture/mutter.rs`). Live sessions get around the
   lock by unlocking it through logind (see below), but thumbnails don't.
+  KDE's and the wlroots compositors' login and lock screens are captured as
+  their desktops are (see [Remote session video](#remote-session-video)).
 - Alerts are judged on the server from the online state, resource usage and
   toolbox runs every Agent reports, so they need nothing from the platform.
   [Monitors](monitors.md) are the exception: the Agent checks them with each
@@ -405,7 +407,7 @@ yet.
 | Choose a monitor | Yes | Yes | Yes |
 | All displays in one view | Yes | Yes | X11 only |
 | Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, another seat's |
-| Follows the user to sign-in, lock and UAC screens | Yes | Lock screen yes; not the login window on macOS 27 | X11 yes; GNOME Wayland by unlocking; KDE and wlroots greeters not handled |
+| Follows the user to sign-in, lock and UAC screens | Yes | Lock screen yes; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland by unlocking |
 | Follows a switch of user at the console | Yes | Yes | Yes |
 | Virtual monitor when none is connected | Yes (SudoVDA), x64 only | Yes (`CGVirtualDisplay`), not run on a Mac | Partly: GNOME, KDE and sway; not X11 |
 | Cursor shape shown in the viewer | Yes | Partly: standard AppKit cursors | Partly: theme cursors; none on wlroots |
@@ -496,7 +498,35 @@ yet.
   again when it ends, and the banner tells the user. The login screen has no
   session to unlock and can't be viewed. Other Wayland compositors without
   Mutter's, KWin's or wlroots' interfaces can't be captured at all without
-  asking the user each time.
+  asking the user each time. A remote session at such a login screen, or at
+  KDE's when KWin still refuses, fails as one at GNOME's does: the viewer
+  says someone has to sign in at the device first.
+- **KDE and wlroots login and lock screens** are viewed and driven like
+  their desktops. Plasma's lock screen is part of the session's KWin, and
+  swaylock and other `ext-session-lock` lockers draw through the session's
+  wlroots compositor, so the session's helper captures them. SDDM's Wayland
+  login screen runs a KWin of its own as the `sddm` user, which lends its
+  screencast interface only to a program its service cache lists. That
+  cache lists applications only through `${XDG_MENU_PREFIX}applications.menu`;
+  SDDM sets no prefix and Kubuntu ships only `plasma-applications.menu`, so
+  KWin found no desktop file and refused the Agent. The login screen's
+  helper writes an `applications.menu` that lists every application into
+  the greeter user's `~/.config/menus` and removes the stale cache, and
+  KWin lends the interface once it has rebuilt it
+  (`agent/src/remote/linux/kde_menu.rs`); uninstalling removes that file.
+  greetd's greeters run in a wlroots kiosk such as cage or sway and are captured with wlr-screencopy. A Wayland
+  login screen's helper leaves its Xwayland alone: cage 0.2.1 aborts when
+  an X client destroys a window there, as the clipboard's X fallback does,
+  and greetd restarts the greeter in a loop
+  (`agent/src/remote/linux/sessions.rs`). Plasma's notification service
+  waits for a Plasma shell that never starts at the login screen or in
+  sway, so a notification that has no answer within three seconds is
+  dropped, and the helper sends that session no more
+  (`agent/src/remote/linux/ui.rs`). Tried on Ubuntu 26.04 with Plasma 6.6.7
+  and SDDM 0.21 on Wayland, and with greetd 0.10.3 and gtkgreet 0.8 in
+  cage 0.2.1 and in sway 1.11, and swaylock 1.8.4: video, thumbnails,
+  input, following the user from the login screen into their desktop, and
+  filling gtkgreet. Hyprland, ReGreet and other lockers haven't been tried.
 - **Virtual monitor.** Windows adds one through SudoVDA, an Indirect
   Display Driver the Agent bundles. A Mac's session helper adds one with
   CoreGraphics' private `CGVirtualDisplay` classes, which need nothing
@@ -630,7 +660,7 @@ yet.
 | Annotations | Yes | Yes | No |
 | Black out the screens | Yes, Windows 10 2004 or newer | Yes | No |
 | Block the user's keyboard and mouse | Yes | Yes, needs Accessibility; the pointer still moves on screen | Yes |
-| Prevent idle lock | Yes | Yes | Yes |
+| Prevent idle lock | Yes | Yes | Partly: not sway |
 | Hide wallpaper | Yes | Yes | Partly: GNOME, KDE Plasma, Unity and Xfce |
 | On close: lock | Yes | Yes | Partly: needs the desktop's screen locker |
 | On close: log out | Yes | Yes, apps with unsaved work can still ask | Yes |
@@ -655,7 +685,13 @@ yet.
   login screen counts as locked, and seat0 with no session at all counts as
   locked and idle. Greeters report no idle time to logind, so X11 sessions
   use the X server's; a Wayland greeter that sets no idle hint keeps asking
-  until the timeout (`agent/src/remote/linux/approval.rs`).
+  until the timeout (`agent/src/remote/linux/approval.rs`). swaylock tells
+  logind nothing, so a sway session it locks counts as unlocked.
+- **Prevent idle lock on Linux** asks GNOME's session manager or the
+  freedesktop screensaver interface to inhibit idleness, and on X11 without
+  either resets the X screen saver. sway offers neither, so a sway session
+  can't be kept awake. A Wayland login screen doesn't lock and needs
+  nothing (`agent/src/remote/linux/keep_awake.rs`).
 - **Hide wallpaper on Linux** is set through `gsettings` (GNOME, Unity) or
   `xfconf-query` (Xfce), and on KDE Plasma by switching each desktop to the
   plain color wallpaper through a Plasma shell script. The wlroots

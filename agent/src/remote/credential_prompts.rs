@@ -29,7 +29,7 @@ pub(crate) enum PromptKind {
     /// KDE Plasma's lock screen.
     #[cfg(any(target_os = "linux", test))]
     LockScreen,
-    /// SDDM's or LightDM's login screen.
+    /// SDDM's, LightDM's or a greetd greeter's login screen.
     #[cfg(any(target_os = "linux", test))]
     Greeter,
 }
@@ -86,10 +86,16 @@ pub(crate) fn macos_prompt(path: &str) -> Option<PromptKind> {
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn linux_prompt(name: &str, login_window: bool) -> Option<PromptKind> {
     if login_window {
-        // GDM's greeter is GNOME Shell.
+        // GDM's greeter is GNOME Shell. gtkgreet and ReGreet are greetd's
+        // graphical greeters, which run in a Wayland kiosk such as cage.
         return matches!(
             name,
-            "sddm-greeter" | "sddm-greeter-qt6" | "lightdm-gtk-greeter" | "slick-greeter"
+            "sddm-greeter"
+                | "sddm-greeter-qt6"
+                | "lightdm-gtk-greeter"
+                | "slick-greeter"
+                | "gtkgreet"
+                | "regreet"
         )
         .then_some(PromptKind::Greeter)
         .or((name == "gnome-shell").then_some(PromptKind::GnomeShell));
@@ -244,12 +250,15 @@ mod tests {
             "sddm-greeter-qt6",
             "lightdm-gtk-greeter",
             "slick-greeter",
+            "gtkgreet",
+            "regreet",
         ] {
             assert_eq!(
                 linux_prompt(name, true),
                 Some(PromptKind::Greeter),
                 "{name}"
             );
+            assert_eq!(linux_prompt(name, false), None, "{name}");
         }
         assert_eq!(
             linux_prompt("gnome-shell", false),
@@ -470,6 +479,22 @@ mod tests {
                 ]
             ),
             Err("More than one username field shows")
+        );
+        // gtkgreet asks for the name first, beside the session's command,
+        // and then shows only the password field.
+        assert_eq!(
+            choose(
+                PromptKind::Greeter,
+                &[field(false, true, 0), field(false, true, 0)]
+            ),
+            Err("No password field shows")
+        );
+        assert_eq!(
+            choose(PromptKind::Greeter, &[field(true, true, 0)]),
+            Ok(Chosen {
+                username: None,
+                password: 0
+            })
         );
     }
 

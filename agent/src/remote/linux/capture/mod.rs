@@ -18,6 +18,7 @@ use std::sync::Arc;
 use anyhow::bail;
 use meshrmm_protocol::{CursorShape, HeadlessResolution};
 
+use super::UNCAPTURABLE;
 use super::display::Output;
 use super::encoder::RawFrame;
 
@@ -93,9 +94,14 @@ pub(crate) fn detect() -> anyhow::Result<Box<dyn Backend>> {
         bail!("this session has no display server to capture");
     }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let globals = wayland::Globals::list()?;
+    let mut globals = wayland::Globals::list()?;
     if desktop.split(':').any(|name| name == "GNOME") || mutter::available() {
         return Ok(Box::new(mutter::Mutter::connect()?));
+    }
+    let kwin = globals.has(kwin::COMPOSITOR_GLOBAL);
+    let login_window = super::sessions::login_window();
+    if kwin && login_window && !globals.has(kwin::SCREENCAST_GLOBAL) {
+        globals = authorize_at_login_screen(globals);
     }
     if globals.has(kwin::SCREENCAST_GLOBAL) {
         return Ok(Box::new(kwin::KWin::new()));
@@ -103,19 +109,57 @@ pub(crate) fn detect() -> anyhow::Result<Box<dyn Backend>> {
     if globals.has(wlroots::SCREENCOPY_GLOBAL) {
         return Ok(Box::new(wlroots::Wlroots::new()));
     }
-    if desktop.split(':').any(|name| name == "KDE") {
+    if kwin && login_window {
         bail!(
-            "KWin did not offer its screencast interface; reinstall the MeshRMM Agent so KDE authorizes it"
+            "{UNCAPTURABLE}: KWin at the login screen did not lend the Agent its screencast interface"
+        );
+    }
+    if kwin || desktop.split(':').any(|name| name == "KDE") {
+        bail!(
+            "{UNCAPTURABLE}: KWin did not lend the Agent its screencast interface; reinstall the MeshRMM Agent so KDE authorizes it"
         );
     }
     bail!(
-        "this Wayland desktop ({}) offers no screen capture interface the Agent supports",
+        "{UNCAPTURABLE} ({})",
         if desktop.is_empty() {
             "unknown"
         } else {
             desktop.as_str()
         }
     )
+}
+
+/// KWin at KDE's Wayland login screen may find no desktop file at all, the
+/// Agent's included, for want of an applications menu (see
+/// [`super::kde_menu`]). Gives the login screen's user one, and returns the
+/// globals once KWin offers its screencast, or after a short wait.
+fn authorize_at_login_screen(globals: wayland::Globals) -> wayland::Globals {
+    match super::kde_menu::provide() {
+        Ok(true) => {}
+        Ok(false) => return globals,
+        Err(error) => {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "could not give the login screen an applications menu"
+            );
+            return globals;
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut globals = globals;
+    loop {
+        match wayland::Globals::list() {
+            Ok(listed) => globals = listed,
+            Err(error) => tracing::debug!(
+                error = format!("{error:#}"),
+                "could not list the compositor's globals"
+            ),
+        }
+        if globals.has(kwin::SCREENCAST_GLOBAL) || std::time::Instant::now() >= deadline {
+            return globals;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 #[cfg(test)]

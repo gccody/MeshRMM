@@ -180,7 +180,8 @@ fn user_homes() -> Vec<PathBuf> {
 
 /// Removes what session helpers leave in the users' `homes`: the helper's
 /// log, and then, if nothing else is in them, the folders holding it and the
-/// Agent's cache. The viewer's log and files on their way to Documents stay.
+/// Agent's cache, and the applications menu a KDE login screen's helper
+/// wrote. The viewer's log and files on their way to Documents stay.
 /// The removals run as each home's owner, so a link in a home can't lead them
 /// anywhere its owner couldn't go.
 fn forget_user_files(homes: impl IntoIterator<Item = PathBuf>) {
@@ -215,7 +216,19 @@ fn forget_user_files(homes: impl IntoIterator<Item = PathBuf>) {
             cache.join(meshrmm_file_transfer::TRANSFER_FOLDER).into(),
             cache.into(),
         ];
-        for (program, arguments) in [("rm", files), ("rmdir", folders)] {
+        // The applications menu a helper gave a KDE login screen, if it is
+        // the Agent's (`remote::linux::kde_menu`), and its folder if that
+        // leaves it empty.
+        let menus = home.join(".config/menus");
+        let menu: Vec<OsString> = vec![
+            "-c".into(),
+            r#"grep -qF -- "$1" "$2" && rm -f -- "$2" && rmdir -- "$3"; true"#.into(),
+            "sh".into(),
+            crate::remote::linux::kde_menu::MARKER.into(),
+            menus.join("applications.menu").into(),
+            menus.into(),
+        ];
+        for (program, arguments) in [("rm", files), ("rmdir", folders), ("sh", menu)] {
             let mut command = Command::new(program);
             command
                 .args(arguments)
@@ -427,8 +440,20 @@ mod tests {
             .join(crate::logging::HELPER_LOG_FILE);
         write(&elsewhere);
         std::os::unix::fs::symlink(root.join("elsewhere"), homes.join("carol")).unwrap();
+        // SDDM's login screen was given a menu; Alice wrote her own.
+        let sddm = homes.join("sddm");
+        let given = sddm.join(".config/menus/applications.menu");
+        std::fs::create_dir_all(given.parent().unwrap()).unwrap();
+        std::fs::write(
+            &given,
+            format!("<!-- {} -->", crate::remote::linux::kde_menu::MARKER),
+        )
+        .unwrap();
+        let own = alice.join(".config/menus/applications.menu");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "<Menu/>").unwrap();
 
-        forget_user_files(["alice", "bob", "carol", "nobody"].map(|name| homes.join(name)));
+        forget_user_files(["alice", "bob", "carol", "sddm", "nobody"].map(|name| homes.join(name)));
 
         let names = |path: &Path| {
             let mut names = std::fs::read_dir(path)
@@ -446,6 +471,8 @@ mod tests {
         assert!(names(&bob.join(".local/state")).is_empty());
         assert!(arriving.exists());
         assert!(elsewhere.exists());
+        assert!(names(&sddm.join(".config")).is_empty());
+        assert!(own.exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

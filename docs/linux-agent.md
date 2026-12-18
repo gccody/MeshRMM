@@ -33,8 +33,11 @@ With a graphical session on the computer's screen, remote sessions too:
   is locked, the Agent unlocks it through logind, so the technician sees the
   desktop, and locks it again when the remote session ends; the session
   banner tells the user. GNOME's Wayland login screen can't be viewed. X11
-  sessions, GNOME's included, show their login and lock screens. Other Wayland compositors offer no capture
-  interface the Agent can use without asking the user each time.
+  sessions, GNOME's included, show their login and lock screens, and so do
+  KDE Plasma on Wayland (SDDM's login screen and Plasma's lock screen) and
+  the wlroots compositors (greetd's greeters in cage or sway, and swaylock).
+  Other Wayland compositors offer no capture interface the Agent can use
+  without asking the user each time.
 - **Input.** A virtual keyboard and pointer from uinput carry the viewer's
   keys and pointer. The display server reads them like real devices, so
   input reaches the lock and login screens too, and the session's own
@@ -51,7 +54,9 @@ With a graphical session on the computer's screen, remote sessions too:
   Without `libpulse-simple` or a sound server, sessions have no audio.
 - **Clipboard and file transfer.** Text, rich text, images and copied files.
   Wayland compositors with a data-control protocol (KDE, wlroots) are read
-  directly, and GNOME through Xwayland. Copied files go on an X11 clipboard
+  directly, and GNOME through Xwayland. A Wayland login screen's Xwayland is
+  left alone, so a greeter in cage, which has no data-control protocol, has
+  no clipboard. Copied files go on an X11 clipboard
   as both `text/uri-list` and GNOME's `x-special/gnome-copied-files`, the
   only format Thunar, Caja and Nemo paste. **Send files** asks with zenity or
   kdialog. Files dropped on the remote view are dragged, with XDND, onto
@@ -68,13 +73,16 @@ With a graphical session on the computer's screen, remote sessions too:
   menu's **Chat** item, opens the chat window.
 - **Company policy.** The session banner is a notification that stays until
   the session ends. The connection notification is a notification too, and
-  the approval prompt a window of the helper's own, like the chat window. logind tells the Agent
+  the approval prompt a window of the helper's own, like the chat window.
+  A login screen usually runs no notification service, so it shows neither
+  notification. logind tells the Agent
   whether the session is locked or at the login screen, and an X11 session's
   X server how long it has had no input (otherwise logind's idle hint). A
   console with no session at all, as on a server, counts as locked and idle.
 - **[Maintenance controls](maintenance-controls.md).** Blocking the user's
   keyboard and mouse grabs their input devices. Prevent idle lock inhibits
-  the session's idle timer. Hide wallpaper works on GNOME, KDE Plasma and
+  the session's idle timer; sway offers no way to, so it can't be kept
+  awake. Hide wallpaper works on GNOME, KDE Plasma and
   Xfce. Linux display servers can't show the user a window that capture
   leaves out, so there is no blackout, display border or annotation drawing.
 - **Session close actions.** Locking goes through logind, which asks the
@@ -149,8 +157,13 @@ inject input; another seat's inactive session; and X servers run as root,
 which serve no user's desktop.
 
 KWin lends its screencast interface only to programs a desktop file names,
-so the installer adds `/usr/share/applications/meshrmm-agent.desktop`. KWin
-renders the frames with OpenGL; where it renders with llvmpipe and the
+so the installer adds `/usr/share/applications/meshrmm-agent.desktop`.
+SDDM's Wayland login screen runs a KWin of its own as the `sddm` user,
+which finds desktop files only through `${XDG_MENU_PREFIX}applications.menu`.
+SDDM sets no prefix and Kubuntu ships only `plasma-applications.menu`, so
+the login screen's helper writes an `applications.menu` into
+`~sddm/.config/menus`, marked as the Agent's, and uninstalling removes it.
+KWin renders the frames with OpenGL; where it renders with llvmpipe and the
 computer has no DRM render node, as in Hyper-V virtual machines, its frames
 come back blank, and KDE's own screenshot tool shows the same.
 

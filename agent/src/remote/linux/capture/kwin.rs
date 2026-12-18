@@ -16,6 +16,9 @@ use super::{Backend, CaptureSettings, FrameSink, Stream, pipewire};
 use crate::remote::linux::display::Output;
 
 pub(crate) const SCREENCAST_GLOBAL: &str = "zkde_screencast_unstable_v1";
+/// A global only KWin offers, to tell it from other compositors where the
+/// session names no desktop, as at the login screen.
+pub(crate) const COMPOSITOR_GLOBAL: &str = "kde_output_device_v2";
 /// The name the Agent gives the virtual output it adds to a session with no
 /// monitor.
 const VIRTUAL_OUTPUT: &str = "MeshRMM";

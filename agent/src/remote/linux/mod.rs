@@ -20,6 +20,7 @@ mod encoder;
 mod fonts;
 pub(crate) mod input;
 pub(crate) mod input_block;
+pub(crate) mod kde_menu;
 mod keep_awake;
 mod keyboard;
 mod keymap;
@@ -53,6 +54,9 @@ use crate::remote::helper::protocol::StreamSettings;
 /// How a helper's error starts when GNOME refused to capture a session at its
 /// login screen or lock screen.
 pub(crate) const GNOME_CAPTURE_REFUSED: &str = "GNOME does not allow screen capture";
+/// How a helper's error starts when its display server offers no screen
+/// capture the Agent can use, which waiting doesn't change.
+pub(crate) const UNCAPTURABLE: &str = "This desktop offers no screen capture the Agent can use";
 
 /// Microseconds of `CLOCK_MONOTONIC`, which frames are stamped with.
 pub fn monotonic_timestamp_us() -> u64 {

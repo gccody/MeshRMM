@@ -1469,7 +1469,8 @@ impl Remote {
     /// leave the technician unable to see it. The coordinator unlocks the
     /// session through logind, as root may, and tries again; the session is
     /// locked again when the remote session ends. A login screen has no
-    /// session to unlock, so its refusal stands.
+    /// session to unlock, so its refusal stands, as does a login screen whose
+    /// compositor offers no capture the Agent can use.
     #[cfg(target_os = "linux")]
     fn start_unlocked(
         &self,
@@ -1478,12 +1479,13 @@ impl Remote {
         display_id: Option<DisplayId>,
         settings: StreamSettings,
     ) -> anyhow::Result<Reply> {
-        let refused = started.as_ref().is_err_and(|error| {
-            error
-                .to_string()
-                .starts_with(super::platform::GNOME_CAPTURE_REFUSED)
-        });
-        if refused && helper.login_window {
+        let message = started
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let refused = message.starts_with(super::platform::GNOME_CAPTURE_REFUSED);
+        if helper.login_window && (refused || message.starts_with(super::platform::UNCAPTURABLE)) {
             return started
                 .map_err(|error| error.context(crate::remote::sender_failure::SignInScreen));
         }
