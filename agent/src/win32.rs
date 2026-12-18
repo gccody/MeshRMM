@@ -20,6 +20,26 @@ pub(crate) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
+/// Keeps the process's multithreaded apartment (MTA) until the process
+/// ends. A thread that uses the Windows Runtime without initializing COM,
+/// as the package manager's callers do, runs in the MTA only while another
+/// thread holds it, and windows-rs then caches the factories it activates
+/// for the whole process. When the last thread that initialized the MTA
+/// uninitialized COM, as the security posture check's does when it ends,
+/// the MTA was torn down under those objects, and the process crashed
+/// (STATUS_ACCESS_VIOLATION) once something released them. Call it before
+/// such a thread first uses COM.
+pub(crate) fn keep_mta() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        // SAFETY: no requirement; the cookie is never given to
+        // CoDecrementMTAUsage, so the MTA lasts as long as the process.
+        if let Err(error) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            tracing::warn!(%error, "could not keep COM's multithreaded apartment");
+        }
+    });
+}
+
 /// Compares names as File Explorer does: ignoring case, with numbers in numeric
 /// order, so "file 9" comes before "file 10".
 pub(crate) fn natural_cmp(left: &str, right: &str) -> std::cmp::Ordering {

@@ -23,6 +23,7 @@ use windows::Win32::UI::Shell::SHLoadIndirectString;
 use windows::core::HSTRING;
 
 pub(super) fn list() -> anyhow::Result<Vec<Application>> {
+    crate::win32::keep_mta();
     let manager = PackageManager::new()?;
     Ok(listed(&manager)?
         .into_iter()
