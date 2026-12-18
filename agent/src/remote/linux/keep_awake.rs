@@ -4,7 +4,8 @@
 //! freedesktop screensaver interface. The inhibition ends when it is
 //! released or when this connection closes. Where neither interface exists,
 //! as on Xfce, the X server's screen saver is reset every half minute, which
-//! the X screen lockers watch, and power management is inhibited.
+//! the X screen lockers watch, and power management is inhibited. A Wayland
+//! login screen has neither interface, and no lock to keep away.
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -20,6 +21,8 @@ pub(crate) struct KeepAwake {
 }
 
 enum Release {
+    /// A login screen, which never locks.
+    Nothing,
     Gnome(u32),
     ScreenSaver(u32),
     /// The X11 reset thread, stopped when the sender drops, and the power
@@ -50,6 +53,12 @@ impl KeepAwake {
             return Ok(Self {
                 bus: Some(bus.clone()),
                 release,
+            });
+        }
+        if super::sessions::login_window() && super::capture::wayland_session() {
+            return Ok(Self {
+                bus: None,
+                release: Release::Nothing,
             });
         }
         if std::env::var_os("DISPLAY").is_none() {
@@ -143,7 +152,7 @@ impl Drop for KeepAwake {
                 "UnInhibit",
                 &(cookie,),
             ),
-            Release::X11 { power: None, .. } => return,
+            Release::X11 { power: None, .. } | Release::Nothing => return,
         };
     }
 }

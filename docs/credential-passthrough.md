@@ -145,8 +145,9 @@ hasn't been tried.
 
 ### Linux
 
-- **Login screens:** GDM's, and SDDM's and LightDM's (`sddm-greeter`,
-  `lightdm-gtk-greeter`, `slick-greeter`).
+- **Login screens:** GDM's, SDDM's and LightDM's (`sddm-greeter`,
+  `lightdm-gtk-greeter`, `slick-greeter`), and greetd's graphical greeters
+  (`gtkgreet`, `regreet`).
 - **Lock screens:** GNOME's, and KDE Plasma's (`kscreenlocker_greet`).
 - **polkit dialogs** of an agent in a process of its own: GNOME's
   (`polkit-gnome-authentication-agent-1`, as Xfce and others use), KDE's
@@ -167,7 +168,14 @@ typed back to that program, and the shell's prompts for Wi-Fi passwords and
 encrypted disks. They can't be told apart, so on GNOME only the login and
 lock screens, which are not dialogs, are filled; type a password into
 GNOME's polkit dialog yourself. GDM asks for the name and then the password
-in the same place: type the name, then fill the password.
+in the same place: type the name, then fill the password. gtkgreet does the
+same: its first page holds the name and the session to start, its second
+the password alone.
+
+gtkgreet, in cage and in sway, has been filled on Ubuntu 26.04 (gtkgreet
+0.8, greetd 0.10.3); ReGreet hasn't been tried. swaylock and the other
+wlroots screen lockers draw their prompt themselves and aren't on the
+accessibility bus, so they can't be filled: type the password.
 
 Qt programs (SDDM, KDE's polkit agent, Plasma's lock screen) join the
 accessibility bus only while the desktop's accessibility support is on,

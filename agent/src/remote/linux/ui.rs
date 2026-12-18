@@ -4,7 +4,9 @@
 //! banner is a notification that stays until the session ends, with a Chat
 //! button; the technician's messages open the chat window.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use anyhow::Context;
 use zbus::zvariant::Value;
@@ -14,6 +16,12 @@ use super::chat_window::ChatWindow;
 const DESTINATION: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 const APPLICATION: &str = "MeshRMM";
+/// How long the notification service may take to answer. Where KDE Plasma
+/// is installed but plasmashell doesn't run, as at the login screen or in a
+/// sway session, the bus starts Plasma's stand-in for the service, which
+/// waits for a plasmashell that never comes and holds each call until the
+/// bus gives up, far longer than a session's start may take.
+const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 type ActionHandler = Box<dyn Fn(&str) + Send>;
 
@@ -22,6 +30,9 @@ type ActionHandler = Box<dyn Fn(&str) + Send>;
 struct Notifications {
     bus: zbus::blocking::Connection,
     handlers: Arc<Mutex<HashMap<u32, ActionHandler>>>,
+    /// Set once the service failed to answer in time: later notifications
+    /// fail at once rather than hold up the session again.
+    unresponsive: AtomicBool,
 }
 
 fn notifications() -> Option<&'static Notifications> {
@@ -39,7 +50,8 @@ fn notifications() -> Option<&'static Notifications> {
 
 impl Notifications {
     fn connect() -> anyhow::Result<Self> {
-        let bus = zbus::blocking::Connection::session()
+        let bus = zbus::blocking::connection::Builder::session()
+            .and_then(|builder| builder.method_timeout(CALL_TIMEOUT).build())
             .context("could not connect to the session's D-Bus")?;
         let handlers: Arc<Mutex<HashMap<u32, ActionHandler>>> = Arc::default();
         let proxy = zbus::blocking::Proxy::new(&bus, DESTINATION, PATH, DESTINATION)?;
@@ -73,7 +85,11 @@ impl Notifications {
                     }
                 }
             })?;
-        Ok(Self { bus, handlers })
+        Ok(Self {
+            bus,
+            handlers,
+            unresponsive: AtomicBool::new(false),
+        })
     }
 
     /// Shows a notification and returns its ID. A persistent one stays until
@@ -97,6 +113,10 @@ impl Notifications {
             // Critical notifications stay on screen until they are closed.
             hints.insert("urgency", Value::from(2_u8));
         }
+        anyhow::ensure!(
+            !self.unresponsive.load(Ordering::Relaxed),
+            "the notification service did not answer before"
+        );
         let id: u32 = self
             .bus
             .call_method(
@@ -115,6 +135,12 @@ impl Notifications {
                     if persistent { 0_i32 } else { -1_i32 },
                 ),
             )
+            .inspect_err(|error| {
+                if matches!(error, zbus::Error::InputOutput(io) if io.kind() == std::io::ErrorKind::TimedOut)
+                {
+                    self.unresponsive.store(true, Ordering::Relaxed);
+                }
+            })
             .context("the notification service refused the notification")?
             .body()
             .deserialize()?;

@@ -8,10 +8,11 @@
 //! user, running a program the system installed and
 //! [`credential_prompts::linux_prompt`] names: GNOME Shell (GDM's login
 //! screen and GNOME's lock screen, not its dialogs), a polkit agent of its
-//! own, Plasma's lock screen, or SDDM's or LightDM's greeter. Its password
-//! field is the one object of the password-text role that shows and takes
-//! text; the credential is set on those objects through their EditableText
-//! interface, never typed, so nothing else can receive it.
+//! own, Plasma's lock screen, or SDDM's, LightDM's or greetd's greeter
+//! (gtkgreet, ReGreet). Its password field is the one object of the
+//! password-text role that shows and takes text; the credential is set on
+//! those objects through their EditableText interface, never typed, so
+//! nothing else can receive it.
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};

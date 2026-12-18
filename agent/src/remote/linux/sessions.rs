@@ -893,13 +893,13 @@ fn session_environment(
             best = Some((rank, environment));
         }
     }
-    let mut chosen: HashMap<String, String> = match best {
-        Some((_, environment)) => environment,
-        None => fallback_environment(session)?,
-    }
-    .into_iter()
-    .filter(|(name, _)| SESSION_VARIABLES.contains(&name.as_str()))
-    .collect();
+    let mut chosen = session_variables(
+        session,
+        match best {
+            Some((_, environment)) => environment,
+            None => fallback_environment(session)?,
+        },
+    );
     // An X11 session's display comes from logind when its processes say none.
     if session.kind == "x11" && !session.display.is_empty() {
         chosen
@@ -910,6 +910,25 @@ fn session_environment(
         chosen.entry("XAUTHORITY".to_owned()).or_insert(authority);
     }
     Some(chosen)
+}
+
+/// The variables of a process's `environment` a helper for `session` takes.
+/// A Wayland login screen is reached through Wayland alone: an Xwayland
+/// beside it shows no one the Agent helps, and cage, the kiosk greetd's
+/// greeters run in, aborts when an X client destroys a window there, as the
+/// clipboard's X fallback does when a remote session ends.
+fn session_variables(
+    session: &Session,
+    environment: HashMap<String, String>,
+) -> HashMap<String, String> {
+    let wayland_login_screen = session.greeter && session.kind == "wayland";
+    environment
+        .into_iter()
+        .filter(|(name, _)| SESSION_VARIABLES.contains(&name.as_str()))
+        .filter(|(name, _)| {
+            !(wayland_login_screen && matches!(name.as_str(), "DISPLAY" | "XAUTHORITY"))
+        })
+        .collect()
 }
 
 /// How well a process's `environment` describes `session`: 3 for one of
@@ -996,6 +1015,11 @@ fn parse_environment(raw: &[u8]) -> HashMap<String, String> {
         .collect()
 }
 
+/// Whether this process is the helper of a login screen.
+pub(crate) fn login_window() -> bool {
+    std::env::var_os(LOGIN_WINDOW_VARIABLE).is_some()
+}
+
 /// Entry point of a session helper the coordinator started.
 pub(crate) fn run_helper() -> anyhow::Result<()> {
     use std::os::fd::FromRawFd;
@@ -1007,7 +1031,7 @@ pub(crate) fn run_helper() -> anyhow::Result<()> {
     // SAFETY: the coordinator passed this descriptor, which this process
     // owns from here on.
     let stream = unsafe { UnixStream::from_raw_fd(fd) };
-    let login_window = std::env::var_os(LOGIN_WINDOW_VARIABLE).is_some();
+    let login_window = login_window();
     if let (Ok(id), Ok(kind)) = (
         std::env::var(OFFERED_SESSION_VARIABLE),
         std::env::var(OFFERED_KIND_VARIABLE),
@@ -1041,6 +1065,42 @@ mod tests {
         assert_eq!(environment["WAYLAND_DISPLAY"], "wayland-0");
         assert_eq!(environment["EMPTY"], "");
         assert!(!environment.contains_key("BROKEN"));
+    }
+
+    #[test]
+    fn a_wayland_login_screens_helper_stays_off_its_xwayland() {
+        let environment = parse_environment(
+            b"DISPLAY=:0\0XAUTHORITY=/run/x\0WAYLAND_DISPLAY=wayland-0\0HOME=/var/lib/greetd\0",
+        );
+        let mut session = Session {
+            id: "c1".to_owned(),
+            uid: 103,
+            user: "_greetd".to_owned(),
+            kind: "wayland".to_owned(),
+            greeter: true,
+            display: String::new(),
+            seat: "seat0".to_owned(),
+            active: true,
+            remote: false,
+            service: "greetd".to_owned(),
+            desktop: String::new(),
+            logind: true,
+        };
+        let names = |session: &Session| {
+            let mut names: Vec<String> = session_variables(session, environment.clone())
+                .into_keys()
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&session), ["WAYLAND_DISPLAY"]);
+        // A user's Wayland desktop keeps Xwayland, the clipboard's way in on
+        // desktops without Wayland's.
+        session.greeter = false;
+        assert_eq!(
+            names(&session),
+            ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]
+        );
     }
 
     #[test]
