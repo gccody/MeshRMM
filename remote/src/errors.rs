@@ -59,6 +59,7 @@ impl std::error::Error for UserFacing {}
 enum Cause<'a> {
     Status(u16),
     Unreachable,
+    LocalNetworkRefused,
     Identity,
     Ended,
     Explained(&'a str),
@@ -68,6 +69,9 @@ enum Cause<'a> {
 
 fn cause(error: &anyhow::Error) -> Cause<'_> {
     use tokio_tungstenite::tungstenite::Error as WebSocketError;
+    if crate::local_network::refused(error) {
+        return Cause::LocalNetworkRefused;
+    }
     for cause in error.chain() {
         if let Some(explained) = cause.downcast_ref::<UserFacing>() {
             return Cause::Explained(&explained.0);
@@ -131,6 +135,7 @@ pub fn user_message(error: &anyhow::Error) -> String {
         Cause::Unreachable => {
             "Could not reach the MeshRMM service. Check your internet connection and try again."
         }
+        Cause::LocalNetworkRefused => crate::local_network::REFUSED,
         Cause::Identity => {
             "The device's identity did not match the identity this viewer trusts, so the connection was stopped. If the device was reinstalled, trust its new identity first."
         }

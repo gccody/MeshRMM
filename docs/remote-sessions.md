@@ -35,6 +35,15 @@ Then it moves the downloaded copy in `~/Downloads` to the Trash. A bundle
 opened from anywhere else, such as a build folder, is copied and left in
 place. To uninstall, move `MeshRMM Remote.app` to the Trash.
 
+macOS asks the first time the viewer connects to an address on the local
+network, such as a MeshRMM server or a remote computer on the same LAN,
+whether MeshRMM Remote may find devices there; the bundle's
+`NSLocalNetworkUsageDescription` says why. While the question is open,
+connections fail with "No route to host", so the viewer waits up to two
+minutes, saying it is waiting for permission, and connects once Allow is
+clicked. Refused, it says to turn MeshRMM Remote on in System Settings →
+Privacy & Security → Local Network (`remote/src/local_network.rs`).
+
 On Linux, the download is one executable for x64 or arm64, which runs on X11
 and Wayland desktops with glibc 2.28 or newer and a Vulkan or OpenGL ES 3
 driver (Mesa's software drivers will do). A browser saves it without the
