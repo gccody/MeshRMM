@@ -103,6 +103,7 @@ function Details({ agent, companyName }: { agent: Agent; companyName: string | n
     ["IP addresses", system?.ip_addresses.join(", ")],
     ["Public IP", system?.public_ip],
     ["Company", companyName ?? "None"],
+    ["Agent version", agent.agent_version],
     ["Enrolled", agent.created_at ? formatDateTime(agent.created_at) : null],
     ["Last report", system ? formatDateTime(system.received_at) : null],
   ];

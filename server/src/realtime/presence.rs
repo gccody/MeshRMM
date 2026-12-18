@@ -78,6 +78,8 @@ pub struct PresenceAgent {
     /// The release an offline Agent said it is installing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updating_to: Option<String>,
+    /// The Agent's release, as its last update check reported it.
+    pub agent_version: Option<String>,
     /// The company the device belongs to, if any.
     pub company_id: Option<String>,
     /// The device's tags, sorted by ID.
@@ -258,7 +260,7 @@ struct Update {
     until: Instant,
 }
 
-type AgentRow = (String, String, String, Option<String>, i64);
+type AgentRow = (String, String, String, Option<String>, i64, Option<String>);
 
 /// What presence shows about a device besides its row.
 #[derive(Default)]
@@ -313,6 +315,7 @@ fn agent_select() -> sea_query::SelectStatement {
             Agents::Platform,
             Agents::CompanyId,
             Agents::CreatedAt,
+            Agents::AgentVersion,
         ])
         .from(Agents::Table)
         .and_where(Expr::col(Agents::DeletionRequestedAt).is_null())
@@ -724,7 +727,7 @@ impl Presence {
     fn agent(
         &self,
         state: &State,
-        (id, name, platform, company_id, created_at): AgentRow,
+        (id, name, platform, company_id, created_at, agent_version): AgentRow,
         details: Details,
     ) -> PresenceAgent {
         let connected = self.inner.hub.is_connected(&id);
@@ -733,6 +736,7 @@ impl Presence {
                 .then(|| state.updating.get(&id).map(|update| update.version.clone()))
                 .flatten(),
             connected,
+            agent_version,
             name,
             platform,
             company_id,
@@ -912,6 +916,7 @@ mod tests {
             platform: "windows".into(),
             connected,
             updating_to: None,
+            agent_version: None,
             company_id: None,
             tag_ids: vec![],
             notes_revision: 0,
@@ -954,7 +959,7 @@ mod tests {
             serde_json::json!({
                 "type": "agent_upsert",
                 "revision": 8,
-                "agent": { "id": "a", "name": "Desk", "platform": "windows", "connected": false, "updating_to": "1.2.3", "company_id": null, "tag_ids": [], "notes_revision": 0, "created_at": 0, "system": null }
+                "agent": { "id": "a", "name": "Desk", "platform": "windows", "connected": false, "updating_to": "1.2.3", "agent_version": null, "company_id": null, "tag_ids": [], "notes_revision": 0, "created_at": 0, "system": null }
             })
         );
         let company = PresenceEvent::CompanyUpsert {

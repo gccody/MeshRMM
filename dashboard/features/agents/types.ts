@@ -17,6 +17,8 @@ export type Agent = {
   connected: boolean;
   /** The release an offline Agent went offline to install. */
   updating_to?: string;
+  /** The Agent's release, as its last update check reported it. */
+  agent_version?: string | null;
   /** The company the device belongs to, or null for none. */
   company_id?: string | null;
   /** The device's tags' IDs. */

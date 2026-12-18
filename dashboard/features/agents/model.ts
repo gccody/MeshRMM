@@ -26,6 +26,7 @@ function sortText(agent: Agent, key: Exclude<DeviceSortKey, "status" | "enrolled
     case "ip": return agent.system?.ip_addresses[0] ?? agent.system?.public_ip ?? "";
     case "model": return [agent.system?.manufacturer, agent.system?.model].filter(Boolean).join(" ");
     case "serial": return agent.system?.serial_number ?? "";
+    case "agent_version": return agent.agent_version ?? "";
   }
 }
 
@@ -95,6 +96,7 @@ const isAgent = (value: unknown): value is Agent => {
     PLATFORMS.includes(candidate.platform as string) &&
     typeof candidate.connected === "boolean" &&
     (candidate.updating_to === undefined || typeof candidate.updating_to === "string") &&
+    (candidate.agent_version === undefined || candidate.agent_version === null || typeof candidate.agent_version === "string") &&
     (candidate.company_id === undefined || candidate.company_id === null || typeof candidate.company_id === "string") &&
     (candidate.tag_ids === undefined || (Array.isArray(candidate.tag_ids) && candidate.tag_ids.every((id) => typeof id === "string"))) &&
     (candidate.notes_revision === undefined || Number.isSafeInteger(candidate.notes_revision)) &&

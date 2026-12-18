@@ -66,7 +66,10 @@ pub async fn check(
     if agent.deletion_requested {
         return Ok(manifest_response(agent_rollout::empty_manifest()));
     }
-    agent_rollout::record_version(&mut &state.database, &agent.device_id, &check.version).await?;
+    if agent_rollout::record_version(&mut &state.database, &agent.device_id, &check.version).await?
+    {
+        state.presence.refresh(&agent.device_id).await;
+    }
     let offered = agent_rollout::has_release(Some(&check.version), release)
         || Rollout::from_settings(&*state.settings.get(&state.database).await?)
             .offers(agent_rollout::bucket(&agent.device_id));

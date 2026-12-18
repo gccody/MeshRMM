@@ -129,13 +129,14 @@ pub async fn begin_release(executor: &mut impl Executor, version: &str) -> db::R
     Ok(changed > 0)
 }
 
-/// Records the Agent version a device reported, writing only when it changed.
+/// Records the Agent version a device reported, writing only when it
+/// changed. Returns whether it changed.
 pub async fn record_version(
     executor: &mut impl Executor,
     device_id: &str,
     version: &str,
-) -> db::Result<()> {
-    executor
+) -> db::Result<bool> {
+    let changed = executor
         .execute(
             &Query::update()
                 .table(Agents::Table)
@@ -149,7 +150,7 @@ pub async fn record_version(
                 .to_owned(),
         )
         .await?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 /// Where the enrolled devices stand with `release`.

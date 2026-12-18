@@ -438,3 +438,31 @@ async fn changing_the_rollout_needs_the_settings_permission_and_is_audited() {
         app.finish().await;
     }
 }
+
+#[tokio::test]
+async fn devices_show_the_agent_version_their_update_check_reported() {
+    for app in common::apps_releasing(RELEASE).await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = common::set_up(&app).await;
+        let agent = app.enroll(&mut admin, "DESKTOP-1").await;
+        let mut events = admin.events(&server).await.unwrap();
+        let snapshot = common::receive_json(&mut events).await;
+        assert_eq!(
+            snapshot["agents"][0]["agent_version"],
+            json!(null),
+            "{name}"
+        );
+
+        agent.update_check(OLDER).await;
+        let upsert = common::receive_json(&mut events).await;
+        assert_eq!(upsert["type"], "agent_upsert", "{name}");
+        assert_eq!(upsert["agent"]["agent_version"], OLDER, "{name}");
+        // The same version again changes nothing.
+        agent.update_check(OLDER).await;
+        common::quiet(&mut events, std::time::Duration::from_millis(300)).await;
+        agent.update_check(RELEASE).await;
+        let upsert = common::receive_json(&mut events).await;
+        assert_eq!(upsert["agent"]["agent_version"], RELEASE, "{name}");
+    }
+}

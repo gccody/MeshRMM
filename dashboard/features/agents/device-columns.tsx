@@ -14,7 +14,7 @@ import { useDeviceReading } from "./use-devices";
 // lays it out, offers it in its Columns menu, and drops it when the window
 // is too narrow, lowest priority first.
 
-export type DeviceColumnId = "company" | "os" | "cpu" | "memory" | "tags" | "ip" | "model" | "serial" | "enrolled";
+export type DeviceColumnId = "company" | "os" | "cpu" | "memory" | "tags" | "ip" | "model" | "serial" | "agent" | "enrolled";
 
 // What a cell shows its device with.
 export type CellContext = {
@@ -54,6 +54,7 @@ export const DEVICE_COLUMNS: readonly DeviceColumn[] = [
   { id: "ip", label: "IP address", track: "minmax(104px, 0.8fr)", min: 104, priority: 4, sort: "ip", initial: true, cell: ({ agent }) => <Addresses agent={agent} /> },
   { id: "model", label: "Model", track: "minmax(130px, 1fr)", min: 130, priority: 2, sort: "model", initial: false, cell: ({ agent }) => text([agent.system?.manufacturer, agent.system?.model].filter(Boolean).join(" ")) },
   { id: "serial", label: "Serial number", track: "minmax(110px, 0.8fr)", min: 110, priority: 1, sort: "serial", initial: false, cell: ({ agent }) => text(agent.system?.serial_number, "mono") },
+  { id: "agent", label: "Agent version", track: "104px", min: 104, priority: 0, sort: "agent_version", initial: false, cell: ({ agent }) => text(agent.agent_version, "numeric") },
   { id: "enrolled", label: "Enrolled", track: "104px", min: 104, priority: 0, sort: "enrolled", initial: false, cell: ({ agent }) => agent.created_at ? <span className="numeric">{enrolled(agent.created_at)}</span> : none },
 ];
 
