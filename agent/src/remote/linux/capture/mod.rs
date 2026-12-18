@@ -1,8 +1,11 @@
 //! Screen capture, with a backend for each kind of display server. The
 //! session's environment says which one runs it: X11 sessions are captured
 //! through the X server, and Wayland sessions through their compositor,
-//! since Wayland has no common capture interface without a prompt.
+//! since Wayland has no common capture interface without a prompt. A
+//! Wayland login screen whose compositor refuses, as GNOME's does, is read
+//! from the display controller by the root coordinator.
 mod composite;
+mod kms;
 mod kwin;
 mod mutter;
 mod pacing;
@@ -123,11 +126,16 @@ pub(crate) fn detect() -> anyhow::Result<Box<dyn Backend>> {
 fn detect_wayland() -> anyhow::Result<Box<dyn Backend>> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let mut globals = wayland::Globals::list()?;
+    let login_window = super::sessions::login_window();
     if desktop.split(':').any(|name| name == "GNOME") || mutter::available() {
+        // GNOME Shell refuses Mutter's screencast at GDM's login screen,
+        // which the coordinator reads from the display controller instead.
+        if login_window && kms::available() {
+            return Ok(Box::new(kms::Kms::gnome()));
+        }
         return Ok(Box::new(mutter::Mutter::connect()?));
     }
     let kwin = globals.has(kwin::COMPOSITOR_GLOBAL);
-    let login_window = super::sessions::login_window();
     if kwin && login_window && !globals.has(kwin::SCREENCAST_GLOBAL) {
         globals = authorize_at_login_screen(globals);
     }
@@ -136,6 +144,9 @@ fn detect_wayland() -> anyhow::Result<Box<dyn Backend>> {
     }
     if globals.has(wlroots::SCREENCOPY_GLOBAL) {
         return Ok(Box::new(wlroots::Wlroots::new()));
+    }
+    if login_window && kms::available() {
+        return Ok(Box::new(kms::Kms::new()));
     }
     if kwin && login_window {
         bail!(

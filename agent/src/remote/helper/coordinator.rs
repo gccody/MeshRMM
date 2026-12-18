@@ -1473,8 +1473,9 @@ impl Remote {
     /// leave the technician unable to see it. The coordinator unlocks the
     /// session through logind, as root may, and tries again; the session is
     /// locked again when the remote session ends. A login screen has no
-    /// session to unlock, so its refusal stands, as does a login screen whose
-    /// compositor offers no capture the Agent can use.
+    /// session to unlock: its helper reads it from the display controller
+    /// instead (`linux::kms`), so a refusal there, or from a login screen
+    /// whose compositor offers no capture the Agent can use, stands.
     #[cfg(target_os = "linux")]
     fn start_unlocked(
         &self,
