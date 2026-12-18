@@ -219,6 +219,7 @@ impl Open {
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         let egui = egui::Context::default();
         style(&egui);
+        egui.add_font_provider(Arc::new(super::fonts::SystemFonts));
         let input = egui_winit::State::new(
             egui.clone(),
             egui::ViewportId::ROOT,
