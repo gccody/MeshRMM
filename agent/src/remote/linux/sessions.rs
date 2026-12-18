@@ -104,6 +104,8 @@ pub(crate) struct Session {
     pub desktop: String,
     /// Whether logind knows it.
     pub logind: bool,
+    /// The virtual terminal it is on, when it is on one.
+    pub vt: Option<u32>,
 }
 
 /// What a graphical session is to a remote session.
@@ -160,6 +162,10 @@ impl Session {
             service: text("Service"),
             desktop: text("Desktop"),
             logind: true,
+            vt: properties
+                .get("VTNr")
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|&vt| vt > 0),
         })
     }
 
@@ -178,6 +184,7 @@ impl Session {
             service: String::new(),
             desktop: String::new(),
             logind: false,
+            vt: None,
         }
     }
 
@@ -659,6 +666,13 @@ impl Supervisor {
         // root-opened descriptors would let that user's other processes reach
         // them and type and click across every session on the computer.
         let socket = OwnedFd::from(helper);
+        // A Wayland login screen on seat0 may refuse capture, as GNOME's
+        // does: the coordinator reads its display controller for it, over a
+        // socket of its own, while it holds the console.
+        let kms = (session.greeter && session.kind == "wayland" && session.seat == "seat0")
+            .then(super::kms::socket_pair)
+            .transpose()
+            .context("could not create the login screen's KMS socket")?;
         let mut command = helper_command(
             &self.executable,
             session,
@@ -666,11 +680,17 @@ impl Supervisor {
             &account,
             &environment,
             socket.as_raw_fd(),
+            kms.as_ref().map(|(_, helper)| helper.as_raw_fd()),
         );
         let child = command
             .spawn()
             .context("could not start the session helper")?;
         drop(socket);
+        if let Some((coordinator, helper)) = kms {
+            drop(helper);
+            super::kms::serve(coordinator, session.id.clone(), session.vt)
+                .context("could not serve the login screen's display controller")?;
+        }
         tracing::info!(
             session = %session.id,
             user = %session.user,
@@ -708,9 +728,10 @@ impl Supervisor {
 }
 
 /// Builds a helper's command: its argument, environment, working directory
-/// and the pre-exec that moves the socket to descriptor 3 and drops to the
-/// session's user. The helper inherits only `socket_fd`; the uinput
-/// descriptors are never passed, so the session's user cannot reach them.
+/// and the pre-exec that moves the socket to descriptor 3, and a login
+/// screen's KMS socket to descriptor 4, and drops to the session's user. The
+/// helper inherits only those; the uinput descriptors are never passed, so
+/// the session's user cannot reach them.
 fn helper_command(
     executable: &std::path::Path,
     session: &Session,
@@ -718,6 +739,7 @@ fn helper_command(
     account: &Account,
     environment: &HashMap<String, String>,
     socket_fd: std::os::fd::RawFd,
+    kms_fd: Option<std::os::fd::RawFd>,
 ) -> Command {
     let mut command = Command::new(executable);
     command
@@ -746,6 +768,12 @@ fn helper_command(
     if session.greeter {
         command.env(LOGIN_WINDOW_VARIABLE, "1");
     }
+    if kms_fd.is_some() {
+        command.env(
+            super::kms::SOCKET_VARIABLE,
+            super::kms::HELPER_FD.to_string(),
+        );
+    }
     if let Some(DesktopSession::Graphical { id, kind, .. }) = offered {
         command
             .env(OFFERED_SESSION_VARIABLE, id)
@@ -765,7 +793,16 @@ fn helper_command(
             // Move the socket out of the way, then to descriptor 3, where
             // dup2 also makes it survive exec.
             let high = libc::fcntl(socket_fd, libc::F_DUPFD_CLOEXEC, 100);
-            if high < 0 || libc::dup2(high, 3) < 0 {
+            if high < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if let Some(kms_fd) = kms_fd {
+                let kms_high = libc::fcntl(kms_fd, libc::F_DUPFD_CLOEXEC, 100);
+                if kms_high < 0 || libc::dup2(kms_high, super::kms::HELPER_FD) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            if libc::dup2(high, 3) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             if libc::setgroups(groups.len(), groups.as_ptr()) != 0
@@ -1085,6 +1122,7 @@ mod tests {
             service: "greetd".to_owned(),
             desktop: String::new(),
             logind: true,
+            vt: None,
         };
         let names = |session: &Session| {
             let mut names: Vec<String> = session_variables(session, environment.clone())
@@ -1128,6 +1166,7 @@ mod tests {
             service: String::new(),
             desktop: String::new(),
             logind: true,
+            vt: None,
         };
         let mut environment = HashMap::new();
         environment.insert("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned());
@@ -1138,6 +1177,7 @@ mod tests {
             &account,
             &environment,
             3,
+            None,
         );
         let envs: Vec<(String, Option<String>)> = command
             .get_envs()
@@ -1157,6 +1197,12 @@ mod tests {
         assert!(
             !envs.iter().any(|(name, _)| name.contains("UINPUT")),
             "the helper's environment names a uinput descriptor: {envs:?}"
+        );
+        // Only a login screen's helper reaches the display controller.
+        assert!(
+            !envs
+                .iter()
+                .any(|(name, _)| name == super::super::kms::SOCKET_VARIABLE)
         );
         // Its only argument makes it a session helper; it inherits no fd list.
         let args: Vec<String> = command
@@ -1208,6 +1254,18 @@ mod tests {
         assert_eq!(session.display, ":10");
         assert!(session.remote && session.active && session.logind && !session.greeter);
         assert_eq!(session.service, "xrdp-sesman");
+        // xrdp's session is on no virtual terminal; GDM's login screen is.
+        assert_eq!(session.vt, None);
+        let gdm = logind_session(
+            "seat0",
+            &[
+                ("Type", Value::from("wayland")),
+                ("Class", Value::from("greeter")),
+                ("VTNr", Value::from(1_u32)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(gdm.vt, Some(1));
         // Sessions without a display server, or closing ones, are left out.
         assert!(logind_session("", &[("Type", Value::from("tty"))]).is_none());
         assert!(
@@ -1473,6 +1531,7 @@ mod tests {
             &account,
             &HashMap::from([("DISPLAY".to_owned(), ":99".to_owned())]),
             3,
+            None,
         );
         let envs: HashMap<String, Option<String>> = command
             .get_envs()

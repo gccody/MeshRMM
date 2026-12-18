@@ -38,12 +38,22 @@ With a graphical session on the computer's screen, remote sessions too:
   login screen and while its screen is locked. When the console's session
   is locked, the Agent unlocks it through logind, so the technician sees the
   desktop, and locks it again when the remote session ends; the session
-  banner tells the user. GNOME's Wayland login screen can't be viewed. X11
+  banner tells the user. GNOME's Wayland login screen (GDM) is read from the
+  display controller instead: the root coordinator reads the buffer the
+  screen shows through DRM/KMS and hands it to the login screen's helper
+  (see [Processes](#processes)), which encodes it like any other capture.
+  The helper reads a buffer laid out linearly, as in virtual machines, on
+  the CPU, and imports any other layout on the GPU through EGL, which only
+  an encoder that takes GPU frames does; a GPU that tiles the screen's
+  buffer with no such encoder leaves GDM unviewable, as before. Once someone
+  signs in, the session follows them to their desktop and the login
+  screen's buffers are no longer read. X11
   sessions, GNOME's included, show their login and lock screens, and so do
   KDE Plasma on Wayland (SDDM's login screen and Plasma's lock screen) and
   the wlroots compositors (greetd's greeters in cage or sway, and swaylock).
   Other Wayland compositors offer no capture interface the Agent can use
-  without asking the user each time.
+  without asking the user each time; at their login screens the display
+  controller is read as at GDM's.
 - **Input.** A virtual keyboard and pointer from uinput carry the viewer's
   keys and pointer. The display server reads them like real devices, so
   input reaches the lock and login screens too, and the session's own
@@ -231,6 +241,18 @@ reason when enrollment fails.
   coordinator keeps the `/dev/uinput` descriptors, which only root can open,
   and injects the console's input itself. A helper that stops starts again
   after five seconds, and every helper ends with the coordinator.
+- A Wayland login screen's helper on `seat0` gets a second socket, on which
+  it asks the coordinator for the screen's picture when its compositor
+  won't be captured (`agent/src/remote/linux/kms.rs`). Reading the buffer a
+  display shows takes root (`CAP_SYS_ADMIN`) or being the compositor, so the
+  coordinator reads the display controller: each time it finds the
+  framebuffer the CRTC scans out, exports it as a DMA-BUF, closes its own
+  handles, and passes the descriptor over the socket, the pointer's plane
+  beside it when the viewer wants the pointer drawn in. It answers only
+  while that login screen's session holds the console and its virtual
+  terminal is the active one, so the helper, which runs as the login
+  screen's user, is shown only what that user already draws, never a
+  signed-in user's desktop, and never holds the DRM device itself.
 - The console is the active session on `seat0`. Remote sessions and
   thumbnails use its helper, and a session moves to another helper when the
   console changes. A session with a display server of its own (see

@@ -25,6 +25,7 @@ pub(crate) mod kde_menu;
 mod keep_awake;
 mod keyboard;
 mod keymap;
+pub(crate) mod kms;
 pub(crate) mod layout;
 pub(crate) mod local;
 mod pointer;

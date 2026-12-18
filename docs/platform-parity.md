@@ -60,8 +60,8 @@ yet.
 | Network throughput, physical adapters only | Yes | Yes | Yes |
 | Uptime | Yes | Yes | Yes |
 | Volumes | Fixed drives with a letter | Local writable volumes and `/` | Local block devices, once each |
-| Screen thumbnail | Yes | Yes | Partly: none without a graphical session, none of GNOME's Wayland login or lock screen |
-| Thumbnail of the sign-in and lock screens | Yes, UAC prompts too | Lock screen yes, while its display is on; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland no |
+| Screen thumbnail | Yes | Yes | Partly: none without a graphical session, none of GNOME's Wayland lock screen, nor of its login screen on a GPU that tiles the screen's buffer |
+| Thumbnail of the sign-in and lock screens | Yes, UAC prompts too | Lock screen yes, while its display is on; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland's login screen where its buffer is linear, as in virtual machines; not GNOME Wayland's lock screen |
 | [Alerts](alerts.md) | Yes | Yes | Yes |
 | [Service monitors and restarts](monitors.md) | Service Control Manager, by name or display name | launchd system domain only | systemd units |
 | Process monitors and ending processes | Yes | Yes | Yes |
@@ -76,7 +76,10 @@ yet.
   server without one has no thumbnail. GNOME Shell refuses screen capture at
   its Wayland login screen and while the screen is locked
   (`agent/src/remote/linux/capture/mutter.rs`). Live sessions get around the
-  lock by unlocking it through logind (see below), but thumbnails don't.
+  lock by unlocking it through logind (see below), but thumbnails don't. The
+  login screen is read from the display controller instead (see below); a
+  thumbnail reads it on the CPU, so only a linearly laid out buffer, as
+  virtual GPUs and simple display controllers use, gives one.
   KDE's and the wlroots compositors' login and lock screens are captured as
   their desktops are (see [Remote session video](#remote-session-video)).
 - Alerts are judged on the server from the online state, resource usage and
@@ -407,7 +410,7 @@ yet.
 | Choose a monitor | Yes | Yes | Yes |
 | All displays in one view | Yes | Yes | Partly: X11, GNOME, KDE and wlroots; KDE and wlroots untested end to end |
 | Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, another seat's |
-| Follows the user to sign-in, lock and UAC screens | Yes | Lock screen yes; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland by unlocking |
+| Follows the user to sign-in, lock and UAC screens | Yes | Lock screen yes; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland's login screen from the display controller, its lock screen by unlocking |
 | Follows a switch of user at the console | Yes | Yes | Yes |
 | Virtual monitor when none is connected | Yes (SudoVDA), x64 only | Yes (`CGVirtualDisplay`), not run on a Mac | Partly: GNOME, KDE and sway; not X11 |
 | Cursor shape shown in the viewer | Yes | Partly: standard AppKit cursors | Partly: theme cursors; none on wlroots |
@@ -510,12 +513,24 @@ yet.
   offered.
 - **GNOME on Wayland** refuses capture while locked and at its login screen.
   A locked session is unlocked through logind for the session and locked
-  again when it ends, and the banner tells the user. The login screen has no
-  session to unlock and can't be viewed. Other Wayland compositors without
-  Mutter's, KWin's or wlroots' interfaces can't be captured at all without
-  asking the user each time. A remote session at such a login screen, or at
-  KDE's when KWin still refuses, fails as one at GNOME's does: the viewer
-  says someone has to sign in at the device first.
+  again when it ends, and the banner tells the user. The login screen (GDM)
+  has no session to unlock, so the root coordinator reads it from the
+  display controller through DRM/KMS, as `kmsgrab` does, and passes the
+  screen's buffer to the login screen's helper while that login screen
+  holds the console (`agent/src/remote/linux/kms.rs`); the coordinator's
+  uinput keyboard and pointer drive it as they drive any screen. Its frames
+  come at the stream's rate when the screen changes; while GDM has turned
+  the screen off, the viewer shows black until its input wakes it. A
+  linearly laid out buffer is read on the CPU; another layout, such as
+  NVIDIA's or Intel's tiled ones, needs an encoder that imports GPU frames
+  through EGL, or the login screen can't be viewed. The pointer, on a plane of its own, is drawn
+  in only on the CPU path, and a rotated display is sent unrotated. The same
+  reading serves a Wayland login screen whose compositor has no capture
+  interface the Agent can use, or KDE's when KWin still refuses. Other
+  Wayland compositors without Mutter's, KWin's or wlroots' interfaces can't
+  be captured at all without asking the user each time. A remote session at
+  a login screen the display controller can't be read for fails as before:
+  the viewer says someone has to sign in at the device first.
 - **KDE and wlroots login and lock screens** are viewed and driven like
   their desktops. Plasma's lock screen is part of the session's KWin, and
   swaylock and other `ext-session-lock` lockers draw through the session's
