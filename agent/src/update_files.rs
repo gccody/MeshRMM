@@ -77,19 +77,26 @@ impl InstallLock {
     }
 }
 
+/// Runs `attempt` until it succeeds, for up to five seconds. A process that
+/// another test starts shares this process's open files until it runs its
+/// program, so any lock this process holds then, even one it takes and drops
+/// at once, stays taken for that moment.
+#[cfg(test)]
+pub(crate) fn eventually(mut attempt: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if attempt() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the Agent update directory stayed locked");
+}
+
 #[cfg(test)]
 impl InstallLock {
-    /// Waits until the lock in `updates` is free. A process that another test
-    /// starts shares this process's open files until it runs its program, so
-    /// a lock dropped meanwhile stays taken for that moment.
+    /// Waits until the lock in `updates` can be taken.
     pub(crate) fn wait_until_free(updates: &Path) {
-        for _ in 0..500 {
-            if Self::try_take(updates).unwrap().is_some() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the Agent update directory stayed locked");
+        eventually(|| Self::try_take(updates).unwrap().is_some());
     }
 }
 
