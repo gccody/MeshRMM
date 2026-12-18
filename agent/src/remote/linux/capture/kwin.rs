@@ -197,6 +197,7 @@ fn capture(
         size,
         settings.frames_per_second,
         sink,
+        settings.gpu.clone(),
         Arc::clone(&shared.cursor),
     )?;
     let _ = started.send(Ok(()));

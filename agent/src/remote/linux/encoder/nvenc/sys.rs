@@ -35,8 +35,12 @@ pub(super) const NV_ENC_CREATE_BITSTREAM_BUFFER_VER: u32 = struct_version(1);
 pub(super) const NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER: u32 = struct_version(1);
 pub(super) const NV_ENCODE_API_FUNCTION_LIST_VER: u32 = struct_version(2);
 pub(super) const NV_ENC_RC_PARAMS_VER: u32 = struct_version(1);
+pub(super) const NV_ENC_REGISTER_RESOURCE_VER: u32 = struct_version(4);
+pub(super) const NV_ENC_MAP_INPUT_RESOURCE_VER: u32 = struct_version(4);
 
 pub(super) const NV_ENC_DEVICE_TYPE_CUDA: u32 = 1;
+pub(super) const NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR: u32 = 1;
+pub(super) const NV_ENC_INPUT_IMAGE: u32 = 0;
 
 pub(super) const NV_ENC_CAPS_WIDTH_MAX: u32 = 16;
 pub(super) const NV_ENC_CAPS_HEIGHT_MAX: u32 = 17;
@@ -45,6 +49,7 @@ pub(super) const NV_ENC_CAPS_SUPPORT_YUV444_ENCODE: u32 = 33;
 pub(super) const NV_ENC_CAPS_WIDTH_MIN: u32 = 45;
 pub(super) const NV_ENC_CAPS_HEIGHT_MIN: u32 = 46;
 
+pub(super) const NV_ENC_BUFFER_FORMAT_NV12: u32 = 0x1;
 pub(super) const NV_ENC_BUFFER_FORMAT_IYUV: u32 = 0x100;
 pub(super) const NV_ENC_BUFFER_FORMAT_YUV444: u32 = 0x1000;
 
@@ -423,6 +428,37 @@ pub(super) struct NV_ENC_LOCK_INPUT_BUFFER {
     pub reserved2: [*mut c_void; 64],
 }
 
+/// `NV_ENC_REGISTER_RESOURCE`.
+#[repr(C)]
+pub(super) struct NV_ENC_REGISTER_RESOURCE {
+    pub version: u32,
+    pub resource_type: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub sub_resource_index: u32,
+    pub resource_to_register: *mut c_void,
+    pub registered_resource: *mut c_void,
+    pub buffer_format: u32,
+    pub buffer_usage: u32,
+    pub input_fence_point: *mut c_void,
+    pub reserved1: [u32; 247],
+    pub reserved2: [*mut c_void; 61],
+}
+
+/// `NV_ENC_MAP_INPUT_RESOURCE`.
+#[repr(C)]
+pub(super) struct NV_ENC_MAP_INPUT_RESOURCE {
+    pub version: u32,
+    pub sub_resource_index: u32,
+    pub input_resource: *mut c_void,
+    pub registered_resource: *mut c_void,
+    pub mapped_resource: *mut c_void,
+    pub mapped_buffer_fmt: u32,
+    pub reserved1: [u32; 251],
+    pub reserved2: [*mut c_void; 63],
+}
+
 pub(super) type Encoder = *mut c_void;
 
 type GetEncodeGuidCount = unsafe extern "C" fn(Encoder, *mut u32) -> NvEncStatus;
@@ -444,6 +480,9 @@ type OpenEncodeSessionEx =
     unsafe extern "C" fn(*mut NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, *mut Encoder) -> NvEncStatus;
 type ReconfigureEncoder =
     unsafe extern "C" fn(Encoder, *mut NV_ENC_RECONFIGURE_PARAMS) -> NvEncStatus;
+type RegisterResource = unsafe extern "C" fn(Encoder, *mut NV_ENC_REGISTER_RESOURCE) -> NvEncStatus;
+type MapInputResource =
+    unsafe extern "C" fn(Encoder, *mut NV_ENC_MAP_INPUT_RESOURCE) -> NvEncStatus;
 type GetLastErrorString = unsafe extern "C" fn(Encoder) -> *const c_char;
 type GetEncodePresetConfigEx =
     unsafe extern "C" fn(Encoder, Guid, Guid, u32, *mut NV_ENC_PRESET_CONFIG) -> NvEncStatus;
@@ -478,13 +517,13 @@ pub(super) struct NV_ENCODE_API_FUNCTION_LIST {
     pub get_sequence_params: *mut c_void,
     pub register_async_event: *mut c_void,
     pub unregister_async_event: *mut c_void,
-    pub map_input_resource: *mut c_void,
-    pub unmap_input_resource: *mut c_void,
+    pub map_input_resource: Option<MapInputResource>,
+    pub unmap_input_resource: Option<DestroyBuffer>,
     pub destroy_encoder: Option<DestroyEncoder>,
     pub invalidate_ref_frames: *mut c_void,
     pub open_encode_session_ex: Option<OpenEncodeSessionEx>,
-    pub register_resource: *mut c_void,
-    pub unregister_resource: *mut c_void,
+    pub register_resource: Option<RegisterResource>,
+    pub unregister_resource: Option<DestroyBuffer>,
     pub reconfigure_encoder: Option<ReconfigureEncoder>,
     pub reserved1: *mut c_void,
     pub create_mv_buffer: *mut c_void,
@@ -513,6 +552,51 @@ pub(super) type CuDeviceGet = unsafe extern "C" fn(*mut CuDevice, c_int) -> CuRe
 pub(super) type CuCtxCreate = unsafe extern "C" fn(*mut CuContext, u32, CuDevice) -> CuResult;
 pub(super) type CuCtxDestroy = unsafe extern "C" fn(CuContext) -> CuResult;
 pub(super) type CuCtxPopCurrent = unsafe extern "C" fn(*mut CuContext) -> CuResult;
+pub(super) type CuCtxPushCurrent = unsafe extern "C" fn(CuContext) -> CuResult;
+pub(super) type CuDevicePrimaryCtxRetain =
+    unsafe extern "C" fn(*mut CuContext, CuDevice) -> CuResult;
+
+/// `CUdeviceptr`, `CUarray` and `CUgraphicsResource`.
+pub(super) type CuDevicePtr = u64;
+pub(super) type CuArray = *mut c_void;
+pub(super) type CuGraphicsResource = *mut c_void;
+pub(super) const CU_MEMORYTYPE_HOST: u32 = 1;
+pub(super) const CU_MEMORYTYPE_DEVICE: u32 = 2;
+pub(super) const CU_MEMORYTYPE_ARRAY: u32 = 3;
+pub(super) const CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY: u32 = 1;
+
+/// `CUDA_MEMCPY2D`.
+#[repr(C)]
+pub(super) struct CUDA_MEMCPY2D {
+    pub src_x_in_bytes: usize,
+    pub src_y: usize,
+    pub src_memory_type: u32,
+    pub src_host: *const c_void,
+    pub src_device: CuDevicePtr,
+    pub src_array: CuArray,
+    pub src_pitch: usize,
+    pub dst_x_in_bytes: usize,
+    pub dst_y: usize,
+    pub dst_memory_type: u32,
+    pub dst_host: *mut c_void,
+    pub dst_device: CuDevicePtr,
+    pub dst_array: CuArray,
+    pub dst_pitch: usize,
+    pub width_in_bytes: usize,
+    pub height: usize,
+}
+
+pub(super) type CuMemAllocPitch =
+    unsafe extern "C" fn(*mut CuDevicePtr, *mut usize, usize, usize, u32) -> CuResult;
+pub(super) type CuMemFree = unsafe extern "C" fn(CuDevicePtr) -> CuResult;
+pub(super) type CuMemcpy2D = unsafe extern "C" fn(*const CUDA_MEMCPY2D) -> CuResult;
+pub(super) type CuGraphicsGlRegisterImage =
+    unsafe extern "C" fn(*mut CuGraphicsResource, u32, u32, u32) -> CuResult;
+pub(super) type CuGraphicsUnregisterResource = unsafe extern "C" fn(CuGraphicsResource) -> CuResult;
+pub(super) type CuGraphicsMapResources =
+    unsafe extern "C" fn(u32, *mut CuGraphicsResource, *mut c_void) -> CuResult;
+pub(super) type CuGraphicsSubResourceGetMappedArray =
+    unsafe extern "C" fn(*mut CuArray, CuGraphicsResource, u32, u32) -> CuResult;
 
 /// Zeroed, as the SDK asks of every structure before its fields are set.
 pub(super) fn zeroed<T>() -> T {
@@ -603,7 +687,26 @@ const _: () = {
     assert!(offset_of!(NV_ENC_LOCK_INPUT_BUFFER, input_buffer) == 8);
     assert!(offset_of!(NV_ENC_LOCK_INPUT_BUFFER, buffer_data_ptr) == 16);
     assert!(offset_of!(NV_ENC_LOCK_INPUT_BUFFER, pitch) == 24);
+    assert!(size_of::<NV_ENC_REGISTER_RESOURCE>() == 1536);
+    assert!(offset_of!(NV_ENC_REGISTER_RESOURCE, resource_to_register) == 24);
+    assert!(offset_of!(NV_ENC_REGISTER_RESOURCE, registered_resource) == 32);
+    assert!(offset_of!(NV_ENC_REGISTER_RESOURCE, buffer_format) == 40);
+    assert!(offset_of!(NV_ENC_REGISTER_RESOURCE, buffer_usage) == 44);
+    assert!(offset_of!(NV_ENC_REGISTER_RESOURCE, reserved1) == 56);
+    assert!(offset_of!(NV_ENC_REGISTER_RESOURCE, reserved2) == 1048);
+    assert!(size_of::<NV_ENC_MAP_INPUT_RESOURCE>() == 1544);
+    assert!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, registered_resource) == 16);
+    assert!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, mapped_resource) == 24);
+    assert!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, mapped_buffer_fmt) == 32);
+    assert!(offset_of!(NV_ENC_MAP_INPUT_RESOURCE, reserved2) == 1040);
+    assert!(size_of::<CUDA_MEMCPY2D>() == 128);
+    assert!(offset_of!(CUDA_MEMCPY2D, dst_x_in_bytes) == 56);
+    assert!(offset_of!(CUDA_MEMCPY2D, width_in_bytes) == 112);
     assert!(size_of::<NV_ENCODE_API_FUNCTION_LIST>() == 2552);
+    assert!(offset_of!(NV_ENCODE_API_FUNCTION_LIST, map_input_resource) == 208);
+    assert!(offset_of!(NV_ENCODE_API_FUNCTION_LIST, unmap_input_resource) == 216);
+    assert!(offset_of!(NV_ENCODE_API_FUNCTION_LIST, register_resource) == 248);
+    assert!(offset_of!(NV_ENCODE_API_FUNCTION_LIST, unregister_resource) == 256);
     assert!(offset_of!(NV_ENCODE_API_FUNCTION_LIST, open_encode_session) == 8);
     assert!(offset_of!(NV_ENCODE_API_FUNCTION_LIST, get_encode_caps) == 64);
     assert!(offset_of!(NV_ENCODE_API_FUNCTION_LIST, initialize_encoder) == 96);
@@ -623,6 +726,8 @@ const _: () = {
     assert!(NV_ENC_PIC_PARAMS_VER == 4_026_925_068);
     assert!(NV_ENC_LOCK_BITSTREAM_VER == 1_879_179_276);
     assert!(NV_ENCODE_API_FUNCTION_LIST_VER == 1_879_179_276);
+    assert!(NV_ENC_REGISTER_RESOURCE_VER == 1_879_310_348);
+    assert!(NV_ENC_MAP_INPUT_RESOURCE_VER == 1_879_310_348);
     // Bit fields, as GCC allocates them.
     assert!(H264_REPEAT_SPSPPS == 4096);
     assert!(HEVC_REPEAT_SPSPPS == 128);

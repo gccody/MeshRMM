@@ -31,8 +31,9 @@ samples to `AVSampleBufferDisplayLayer` without making a CPU image.
 
 A Mac Agent captures with ScreenCaptureKit and encodes with VideoToolbox; see
 [macOS Agent](macos-agent.md). A Linux Agent captures through the session's
-display server into shared memory, converts frames to YUV on the CPU, and
-encodes them with NVENC on an NVIDIA GPU, H.265 or H.264 in 4:2:0 or 4:4:4 at
+display server and converts frames to YUV: on the CPU from shared memory,
+or, with NVENC on GNOME or KDE Plasma on Wayland, on the GPU from PipeWire's
+DMA-BUFs. It encodes them with NVENC on an NVIDIA GPU, H.265 or H.264 in 4:2:0 or 4:4:4 at
 up to 60 frames a second, with VA-API on an Intel or AMD GPU, H.265 or H.264
 in 4:2:0 at up to 60, or otherwise H.264 4:2:0 in software with OpenH264, at
 up to 30; see [Linux Agent](linux-agent.md) and

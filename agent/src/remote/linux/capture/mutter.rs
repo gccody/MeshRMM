@@ -310,6 +310,7 @@ impl Mutter {
             size,
             settings.frames_per_second,
             sink,
+            settings.gpu.clone(),
             Arc::clone(&cursor),
         )?;
         Ok(Box::new(MutterStream {

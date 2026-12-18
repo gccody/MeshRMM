@@ -20,12 +20,17 @@ use meshrmm_protocol::{CursorShape, HeadlessResolution};
 
 use super::UNCAPTURABLE;
 use super::display::Output;
+use super::dmabuf::GpuFrames;
 use super::encoder::RawFrame;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct CaptureSettings {
     pub frames_per_second: u32,
     pub capture_cursor: bool,
+    /// Where to send frames in GPU memory, for an encoder that takes them.
+    /// Only PipeWire captures (GNOME and KDE) send any; the others, and
+    /// these when the compositor can't, send frames to the frame sink.
+    pub gpu: Option<GpuFrames>,
 }
 
 /// Receives each captured frame, borrowed only for the call.
@@ -187,6 +192,7 @@ mod tests {
         let settings = CaptureSettings {
             frames_per_second: 30,
             capture_cursor: true,
+            gpu: None,
         };
         for size in [
             HeadlessResolution::new(1366, 768),
@@ -194,7 +200,7 @@ mod tests {
         ] {
             sizes.lock().unwrap().clear();
             let mut stream = backend
-                .start_virtual(size, settings, Arc::clone(&sink))
+                .start_virtual(size, settings.clone(), Arc::clone(&sink))
                 .unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             while sizes.lock().unwrap().is_empty() {

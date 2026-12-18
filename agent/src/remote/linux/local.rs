@@ -12,6 +12,7 @@ use meshrmm_protocol::{
 
 use super::capture::{self, Backend, CaptureSettings, Stream};
 use super::display::Output;
+use super::dmabuf::{DmaBufFrame, GpuFrames};
 use super::encoder::{
     EncodedAccessUnit, EncoderSettings, FrameSink, RawFrame, StreamProfile, VideoEncoder,
 };
@@ -139,9 +140,20 @@ impl Running {
                 }
             })
         };
+        // Frames in GPU memory go through the same gate to the encoder.
+        let gpu = encoder.dmabuf_formats().map(|formats| {
+            let (gate, encoder) = (Arc::clone(&gate), Arc::clone(&encoder));
+            GpuFrames {
+                formats,
+                sink: Arc::new(move |frame: &DmaBufFrame<'_>| {
+                    !gate.admit((frame.width, frame.height)) || encoder.submit_dmabuf(frame)
+                }),
+            }
+        });
         let capture = CaptureSettings {
             frames_per_second: profile.frames_per_second,
             capture_cursor: settings.capture_cursor,
+            gpu,
         };
         let mut stream = match virtual_size {
             Some(size) => backend
