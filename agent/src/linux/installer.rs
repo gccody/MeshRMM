@@ -137,9 +137,90 @@ pub fn uninstall() -> anyhow::Result<()> {
     }
     let _ = std::fs::remove_dir_all(INSTALL_DIRECTORY);
     let _ = std::fs::remove_dir_all(SYSTEM_CONFIG_DIRECTORY);
+    forget_user_files(user_homes());
     let _ = systemctl(&["stop", SERVICE]);
     let _ = systemctl(&["daemon-reload"]);
     Ok(())
+}
+
+/// The home folders of the accounts other than root, including the display
+/// manager's, whose greeter sessions run helpers too.
+fn user_homes() -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut homes = Vec::new();
+    // SAFETY: the account database is read on this thread alone, and each
+    // entry's fields are copied before the next call replaces them.
+    unsafe {
+        libc::setpwent();
+        loop {
+            let entry = libc::getpwent();
+            if entry.is_null() {
+                break;
+            }
+            if (*entry).pw_uid != 0 && !(*entry).pw_dir.is_null() {
+                let home = std::ffi::CStr::from_ptr((*entry).pw_dir).to_bytes();
+                homes.push(PathBuf::from(OsStr::from_bytes(home)));
+            }
+        }
+        libc::endpwent();
+    }
+    homes.sort();
+    homes.dedup();
+    homes
+}
+
+/// Removes what session helpers leave in the users' `homes`: the helper's
+/// log, and then, if nothing else is in them, the folders holding it and the
+/// Agent's cache. The viewer's log and files on their way to Documents stay.
+/// The removals run as each home's owner, so a link in a home can't lead them
+/// anywhere its owner couldn't go.
+fn forget_user_files(homes: impl IntoIterator<Item = PathBuf>) {
+    use std::ffi::OsString;
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
+    for home in homes {
+        // A home that is a link, or that root owns, such as the `/` of many
+        // system accounts, is no user's.
+        let Ok(owner) = std::fs::symlink_metadata(&home) else {
+            continue;
+        };
+        if !owner.is_dir() || owner.uid() == 0 {
+            continue;
+        }
+        let state = home.join(".local/state/meshrmm");
+        let log = state.join(crate::logging::HELPER_LOG_FILE);
+        let cache = home.join(".cache/meshrmm");
+        let mut files: Vec<OsString> = vec!["-f".into(), "--".into()];
+        files.extend(
+            (1..=meshrmm_log_file::KEEP_ROTATED)
+                .map(|number| meshrmm_log_file::rotated_path(&log, number).into()),
+        );
+        files.push(log.into());
+        // In order: the transfer folder is in the cache folder.
+        let folders: Vec<OsString> = vec![
+            "--".into(),
+            state.into(),
+            cache.join(meshrmm_file_transfer::TRANSFER_FOLDER).into(),
+            cache.into(),
+        ];
+        for (program, arguments) in [("rm", files), ("rmdir", folders)] {
+            let mut command = Command::new(program);
+            command
+                .args(arguments)
+                .current_dir("/")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if owner.uid() != user {
+                command.uid(owner.uid()).gid(owner.gid());
+            }
+            let _ = command.status();
+        }
+    }
 }
 
 /// Uninstalls from a separate systemd unit, which outlives the service that
@@ -297,6 +378,73 @@ X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninstalling_forgets_what_helpers_left_in_homes() {
+        use meshrmm_file_transfer::TRANSFER_FOLDER;
+
+        let root = std::env::temp_dir().join(format!(
+            "meshrmm-forget-user-files-{}",
+            std::process::id()
+        ));
+        let homes = root.join("home");
+        let write = |path: &Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        };
+        // Alice uses the viewer too, and runs a console Agent.
+        let alice = homes.join("alice");
+        let log = alice
+            .join(".local/state/meshrmm")
+            .join(crate::logging::HELPER_LOG_FILE);
+        write(&log);
+        write(&meshrmm_log_file::rotated_path(&log, 1));
+        write(&alice.join(".local/state/meshrmm/remote.log"));
+        write(&alice.join(".local/state/meshrmm/agent/agent.json"));
+        std::fs::create_dir_all(alice.join(".cache/meshrmm").join(TRANSFER_FOLDER)).unwrap();
+        // Bob is being sent a file.
+        let bob = homes.join("bob");
+        write(
+            &bob.join(".local/state/meshrmm")
+                .join(crate::logging::HELPER_LOG_FILE),
+        );
+        let arriving = bob
+            .join(".cache/meshrmm")
+            .join(TRANSFER_FOLDER)
+            .join("batch/report.pdf");
+        write(&arriving);
+        // A home that is a link isn't followed.
+        let elsewhere = root
+            .join("elsewhere/.local/state/meshrmm")
+            .join(crate::logging::HELPER_LOG_FILE);
+        write(&elsewhere);
+        std::os::unix::fs::symlink(root.join("elsewhere"), homes.join("carol")).unwrap();
+
+        forget_user_files(["alice", "bob", "carol", "nobody"].map(|name| homes.join(name)));
+
+        let names = |path: &Path| {
+            let mut names = std::fs::read_dir(path)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(&alice.join(".local/state/meshrmm")),
+            ["agent", "remote.log"]
+        );
+        assert!(names(&alice.join(".cache")).is_empty());
+        assert!(names(&bob.join(".local/state")).is_empty());
+        assert!(arriving.exists());
+        assert!(elsewhere.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn finds_user_homes() {
+        assert!(!user_homes().contains(&PathBuf::from("/root")));
+    }
 
     #[test]
     fn decodes_the_hex_authorization() {
