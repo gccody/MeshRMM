@@ -5,15 +5,12 @@ import { DEFAULT_DEVICE_FILTERS, searchText, serializeDeviceFilters } from "../a
 import type { DeviceStore } from "../agents/device-store";
 import { useCompanies, useDevices, useTags } from "../agents/use-devices";
 import type { Agent } from "../agents/types";
+import { isSearchShortcut } from "./search-shortcut";
 
 // The most devices the menu lists; the rest are a click away on Devices.
 const MAX_RESULTS = 8;
 
 const devicePath = (agent: Agent) => `/device?id=${encodeURIComponent(agent.id)}`;
-
-// Focus moves here on Ctrl+K, ⌘K or "/", unless the user is typing elsewhere.
-const isTyping = (target: EventTarget | null) =>
-  target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 // Jumps to a device from any page: its name, IP address, serial number or
 // anything else the Devices search matches, best matches (names that start
@@ -46,8 +43,7 @@ export function DeviceSearch({ store }: { store: DeviceStore }) {
 
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const shortcut = (event.key === "k" && (event.metaKey || event.ctrlKey)) || (event.key === "/" && !isTyping(event.target));
-      if (!shortcut) return;
+      if (!isSearchShortcut(event)) return;
       event.preventDefault();
       input.current?.focus();
       input.current?.select();
