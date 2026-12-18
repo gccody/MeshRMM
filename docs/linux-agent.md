@@ -31,7 +31,10 @@ With a graphical session on the computer's screen, remote sessions too:
   or H.265 4:2:0 at up to 60 frames a second, where Intel's media driver
   or Mesa's VA-API driver is installed. Elsewhere OpenH264 encodes them in
   software as H.264 4:2:0, at up to 30 frames a second, scaling a display
-  larger than 3840 × 2160 down to fit. GNOME on Wayland refuses screen capture at its
+  larger than 3840 × 2160 down to fit. **All displays** shows every monitor
+  in one view: X11 captures the root window's area around them, and Wayland
+  captures each output in a stream of its own and draws them together on
+  the CPU, scaled to fit 3840 × 2160. GNOME on Wayland refuses screen capture at its
   login screen and while its screen is locked. When the console's session
   is locked, the Agent unlocks it through logind, so the technician sees the
   desktop, and locks it again when the remote session ends; the session

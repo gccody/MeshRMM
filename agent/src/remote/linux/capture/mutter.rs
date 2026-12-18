@@ -41,12 +41,22 @@ pub(crate) struct Mutter {
     bus: zbus::blocking::Connection,
 }
 
-/// The running capture's remote desktop session and the stream the viewer
-/// sees, through which [`MutterInput`] injects.
+/// The running capture's remote desktop session and its streams, through
+/// which [`MutterInput`] injects.
 struct RemoteDesktop {
     session: zbus::blocking::Proxy<'static>,
-    stream: OwnedObjectPath,
+    streams: Vec<InputStream>,
 }
+
+/// A stream pointer positions are given on, and the area of the desktop's
+/// layout it shows: none for a virtual monitor, the only stream there is.
+struct InputStream {
+    path: OwnedObjectPath,
+    area: Option<Area>,
+}
+
+/// Left, top, width and height in the desktop's logical layout.
+type Area = (i32, i32, u32, u32);
 
 static REMOTE_INPUT: Mutex<Option<RemoteDesktop>> = Mutex::new(None);
 
@@ -173,7 +183,19 @@ impl Backend for Mutter {
         settings: CaptureSettings,
         sink: FrameSink,
     ) -> anyhow::Result<Box<dyn Stream>> {
-        self.record(Source::Monitor(&output.name), settings, sink)
+        self.record(&[Source::Monitor(output)], settings, vec![sink])
+    }
+
+    /// Records every output in one screencast session, so that a remote
+    /// desktop session that holds it takes pointer positions on each.
+    fn start_each(
+        &mut self,
+        outputs: &[Output],
+        settings: CaptureSettings,
+        sinks: Vec<FrameSink>,
+    ) -> anyhow::Result<Box<dyn Stream>> {
+        let sources: Vec<Source<'_>> = outputs.iter().map(Source::Monitor).collect();
+        self.record(&sources, settings, sinks)
     }
 
     /// Records a new virtual monitor, which Mutter creates at the size the
@@ -185,25 +207,27 @@ impl Backend for Mutter {
         settings: CaptureSettings,
         sink: FrameSink,
     ) -> anyhow::Result<Box<dyn Stream>> {
-        self.record(Source::Virtual(size), settings, sink)
+        self.record(&[Source::Virtual(size)], settings, vec![sink])
     }
 }
 
 /// What a screencast records.
 #[derive(Debug, Clone, Copy)]
 enum Source<'a> {
-    /// The monitor on this connector.
-    Monitor(&'a str),
+    /// The monitor of this output.
+    Monitor(&'a Output),
     /// A new virtual monitor of this size.
     Virtual(HeadlessResolution),
 }
 
 impl Mutter {
+    /// Records each of `sources` in one screencast session, sending each
+    /// one's frames to its sink in `sinks`.
     fn record(
         &mut self,
-        source: Source<'_>,
+        sources: &[Source<'_>],
         settings: CaptureSettings,
-        sink: FrameSink,
+        sinks: Vec<FrameSink>,
     ) -> anyhow::Result<Box<dyn Stream>> {
         // A session offered as one of its own takes input through a remote
         // desktop session, which the screencast joins.
@@ -245,23 +269,109 @@ impl Mutter {
             session.clone(),
             "org.gnome.Mutter.ScreenCast.Session",
         )?;
+        // A remote desktop session starts the screencast it holds.
+        let control = match remote_desktop {
+            Some((proxy, _)) => proxy,
+            None => session_proxy.clone(),
+        };
+        // A session that fails to start goes, its other streams with it.
+        let started = record_streams(&self.bus, &session_proxy, sources, settings.capture_cursor)
+            .and_then(|(streams, nodes)| {
+                control
+                    .call_method("Start", &())
+                    .context("Mutter could not start the screencast")?;
+                let deadline = std::time::Instant::now() + STREAM_TIMEOUT;
+                let nodes = nodes
+                    .into_iter()
+                    .map(|node| {
+                        let wait = deadline.saturating_duration_since(std::time::Instant::now());
+                        match node.recv_timeout(wait) {
+                            Ok(Ok(node)) => Ok(node),
+                            Ok(Err(error)) => {
+                                Err(error).context("Mutter sent an invalid PipeWire node")
+                            }
+                            Err(_) => {
+                                bail!("Mutter did not start the screencast's PipeWire stream")
+                            }
+                        }
+                    })
+                    .collect::<anyhow::Result<Vec<u32>>>()?;
+                Ok((streams, nodes))
+            });
+        let (streams, nodes) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                let _ = control.call_method("Stop", &());
+                return Err(error);
+            }
+        };
+        let takes_input = control.interface().as_str() == REMOTE_DESKTOP_SESSION;
+        if takes_input {
+            *REMOTE_INPUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(RemoteDesktop {
+                session: control.clone(),
+                streams,
+            });
+        }
+        tracing::info!(?nodes, ?sources, "Mutter started a screencast");
+        // Every stream of the session reports the pointer's shape, the one
+        // under it last.
+        let cursor = Arc::default();
+        let mut stream = MutterStream {
+            session: control,
+            takes_input,
+            streams: Vec::with_capacity(nodes.len()),
+            cursor: Arc::clone(&cursor),
+        };
+        for ((source, node), sink) in sources.iter().zip(nodes).zip(sinks) {
+            let size = match source {
+                Source::Monitor(_) => None,
+                Source::Virtual(size) => Some((size.width, size.height)),
+            };
+            stream.streams.push(pipewire::Stream::connect(
+                None,
+                node,
+                size,
+                settings.frames_per_second,
+                sink,
+                settings.gpu.clone(),
+                Arc::clone(&cursor),
+            )?);
+        }
+        Ok(Box::new(stream))
+    }
+}
+
+/// Where a stream's PipeWire node comes, once its session starts.
+type NodeReceiver = mpsc::Receiver<zbus::Result<u32>>;
+
+/// Records each of `sources` in screencast session `session`: the streams,
+/// and where each one's PipeWire node will come once the session starts.
+fn record_streams(
+    bus: &zbus::blocking::Connection,
+    session: &zbus::blocking::Proxy<'static>,
+    sources: &[Source<'_>],
+    capture_cursor: bool,
+) -> anyhow::Result<(Vec<InputStream>, Vec<NodeReceiver>)> {
+    let mut streams = Vec::with_capacity(sources.len());
+    let mut nodes = Vec::with_capacity(sources.len());
+    for source in sources {
         let mut properties = HashMap::new();
-        // 1 draws the pointer into the frames; 2 sends it beside them, which
-        // names its shape for the viewer.
+        // 1 draws the pointer into the frames; 2 sends it beside them,
+        // which names its shape for the viewer.
         properties.insert(
             "cursor-mode",
-            Value::from(if settings.capture_cursor { 1_u32 } else { 2 }),
+            Value::from(if capture_cursor { 1_u32 } else { 2 }),
         );
         let stream_path: OwnedObjectPath = match source {
-            Source::Monitor(connector) => session_proxy
-                .call("RecordMonitor", &(connector, properties))
-                .with_context(|| format!("Mutter could not record {connector}"))?,
-            Source::Virtual(_) => session_proxy
+            Source::Monitor(output) => session
+                .call("RecordMonitor", &(output.name.as_str(), properties))
+                .with_context(|| format!("Mutter could not record {}", output.name))?,
+            Source::Virtual(_) => session
                 .call("RecordVirtual", &(properties,))
                 .context("Mutter could not add a virtual monitor")?,
         };
         let stream_proxy = zbus::blocking::Proxy::new(
-            &self.bus,
+            bus,
             SCREEN_CAST,
             stream_path.clone(),
             "org.gnome.Mutter.ScreenCast.Stream",
@@ -275,51 +385,16 @@ impl Mutter {
                     let _ = node_sender.send(message.body().deserialize::<u32>());
                 }
             })?;
-        // A remote desktop session starts the screencast it holds.
-        let control = match remote_desktop {
-            Some((proxy, _)) => proxy,
-            None => session_proxy,
-        };
-        control
-            .call_method("Start", &())
-            .context("Mutter could not start the screencast")?;
-        let node = match node.recv_timeout(STREAM_TIMEOUT) {
-            Ok(Ok(node)) => node,
-            Ok(Err(error)) => return Err(error).context("Mutter sent an invalid PipeWire node"),
-            Err(_) => {
-                let _ = control.call_method("Stop", &());
-                bail!("Mutter did not start the screencast's PipeWire stream");
-            }
-        };
-        let takes_input = control.interface().as_str() == REMOTE_DESKTOP_SESSION;
-        if takes_input {
-            *REMOTE_INPUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(RemoteDesktop {
-                session: control.clone(),
-                stream: stream_path,
-            });
-        }
-        tracing::info!(node, source = ?source, "Mutter started a screencast");
-        let size = match source {
-            Source::Monitor(_) => None,
-            Source::Virtual(size) => Some((size.width, size.height)),
-        };
-        let cursor = Arc::default();
-        let stream = pipewire::Stream::connect(
-            None,
-            node,
-            size,
-            settings.frames_per_second,
-            sink,
-            settings.gpu.clone(),
-            Arc::clone(&cursor),
-        )?;
-        Ok(Box::new(MutterStream {
-            session: control,
-            takes_input,
-            stream: Some(stream),
-            cursor,
-        }))
+        streams.push(InputStream {
+            path: stream_path,
+            area: match source {
+                Source::Monitor(output) => Some((output.x, output.y, output.width, output.height)),
+                Source::Virtual(_) => None,
+            },
+        });
+        nodes.push(node);
     }
+    Ok((streams, nodes))
 }
 
 const REMOTE_DESKTOP_SESSION: &str = "org.gnome.Mutter.RemoteDesktop.Session";
@@ -386,13 +461,17 @@ impl crate::remote::linux::input::DisplayServerInput for MutterInput {
         y: i32,
         display: &meshrmm_protocol::Display,
     ) -> anyhow::Result<()> {
-        let stream = REMOTE_INPUT
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|remote| remote.stream.to_string())
-            .context("GNOME takes the viewer's input only while the session is captured")?;
-        let (x, y) = stream_position(x, y, display);
+        let (stream, x, y) = {
+            let remote = REMOTE_INPUT.lock().unwrap_or_else(|e| e.into_inner());
+            let streams = &remote
+                .as_ref()
+                .context("GNOME takes the viewer's input only while the session is captured")?
+                .streams;
+            let areas: Vec<Option<Area>> = streams.iter().map(|stream| stream.area).collect();
+            let (index, x, y) = stream_position(&areas, x, y, display)
+                .context("GNOME's screencast has no stream to point at")?;
+            (streams[index].path.to_string(), x, y)
+        };
         self.call("NotifyPointerMotionAbsolute", &(stream.as_str(), x, y))
     }
 
@@ -404,10 +483,40 @@ impl crate::remote::linux::input::DisplayServerInput for MutterInput {
     }
 }
 
-/// A desktop point's position on the stream of `display`, which shows that
-/// display alone.
-fn stream_position(x: i32, y: i32, display: &meshrmm_protocol::Display) -> (f64, f64) {
-    (f64::from(x - display.x), f64::from(y - display.y))
+/// Which of the streams showing `areas` of the desktop a point of it is on,
+/// and its position there. A single stream shows `display`, the one the
+/// viewer sees. Of several, as for All displays, the one whose output holds
+/// the point takes it, or for a point between outputs the nearest, at its
+/// nearest edge.
+fn stream_position(
+    areas: &[Option<Area>],
+    x: i32,
+    y: i32,
+    display: &meshrmm_protocol::Display,
+) -> Option<(usize, f64, f64)> {
+    if let [_] = areas {
+        return Some((0, f64::from(x - display.x), f64::from(y - display.y)));
+    }
+    // How far the point is outside an area each way, zero inside it.
+    let outside = |(left, top, width, height): Area| {
+        let beyond = |point: i32, start: i32, size: u32| {
+            let end = start + size.max(1) as i32 - 1;
+            (start - point).max(point - end).max(0)
+        };
+        (beyond(x, left, width), beyond(y, top, height))
+    };
+    let (index, (left, top, width, height)) = areas
+        .iter()
+        .enumerate()
+        .filter_map(|(index, area)| Some((index, (*area)?)))
+        .min_by_key(|&(_, area)| {
+            let (across, down) = outside(area);
+            i64::from(across).pow(2) + i64::from(down).pow(2)
+        })?;
+    let within = |point: i32, start: i32, size: u32| {
+        f64::from(point.clamp(start, start + size.max(1) as i32 - 1) - start)
+    };
+    Some((index, within(x, left, width), within(y, top, height)))
 }
 
 /// Mutter's discrete wheel steps for whole notches, one call a notch: axis 0
@@ -430,15 +539,15 @@ struct MutterStream {
     session: zbus::blocking::Proxy<'static>,
     /// Whether the viewer's input goes through `session`.
     takes_input: bool,
-    stream: Option<pipewire::Stream>,
+    streams: Vec<pipewire::Stream>,
     cursor: Arc<Mutex<CursorShape>>,
 }
 
 impl Stream for MutterStream {
     fn poll_ended(&mut self) -> Option<anyhow::Error> {
-        self.stream
-            .as_ref()?
-            .ended()
+        self.streams
+            .iter()
+            .find_map(pipewire::Stream::ended)
             .map(|reason| anyhow::anyhow!(reason))
     }
 
@@ -460,7 +569,7 @@ impl Drop for MutterStream {
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
         }
-        self.stream.take();
+        self.streams.clear();
         let _ = self.session.call_method("Stop", &());
     }
 }
@@ -539,12 +648,58 @@ mod tests {
             height: 800,
             primary: false,
         };
-        assert_eq!(stream_position(1930, 0, &display), (10.0, 100.0));
+        assert_eq!(
+            stream_position(&[None], 1930, 0, &display),
+            Some((0, 10.0, 100.0))
+        );
+        assert_eq!(
+            stream_position(&[Some((1920, -100, 1280, 800))], 1930, 0, &display),
+            Some((0, 10.0, 100.0))
+        );
         // The viewer's up is Mutter's negative vertical step.
         assert_eq!(wheel_steps(0, 2).collect::<Vec<_>>(), [(0, -1), (0, -1)]);
         assert_eq!(wheel_steps(0, -1).collect::<Vec<_>>(), [(0, 1)]);
         assert_eq!(wheel_steps(-1, 0).collect::<Vec<_>>(), [(1, -1)]);
         assert_eq!(wheel_steps(0, 0).count(), 0);
+    }
+
+    #[test]
+    fn all_displays_points_on_the_stream_of_the_output_under_the_pointer() {
+        // All displays: a 1920x1080 monitor, and a 1280x1024 one to its
+        // right and 200 lower.
+        let all = meshrmm_protocol::Display {
+            session: meshrmm_protocol::DesktopSession::Console,
+            id: meshrmm_protocol::ALL_DISPLAYS_ID,
+            name: crate::remote::linux::display::ALL_DISPLAYS.into(),
+            x: 0,
+            y: 0,
+            width: 3200,
+            height: 1224,
+            primary: false,
+        };
+        let areas = [Some((0, 0, 1920, 1080)), Some((1920, 200, 1280, 1024))];
+        assert_eq!(
+            stream_position(&areas, 100, 50, &all),
+            Some((0, 100.0, 50.0))
+        );
+        assert_eq!(
+            stream_position(&areas, 1920, 200, &all),
+            Some((1, 0.0, 0.0))
+        );
+        assert_eq!(
+            stream_position(&areas, 3199, 1223, &all),
+            Some((1, 1279.0, 1023.0))
+        );
+        // Between the outputs: onto the nearest, at its edge.
+        assert_eq!(
+            stream_position(&areas, 2500, 100, &all),
+            Some((1, 580.0, 0.0))
+        );
+        assert_eq!(
+            stream_position(&areas, 100, 1200, &all),
+            Some((0, 100.0, 1079.0))
+        );
+        assert_eq!(stream_position(&[], 0, 0, &all), None);
     }
 
     #[test]
