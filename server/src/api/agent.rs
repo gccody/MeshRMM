@@ -150,14 +150,27 @@ const CONTROL_READ_BUFFER_BYTES: usize = 4 * 1024;
 
 /// `GET /v1/agents/{id}/connect`: the Agent's control connection, which it
 /// keeps open while it runs. See [`coordinator`].
+/// What the Agent says about itself when it connects.
+#[derive(serde::Deserialize)]
+pub struct ConnectQuery {
+    /// The running Agent's version.
+    version: Option<String>,
+}
+
 pub async fn connect(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<ConnectQuery>,
     ClientIp(ip): ClientIp,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let agent = agents::authenticate(&state, &headers, &id).await?;
+    // The website shows the version from the moment the device is online,
+    // before the Agent's first update check, which a session can postpone.
+    if let Some(version) = &query.version {
+        super::agent_rollout::report_version(&state, &agent.device_id, version).await?;
+    }
     Ok(upgrade
         .max_message_size(MAX_CONTROL_MESSAGE_BYTES)
         .read_buffer_size(CONTROL_READ_BUFFER_BYTES)

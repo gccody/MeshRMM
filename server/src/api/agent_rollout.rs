@@ -37,6 +37,22 @@ pub struct UpdateCheck {
 /// otherwise. A deleted device is offered nothing, since it is uninstalling.
 /// The release entries are the public manifest's, release signatures and
 /// all, so the Agent checks them as before.
+/// Records the Agent version a device reported, and shows it on the website
+/// when it changed.
+pub(super) async fn report_version(
+    state: &AppState,
+    device_id: &str,
+    version: &str,
+) -> Result<(), ApiError> {
+    if !is_release_version(version) || semver::Version::parse(version).is_err() {
+        return Err(ApiError::bad_request("invalid Agent version"));
+    }
+    if agent_rollout::record_version(&mut &state.database, device_id, version).await? {
+        state.presence.refresh(device_id).await;
+    }
+    Ok(())
+}
+
 pub async fn check(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -66,10 +82,7 @@ pub async fn check(
     if agent.deletion_requested {
         return Ok(manifest_response(agent_rollout::empty_manifest()));
     }
-    if agent_rollout::record_version(&mut &state.database, &agent.device_id, &check.version).await?
-    {
-        state.presence.refresh(&agent.device_id).await;
-    }
+    report_version(&state, &agent.device_id, &check.version).await?;
     let offered = agent_rollout::has_release(Some(&check.version), release)
         || Rollout::from_settings(&*state.settings.get(&state.database).await?)
             .offers(agent_rollout::bucket(&agent.device_id));

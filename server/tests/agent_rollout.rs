@@ -440,6 +440,24 @@ async fn changing_the_rollout_needs_the_settings_permission_and_is_audited() {
 }
 
 #[tokio::test]
+async fn devices_show_the_agent_version_they_connect_with() {
+    for app in common::apps_releasing(RELEASE).await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = common::set_up(&app).await;
+        let agent = app.enroll(&mut admin, "DESKTOP-1").await;
+        assert_eq!(
+            agent.connect_as(&server, "1.0").await.err(),
+            Some(400),
+            "{name}"
+        );
+        let _control = agent.connect_as(&server, OLDER).await.unwrap();
+        let devices = admin.get("/v1/agents").await;
+        assert_eq!(devices.body["agents"][0]["agent_version"], OLDER, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn devices_show_the_agent_version_their_update_check_reported() {
     for app in common::apps_releasing(RELEASE).await {
         let name = app.name;
