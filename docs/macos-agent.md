@@ -48,7 +48,10 @@ there.
 - **[Toolbox](toolbox.md).** Shell (zsh) scripts run as the console user or
   as root, and files go to the user's Documents transfer folder.
 
-There is no background mode or credential autofill on a Mac. A Mac without
+There is no background mode on a Mac. [Credential
+autofill](credential-autofill.md#macos-and-linux) asks the signed-in user in
+a panel of the helper's own, checks what they type with PAM's `checkpw`,
+and keeps it in a file only root reads. A Mac without
 a display gets a virtual one for the session
 ([video](video.md#computers-without-a-monitor)); that hasn't run on a Mac
 yet, as a laptop with its lid open always has a display.

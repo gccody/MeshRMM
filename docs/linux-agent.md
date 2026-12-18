@@ -92,7 +92,11 @@ With a graphical session on the computer's screen, remote sessions too:
   GNOME and KDE show their screen-sharing indicator for the moment a
   thumbnail is captured.
 
-There is no background mode or credential autofill on Linux. A virtual
+There is no background mode on Linux. [Credential
+autofill](credential-autofill.md#macos-and-linux) asks the signed-in user in
+a window of the helper's own, checks what they type with PAM's `login`
+service, keeps it in a file only root reads, and fills it only into that
+user's prompts and login screens. A virtual
 monitor for a computer without one comes from GNOME, KDE or sway, not X11
 ([video](video.md#computers-without-a-monitor)).
 [Credential passthrough](credential-passthrough.md#linux) fills login

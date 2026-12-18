@@ -146,6 +146,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
     let screen = Arc::new(Mutex::new(LocalScreen::new(Arc::clone(input))));
     let audio = Arc::new(Mutex::new(None::<meshrmm_audio::Capture>));
     let approval = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
+    let credential_dialog = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
     let active = Arc::new(AtomicBool::new(false));
     let stopped = Arc::new(AtomicBool::new(false));
     let pump = spawn_pump(
@@ -179,6 +180,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
             audio: Arc::clone(&audio),
             active: Arc::clone(&active),
             approval: Arc::clone(&approval),
+            credential_dialog: Arc::clone(&credential_dialog),
             prompts: Arc::clone(&prompts),
             sequence: Arc::clone(&sequence),
             events: events.clone(),
@@ -212,10 +214,12 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
         }
     };
     stopped.store(true, Ordering::SeqCst);
-    approval
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .store(true, Ordering::SeqCst);
+    for dialog in [&approval, &credential_dialog] {
+        dialog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .store(true, Ordering::SeqCst);
+    }
     let _ = pump.join();
     let _ = prompt_watch.join();
     audio.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -233,6 +237,8 @@ struct Served {
     active: Arc<AtomicBool>,
     /// Set to cancel the approval prompt that is showing.
     approval: Arc<Mutex<Arc<AtomicBool>>>,
+    /// Set to cancel the credential dialog that is showing.
+    credential_dialog: Arc<Mutex<Arc<AtomicBool>>>,
     prompts: Arc<Mutex<super::platform::prompt::Prompts>>,
     sequence: Arc<AtomicU64>,
     events: mpsc::SyncSender<Event>,
@@ -260,6 +266,40 @@ impl Served {
                 if let Some(decision) = answer {
                     let _ = events.send(Event::ApprovalDecision(decision.to_byte()));
                 }
+            })?;
+        Ok(())
+    }
+
+    /// Asks the user for credentials to save for autofill, in a dialog of
+    /// its own thread, cancelling any that already shows. The answer goes
+    /// to the coordinator, which checks it.
+    fn prompt_credentials(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.active.load(Ordering::SeqCst),
+            "The remote session isn't using this session"
+        );
+        anyhow::ensure!(
+            !super::platform::credential_dialog::locked(),
+            "Unlock the computer before requesting credentials"
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let previous = std::mem::replace(
+            &mut *self
+                .credential_dialog
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+            Arc::clone(&cancelled),
+        );
+        previous.store(true, Ordering::SeqCst);
+        let events = self.events.clone();
+        let username = session_username().unwrap_or_default();
+        std::thread::Builder::new()
+            .name("meshrmm-credential-dialog".into())
+            .spawn(move || {
+                let entered = super::platform::credential_dialog::ask(&username, || {
+                    cancelled.load(Ordering::SeqCst)
+                });
+                let _ = events.send(Event::CredentialsEntered(entered));
             })?;
         Ok(())
     }
@@ -353,6 +393,11 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
             .store(true, Ordering::SeqCst),
         Request::EndSession => {
             active.store(false, Ordering::SeqCst);
+            served
+                .credential_dialog
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .store(true, Ordering::SeqCst);
             audio.lock().unwrap_or_else(|e| e.into_inner()).take();
             screen
                 .lock()
@@ -414,6 +459,7 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         Request::StopAudio => {
             audio.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
+        Request::PromptCredentials => served.prompt_credentials()?,
         Request::FillCredential(credential) => {
             anyhow::ensure!(
                 active.load(Ordering::SeqCst),
@@ -430,6 +476,32 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         }
     }
     Ok(Reply::Done)
+}
+
+/// The name of the user this helper runs as, which the credential dialog
+/// suggests.
+fn session_username() -> Option<String> {
+    let mut buffer = vec![0u8; 4096];
+    // SAFETY: zeroed is a valid passwd to be filled in.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found = std::ptr::null_mut();
+    // SAFETY: the buffers are valid for the call, and the name points into
+    // `buffer`, which outlives its use.
+    let code = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            &mut entry,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut found,
+        )
+    };
+    if code != 0 || found.is_null() || entry.pw_name.is_null() {
+        return None;
+    }
+    // SAFETY: getpwuid_r filled the name in with a C string.
+    let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) };
+    name.to_str().ok().map(str::to_owned)
 }
 
 /// Sends what the session produces on its own: input state, clipboard

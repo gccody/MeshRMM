@@ -171,32 +171,22 @@ pub fn menu(action: Action, state: &State) -> Vec<MenuEntry> {
     }
 }
 
-/// The key menu: on Windows the endpoint's own saved credentials
-/// (autofill), then the credentials the server keeps for the device
-/// (passthrough), each enabled while a supported prompt shows, and the
-/// latest fill's status. Without a session to ask the server, it has the
-/// autofill items only.
+/// The key menu: the endpoint's own saved credentials (autofill), then the
+/// credentials the server keeps for the device (passthrough), each enabled
+/// while a supported prompt shows, and the latest fill's status. Without a
+/// session to ask the server, it has the autofill items only.
 pub fn credentials_menu(
     state: &State,
     stored: &crate::stored_credentials::Snapshot,
 ) -> Vec<MenuEntry> {
     let credentials = &state.credentials;
     let allowed = !state.input_blocked;
-    let mut entries = Vec::new();
-    // Only Windows saves the remote user's own credentials. The autofill's
-    // status and errors stay in the key icon's tooltip.
-    if state.windows_device() {
-        entries.extend(autofill_entries(state));
-    }
+    // The autofill's status and errors stay in the key icon's tooltip.
+    let mut entries = autofill_entries(state).to_vec();
     if !stored.available {
-        if entries.is_empty() {
-            entries.push(status("Stored credentials are unavailable in this session"));
-        }
         return entries;
     }
-    if !entries.is_empty() {
-        entries.push(MenuEntry::Separator);
-    }
+    entries.push(MenuEntry::Separator);
     match &stored.listing {
         None if stored.loading || stored.error.is_none() => {
             entries.push(status("Loading stored credentials…"));

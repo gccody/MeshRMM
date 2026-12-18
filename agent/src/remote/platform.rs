@@ -106,7 +106,7 @@ pub trait ScreenInput: Send + Sync {
     }
 
     fn credential_command(&self, _message: meshrmm_protocol::SessionMessage) -> anyhow::Result<()> {
-        anyhow::bail!("Credentials require the installed Windows service")
+        anyhow::bail!("Credentials require the installed Agent")
     }
     fn credential_state(&self) -> Option<meshrmm_protocol::CredentialState> {
         None

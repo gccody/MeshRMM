@@ -818,7 +818,7 @@ fn the_key_menu_offers_stored_credentials_while_a_prompt_shows() {
 }
 
 #[test]
-fn macs_and_linux_computers_fill_stored_credentials_only() {
+fn macs_and_linux_computers_offer_autofill_and_stored_credentials() {
     let offered = stored(&[("Local admin", "admin")]);
     for (device, hint) in [
         (
@@ -832,32 +832,43 @@ fn macs_and_linux_computers_fill_stored_credentials_only() {
     ] {
         let mut state = prompt_ready();
         state.device = Some(device);
-        // Nobody saves their own credentials there: no autofill items.
+        state.credentials.saved = true;
+        state.credentials.can_autofill = true;
         assert_eq!(
             enabled_outline(&credentials_menu(&state, &offered)),
             [
+                ("Autofill saved credentials".into(), true),
+                ("Prompt for credentials".into(), true),
+                ("Forget saved credentials".into(), true),
+                ("-".into(), false),
                 ("Fill a stored credential (status)".into(), false),
                 ("Local admin (admin)".into(), true),
             ],
             "{device:?}"
         );
         state.credentials.prompt_ready = false;
+        state.credentials.can_autofill = false;
         assert_eq!(
             enabled_outline(&credentials_menu(&state, &offered)),
             [
+                ("Autofill saved credentials".into(), false),
+                ("Prompt for credentials".into(), true),
+                ("Forget saved credentials".into(), true),
+                ("-".into(), false),
                 ("Fill a stored credential (status)".into(), false),
                 ("Local admin (admin)".into(), false),
                 (hint.into(), false),
             ],
             "{device:?}"
         );
-        // Without a session to ask the server there is nothing to fill.
+        // Without a session to ask the server, the menu is autofill's alone.
         assert_eq!(
             enabled_outline(&credentials_menu(&state, &Default::default())),
-            [(
-                "Stored credentials are unavailable in this session (status)".into(),
-                false
-            )],
+            [
+                ("Autofill saved credentials".into(), false),
+                ("Prompt for credentials".into(), true),
+                ("Forget saved credentials".into(), true),
+            ],
             "{device:?}"
         );
     }

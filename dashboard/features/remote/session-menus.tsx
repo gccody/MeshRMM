@@ -179,14 +179,13 @@ function promptHint(platform: DevicePlatform | null) {
 
 const NO_CREDENTIALS = { available: false, saved: false, prompt_active: false, can_autofill: false, prompt_ready: false, message: "" };
 
-// On Windows the device's own saved credentials (autofill), then the
-// credentials the website keeps for the device, each filled while a
-// sign-in prompt shows there.
+// The device's own saved credentials (autofill), then the credentials the
+// website keeps for the device, each filled while a sign-in prompt shows
+// there.
 export function CredentialsMenu({ session, snapshot, live }: { session: RemoteSession; snapshot: SessionSnapshot; live: boolean }) {
   const credentials = snapshot.credentials ?? NO_CREDENTIALS;
   const { tools } = snapshot;
   const allowed = !snapshot.viewOnly;
-  const windows = snapshot.platform === "windows";
   const listing = tools.credentials;
   const offered = listing !== null && listing.unavailable === null && listing.credentials.length > 0;
   const fillable = credentials.can_autofill || (credentials.prompt_ready && offered);
@@ -208,14 +207,10 @@ export function CredentialsMenu({ session, snapshot, live }: { session: RemoteSe
     >
       {(close) => (
         <>
-          {windows && (
-            <>
-              <button type="button" disabled={!credentials.can_autofill} onClick={() => { close(); session.autofillCredentials(); }}>Autofill saved credentials</button>
-              <button type="button" disabled={!credentials.available || credentials.prompt_active} onClick={() => { close(); session.promptForCredentials(); }}>Prompt for credentials</button>
-              <button type="button" disabled={!credentials.saved || credentials.prompt_active} onClick={() => { close(); session.forgetCredentials(); }}>Forget saved credentials</button>
-              <hr />
-            </>
-          )}
+          <button type="button" disabled={!credentials.can_autofill} onClick={() => { close(); session.autofillCredentials(); }}>Autofill saved credentials</button>
+          <button type="button" disabled={!credentials.available || credentials.prompt_active} onClick={() => { close(); session.promptForCredentials(); }}>Prompt for credentials</button>
+          <button type="button" disabled={!credentials.saved || credentials.prompt_active} onClick={() => { close(); session.forgetCredentials(); }}>Forget saved credentials</button>
+          <hr />
           {listing === null ? (
             <Status>{tools.credentialsLoading || !tools.credentialsError ? "Loading stored credentials…" : `Stored credentials could not be loaded: ${tools.credentialsError}`}</Status>
           ) : listing.unavailable !== null ? (
