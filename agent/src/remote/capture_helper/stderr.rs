@@ -16,8 +16,7 @@ pub(super) fn drain_child_stderr(stderr: File) {
                     tracing::warn!(suppressed, "suppressed desktop-helper stderr lines");
                 }
                 if admitted {
-                    let message = String::from_utf8_lossy(&line);
-                    tracing::warn!(%message, truncated, "desktop helper wrote to stderr");
+                    relay(&String::from_utf8_lossy(&line), truncated);
                 }
             }
             Ok(None) => break,
@@ -31,6 +30,31 @@ pub(super) fn drain_child_stderr(stderr: File) {
     if suppressed > 0 {
         tracing::warn!(suppressed, "suppressed desktop-helper stderr lines");
     }
+}
+
+/// Logs a helper's stderr line at the level the helper logged it, and
+/// anything else it wrote, such as a panic, as a warning.
+fn relay(line: &str, truncated: bool) {
+    use tracing::Level;
+    match helper_log_line(line) {
+        Some((Level::ERROR, message)) => tracing::error!(%message, truncated, "desktop helper"),
+        Some((Level::WARN, message)) => tracing::warn!(%message, truncated, "desktop helper"),
+        Some((Level::INFO, message)) => tracing::info!(%message, truncated, "desktop helper"),
+        Some((Level::DEBUG, message)) => tracing::debug!(%message, truncated, "desktop helper"),
+        Some((_, message)) => tracing::trace!(%message, truncated, "desktop helper"),
+        None => tracing::warn!(message = %line, truncated, "desktop helper wrote to stderr"),
+    }
+}
+
+/// The level and the rest of a line the helper's log wrote: its time stamp,
+/// level, thread and event. `None` for a line that isn't one.
+pub(super) fn helper_log_line(line: &str) -> Option<(tracing::Level, &str)> {
+    let (time, rest) = line.split_once(char::is_whitespace)?;
+    if !time.as_bytes().first().is_some_and(u8::is_ascii_digit) || !time.contains('T') {
+        return None;
+    }
+    let (level, message) = rest.trim_start().split_once(char::is_whitespace)?;
+    Some((level.parse().ok()?, message.trim_start()))
 }
 
 /// Reads one line into `line`, keeping at most `limit` bytes and discarding
