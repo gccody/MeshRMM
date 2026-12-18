@@ -10,14 +10,17 @@ use std::fmt;
 
 use meshrmm_protocol::{SignalErrorCode, SignalMessage, VideoProfile};
 
-/// The encoder's "no hardware encoder" and "no software encoder" failures.
-/// The desktop helper reports them as text, and `meshrmm_remote_screen`'s
-/// encoder error type is private, so the message is the only thing both
-/// capture paths share. Software H.264 is the final fallback, so a profile
-/// fails with the first only when it has no software encoder at all.
-const ENCODER_UNAVAILABLE: [&str; 2] = [
+/// The encoders' "no hardware encoder" and "no software encoder" failures:
+/// Windows' Media Foundation, and Linux's for a profile neither its
+/// hardware encoders nor OpenH264 offer. The helpers report them as text,
+/// and `meshrmm_remote_screen`'s encoder error type is private, so the
+/// message is the only thing every capture path shares. Software H.264 is
+/// the final fallback, so a profile fails with these only when it has no
+/// software encoder at all.
+const ENCODER_UNAVAILABLE: [&str; 3] = [
     "no hardware Media Foundation",
     "no software Media Foundation",
+    "no hardware encoder for",
 ];
 
 /// A failure with a code the viewer acts on.
@@ -78,7 +81,9 @@ fn coded(code: SignalErrorCode, error: &anyhow::Error) -> anyhow::Error {
     .into()
 }
 
-fn is_encoder_unavailable(error: &anyhow::Error) -> bool {
+/// Whether `error` is an encoder that can't encode the profile asked for,
+/// which the next profile may.
+pub(crate) fn is_encoder_unavailable(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         let cause = cause.to_string();
         ENCODER_UNAVAILABLE
@@ -178,6 +183,18 @@ mod tests {
         anyhow::anyhow!(
             "desktop helper failed: Media Foundation video encoder failed: no software Media Foundation H.264 encoder is installed"
         )
+    }
+
+    #[test]
+    fn a_linux_profile_without_an_encoder_is_recognised() {
+        let error = anyhow::anyhow!(
+            "no hardware encoder for H265 Yuv420, which software encoding does not offer (Nvenc: the NVIDIA CUDA driver is not installed)"
+        )
+        .context("session helper could not start capture");
+        assert!(is_encoder_unavailable(&error));
+        assert!(!is_encoder_unavailable(&anyhow::anyhow!(
+            "the session's display server could not be captured"
+        )));
     }
 
     #[test]

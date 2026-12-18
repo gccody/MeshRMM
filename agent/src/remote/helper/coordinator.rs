@@ -1212,8 +1212,13 @@ impl Remote {
     }
 
     /// A capture start that failed while the session switches: the viewer
-    /// is told why it still waits, and capture control tries again.
+    /// is told why it still waits, and capture control tries again. A
+    /// profile the new session's encoder lacks says nothing: capture control
+    /// tries the next profile at once, and reports it if none starts.
     fn still_switching(&self, error: &anyhow::Error) {
+        if crate::remote::sender_failure::is_encoder_unavailable(error) {
+            return;
+        }
         let switching = self
             .switching
             .lock()

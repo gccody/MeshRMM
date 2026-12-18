@@ -131,7 +131,8 @@ With a graphical session on the computer's screen, remote sessions too:
   that, as on sway or on Hyprland without hypridle, the helper holds an
   idle inhibitor on a transparent pixel of its own on the background
   layer. Hide wallpaper works on GNOME, KDE Plasma and
-  Xfce. Linux display servers can't show the user a window that capture
+  Xfce; elsewhere, and at login screens, it is skipped quietly, since it
+  only saves bandwidth and viewers ask for it by default. Linux display servers can't show the user a window that capture
   leaves out, so there is no blackout, display border or annotation drawing.
 - **Session close actions.** Locking goes through logind, which asks the
   session's screen locker; a desktop without one, such as Xfce without
