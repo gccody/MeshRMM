@@ -383,10 +383,8 @@ mod tests {
     fn uninstalling_forgets_what_helpers_left_in_homes() {
         use meshrmm_file_transfer::TRANSFER_FOLDER;
 
-        let root = std::env::temp_dir().join(format!(
-            "meshrmm-forget-user-files-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("meshrmm-forget-user-files-{}", std::process::id()));
         let homes = root.join("home");
         let write = |path: &Path| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
