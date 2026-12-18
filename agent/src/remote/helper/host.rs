@@ -473,12 +473,14 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
                 .locker()
             {
                 tracing::info!(
-                    executable = %locker.executable.display(),
+                    pid = locker.pid,
+                    program = ?locker.program,
                     "typing a credential into a screen locker"
                 );
-                return Ok(Reply::TypePassword(
-                    input.plan_password(&credential.password)?,
-                ));
+                return Ok(Reply::TypePassword {
+                    plan: input.plan_password(&credential.password)?,
+                    locker: locker.pid,
+                });
             }
             served
                 .prompts

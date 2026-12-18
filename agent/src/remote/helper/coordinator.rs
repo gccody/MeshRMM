@@ -59,6 +59,10 @@ pub(crate) struct Registry {
     /// `/dev/uinput`; a test substitutes one that records what it is asked.
     #[cfg(target_os = "linux")]
     inject: Injector,
+    /// Checks that a process a helper found is a screen locker of its user
+    /// and session, and says which: `screen_locker::verify`, or a test's.
+    #[cfg(target_os = "linux")]
+    locker: LockerCheck,
     /// The restart the Agent set, which helpers that connect before it are
     /// told of.
     restart: Mutex<Option<RestartNotice>>,
@@ -74,6 +78,8 @@ impl Default for Registry {
             console: Box::new(Console::now),
             #[cfg(target_os = "linux")]
             inject: uinput_injector(),
+            #[cfg(target_os = "linux")]
+            locker: Box::new(super::platform::screen_locker::verify),
             restart: Mutex::default(),
             sessions: AtomicU64::new(0),
         }
@@ -104,6 +110,15 @@ pub(crate) enum Injection {
 
 #[cfg(target_os = "linux")]
 type Injector = Box<dyn Fn(Injection) -> anyhow::Result<()> + Send + Sync>;
+
+/// Checks the screen locker process `pid` of the user `uid` in the logind
+/// session given.
+#[cfg(target_os = "linux")]
+type LockerCheck = Box<
+    dyn Fn(u32, u32, Option<&str>) -> anyhow::Result<super::platform::screen_locker::Program>
+        + Send
+        + Sync,
+>;
 
 /// The real injector: one keyboard and one pointer the coordinator opens on
 /// `/dev/uinput`, created the first time input is injected.
@@ -2025,24 +2040,28 @@ impl Remote {
         let password = zeroize::Zeroizing::new(credential.password.clone());
         match helper.call(Request::FillCredential(credential))? {
             #[cfg(target_os = "linux")]
-            Reply::TypePassword(plan) => self.type_password(helper, &password, plan),
+            Reply::TypePassword { plan, locker } => {
+                self.type_password(helper, &password, plan, locker)
+            }
             _ => Ok(()),
         }
     }
 
-    /// Types `password` into the screen locker of `helper`'s session with
-    /// the keys it planned: Escape first, which clears whatever the locker
-    /// holds, and Enter after. uinput reaches only the console's session,
-    /// which the console's helper serves.
+    /// Types `password` into `locker`, the screen locker of `helper`'s
+    /// session, with the keys the helper planned: first the keys that clear
+    /// what the locker holds, which depend on its program, and Enter after.
+    /// The coordinator checks the locker's program itself, as root. uinput
+    /// reaches only the console's session, which the console's helper
+    /// serves.
     #[cfg(target_os = "linux")]
     fn type_password(
         &self,
         helper: &Connection,
         password: &str,
         plan: super::platform::layout::KeyPlan,
+        locker: u32,
     ) -> anyhow::Result<()> {
         use super::platform::layout::{self, KeyPlan, Stroke};
-        const KEY_ESC: u16 = 1;
         const KEY_ENTER: u16 = 28;
         anyhow::ensure!(
             helper.offered.is_none(),
@@ -2059,8 +2078,13 @@ impl Remote {
                 && layout::within_limits(&plan, password.chars().count()),
             "The session planned keys that don't type the password"
         );
-        let mut strokes = Vec::with_capacity(plan.strokes.len() + 2);
-        strokes.push(Stroke::plain(KEY_ESC));
+        let program = (self.registry.locker)(locker, helper.uid, helper.login_session.as_deref())?;
+        tracing::info!(
+            pid = locker,
+            ?program,
+            "typing a credential into a screen locker"
+        );
+        let mut strokes = program.clearing_keys();
         strokes.extend(plan.strokes);
         strokes.push(Stroke::plain(KEY_ENTER));
         (self.registry.inject)(Injection::Credential(KeyPlan {
@@ -2655,10 +2679,28 @@ mod tests {
                 log.log.lock().unwrap().push(injection);
                 Ok(())
             }),
+            locker: Box::new(fake_locker),
             restart: Mutex::default(),
             sessions: AtomicU64::new(0),
         });
         (registry, recorder)
+    }
+
+    /// The screen lockers of the tests: process 10, an `ext-session-lock`
+    /// locker of user A in its session, and 20, Plasma's lock screen.
+    #[cfg(target_os = "linux")]
+    fn fake_locker(
+        pid: u32,
+        uid: u32,
+        session: Option<&str>,
+    ) -> anyhow::Result<super::super::platform::screen_locker::Program> {
+        use super::super::platform::screen_locker::Program;
+        anyhow::ensure!(uid == A.uid && session == Some(A.session), "not A's locker");
+        match pid {
+            10 => Ok(Program::SessionLock),
+            20 => Ok(Program::Plasma),
+            _ => anyhow::bail!("not a screen locker"),
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -2684,7 +2726,7 @@ mod tests {
         /// The keys the helper plans for a password to fill, as when a
         /// screen locker is the session's prompt.
         #[cfg(target_os = "linux")]
-        locker: Arc<Mutex<Option<super::super::platform::layout::KeyPlan>>>,
+        locker: Arc<Mutex<Option<(super::super::platform::layout::KeyPlan, u32)>>>,
     }
 
     impl FakeHelper {
@@ -2737,16 +2779,20 @@ mod tests {
             std::thread::spawn(move || {
                 let mut calls = BufReader::new(helper.try_clone().unwrap());
                 while let Ok(Some(call)) = protocol::read::<Call>(&mut calls) {
+                    #[cfg(target_os = "linux")]
+                    let typed = || {
+                        let planned = planned.lock().unwrap().clone();
+                        planned.map_or(Reply::Done, |(plan, locker)| Reply::TypePassword {
+                            plan,
+                            locker,
+                        })
+                    };
                     let reply = match call.request {
                         Request::Start { .. } => started_in(offered.as_ref()),
                         #[cfg(target_os = "linux")]
                         Request::Displays => Reply::Displays(vec![display_in(offered.as_ref())]),
                         #[cfg(target_os = "linux")]
-                        Request::FillCredential(_) => planned
-                            .lock()
-                            .unwrap()
-                            .clone()
-                            .map_or(Reply::Done, Reply::TypePassword),
+                        Request::FillCredential(_) => typed(),
                         _ => Reply::Done,
                     };
                     // Reported before the reply, so whoever has the reply
@@ -2929,7 +2975,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_screen_lockers_password_is_typed_after_escape_and_submitted() {
+    fn a_screen_lockers_password_is_typed_after_clearing_it_and_submitted() {
         use super::super::platform::layout::{KeyPlan, Stroke};
         let console = Arc::new(Mutex::new(A.console()));
         let (registry, injected) = registry_on(&console);
@@ -2941,32 +2987,50 @@ mod tests {
         let input = HelperInput(Arc::clone(&remote));
         start(&remote, None).unwrap();
         a.received();
-        let plan = |plan: KeyPlan| *a.locker.lock().unwrap() = Some(plan);
+        let plan = |plan: KeyPlan, locker: u32| *a.locker.lock().unwrap() = Some((plan, locker));
 
-        plan(KeyPlan::us("pw"));
+        plan(KeyPlan::us("pw"), 10);
         input.fill_credential("admin", "pw").unwrap();
         // Escape, P, W, Enter.
         let typed = [1, 25, 17, 28].map(Stroke::plain).to_vec();
         assert_eq!(injected.credentials(), std::slice::from_ref(&typed));
         assert_eq!(names(&a.received()), ["FillCredential"]);
 
-        // Keys for another password, more keys than it needs, or a password
-        // that would press Enter part way are refused, and nothing is typed.
-        plan(KeyPlan::us("pw2"));
+        // Plasma's lock screen is woken and cleared without Escape.
+        plan(KeyPlan::us("pw"), 20);
+        input.fill_credential("admin", "pw").unwrap();
+        let plasma = injected.credentials().pop().unwrap();
+        assert_eq!(plasma[0], Stroke::plain(107), "End wakes it");
+        assert!(!plasma.contains(&Stroke::plain(1)), "{plasma:?}");
+        assert!(
+            plasma.ends_with(&[25, 17, 28].map(Stroke::plain)),
+            "{plasma:?}"
+        );
+        let typed_so_far = injected.credentials();
+
+        // A process the coordinator doesn't find to be a locker, keys for
+        // another password, more keys than it needs, or a password that
+        // would press Enter part way are refused, and nothing is typed.
+        plan(KeyPlan::us("pw"), 30);
         assert!(input.fill_credential("admin", "pw").is_err());
-        plan(KeyPlan {
-            strokes: vec![Stroke::plain(25); 5],
-            length: 2,
-            ..KeyPlan::default()
-        });
+        plan(KeyPlan::us("pw2"), 10);
+        assert!(input.fill_credential("admin", "pw").is_err());
+        plan(
+            KeyPlan {
+                strokes: vec![Stroke::plain(25); 5],
+                length: 2,
+                ..KeyPlan::default()
+            },
+            10,
+        );
         assert!(input.fill_credential("admin", "pw").is_err());
         let mut skipped = KeyPlan::us("pw");
         skipped.skipped = 1;
-        plan(skipped);
+        plan(skipped, 10);
         assert!(input.fill_credential("admin", "pw").is_err());
-        plan(KeyPlan::us("p\nw"));
+        plan(KeyPlan::us("p\nw"), 10);
         assert!(input.fill_credential("admin", "p\nw").is_err());
-        assert_eq!(injected.credentials(), [typed]);
+        assert_eq!(injected.credentials(), typed_so_far);
     }
 
     fn typed(username: &str, password: &str) -> Event {

@@ -39,7 +39,9 @@ impl Kms {
         }
     }
 
-    /// Captures another login screen, its displays side by side.
+    /// Captures another login screen, such as SDDM's in KWin, with the
+    /// layout its compositor tells every Wayland client: it may place and
+    /// scale the displays as it likes, and refuse only its capture.
     pub(crate) fn new() -> Self {
         Self { mutter: None }
     }
@@ -63,6 +65,15 @@ impl Backend for Kms {
                 Err(error) => tracing::debug!(
                     error = format!("{error:#}"),
                     "Mutter did not describe its displays; asking the display controller"
+                ),
+            }
+        } else {
+            match super::wayland::Client::connect().map(|client| client.outputs()) {
+                Ok(outputs) if !outputs.is_empty() => return Ok(outputs),
+                Ok(_) => {}
+                Err(error) => tracing::debug!(
+                    error = format!("{error:#}"),
+                    "the compositor did not describe its displays; asking the display controller"
                 ),
             }
         }

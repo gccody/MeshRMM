@@ -31,7 +31,7 @@ pub(crate) mod local;
 mod pointer;
 pub(crate) mod prompt;
 mod raster;
-mod screen_locker;
+pub(crate) mod screen_locker;
 pub(crate) mod session_close;
 pub(crate) mod sessions;
 pub(crate) mod snapshot;

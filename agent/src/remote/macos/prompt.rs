@@ -268,6 +268,8 @@ fn fields(pid: libc::pid_t) -> anyhow::Result<(Vec<Element>, Vec<Field>)> {
                     container: window,
                     // Its authorization dialogs are the prompts.
                     in_dialog: false,
+                    // Only a Linux greeter shows on every screen.
+                    active: false,
                 });
                 elements.push(Element { element, secure });
                 continue;

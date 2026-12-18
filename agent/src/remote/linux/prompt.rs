@@ -14,15 +14,20 @@
 //! those objects through their EditableText interface, never typed, so
 //! nothing else can receive it.
 //!
-//! swaylock and the other `ext-session-lock` lockers draw their prompt
-//! themselves and aren't on the accessibility bus. While one holds the
-//! session locked (`screen_locker.rs`), it is the prompt, and the compositor
-//! sends the keyboard to it alone: the coordinator types the password there
-//! and presses Enter.
+//! Qt programs such as SDDM's greeter join the bus only while a screen
+//! reader is on. At the login screen, where the helper runs as the display
+//! manager's own account, a fill turns the bus's screen reader flag on
+//! while SDDM's greeter runs and isn't on the bus, and puts it back after.
+//!
+//! swaylock and the other `ext-session-lock` lockers, and Plasma's lock
+//! screen, aren't on the accessibility bus. While one holds the session
+//! locked (`screen_locker.rs`), it is the prompt, and the compositor sends
+//! the keyboard to it alone: the coordinator types the password there and
+//! presses Enter.
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
 use serde::de::DeserializeOwned;
@@ -45,6 +50,7 @@ const ROLE_WINDOW: u32 = 69;
 const ROLE_ENTRY: u32 = 79;
 
 // AtspiStateType bits.
+const STATE_ACTIVE: u32 = 1;
 const STATE_DEFUNCT: u32 = 6;
 const STATE_EDITABLE: u32 = 7;
 const STATE_ENABLED: u32 = 8;
@@ -59,6 +65,14 @@ const MAX_OBJECTS: usize = 4000;
 const MAX_DEPTH: usize = 48;
 /// A hung application mustn't hold up the helper either.
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// SDDM's greeter, by executable name: a Qt program, on the accessibility
+/// bus only while a screen reader is on.
+const QT_GREETERS: &[&str] = &["sddm-greeter", "sddm-greeter-qt6"];
+/// How long a Qt greeter has to join the bus once the screen reader flag
+/// is on, and how often the helper looks for it meanwhile.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(3);
+const JOIN_POLL: Duration = Duration::from_millis(100);
 
 /// An accessible object: its application's bus name and its path.
 type Object = (String, OwnedObjectPath);
@@ -107,6 +121,13 @@ impl Prompts {
             || self
                 .with_bus(|prompts, bus| prompts.find(bus).map(|_| ()))
                 .is_ok()
+            || self.qt_greeter()
+    }
+
+    /// Whether this is the login screen and SDDM's greeter shows it, which
+    /// is on the accessibility bus only while a screen reader is on.
+    fn qt_greeter(&self) -> bool {
+        self.login_window && qt_greeter_running(self.uid)
     }
 
     /// The screen locker that holds this session locked, if one does: the
@@ -119,8 +140,35 @@ impl Prompts {
     }
 
     /// Sets `username`, when the prompt has a username field, and
-    /// `password` on the prompt that shows. Nothing is submitted.
+    /// `password` on the prompt that shows. Nothing is submitted. When no
+    /// prompt is on the bus but SDDM's greeter shows, the screen reader flag
+    /// goes on until the greeter joins and is filled.
     pub(crate) fn fill(&mut self, username: &str, password: &str) -> anyhow::Result<()> {
+        let error = match self.fill_shown(username, password) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if !self.qt_greeter() {
+            return Err(error);
+        }
+        let Some(_reader) = ScreenReader::turn_on()? else {
+            return Err(error);
+        };
+        tracing::info!(
+            "turned the screen reader flag on, so the greeter joins the accessibility bus"
+        );
+        let deadline = Instant::now() + JOIN_TIMEOUT;
+        loop {
+            std::thread::sleep(JOIN_POLL);
+            match self.fill_shown(username, password) {
+                Ok(()) => return Ok(()),
+                Err(error) if Instant::now() >= deadline => return Err(error),
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn fill_shown(&mut self, username: &str, password: &str) -> anyhow::Result<()> {
         self.with_bus(|prompts, bus| {
             let prompt = prompts.find(bus)?;
             tracing::info!(
@@ -272,6 +320,84 @@ impl Prompts {
     }
 }
 
+/// The screen reader flag of the session's accessibility bus, which
+/// at-spi-bus-launcher keeps and Qt programs follow, turned on for a
+/// moment. Turning it on also turns on, and saves in the account's
+/// settings, the bus's accessibility flag; both go back as they were.
+struct ScreenReader {
+    status: zbus::blocking::Proxy<'static>,
+    was_enabled: bool,
+}
+
+impl ScreenReader {
+    /// Turns the flag on, unless it is on already.
+    fn turn_on() -> anyhow::Result<Option<Self>> {
+        let session = zbus::blocking::Connection::session()
+            .context("Could not connect to the session's D-Bus")?;
+        let status = zbus::blocking::Proxy::new_owned(
+            session,
+            "org.a11y.Bus",
+            "/org/a11y/bus",
+            "org.a11y.Status",
+        )?;
+        if status
+            .get_property::<bool>("ScreenReaderEnabled")
+            .context("The session has no accessibility bus")?
+        {
+            return Ok(None);
+        }
+        let was_enabled = status.get_property::<bool>("IsEnabled")?;
+        status
+            .set_property("ScreenReaderEnabled", true)
+            .context("Could not turn the session's screen reader flag on")?;
+        Ok(Some(Self {
+            status,
+            was_enabled,
+        }))
+    }
+}
+
+impl Drop for ScreenReader {
+    fn drop(&mut self) {
+        let restore = |name, value: bool| {
+            if let Err(error) = self.status.set_property(name, value) {
+                tracing::warn!(%error, name, "could not put the accessibility bus's flag back");
+            }
+        };
+        restore("ScreenReaderEnabled", false);
+        if !self.was_enabled {
+            restore("IsEnabled", false);
+        }
+    }
+}
+
+/// Whether SDDM's greeter, as the system installed it, runs as the user
+/// `uid`.
+fn qt_greeter_running(uid: u32) -> bool {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    processes.filter_map(Result::ok).any(|entry| {
+        let process = entry.path();
+        // The kernel's name for a process, its first 15 bytes, picks the
+        // few worth a look.
+        let named = std::fs::read_to_string(process.join("comm")).is_ok_and(|comm| {
+            QT_GREETERS
+                .iter()
+                .any(|greeter| greeter.starts_with(comm.trim_end()))
+        });
+        if !named || !entry.metadata().is_ok_and(|metadata| metadata.uid() == uid) {
+            return false;
+        }
+        std::fs::read_link(process.join("exe")).is_ok_and(|executable| {
+            executable
+                .file_name()
+                .is_some_and(|name| QT_GREETERS.iter().any(|greeter| name == *greeter))
+                && credential_prompts::installed_by_system(&executable, owner)
+        })
+    })
+}
+
 fn connect() -> anyhow::Result<zbus::blocking::Connection> {
     let session = zbus::blocking::Connection::session()
         .context("Could not connect to the session's D-Bus")?;
@@ -369,8 +495,8 @@ fn usable(states: u64) -> bool {
 }
 
 /// The text fields of the application whose root is `root`, in the parts
-/// of its tree that show, each with the window it is in and whether it is
-/// in a dialog.
+/// of its tree that show, each with the window it is in, whether that
+/// window is active and whether it is in a dialog.
 fn fields(
     bus: &zbus::blocking::Connection,
     root: &Object,
@@ -379,14 +505,14 @@ fn fields(
     let mut fields = Vec::new();
     let mut containers = 0;
     let mut read = 0;
-    let mut stack = vec![(root.clone(), 0, 0, false)];
-    while let Some((object, depth, container, in_dialog)) = stack.pop() {
+    let mut stack = vec![(root.clone(), 0, 0, false, false)];
+    while let Some((object, depth, container, in_dialog, active)) = stack.pop() {
         read += 1;
         if read > MAX_OBJECTS {
             bail!("The application's accessibility tree is too large to check");
         }
         let (bus_name, path) = &object;
-        let (mut container, mut in_dialog) = (container, in_dialog);
+        let (mut container, mut in_dialog, mut active) = (container, in_dialog, active);
         if depth > 0 {
             let role: u32 = call(bus, bus_name, path, ACCESSIBLE, "GetRole", &())?;
             let states = state_bits(&call::<Vec<u32>>(
@@ -406,6 +532,7 @@ fn fields(
                     usable: usable(states),
                     container,
                     in_dialog,
+                    active,
                 });
                 objects.push(object);
                 continue;
@@ -413,6 +540,7 @@ fn fields(
             if matches!(role, ROLE_ALERT | ROLE_DIALOG | ROLE_FRAME | ROLE_WINDOW) {
                 containers += 1;
                 container = containers;
+                active = has(states, STATE_ACTIVE);
             }
             in_dialog |= matches!(role, ROLE_ALERT | ROLE_DIALOG);
         }
@@ -427,7 +555,7 @@ fn fields(
                 .rev()
                 // An object may only list its own application's objects.
                 .filter(|(child_bus, _)| child_bus == bus_name)
-                .map(|child| (child, depth + 1, container, in_dialog)),
+                .map(|child| (child, depth + 1, container, in_dialog, active)),
         );
     }
     Ok((objects, fields))

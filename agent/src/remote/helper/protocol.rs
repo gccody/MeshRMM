@@ -172,10 +172,14 @@ pub(crate) enum Reply {
     #[cfg(target_os = "linux")]
     Typing(crate::remote::linux::layout::KeyPlan),
     /// The keys that type the password of a `FillCredential` in the
-    /// session's keyboard layout: its prompt is a screen locker, which only
-    /// the keyboard reaches, so the coordinator types it.
+    /// session's keyboard layout: its prompt is the screen locker `locker`,
+    /// a process, which only the keyboard reaches, so the coordinator
+    /// checks that process and types the password.
     #[cfg(target_os = "linux")]
-    TypePassword(crate::remote::linux::layout::KeyPlan),
+    TypePassword {
+        plan: crate::remote::linux::layout::KeyPlan,
+        locker: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

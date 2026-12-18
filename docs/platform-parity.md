@@ -408,7 +408,7 @@ yet.
 | Static screen sharpened after a keyframe | Yes | Yes | Yes |
 | Quality presets, grayscale Ultra data saver | Yes | Yes | Yes |
 | Choose a monitor | Yes | Yes | Yes |
-| All displays in one view | Yes | Yes | Partly: X11, GNOME, KDE and wlroots; KDE and wlroots untested end to end |
+| All displays in one view | Yes | Yes | X11, GNOME, KDE and wlroots, at mixed scales too |
 | Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, another seat's |
 | Follows the user to sign-in, lock and UAC screens | Yes | Lock screen yes; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland's login screen from the display controller, its lock screen by unlocking |
 | Follows a switch of user at the console | Yes | Yes | Yes |
@@ -570,9 +570,16 @@ yet.
   hypridle 0.1.7 works the same way: video and thumbnails through
   wlr-screencopy, input, filling hyprlock, approval while it locks, and
   keeping the session awake. Without a GPU hyprlock draws only black, but
-  it still locks and takes the password. ReGreet isn't packaged for Ubuntu
-  26.04 and hasn't been tried; gtklock and waylock are recognised but
-  haven't been tried either.
+  it still locks and takes the password. ReGreet 0.5.0, built from source
+  and run in sway, is followed and filled like gtkgreet; gtklock 4.0.0 is
+  recognised, approves a connection while it locks and is filled; Ubuntu
+  26.04 doesn't package waylock, which hasn't been tried. When SDDM's KWin
+  refuses its screencast, the login screen is read from the display
+  controller as GDM's is, each monitor placed and scaled as KWin places it
+  (`agent/src/remote/linux/capture/kms.rs`). All displays and the pointer on each monitor were checked on
+  Plasma, sway and Hyprland with two monitors, one at scale 1.5 or 2. sway
+  with swayidle at 60 seconds didn't lock while Prevent idle lock was on,
+  and locked within 75 seconds once it was off.
 - **Virtual monitor.** Windows adds one through SudoVDA, an Indirect
   Display Driver the Agent bundles. A Mac's session helper adds one with
   CoreGraphics' private `CGVirtualDisplay` classes, which need nothing
@@ -817,11 +824,16 @@ yet.
   alike the keyring's password prompt, which any program in the session may
   open and which hands what is typed back to it, so the Linux Agent fills
   only GNOME's login and lock screens and refuses its dialogs. Qt prompts
-  (SDDM, KDE's polkit agent, Plasma's lock screen) are on the accessibility
-  bus only while the desktop's accessibility support is on. The lockers of
-  wlroots compositors and Hyprland (swaylock, gtklock, hyprlock, waylock)
-  aren't on the bus at all: the Agent types the password into them through
-  its virtual keyboard and presses Enter. Linux lock
+  (SDDM, KDE's polkit agent) are on the accessibility bus only while a
+  screen reader is on; at SDDM's login screen the helper turns the bus's
+  screen reader flag on for the fill and off again, and KDE's polkit dialog
+  is filled only while the desktop's accessibility support is on. The
+  lockers of wlroots compositors and Hyprland (swaylock, gtklock, hyprlock,
+  waylock) aren't on the bus at all, and Plasma's lock screen can't be told
+  from other programs there: the Agent types the password into them
+  through its virtual keyboard and presses Enter, once the coordinator has
+  checked the locker's process as root. uinput reaches only the console,
+  and the Agent offers no wlroots or KWin session off it. Linux lock
   screens and polkit agents run as the signed-in user, as does the helper
   that fills them, so that user could read a credential filled there; on
   Windows and macOS they can't. See [credential

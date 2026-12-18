@@ -197,7 +197,7 @@ impl LockState {
     }
 }
 
-fn logind_session(id: String) -> anyhow::Result<zbus::blocking::Proxy<'static>> {
+pub(super) fn logind_session(id: String) -> anyhow::Result<zbus::blocking::Proxy<'static>> {
     let bus = zbus::blocking::Connection::system()?;
     let manager = zbus::blocking::Proxy::new(
         &bus,
