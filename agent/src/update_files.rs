@@ -77,6 +77,22 @@ impl InstallLock {
     }
 }
 
+#[cfg(test)]
+impl InstallLock {
+    /// Waits until the lock in `updates` is free. A process that another test
+    /// starts shares this process's open files until it runs its program, so
+    /// a lock dropped meanwhile stays taken for that moment.
+    pub(crate) fn wait_until_free(updates: &Path) {
+        for _ in 0..500 {
+            if Self::try_take(updates).unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the Agent update directory stayed locked");
+    }
+}
+
 /// A wait for the [`InstallLock`] started by [`InstallLock::queue`].
 pub(crate) struct QueuedLock(mpsc::Receiver<std::io::Result<InstallLock>>);
 
@@ -259,7 +275,7 @@ mod tests {
         let installer = InstallLock::try_take(&updates.0).unwrap().unwrap();
         assert!(InstallLock::try_take(&updates.0).unwrap().is_none());
         drop(installer);
-        assert!(InstallLock::try_take(&updates.0).unwrap().is_some());
+        InstallLock::wait_until_free(&updates.0);
     }
 
     #[test]
@@ -273,7 +289,7 @@ mod tests {
         // And holds it: a coordinator started meanwhile finds it taken.
         assert!(InstallLock::try_take(&updates.0).unwrap().is_none());
         drop(installer);
-        assert!(InstallLock::try_take(&updates.0).unwrap().is_some());
+        InstallLock::wait_until_free(&updates.0);
     }
 
     #[test]

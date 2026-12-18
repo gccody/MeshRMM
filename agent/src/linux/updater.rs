@@ -410,6 +410,7 @@ mod tests {
         remove_leftovers_unless_installing(&updates, &install).unwrap();
         assert_eq!(names().len(), 3);
         drop(installer);
+        InstallLock::wait_until_free(&updates);
         remove_leftovers_unless_installing(&updates, &install).unwrap();
         assert_eq!(names(), ["meshrmm-agent"]);
         std::fs::remove_dir_all(&root).unwrap();

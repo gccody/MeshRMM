@@ -459,6 +459,7 @@ mod tests {
         remove_leftovers_unless_installing(&updates.0).unwrap();
         assert!(staging.join("agent.zip").is_file());
         drop(installer);
+        InstallLock::wait_until_free(&updates.0);
         remove_leftovers_unless_installing(&updates.0).unwrap();
         assert_eq!(updates.names(), ["install.lock"]);
     }
