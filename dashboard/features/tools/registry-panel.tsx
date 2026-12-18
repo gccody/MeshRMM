@@ -369,11 +369,13 @@ function NewKeyDialog({ agent, parent, taken, returnFocus, onClose, onDone }: Di
   return (
     <RegistryDialog title="New key" busy={busy} onClose={onClose} returnFocus={returnFocus}>
       {(id) => (
-        <form onSubmit={submit}>
-          <p className="field-help">Under {keyDisplay(parent)}</p>
-          <label htmlFor={`${id}-name`}>Name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} /></label>
-          <Actions busy={busy} error={error} onClose={onClose} label="Create" icon={<FolderPlus size={16} />} />
-        </form>
+        <>
+          <p>Under {keyDisplay(parent)}</p>
+          <form onSubmit={submit}>
+            <label htmlFor={`${id}-name`}>Name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} /></label>
+            <Actions busy={busy} error={error} onClose={onClose} label="Create" icon={<FolderPlus size={16} />} />
+          </form>
+        </>
       )}
     </RegistryDialog>
   );
@@ -459,58 +461,60 @@ function ValueDialog({ agent, target, value, taken, returnFocus, onClose, onDone
   return (
     <RegistryDialog title={creating ? "New value" : `Edit ${valueLabel(name)}`} busy={busy} onClose={onClose} returnFocus={returnFocus}>
       {(id) => (
-        <form onSubmit={submit} className="registry-editor">
-          <p className="field-help">In {keyDisplay(target)}</p>
-          {creating && (
-            <>
-              <label htmlFor={`${id}-name`}>Name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} /></label>
-            </>
-          )}
-          <label htmlFor={`${id}-type`}>
-            Type
-            <select
-            id={`${id}-type`}
-            value={type}
-            disabled={busy || !ready}
-            onChange={(event) => {
-              const next = event.target.value as Exclude<RegistryType, "other">;
-              const wasNumeric = numeric;
-              setType(next);
-              if (wasNumeric !== (next === "dword" || next === "qword")) setText("");
-            }}
-          >
-            {WRITABLE_TYPES.map((each) => <option key={each} value={each}>{TYPE_NAMES[each]}</option>)}
-            </select>
-          </label>
-          {!ready ? (
-            readError ? <p role="alert" className="dialog-error">{readError}</p>
-              : tooLarge ? <p className="dialog-error">This value holds {whole?.size.toLocaleString()} bytes, more than the registry tool edits. Use Regedit or a script.</p>
-              : <p className="field-help"><LoaderCircle size={14} className="spin" aria-hidden="true" /> Reading the whole value…</p>
-          ) : (
-            <>
-              <div className="registry-field">
-              <label htmlFor={`${id}-data`}>{type === "multi_string" ? "Strings, one per line" : type === "binary" ? "Bytes, in hexadecimal" : "Data"}</label>
-              {numeric ? (
-                <div className="registry-number">
-                  <input id={`${id}-data`} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} autoComplete="off" inputMode={base === "hex" ? "text" : "numeric"} disabled={busy} />
-                  <div className="segmented" role="group" aria-label="Base">
-                    {(["hex", "decimal"] as NumberBase[]).map((each) => (
-                      <button key={each} type="button" aria-pressed={base === each} disabled={busy} onClick={() => { setText(rebase(text, base, each)); setBase(each); }}>{each === "hex" ? "Hexadecimal" : "Decimal"}</button>
-                    ))}
+        <>
+          <p>In {keyDisplay(target)}</p>
+          <form onSubmit={submit} className="registry-editor">
+            {creating && (
+              <>
+                <label htmlFor={`${id}-name`}>Name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} /></label>
+              </>
+            )}
+            <label htmlFor={`${id}-type`}>
+              Type
+              <select
+              id={`${id}-type`}
+              value={type}
+              disabled={busy || !ready}
+              onChange={(event) => {
+                const next = event.target.value as Exclude<RegistryType, "other">;
+                const wasNumeric = numeric;
+                setType(next);
+                if (wasNumeric !== (next === "dword" || next === "qword")) setText("");
+              }}
+            >
+              {WRITABLE_TYPES.map((each) => <option key={each} value={each}>{TYPE_NAMES[each]}</option>)}
+              </select>
+            </label>
+            {!ready ? (
+              readError ? <p role="alert" className="dialog-error">{readError}</p>
+                : tooLarge ? <p className="dialog-error">This value holds {whole?.size.toLocaleString()} bytes, more than the registry tool edits. Use Regedit or a script.</p>
+                : <p className="field-help"><LoaderCircle size={14} className="spin" aria-hidden="true" /> Reading the whole value…</p>
+            ) : (
+              <>
+                <div className="registry-field">
+                <label htmlFor={`${id}-data`}>{type === "multi_string" ? "Strings, one per line" : type === "binary" ? "Bytes, in hexadecimal" : "Data"}</label>
+                {numeric ? (
+                  <div className="registry-number">
+                    <input id={`${id}-data`} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} autoComplete="off" inputMode={base === "hex" ? "text" : "numeric"} disabled={busy} />
+                    <div className="segmented" role="group" aria-label="Base">
+                      {(["hex", "decimal"] as NumberBase[]).map((each) => (
+                        <button key={each} type="button" aria-pressed={base === each} disabled={busy} onClick={() => { setText(rebase(text, base, each)); setBase(each); }}>{each === "hex" ? "Hexadecimal" : "Decimal"}</button>
+                      ))}
+                    </div>
                   </div>
+                ) : type === "string" || type === "expand_string" ? (
+                  <input id={`${id}-data`} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} />
+                ) : (
+                  <textarea id={`${id}-data`} rows={8} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} disabled={busy} className={type === "binary" ? "mono-detail" : undefined} />
+                )}
                 </div>
-              ) : type === "string" || type === "expand_string" ? (
-                <input id={`${id}-data`} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} />
-              ) : (
-                <textarea id={`${id}-data`} rows={8} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} disabled={busy} className={type === "binary" ? "mono-detail" : undefined} />
-              )}
-              </div>
-              {type === "expand_string" && <p className="field-help">Programs that read it expand %VARIABLES% such as %SystemRoot%.</p>}
-              {type === "multi_string" && <p className="field-help">Empty lines are left out, as Regedit does.</p>}
-            </>
-          )}
-          <Actions busy={busy} error={error} onClose={onClose} label={creating ? "Create" : "Save"} disabled={!ready} icon={<Save size={16} />} />
-        </form>
+                {type === "expand_string" && <p className="field-help">Programs that read it expand %VARIABLES% such as %SystemRoot%.</p>}
+                {type === "multi_string" && <p className="field-help">Empty lines are left out, as Regedit does.</p>}
+              </>
+            )}
+            <Actions busy={busy} error={error} onClose={onClose} label={creating ? "Create" : "Save"} disabled={!ready} icon={<Save size={16} />} />
+          </form>
+        </>
       )}
     </RegistryDialog>
   );
