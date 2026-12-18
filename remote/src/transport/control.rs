@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use meshrmm_protocol::{
     CONTROL_CHANNEL_LABEL, ChromaMode, Codec, CursorShape, Display, DisplayId, SessionMessage,
@@ -18,6 +19,7 @@ use super::services::ServiceInbox;
 use super::{ActivePresenter, ViewerResumeState};
 use crate::debug::DebugInfo;
 use crate::platform::{ControlSink, ControlSinkParts, Presenter, monotonic_timestamp_us};
+use crate::reconnect::{ReconnectPhase, ReconnectReason, ReconnectStatus};
 
 const POINTER_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(8);
 
@@ -344,6 +346,7 @@ pub(super) fn install_control_handler(
         capabilities_sent: Arc::new(AtomicBool::new(false)),
         supported_profiles: Arc::new(OnceLock::new()),
         configurations_seen: Arc::new(AtomicU64::new(0)),
+        switching_since: Arc::new(Mutex::new(None)),
     };
     channel.on_message(Box::new(move |message| {
         let handler = handler.clone();
@@ -393,6 +396,9 @@ struct ControlHandler {
     capabilities_sent: Arc<AtomicBool>,
     supported_profiles: Arc<OnceLock<Arc<Vec<VideoProfile>>>>,
     configurations_seen: Arc<AtomicU64>,
+    /// When the console moved to another session, while the window shows
+    /// that video waits for it.
+    switching_since: Arc<Mutex<Option<Instant>>>,
 }
 
 /// A display configuration from the device, with the display it shows.
@@ -431,6 +437,18 @@ impl ControlHandler {
                     state.error = Some(reason);
                 }
                 self.refresh_controls();
+            }
+            // Not a failure, so not the maintenance error the windows alert
+            // with: the window shows it over the video until it is over.
+            Ok(SessionMessage::Switching {
+                reason: Some(reason),
+            }) => {
+                tracing::info!(reason, "the device's console moves to another session");
+                self.show_switching();
+            }
+            Ok(SessionMessage::Switching { reason: None }) => {
+                tracing::info!("the device's console moved to another session");
+                self.end_switching();
             }
             Ok(SessionMessage::MaintenanceState {
                 agent_input_blocked,
@@ -513,6 +531,43 @@ impl ControlHandler {
         }
     }
 
+    /// Shows that video waits for the session that took the console. A new
+    /// reason keeps counting from the first.
+    fn show_switching(&self) {
+        let since = {
+            let Ok(mut since) = self.switching_since.lock() else {
+                return;
+            };
+            *since.get_or_insert_with(Instant::now)
+        };
+        if let Ok(guard) = self.presenter.lock()
+            && let Some(active) = guard.as_ref()
+        {
+            active.presenter.set_reconnect_status(Some(ReconnectStatus {
+                reason: ReconnectReason::SwitchingSession,
+                since,
+                phase: ReconnectPhase::Attempting,
+            }));
+        }
+    }
+
+    /// Hides what [`Self::show_switching`] showed. The window this handler
+    /// reaches never shows a reconnect: a failed connection takes it away
+    /// first, so this hides nothing else.
+    fn end_switching(&self) {
+        let switching = self
+            .switching_since
+            .lock()
+            .ok()
+            .and_then(|mut since| since.take());
+        if switching.is_some()
+            && let Ok(guard) = self.presenter.lock()
+            && let Some(active) = guard.as_ref()
+        {
+            active.presenter.set_reconnect_status(None);
+        }
+    }
+
     fn refresh_controls(&self) {
         if let Ok(guard) = self.presenter.lock()
             && let Some(active) = guard.as_ref()
@@ -528,6 +583,9 @@ impl ControlHandler {
         stream_id: VideoStreamId,
         format: VideoFormat,
     ) {
+        // A new stream is the new session's video, whichever of it and the
+        // Agent's word that the switch is over comes first.
+        self.end_switching();
         // The configuration's displays are the device's latest; a catalog
         // that follows it replaces them again.
         if let Ok(mut catalog) = self.catalog.lock() {
@@ -1080,6 +1138,7 @@ mod tests {
             capabilities_sent: Arc::new(AtomicBool::new(true)),
             supported_profiles: Arc::new(OnceLock::from(Arc::new(Vec::new()))),
             configurations_seen: Arc::new(AtomicU64::new(1)),
+            switching_since: Arc::new(Mutex::new(None)),
         };
         (handler, active, sent)
     }
@@ -1181,6 +1240,63 @@ mod tests {
         assert_eq!(active.stream_id, VideoStreamId(1));
         // It takes frames again until it is replaced.
         assert!(active.presenter.publish(keyframe(VideoStreamId(1)), 0));
+    }
+
+    #[tokio::test]
+    async fn switching_sessions_is_no_maintenance_error_and_ends_with_the_next_stream() {
+        let (viewer_control, _sent) = active_queue();
+        let handler = ControlHandler {
+            presenter: Arc::new(Mutex::new(None)),
+            viewer_control,
+            remote_text: ServiceInbox::default(),
+            presentation_failure: mpsc::unbounded_channel().0,
+            debug: DebugInfo::new("test"),
+            cursor_shape: Arc::new(Mutex::new(CursorShape::Default)),
+            pointer_display: Arc::new(Mutex::new(None)),
+            catalog: Arc::new(Mutex::new(None)),
+            capabilities_sent: Arc::new(AtomicBool::new(true)),
+            supported_profiles: Arc::new(OnceLock::from(Arc::new(Vec::new()))),
+            configurations_seen: Arc::new(AtomicU64::new(1)),
+            switching_since: Arc::new(Mutex::new(None)),
+        };
+        let switching = |reason: Option<&str>| {
+            SessionMessage::Switching {
+                reason: reason.map(str::to_owned),
+            }
+            .encode()
+            .unwrap()
+        };
+        let since = || *handler.switching_since.lock().unwrap();
+
+        handler.handle(&switching(Some("Someone signed in"))).await;
+        let first = since().expect("the window shows the switch");
+        assert_eq!(
+            handler.viewer_control.maintenance.lock().unwrap().error,
+            None
+        );
+        // Another reason keeps counting from the first.
+        handler
+            .handle(&switching(Some("No one is signed in")))
+            .await;
+        assert_eq!(since(), Some(first));
+        handler.handle(&switching(None)).await;
+        assert_eq!(since(), None);
+
+        // The new session's stream ends it too, if it comes first. Its
+        // display is unknown here, so no window starts.
+        handler.handle(&switching(Some("Someone signed in"))).await;
+        let configuration = SessionMessage::DisplayConfiguration {
+            displays: Vec::new(),
+            active_display_id: DisplayId(1),
+            stream_id: VideoStreamId(2),
+            format: CURRENT_FORMAT,
+        };
+        handler.handle(&configuration.encode().unwrap()).await;
+        assert_eq!(since(), None);
+        assert_eq!(
+            handler.viewer_control.maintenance.lock().unwrap().error,
+            None
+        );
     }
 
     #[test]

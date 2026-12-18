@@ -117,7 +117,8 @@ struct WindowContext {
     displays: RefCell<Vec<Display>>,
     /// The display the device's pointer is on, marked in the display list.
     agent_pointer_display: Cell<Option<meshrmm_protocol::DisplayId>>,
-    reconnecting: Cell<bool>,
+    /// What the title adds while the reconnect overlay shows.
+    reconnecting: Cell<Option<&'static str>>,
     control: ControlSink,
     debug: DebugInfo,
     dpi: Cell<u32>,
@@ -244,11 +245,18 @@ impl WindowContext {
             let _ = unsafe { SetWindowTextW(controls.reconnecting_label, PCWSTR(label.as_ptr())) };
             let _ = unsafe { EnableWindow(controls.retry_button, text.retry_enabled) };
         }
-        let reconnecting = text.is_some();
-        if self.reconnecting.replace(reconnecting) == reconnecting {
+        let mark = text.map(|text| text.mark);
+        let previous = self.reconnecting.replace(mark);
+        if previous == mark {
             return;
         }
-        let command = if reconnecting {
+        if previous.is_some() && mark.is_some() {
+            // Only the title changes, as from switching sessions to
+            // reconnecting.
+            self.show_title(window);
+            return;
+        }
+        let command = if mark.is_some() {
             SW_SHOWNOACTIVATE
         } else {
             SW_HIDE
@@ -259,10 +267,9 @@ impl WindowContext {
 
     /// Shows the title, marked while the connection is being restored.
     fn show_title(&self, window: HWND) {
-        let title = if self.reconnecting.get() {
-            HSTRING::from(format!("{} — Reconnecting…", self.title.borrow()))
-        } else {
-            self.title.borrow().clone()
+        let title = match self.reconnecting.get() {
+            Some(mark) => HSTRING::from(format!("{} — {mark}", self.title.borrow())),
+            None => self.title.borrow().clone(),
         };
         let _ = unsafe { SetWindowTextW(window, PCWSTR(title.as_ptr())) };
     }

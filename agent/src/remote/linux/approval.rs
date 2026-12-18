@@ -64,6 +64,28 @@ pub(crate) fn session_locked() -> bool {
     LockState::connect(None).read().0
 }
 
+/// Reads logind's locked hint of this session, which GNOME Shell sets while
+/// its lock screen is up, over one connection to the system bus.
+pub(crate) struct LockedHint(Option<zbus::blocking::Proxy<'static>>);
+
+impl LockedHint {
+    pub(crate) fn connect() -> Self {
+        Self(
+            std::env::var("XDG_SESSION_ID")
+                .ok()
+                .and_then(|id| logind_session(id).inspect_err(|error| tracing::debug!(error = ?error, "could not read the session from logind")).ok()),
+        )
+    }
+
+    /// Whether logind has the session locked; `false` when it can't say.
+    pub(crate) fn locked(&self) -> bool {
+        self.0
+            .as_ref()
+            .and_then(|session| session.get_property::<bool>("LockedHint").ok())
+            .unwrap_or(false)
+    }
+}
+
 /// The prompt's window, which counts down to the automatic answer.
 struct ApprovalView {
     prompt: ApprovalPrompt,

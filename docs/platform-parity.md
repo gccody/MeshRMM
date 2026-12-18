@@ -523,18 +523,25 @@ yet.
   offered.
 - **GNOME on Wayland** refuses capture while locked and at its login screen.
   A locked session is unlocked through logind for the session and locked
-  again when it ends, and the banner tells the user. The login screen (GDM)
+  again when it ends, and the banner tells the user; a lock during the
+  session is caught within a second and unlocked the same way, rather than
+  shown, since GNOME captures no lock screen and the technician could not
+  type the user's password anyway. The login screen (GDM)
   has no session to unlock, so the root coordinator reads it from the
   display controller through DRM/KMS, as `kmsgrab` does, and passes the
   screen's buffer to the login screen's helper while that login screen
   holds the console (`agent/src/remote/linux/kms.rs`); the coordinator's
   uinput keyboard and pointer drive it as they drive any screen. Its frames
-  come at the stream's rate when the screen changes; while GDM has turned
-  the screen off, the viewer shows black until its input wakes it. A
+  come at the stream's rate when the screen changes. While GDM is shown it
+  is kept from going idle, a screen it blanked is turned on, and a tap of
+  Shift lifts its idle curtain. Each monitor is read from its own CRTC, so
+  every display and All displays work. A
   linearly laid out buffer is read on the CPU; another layout, such as
   NVIDIA's or Intel's tiled ones, is imported on the GPU through EGL and
-  converted there for whichever encoder runs, NVENC, VA-API or OpenH264. The pointer, on a plane of its own, is drawn
-  in only on the CPU path, and a rotated display is sent unrotated. The same
+  converted there for whichever encoder runs, NVENC, VA-API or OpenH264. The
+  pointer, on a plane of its own, is drawn in only on the CPU path, and a
+  monitor GNOME turns is turned back on the CPU path; a turned monitor with
+  a GPU-only buffer fails with a message saying so. The same
   reading serves a Wayland login screen whose compositor has no capture
   interface the Agent can use, or KDE's when KWin still refuses. Other
   Wayland compositors without Mutter's, KWin's or wlroots' interfaces can't

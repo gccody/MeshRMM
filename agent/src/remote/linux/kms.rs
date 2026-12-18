@@ -65,9 +65,10 @@ pub(crate) enum Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Reply {
     Outputs(Vec<Head>),
-    /// The screen shows the buffers the helper was last sent, or none, as
-    /// while it is blanked.
+    /// The screen shows the buffers the helper was last sent.
     Unchanged,
+    /// The display shows nothing: it is blanked, or not lit.
+    Dark,
     /// The screen's buffer, whose planes' descriptors come with the reply,
     /// followed by the pointer's when there is one.
     Frame(FrameInfo),
@@ -1038,7 +1039,7 @@ pub(crate) fn serve(socket: OwnedFd, session: String, vt: Option<u32>) -> io::Re
             let mut server = Server {
                 session,
                 vt,
-                display: None,
+                displays: HashMap::new(),
             };
             loop {
                 let request = match receive::<Request>(socket.as_fd()) {
@@ -1068,14 +1069,16 @@ pub(crate) fn serve(socket: OwnedFd, session: String, vt: Option<u32>) -> io::Re
 struct Server {
     session: String,
     vt: Option<u32>,
-    /// The display last read, kept open while it stays lit.
-    display: Option<Display>,
+    /// The displays read, by the connector asked for (`""` for the first
+    /// lit one), each kept open while it stays lit: All displays reads
+    /// every display in turn.
+    displays: HashMap<String, Display>,
 }
 
 impl Server {
     fn answer(&mut self, request: Request) -> (Reply, Vec<OwnedFd>) {
         if let Err(reason) = self.on_console() {
-            self.display = None;
+            self.displays.clear();
             return (Reply::Refused(reason), Vec::new());
         }
         match request {
@@ -1091,10 +1094,12 @@ impl Server {
                 cursor,
                 shown,
             } => match self.frame(connector.as_deref(), cursor, shown) {
-                Ok(Some((info, fds))) => (Reply::Frame(info), fds),
-                Ok(None) => (Reply::Unchanged, Vec::new()),
+                Ok(Some(Read::Frame(info, fds))) => (Reply::Frame(info), fds),
+                Ok(Some(Read::Same)) => (Reply::Unchanged, Vec::new()),
+                Ok(Some(Read::Dark) | None) => (Reply::Dark, Vec::new()),
                 Err(error) => {
-                    self.display = None;
+                    self.displays
+                        .remove(connector.as_deref().unwrap_or_default());
                     (Reply::Refused(format!("{error:#}")), Vec::new())
                 }
             },
@@ -1118,23 +1123,27 @@ impl Server {
         Ok(())
     }
 
-    /// The picture on `connector`'s display, or on the first lit one, unless
-    /// it is `shown`. While no display is lit, as when the login screen
-    /// blanked them, there is none: input wakes them.
+    /// What `connector`'s display, or the first lit one, shows now, unless
+    /// it is `shown`; `None` while no such display is lit, as when the login
+    /// screen blanked them.
     fn frame(
         &mut self,
         connector: Option<&str>,
         cursor: bool,
         shown: Option<Shown>,
-    ) -> anyhow::Result<Option<(FrameInfo, Vec<OwnedFd>)>> {
-        let wanted =
-            |display: &Display| connector.is_none_or(|name| same_connector(&display.name, name));
-        if !self.display.as_ref().is_some_and(wanted) {
+    ) -> anyhow::Result<Option<Read>> {
+        let key = connector.unwrap_or_default().to_owned();
+        if !self.displays.contains_key(&key) {
+            let wanted = |display: &Display| {
+                connector.is_none_or(|name| same_connector(&display.name, name))
+            };
             let mut displays = lit_displays()?;
+            // A display named otherwise than the kernel names it is the
+            // only one lit; with several, each is read by its own name.
             let Some(index) = displays
                 .iter()
                 .position(wanted)
-                .or_else(|| (!displays.is_empty()).then_some(0))
+                .or_else(|| (displays.len() == 1).then_some(0))
             else {
                 return Ok(None);
             };
@@ -1145,18 +1154,15 @@ impl Server {
                 pointer_plane = chosen.cursor_plane.is_some(),
                 "reading the login screen from the display controller"
             );
-            self.display = Some(chosen);
+            self.displays.insert(key.clone(), chosen);
         }
-        let display = self.display.as_mut().expect("chosen above");
-        match display.read(cursor, shown)? {
-            Read::Frame(info, fds) => Ok(Some((info, fds))),
-            Read::Same => Ok(None),
-            // A display that went dark may light up on another CRTC.
-            Read::Dark => {
-                self.display = None;
-                Ok(None)
-            }
+        let display = self.displays.get_mut(&key).expect("chosen above");
+        let read = display.read(cursor, shown)?;
+        // A display that went dark may light up on another CRTC.
+        if let Read::Dark = read {
+            self.displays.remove(&key);
         }
+        Ok(Some(read))
     }
 }
 

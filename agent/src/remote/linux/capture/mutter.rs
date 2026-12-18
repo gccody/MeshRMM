@@ -23,6 +23,8 @@ const SCREEN_CAST: &str = "org.gnome.Mutter.ScreenCast";
 const REMOTE_DESKTOP: &str = "org.gnome.Mutter.RemoteDesktop";
 const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a running capture checks whether the session locked.
+const LOCK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Whether Mutter's screencast service runs on the session bus.
 pub(crate) fn available() -> bool {
@@ -37,6 +39,7 @@ pub(crate) fn available() -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Clone)]
 pub(crate) struct Mutter {
     bus: zbus::blocking::Connection,
 }
@@ -156,13 +159,29 @@ fn outputs_from(state: State) -> Vec<Output> {
     outputs
 }
 
-impl Backend for Mutter {
-    fn name(&self) -> &'static str {
-        "GNOME (Mutter)"
-    }
+/// Each monitor's transform, by connector: how Mutter turns or flips the
+/// picture for it (`MetaMonitorTransform`, as Wayland's `wl_output`
+/// transform: 1 to 3 quarter turns counterclockwise, 4 to 7 the same after
+/// a flip around the vertical axis).
+fn transforms_from(state: State) -> HashMap<String, u32> {
+    let (_, _, logical_monitors, _) = state;
+    logical_monitors
+        .into_iter()
+        .flat_map(|(_, _, _, transform, _, members, _)| {
+            members.into_iter().map(move |member| (member.0, transform))
+        })
+        .collect()
+}
 
-    fn outputs(&mut self) -> anyhow::Result<Vec<Output>> {
-        let state: State = self
+/// Mutter's `PowerSaveMode` for displays that are on.
+const POWER_SAVE_ON: i32 = 0;
+/// `GsmInhibitorFlag` for idleness, which also keeps the screen from
+/// blanking.
+const INHIBIT_IDLE: u32 = 8;
+
+impl Mutter {
+    fn state(&self) -> anyhow::Result<State> {
+        Ok(self
             .bus
             .call_method(
                 Some(DISPLAY_CONFIG),
@@ -173,8 +192,92 @@ impl Backend for Mutter {
             )
             .context("Mutter did not describe its displays")?
             .body()
+            .deserialize()?)
+    }
+
+    /// Each monitor's transform, by connector.
+    pub(super) fn transforms(&self) -> anyhow::Result<HashMap<String, u32>> {
+        Ok(transforms_from(self.state()?))
+    }
+
+    /// Keeps the session's screens lit until the inhibition this returns is
+    /// dropped: GNOME's session manager is told the session is busy, so its
+    /// power plugin neither dims nor blanks them, and screens it blanked
+    /// already are turned on.
+    pub(super) fn keep_lit(&self) -> anyhow::Result<KeepLit> {
+        let cookie: u32 = self
+            .bus
+            .call_method(
+                Some("org.gnome.SessionManager"),
+                "/org/gnome/SessionManager",
+                Some("org.gnome.SessionManager"),
+                "Inhibit",
+                &(
+                    "meshrmm-agent",
+                    0_u32,
+                    "A technician is viewing the login screen",
+                    INHIBIT_IDLE,
+                ),
+            )
+            .context("GNOME's session manager did not take an idle inhibition")?
+            .body()
             .deserialize()?;
-        Ok(outputs_from(state))
+        let lit = KeepLit {
+            bus: self.bus.clone(),
+            cookie,
+        };
+        lit.wake();
+        Ok(lit)
+    }
+}
+
+/// An idle inhibition that keeps GNOME's screens lit, released when dropped.
+pub(super) struct KeepLit {
+    bus: zbus::blocking::Connection,
+    cookie: u32,
+}
+
+impl KeepLit {
+    /// Turns on screens GNOME blanked.
+    pub(super) fn wake(&self) {
+        let woken = zbus::blocking::Proxy::new(
+            &self.bus,
+            DISPLAY_CONFIG,
+            "/org/gnome/Mutter/DisplayConfig",
+            DISPLAY_CONFIG,
+        )
+        .and_then(|proxy| {
+            if proxy.get_property::<i32>("PowerSaveMode")? != POWER_SAVE_ON {
+                proxy.set_property("PowerSaveMode", POWER_SAVE_ON)?;
+                tracing::info!("turned on the screens GNOME blanked");
+            }
+            Ok(())
+        });
+        if let Err(error) = woken {
+            tracing::debug!(%error, "could not turn on the screens");
+        }
+    }
+}
+
+impl Drop for KeepLit {
+    fn drop(&mut self) {
+        let _ = self.bus.call_method(
+            Some("org.gnome.SessionManager"),
+            "/org/gnome/SessionManager",
+            Some("org.gnome.SessionManager"),
+            "Uninhibit",
+            &(self.cookie,),
+        );
+    }
+}
+
+impl Backend for Mutter {
+    fn name(&self) -> &'static str {
+        "GNOME (Mutter)"
+    }
+
+    fn outputs(&mut self) -> anyhow::Result<Vec<Output>> {
+        Ok(outputs_from(self.state()?))
     }
 
     fn start(
@@ -321,6 +424,8 @@ impl Mutter {
             takes_input,
             streams: Vec::with_capacity(nodes.len()),
             cursor: Arc::clone(&cursor),
+            lock: crate::remote::linux::approval::LockedHint::connect(),
+            lock_checked: std::time::Instant::now(),
         };
         for ((source, node), sink) in sources.iter().zip(nodes).zip(sinks) {
             let size = match source {
@@ -541,14 +646,30 @@ struct MutterStream {
     takes_input: bool,
     streams: Vec<pipewire::Stream>,
     cursor: Arc<Mutex<CursorShape>>,
+    /// GNOME Shell inhibits the screencast while the session is locked: it
+    /// sends no frames, and the viewer would keep the last picture.
+    lock: crate::remote::linux::approval::LockedHint,
+    lock_checked: std::time::Instant,
 }
 
 impl Stream for MutterStream {
+    /// A lock ends the capture, so that its restart meets GNOME's refusal
+    /// and unlocks the session as a capture that starts locked does (see
+    /// the coordinator's `start_unlocked`).
     fn poll_ended(&mut self) -> Option<anyhow::Error> {
-        self.streams
-            .iter()
-            .find_map(pipewire::Stream::ended)
-            .map(|reason| anyhow::anyhow!(reason))
+        if let Some(reason) = self.streams.iter().find_map(pipewire::Stream::ended) {
+            return Some(anyhow::anyhow!(reason));
+        }
+        if self.lock_checked.elapsed() >= LOCK_CHECK_INTERVAL {
+            self.lock_checked = std::time::Instant::now();
+            if self.lock.locked() {
+                return Some(anyhow::anyhow!(
+                    "{} while the screen is locked: the session locked",
+                    crate::remote::linux::GNOME_CAPTURE_REFUSED
+                ));
+            }
+        }
+        None
     }
 
     /// Mutter fixes the pointer mode when the screencast starts.

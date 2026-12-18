@@ -130,6 +130,11 @@ pub trait ScreenInput: Send + Sync {
     fn set_prevent_idle_lock(&self, enabled: bool) -> anyhow::Result<()>;
     fn set_blackout(&self, enabled: bool) -> anyhow::Result<()>;
     fn maintenance_state(&self) -> Option<meshrmm_protocol::SessionMessage>;
+    /// Why video waits while the console moves to another session, until
+    /// capture shows that session (`SessionMessage::Switching`).
+    fn switching(&self) -> Option<String> {
+        None
+    }
     fn set_agent_input_blocked(&self, blocked: bool) -> anyhow::Result<()>;
     fn apply_files(&self, message: meshrmm_protocol::FileMessage) -> anyhow::Result<()>;
     fn poll_files(&self) -> Option<meshrmm_protocol::FileMessage>;

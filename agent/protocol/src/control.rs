@@ -206,6 +206,16 @@ pub enum SessionMessage {
     SetVideoPaused {
         paused: bool,
     },
+    /// Sent by the Agent when the session it shows hands the console to
+    /// another, as when someone signs in at the login screen or the login
+    /// screen restarts, and again when that is over. While `reason` is
+    /// `Some`, video waits for the session that took the console, and
+    /// `reason` says what for; `None` once capture shows it. This is a
+    /// passing state, not a failure: viewers show it in place of the video
+    /// and drop it once the Agent sends `None` or video resumes.
+    Switching {
+        reason: Option<String>,
+    },
 }
 
 /// Size of the virtual monitor an Agent adds to a console that has no

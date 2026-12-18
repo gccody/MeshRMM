@@ -88,6 +88,11 @@ pub enum ReconnectReason {
     VideoRestarting,
     /// The technician restarted the remote computer.
     Restarting { safe_mode: bool },
+    /// The connection is fine, but the remote computer's console moved to
+    /// another session, as when someone signs in at the login screen, and
+    /// its video waits for that session. The Agent says when; nothing
+    /// failed, so there is nothing to retry.
+    SwitchingSession,
 }
 
 impl ReconnectReason {
@@ -101,6 +106,7 @@ impl ReconnectReason {
             Self::Restarting { safe_mode: true } => {
                 "The remote computer is restarting in Safe Mode…"
             }
+            Self::SwitchingSession => "Switching to another session…",
         }
     }
 }
@@ -128,6 +134,8 @@ pub struct ReconnectText {
     pub title: &'static str,
     pub detail: String,
     pub retry_enabled: bool,
+    /// What the window's title adds while the overlay shows.
+    pub mark: &'static str,
 }
 
 impl ReconnectStatus {
@@ -146,6 +154,17 @@ impl ReconnectStatus {
     }
 
     pub fn render(&self, now: Instant) -> ReconnectText {
+        if self.reason == ReconnectReason::SwitchingSession {
+            let waiting = format_elapsed(now.saturating_duration_since(self.since));
+            return ReconnectText {
+                title: self.reason.title(),
+                detail: format!(
+                    "The remote computer's screen moved to another session · waiting {waiting}"
+                ),
+                retry_enabled: false,
+                mark: "Switching sessions…",
+            };
+        }
         let disconnected = format_elapsed(now.saturating_duration_since(self.since));
         let countdown = match self.phase {
             ReconnectPhase::Waiting { until } => {
@@ -166,6 +185,7 @@ impl ReconnectStatus {
             title: self.reason.title(),
             detail,
             retry_enabled: countdown.is_some(),
+            mark: "Reconnecting…",
         }
     }
 }
@@ -551,6 +571,7 @@ mod tests {
                 title: "Network connection lost",
                 detail: "Disconnected for 0:05 · reconnecting…".into(),
                 retry_enabled: false,
+                mark: "Reconnecting…",
             }
         );
         status.phase = ReconnectPhase::Waiting { until: at(70) };
@@ -560,6 +581,7 @@ mod tests {
                 title: "Network connection lost",
                 detail: "Disconnected for 1:02 · retrying in 8 s".into(),
                 retry_enabled: true,
+                mark: "Reconnecting…",
             }
         );
         // Part of a second left still counts as a second.
@@ -582,6 +604,37 @@ mod tests {
         let text = later.render(at(3723));
         assert_eq!(text.title, "The remote computer is restarting or offline");
         assert_eq!(text.detail, "Disconnected for 1:02:03 · reconnecting…");
+    }
+
+    #[test]
+    fn switching_sessions_counts_the_wait_and_offers_no_retry() {
+        let since = Instant::now();
+        let status = ReconnectStatus {
+            reason: ReconnectReason::SwitchingSession,
+            since,
+            phase: ReconnectPhase::Attempting,
+        };
+        let expected = |detail: &str| ReconnectText {
+            title: "Switching to another session…",
+            detail: detail.into(),
+            retry_enabled: false,
+            mark: "Switching sessions…",
+        };
+        assert_eq!(
+            status.render(since + Duration::from_secs(7)),
+            expected("The remote computer's screen moved to another session · waiting 0:07")
+        );
+        // A countdown is for reconnecting; the switch has none.
+        let waiting = ReconnectStatus {
+            phase: ReconnectPhase::Waiting {
+                until: since + Duration::from_secs(90),
+            },
+            ..status
+        };
+        assert_eq!(
+            waiting.render(since + Duration::from_secs(65)),
+            expected("The remote computer's screen moved to another session · waiting 1:05")
+        );
     }
 
     #[tokio::test]

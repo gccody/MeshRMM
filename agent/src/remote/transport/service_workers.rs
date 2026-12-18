@@ -464,6 +464,7 @@ struct InputStatus {
     state: Option<SessionMessage>,
     credentials: Option<meshrmm_protocol::CredentialState>,
     typing: Option<bool>,
+    switching: Option<Option<String>>,
 }
 
 impl InputStatus {
@@ -515,6 +516,18 @@ impl InputStatus {
             && updates.try_send(next.clone()).is_ok()
         {
             self.state = Some(next);
+        }
+        // Said once at the start too, so a viewer that reconnected while
+        // the console moved knows the video waits.
+        let switching = input.switching();
+        if self.switching.as_ref() != Some(&switching)
+            && updates
+                .try_send(SessionMessage::Switching {
+                    reason: switching.clone(),
+                })
+                .is_ok()
+        {
+            self.switching = Some(switching);
         }
         // Said once at the start too: a viewer that reconnected while the
         // previous connection's text was being typed still shows it as typing.
