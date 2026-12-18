@@ -395,6 +395,10 @@ pub enum SignalErrorCode {
     CaptureUnavailable,
     /// The Agent's user declined the connection. Always terminal.
     ConnectionDeclined,
+    /// The device shows its sign-in screen, which its desktop lets nothing
+    /// capture; someone has to sign in at the device. Retried, as someone
+    /// may.
+    SignInRequired,
     /// A code added by a newer peer.
     #[serde(other)]
     Unknown,
@@ -822,6 +826,7 @@ mod tests {
             SignalErrorCode::IdentityMismatch,
             SignalErrorCode::CaptureUnavailable,
             SignalErrorCode::ConnectionDeclined,
+            SignalErrorCode::SignInRequired,
         ] {
             let message = SignalMessage::Error {
                 message: String::new(),

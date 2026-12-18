@@ -35,6 +35,17 @@ impl fmt::Display for CodedSenderError {
 
 impl std::error::Error for CodedSenderError {}
 
+/// The device shows its sign-in screen, which its desktop doesn't let the
+/// Agent capture. Added as context to the capture start's error.
+#[derive(Debug)]
+pub struct SignInScreen;
+
+impl fmt::Display for SignInScreen {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the device shows its sign-in screen, which can't be captured")
+    }
+}
+
 /// Sender failures the viewer is not told about.
 #[derive(Debug)]
 pub enum SenderFailureKind {
@@ -81,6 +92,8 @@ fn is_encoder_unavailable(error: &anyhow::Error) -> bool {
 pub fn initial_start_error(error: anyhow::Error) -> anyhow::Error {
     let code = if is_encoder_unavailable(&error) {
         SignalErrorCode::VideoEncoderUnavailable
+    } else if error.downcast_ref::<SignInScreen>().is_some() {
+        SignalErrorCode::SignInRequired
     } else {
         SignalErrorCode::CaptureUnavailable
     };
@@ -211,6 +224,14 @@ mod tests {
                 "no interactive desktop is available"
             ))),
             Some(SignalErrorCode::CaptureUnavailable)
+        );
+        // However deep in the capture's error the sign-in screen was found.
+        let at_sign_in = anyhow::anyhow!("GNOME does not allow screen capture at its login screen")
+            .context(SignInScreen)
+            .context("could not start the screen capture");
+        assert_eq!(
+            code(&initial_start_error(at_sign_in)),
+            Some(SignalErrorCode::SignInRequired)
         );
     }
 

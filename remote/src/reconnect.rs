@@ -342,6 +342,7 @@ mod tests {
         }
         for code in [
             SignalErrorCode::CaptureUnavailable,
+            SignalErrorCode::SignInRequired,
             SignalErrorCode::Unknown,
         ] {
             assert_eq!(
