@@ -13,7 +13,7 @@ use crate::remote::restart_notice::RestartNotice;
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// Bumped whenever a message changes; the coordinator refuses other helpers.
-pub(crate) const VERSION: u32 = 11;
+pub(crate) const VERSION: u32 = 12;
 /// A 2560x1600 keyframe is well under this.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -119,6 +119,10 @@ pub(crate) enum Request {
     /// Fills a credential the server keeps into the password prompt the
     /// session shows (credential passthrough), without submitting it.
     FillCredential(Credential),
+    /// Asks the user for a username and password to save for credential
+    /// autofill. What they type, or nothing when they cancel, arrives as
+    /// `Event::CredentialsEntered`; a session's end cancels the dialog.
+    PromptCredentials,
 }
 
 /// A username and password for a prompt. Its `Debug` leaves the password
@@ -228,6 +232,9 @@ pub(crate) enum Event {
     /// Whether a password prompt a credential can fill shows, when it
     /// changes during a session.
     CredentialPrompt(bool),
+    /// The answer to `Request::PromptCredentials`: what the user typed, or
+    /// `None` when they cancelled. The coordinator checks it before saving.
+    CredentialsEntered(Option<Credential>),
 }
 
 pub(crate) fn write<T: Serialize>(writer: &mut impl Write, message: &T) -> anyhow::Result<()> {

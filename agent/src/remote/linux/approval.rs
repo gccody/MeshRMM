@@ -59,6 +59,11 @@ pub(crate) fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Opti
     }
 }
 
+/// Whether this session is locked or at a login screen.
+pub(crate) fn session_locked() -> bool {
+    LockState::connect().read().0
+}
+
 /// The prompt's window, which counts down to the automatic answer.
 struct ApprovalView {
     prompt: ApprovalPrompt,

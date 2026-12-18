@@ -61,6 +61,9 @@ pub async fn run(
                     &request.viewer_name,
                 ),
             },
+            config
+                .config_path
+                .with_file_name("autofill-credentials.dat"),
         )?)))
     };
     #[cfg(windows)]

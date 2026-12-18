@@ -16,7 +16,8 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 #[cfg(target_os = "macos")]
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::thread::ThreadId;
@@ -32,6 +33,7 @@ use super::platform::local::Started;
 use super::protocol::{
     self, Call, Event, Frame, Hello, InputState, Reply, Request, SessionUi, StreamSettings,
 };
+use crate::remote::autofill::{Autofill, Saved};
 use crate::remote::connection_approval::{ApprovalPrompt, Decision};
 use crate::remote::platform::ScreenInput;
 use crate::remote::restart_notice::RestartNotice;
@@ -309,6 +311,7 @@ impl Registry {
             reader: OnceLock::new(),
             session: Mutex::default(),
             approval: Mutex::default(),
+            credentials: Mutex::default(),
         });
         tracing::info!(
             uid,
@@ -558,6 +561,10 @@ pub(crate) struct Connection {
     session: Mutex<Option<Arc<SessionEvents>>>,
     /// Where an approval prompt's answer goes.
     approval: Mutex<Option<tokio::sync::oneshot::Sender<Decision>>>,
+    /// Where what the user typed into the credential dialog goes. Only the
+    /// dialog the coordinator asked for is answered: a helper can't save a
+    /// credential nobody requested.
+    credentials: Mutex<Option<mpsc::Sender<Option<protocol::Credential>>>>,
 }
 
 impl Connection {
@@ -604,6 +611,16 @@ impl Connection {
                     }
                 }
                 Event::RequestPaste(display_id) => self.inject_paste(display_id),
+                Event::CredentialsEntered(entered) => {
+                    if let Some(answer) = self
+                        .credentials
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                    {
+                        let _ = answer.send(entered);
+                    }
+                }
                 event => {
                     let session = self
                         .session
@@ -619,6 +636,11 @@ impl Connection {
         self.closed.store(true, Ordering::SeqCst);
         // A prompt nobody can answer any more falls back to the policy.
         self.approval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        // A credential dialog that went away was cancelled.
+        self.credentials
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
@@ -907,7 +929,10 @@ impl SessionEvents {
                 self.credential_prompt.store(showing, Ordering::SeqCst);
             }
             // Handled on the reader thread, never reaching the session.
-            Event::Reply { .. } | Event::ApprovalDecision(_) | Event::RequestPaste(_) => {}
+            Event::Reply { .. }
+            | Event::ApprovalDecision(_)
+            | Event::RequestPaste(_)
+            | Event::CredentialsEntered(_) => {}
         }
         false
     }
@@ -957,6 +982,11 @@ pub(crate) struct Remote {
     /// Set when the session left a session that lost the console, until
     /// capture starts in another: a display chosen there does not carry over.
     moved: AtomicBool,
+    /// The credential the person at the computer saved for autofill.
+    autofill: Arc<Autofill>,
+    /// Checks a username and password before autofill saves them: PAM, or
+    /// a test's stand-in.
+    check_password: fn(&str, &str) -> anyhow::Result<()>,
     /// The session whose helper the remote session waits for.
     waiting: Mutex<Option<Target>>,
     /// What the technician is still to be told.
@@ -1043,15 +1073,38 @@ fn served_displays(
 }
 
 impl Remote {
-    pub(crate) fn new(ui: SessionUi) -> anyhow::Result<Arc<Self>> {
-        let remote = Arc::new(Self::with_registry(registry()?, ui));
+    /// A remote session's view of the helpers, which saves credentials for
+    /// autofill at `credential_store`.
+    pub(crate) fn new(ui: SessionUi, credential_store: PathBuf) -> anyhow::Result<Arc<Self>> {
+        let remote = Arc::new(Self::with_store(registry()?, ui, credential_store));
         #[cfg(target_os = "linux")]
         Self::keep_catalog(&remote)?;
         Ok(remote)
     }
 
+    /// A test's session, saving credentials where no other test does.
+    #[cfg(test)]
     fn with_registry(registry: Arc<Registry>, ui: SessionUi) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let store = std::env::temp_dir().join(format!(
+            "meshrmm-coordinator-autofill-{}-{}.dat",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_file(&store);
+        let mut remote = Self::with_store(registry, ui, store);
+        // The password of every account here is "right".
+        remote.check_password = |_, password| {
+            anyhow::ensure!(password == "right", "Authentication failure");
+            Ok(())
+        };
+        remote
+    }
+
+    fn with_store(registry: Arc<Registry>, ui: SessionUi, credential_store: PathBuf) -> Self {
         Self {
+            autofill: Arc::new(Autofill::new(credential_store)),
+            check_password: crate::remote::pam::check,
             number: registry.sessions.fetch_add(1, Ordering::SeqCst) + 1,
             registry,
             current: Mutex::default(),
@@ -1867,6 +1920,89 @@ impl Drop for Remote {
     }
 }
 
+/// Credential autofill (docs/credential-autofill.md): the dialog in the
+/// session the viewer shows, and fills of what it saved.
+impl Remote {
+    /// Whether the session the remote session uses is a signed-in user's,
+    /// whose dialog someone can answer: not a login screen.
+    fn signed_in(&self) -> bool {
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|helper| !helper.closed.load(Ordering::SeqCst) && !helper.login_window)
+    }
+
+    /// Shows the credential dialog in the session the viewer shows. What
+    /// the user types is checked with PAM and saved in another thread; the
+    /// viewer hears how it went in the credential state's message.
+    fn prompt_for_credentials(&self) -> anyhow::Result<()> {
+        let helper = self.follow_target()?;
+        anyhow::ensure!(
+            !helper.login_window,
+            "Sign in to the computer before requesting credentials"
+        );
+        self.autofill.begin_prompt()?;
+        let (sender, entered) = mpsc::channel();
+        *helper.credentials.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
+        let entered_by = helper.uid;
+        let autofill = Arc::clone(&self.autofill);
+        let check = self.check_password;
+        let shown = helper.run(Request::PromptCredentials).and_then(|()| {
+            std::thread::Builder::new()
+                .name("meshrmm-autofill-check".into())
+                .spawn(move || {
+                    // The helper going away cancels the dialog.
+                    let typed = entered.recv().ok().flatten().map(|mut typed| Saved {
+                        username: std::mem::take(&mut typed.username),
+                        password: std::mem::take(&mut typed.password),
+                        entered_by,
+                    });
+                    autofill.finish_prompt(typed, check);
+                })
+                .map(drop)
+                .map_err(anyhow::Error::from)
+        });
+        if let Err(error) = shown {
+            helper
+                .credentials
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            self.autofill.abandon_prompt(&error);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Fills the saved credential into the prompt the session shows, as a
+    /// stored credential is filled.
+    fn autofill_credentials(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.events.credential_prompt.load(Ordering::SeqCst),
+            "No password prompt that saved credentials can fill shows"
+        );
+        let saved = self.autofill.saved()?;
+        let helper = self.follow_target()?;
+        // A Linux lock screen or polkit dialog runs as the session's user,
+        // as does the helper that fills it, so that user could read what is
+        // filled. Only the user who typed the credential gets it, and login
+        // screens, which run as no user.
+        #[cfg(target_os = "linux")]
+        anyhow::ensure!(
+            helper.login_window || helper.uid == saved.entered_by,
+            "These credentials were saved in another user's session: they fill only that user's prompts and the login screen"
+        );
+        let filled = helper.run(Request::FillCredential(protocol::Credential {
+            username: saved.username.clone(),
+            password: saved.password.clone(),
+        }));
+        // Its error is in the key icon's tooltip, as on Windows.
+        self.autofill.filled(&filled);
+        Ok(())
+    }
+}
+
 /// The session's input, routed to whichever helper it uses.
 pub(crate) struct HelperInput(pub(crate) Arc<Remote>);
 
@@ -1950,14 +2086,33 @@ impl ScreenInput for HelperInput {
     }
 
     fn credential_state(&self) -> Option<meshrmm_protocol::CredentialState> {
-        // Only stored credentials fill prompts here; the person at the
-        // computer can't save their own (credential autofill).
+        let autofill = self.0.autofill.status();
+        // While the dialog shows, its password field is no prompt to fill.
+        let prompt_ready =
+            self.0.events.credential_prompt.load(Ordering::SeqCst) && !autofill.prompt_active;
         Some(meshrmm_protocol::CredentialState {
-            prompt_ready: self.0.events.credential_prompt.load(Ordering::SeqCst),
-            ..Default::default()
+            available: self.0.signed_in(),
+            saved: autofill.saved,
+            prompt_active: autofill.prompt_active,
+            can_autofill: prompt_ready && autofill.saved,
+            prompt_ready,
+            message: autofill.message,
         })
     }
+    fn credential_command(&self, message: meshrmm_protocol::SessionMessage) -> anyhow::Result<()> {
+        use meshrmm_protocol::SessionMessage;
+        match message {
+            SessionMessage::PromptForCredentials => self.0.prompt_for_credentials(),
+            SessionMessage::AutofillCredentials => self.0.autofill_credentials(),
+            SessionMessage::ForgetCredentials => self.0.autofill.forget(),
+            _ => bail!("Invalid credential command"),
+        }
+    }
     fn fill_credential(&self, username: &str, password: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.0.autofill.status().prompt_active,
+            "Wait for the remote user to answer the credential request first"
+        );
         // The helper of the session the viewer shows.
         self.0
             .follow_target()?
@@ -2648,8 +2803,8 @@ mod tests {
         a.received();
         let prompt_ready = || input.credential_state().unwrap().prompt_ready;
         assert!(!prompt_ready());
-        // Nobody may save their own credential here.
-        assert!(!input.credential_state().unwrap().available);
+        // The signed-in user may save their own (autofill).
+        assert!(input.credential_state().unwrap().available);
 
         send(&a.socket, &Event::CredentialPrompt(true));
         let deadline = Instant::now() + PROMPTLY;
@@ -2673,6 +2828,168 @@ mod tests {
         assert!(!prompt_ready());
         assert_eq!(names(&a.received()), ["EndSession"]);
         assert_eq!(names(&b.received()), ["BeginSession", "FillCredential"]);
+    }
+
+    fn typed(username: &str, password: &str) -> Event {
+        Event::CredentialsEntered(Some(protocol::Credential {
+            username: username.into(),
+            password: password.into(),
+        }))
+    }
+
+    #[test]
+    fn autofill_saves_what_the_user_typed_once_checked_and_fills_the_prompt_with_it() {
+        use meshrmm_protocol::{CredentialState, SessionMessage};
+
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, _injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let b = FakeHelper::connect(&registry, B);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let input = HelperInput(Arc::clone(&remote));
+        start(&remote, None).unwrap();
+        a.received();
+        let state = || input.credential_state().unwrap();
+        let wait_for = |what: &str, done: &dyn Fn(&CredentialState) -> bool| {
+            let deadline = Instant::now() + PROMPTLY;
+            while !done(&state()) {
+                assert!(Instant::now() < deadline, "{what} never happened");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let command = |message| input.credential_command(message);
+        assert!(state().available && !state().saved);
+        assert!(command(SessionMessage::AutofillCredentials).is_err());
+
+        // A helper can't save a credential nobody asked for.
+        send(&a.socket, &typed("ada", "right"));
+        send(&a.socket, &Event::CredentialPrompt(true));
+        wait_for("the prompt", &|state| state.prompt_ready);
+        assert!(!state().saved && !state().can_autofill);
+        assert!(command(SessionMessage::AutofillCredentials).is_err());
+
+        // A wrong password saves nothing.
+        command(SessionMessage::PromptForCredentials).unwrap();
+        assert_eq!(names(&a.received()), ["PromptCredentials"]);
+        let asking = state();
+        assert!(asking.prompt_active && !asking.prompt_ready);
+        assert!(command(SessionMessage::PromptForCredentials).is_err());
+        assert!(command(SessionMessage::ForgetCredentials).is_err());
+        assert!(input.fill_credential("admin", "secret").is_err());
+        send(&a.socket, &typed("ada", "wrong"));
+        wait_for("the refusal", &|state| !state.prompt_active);
+        assert!(!state().saved);
+        assert!(
+            state().message.contains("nothing was saved"),
+            "{}",
+            state().message
+        );
+
+        command(SessionMessage::PromptForCredentials).unwrap();
+        send(&a.socket, &typed(r".da", "right"));
+        wait_for("the save", &|state| !state.prompt_active);
+        let saved = state();
+        assert!(saved.saved && saved.can_autofill, "{saved:?}");
+
+        command(SessionMessage::AutofillCredentials).unwrap();
+        let requests = a.received();
+        let [
+            Request::PromptCredentials,
+            Request::FillCredential(credential),
+        ] = &requests[..]
+        else {
+            panic!("expected a fill, got {}", names(&requests).join(", "));
+        };
+        assert_eq!(
+            (credential.username.as_str(), credential.password.as_str()),
+            (r".da", "right")
+        );
+        assert!(state().message.contains("filled"), "{}", state().message);
+
+        // Cancelling keeps what was saved.
+        command(SessionMessage::PromptForCredentials).unwrap();
+        send(&a.socket, &Event::CredentialsEntered(None));
+        wait_for("the cancel", &|state| !state.prompt_active);
+        assert_eq!(state().message, "Credential request cancelled");
+        assert!(state().saved);
+
+        // Another user's session: on Linux their lock screen and polkit
+        // dialogs run as them, and only the user who typed it gets it.
+        *console.lock().unwrap() = B.console();
+        let other = command(SessionMessage::AutofillCredentials);
+        #[cfg(target_os = "linux")]
+        {
+            let error = other.unwrap_err();
+            assert!(format!("{error:#}").contains("another user"), "{error:#}");
+            assert_eq!(names(&b.received()), ["BeginSession"]);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            other.unwrap();
+            assert_eq!(names(&b.received()), ["BeginSession", "FillCredential"]);
+        }
+
+        command(SessionMessage::ForgetCredentials).unwrap();
+        assert!(!state().saved);
+        assert!(command(SessionMessage::AutofillCredentials).is_err());
+    }
+
+    #[test]
+    fn the_login_window_has_nobody_to_type_credentials() {
+        use meshrmm_protocol::SessionMessage;
+
+        #[cfg(target_os = "linux")]
+        let console = Arc::new(Mutex::new(A.console()));
+        #[cfg(target_os = "macos")]
+        let console = Arc::new(Mutex::new(Console::LoginWindow));
+        let (registry, _injected) = registry_on(&console);
+        let greeter = FakeHelper::connect_to(&registry, A, true);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let input = HelperInput(Arc::clone(&remote));
+        start(&remote, None).unwrap();
+        greeter.received();
+        assert!(!input.credential_state().unwrap().available);
+        let error = input
+            .credential_command(SessionMessage::PromptForCredentials)
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("Sign in"), "{error:#}");
+        assert!(!input.credential_state().unwrap().prompt_active);
+        assert!(greeter.received().is_empty());
+    }
+
+    #[test]
+    fn a_helper_that_leaves_cancels_its_credential_dialog() {
+        use meshrmm_protocol::SessionMessage;
+
+        let console = Arc::new(Mutex::new(A.console()));
+        let (registry, _injected) = registry_on(&console);
+        let a = FakeHelper::connect(&registry, A);
+        let remote = Arc::new(Remote::with_registry(
+            Arc::clone(&registry),
+            SessionUi::default(),
+        ));
+        let input = HelperInput(Arc::clone(&remote));
+        start(&remote, None).unwrap();
+        input
+            .credential_command(SessionMessage::PromptForCredentials)
+            .unwrap();
+        assert!(input.credential_state().unwrap().prompt_active);
+        let _ = a.socket.shutdown(std::net::Shutdown::Both);
+        let deadline = Instant::now() + PROMPTLY;
+        while input.credential_state().unwrap().prompt_active {
+            assert!(Instant::now() < deadline, "the dialog never closed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            input.credential_state().unwrap().message,
+            "Credential request cancelled"
+        );
     }
 
     #[test]
@@ -3204,7 +3521,11 @@ mod tests {
         listen(&socket).unwrap();
         let helper_socket = socket.clone();
         std::thread::spawn(move || super::super::host::run(&helper_socket));
-        let remote = Remote::new(SessionUi::default()).unwrap();
+        let remote = Remote::new(
+            SessionUi::default(),
+            std::env::temp_dir().join("meshrmm-helper-test-autofill.dat"),
+        )
+        .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while remote.registry.console_helper().is_err() {
             assert!(

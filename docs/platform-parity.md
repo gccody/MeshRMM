@@ -703,7 +703,7 @@ yet.
 | Approval answer kept across the restart | Yes | Yes | Yes |
 | [Background mode](background-mode.md) | Yes | No | No |
 | [Credential passthrough](credential-passthrough.md) | Sign-in, lock screen and UAC prompts | Login window, lock screen and authorization dialogs | Partly: login and lock screens, and polkit dialogs other than GNOME's |
-| [Credential autofill](credential-autofill.md) | Yes | No | No |
+| [Credential autofill](credential-autofill.md) | Yes | Yes | Yes, filling only the prompts of the user who typed it and login screens |
 | Tray icon while the Agent runs | Yes | Yes, in the menu bar | Yes, where the desktop shows StatusNotifierItems |
 
 - **Safe Mode.** Apple silicon Macs enter Safe Mode only from the startup
@@ -728,11 +728,14 @@ yet.
   Windows and macOS they can't. See [credential
   passthrough](credential-passthrough.md#linux).
 - **Credential autofill** keeps a credential the person at the computer
-  typed, which needs a dialog of the Agent's own, a check of the password,
-  and storage only the system reads. On macOS and Linux that would be a
-  dialog in the user's session and a PAM or Open Directory check as root.
-  Not implemented, so the viewers' key menu offers only stored credentials
-  on a Mac or Linux computer.
+  typed: Windows asks in its own credential dialog, checks it with
+  `LogonUserW` and encrypts it with DPAPI; macOS and Linux ask in a dialog
+  of the session's helper, check it with PAM as root (`checkpw` and
+  `login`) and keep it in a file only root reads. It fills the prompts
+  passthrough fills. Since a Linux lock screen or polkit dialog runs as
+  the signed-in user, a Linux computer fills the saved credential only into
+  the prompts of the user who typed it, and login screens. See [credential
+  autofill](credential-autofill.md#macos-and-linux).
 - **Tray icon.** The Windows Agent runs a notification-area icon for each
   signed-in user. Each Linux session helper shows a StatusNotifierItem
   (`agent/src/remote/linux/tray.rs`), which KDE Plasma, Ubuntu's GNOME

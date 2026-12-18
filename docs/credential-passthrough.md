@@ -14,9 +14,9 @@ administrator password](local-admin-passwords.md) policy covers is offered
 the same way, without being stored as a credential: see [filling
 it](local-admin-passwords.md#filling-it-into-a-prompt).
 
-On Windows it complements [credential autofill](credential-autofill.md),
-where the person at the computer types their own Windows credentials into
-a dialog and the Agent keeps them on the computer. Passthrough credentials are the
+It complements [credential autofill](credential-autofill.md), where the
+person at the computer types their own credentials into a dialog and the
+Agent keeps them on the computer. Passthrough credentials are the
 MSP's: a local administrator account, a domain administrator, a break-glass
 account, kept centrally and offered on every device they apply to.
 

@@ -62,7 +62,7 @@ pub(crate) fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Opti
 }
 
 /// Whether the console is at the lock screen or has nobody signed in.
-fn screen_locked() -> bool {
+pub(crate) fn screen_locked() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGSessionCopyCurrentDictionary() -> Option<std::ptr::NonNull<CFDictionary>>;

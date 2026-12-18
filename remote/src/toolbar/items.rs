@@ -77,8 +77,8 @@ fn push_view_items(items: &mut Vec<Item>, state: &State) {
 
 /// Credentials, Ctrl+Alt+Del, restart and typing the clipboard.
 fn push_remote_control_items(items: &mut Vec<Item>, state: &State) {
-    // Credential passthrough fills sign-in, lock screen and system password
-    // prompts on every platform; autofill is Windows's alone (see the menu).
+    // Credential autofill and passthrough fill sign-in, lock screen and
+    // system password prompts on every platform (see the menu).
     let credentials = &state.credentials;
     let message = [
         credentials.message.as_str(),

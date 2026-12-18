@@ -4,6 +4,8 @@ mod annotation;
 mod applications;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod audio_mode;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod autofill;
 #[cfg(windows)]
 mod background;
 #[cfg(windows)]
@@ -58,6 +60,8 @@ mod monitors;
 mod native_task;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod outbox;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod pam;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod platform;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

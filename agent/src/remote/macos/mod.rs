@@ -4,6 +4,7 @@
 //! uses the session helper of whichever session is on the console.
 pub(crate) mod approval;
 mod capture;
+pub(crate) mod credential_dialog;
 mod cursor;
 pub(crate) mod display;
 mod encoder;
@@ -118,15 +119,20 @@ enum Backend {
 
 impl PlatformScreenStreamer {
     /// With `use_helpers`, the streamer works through the console's session
-    /// helper; otherwise it captures this process's own session.
+    /// helper, saving credentials for autofill at `credential_store`;
+    /// otherwise it captures this process's own session.
     pub fn new(
         frames_per_second: u32,
         bitrate_bits_per_second: u32,
         use_helpers: bool,
         ui: SessionUi,
+        credential_store: std::path::PathBuf,
     ) -> anyhow::Result<Self> {
         let backend = if use_helpers {
-            Backend::Helper(crate::remote::helper::coordinator::Remote::new(ui)?)
+            Backend::Helper(crate::remote::helper::coordinator::Remote::new(
+                ui,
+                credential_store,
+            )?)
         } else {
             let input = Arc::new(local::LocalInput::new()?);
             input.begin_session(&ui);
