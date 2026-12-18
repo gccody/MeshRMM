@@ -931,7 +931,7 @@ impl View {
             ui,
             "Black out screens",
             maintenance.blacked_out,
-            maintenance.available,
+            control.blackout_available(),
         ) {
             self.release_input();
             control.toggle_blackout();

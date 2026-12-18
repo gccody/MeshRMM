@@ -207,7 +207,7 @@ impl WindowContext {
                 (
                     SETTINGS_BLACKOUT_ID,
                     maintenance.blacked_out,
-                    maintenance.available,
+                    control.blackout_available(),
                 ),
                 (
                     SETTINGS_AGENT_INPUT_ID,

@@ -596,14 +596,16 @@ export function SettingsMenu({ session, snapshot, bootstrap }: { session: Remote
           >
             Block the user’s keyboard and mouse
           </Toggle>
-          <Toggle
-            checked={maintenance.blackedOut}
-            disabled={!maintenance.available}
-            title="The device’s screens go black for anyone there, and its keyboard and mouse stop working; you still see them."
-            onChange={(on) => session.setBlackout(on)}
-          >
-            Black out the screens
-          </Toggle>
+          {platform !== "linux" && (
+            <Toggle
+              checked={maintenance.blackedOut}
+              disabled={!maintenance.available}
+              title="The device’s screens go black for anyone there, and its keyboard and mouse stop working; you still see them."
+              onChange={(on) => session.setBlackout(on)}
+            >
+              Black out the screens
+            </Toggle>
+          )}
           <Toggle
             checked={effective(bootstrap.idle_policy, settings.preventIdleLock)}
             disabled={!bootstrap.idle_policy.allow_override}
