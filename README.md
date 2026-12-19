@@ -131,7 +131,8 @@ MeshRMM is in heavy development and not production ready.
   updates pending too long, antivirus off or out of date, unencrypted disks
   and the firewall off, for every device, chosen companies or tags.
   Alerts are acknowledged and resolved in the website, resolve themselves
-  when the condition passes, and notify by email or signed webhook.
+  when the condition passes, and notify by email, signed webhook, Slack,
+  Discord, Microsoft Teams, ntfy, Pushover or Telegram.
 - Reports: an executive summary, patch compliance, hardware and software
   inventories and alerts, for every device, chosen companies or tags, over
   the last 7 or 30 days, the previous month or chosen dates in a chosen time

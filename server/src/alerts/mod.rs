@@ -58,14 +58,14 @@ pub use self::evaluate::Held;
 use self::{
     evaluate::{DeviceState, Tracker, Verdict, judge},
     facts::{Changes, Facts},
-    rules::{Condition, Rule},
+    rules::{Condition, Rule, Severity},
     store::{Alert, Counts, Raise, Resolution},
 };
 use crate::{
     audit::Actor,
     db::tables::{ScriptRuns, UpdateRuns},
     http::AppState,
-    notifications::{self, Notification},
+    notifications::{self, Link, Notification, Tone},
     realtime::{Metrics, Serializations, Shared},
     settings,
     time::{DAY_MS, now_ms},
@@ -790,10 +790,6 @@ fn notification(
     if let Some(at) = alert.resolved_at {
         body.push_str(&format!("Resolved: {}\n", format_time(at)));
     }
-    body.push_str(&format!(
-        "\nSee the device's alerts: {origin}/alerts?device={}\n",
-        alert.device_id
-    ));
     let mut data = Map::new();
     data.insert(
         "alert".into(),
@@ -816,6 +812,16 @@ fn notification(
         },
         summary,
         body,
+        tone: match (notice, rule.severity) {
+            (Notice::Resolved, _) => Tone::Resolved,
+            (_, Severity::Info) => Tone::Info,
+            (_, Severity::Warning) => Tone::Warning,
+            (_, Severity::Critical) => Tone::Critical,
+        },
+        link: Some(Link {
+            label: "See the device's alerts".to_owned(),
+            url: format!("{origin}/alerts?device={}", alert.device_id),
+        }),
         data,
     }
 }

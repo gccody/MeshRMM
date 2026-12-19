@@ -985,16 +985,20 @@ CREATE INDEX idx_file_deliveries_job ON file_deliveries (job_id, device_id);
 CREATE INDEX idx_file_deliveries_status ON file_deliveries (status, device_id);
 
 -- Where notifications go: email to chosen users and everyone holding chosen
--- roles, or a webhook. Alert rules name the channels they notify.
+-- roles, a webhook, or a chat or push service. Alert rules and automation
+-- policies name the channels they notify.
 CREATE TABLE notification_channels (
   id TEXT NOT NULL PRIMARY KEY,
   name TEXT NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 80),
-  kind TEXT NOT NULL CHECK (kind IN ('email', 'webhook')),
+  kind TEXT NOT NULL CHECK (kind IN ('email', 'webhook', 'slack', 'discord', 'teams', 'ntfy', 'pushover', 'telegram')),
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
-  -- A webhook's URL, and the secret its requests are signed with, sealed
-  -- with the instance key.
-  webhook_url TEXT,
-  webhook_secret_encrypted BYTEA,
+  -- Where a webhook, Slack, Discord, Teams or ntfy channel posts.
+  url TEXT,
+  -- A webhook's signing secret, an ntfy access token, a Pushover application
+  -- token or a Telegram bot token, sealed with the instance key.
+  secret_encrypted BYTEA,
+  -- A Pushover user or group key, or a Telegram chat ID.
+  recipient TEXT,
   -- How the last delivery went: NULL error when it succeeded.
   last_delivery_at BIGINT,
   last_delivery_error TEXT,

@@ -11,7 +11,11 @@
 //! An email worker waits [`SETTLE`] before its first batch, then takes
 //! everything waiting at once (see [`email::send`]). A webhook worker keeps
 //! up to [`WEBHOOK_IN_FLIGHT`] requests open, starting them in dispatch
-//! order; a delivery waiting for a retry gives its place to the next one.
+//! order; a delivery waiting for a retry gives its place to the next one. A
+//! chat or push service's worker also waits [`SETTLE`], then sends one
+//! message at a time, retrying each before the next, and sends what waits
+//! as one digest when there's more than [`MESSAGE_DIGEST_THRESHOLD`], since
+//! services limit how fast they take messages and people read them.
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
@@ -22,9 +26,9 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::{sync::Notify, time::Instant};
 
 use super::{
-    Channel, Failure, Kind, Notification, attempt_delivery, by_id, email, record, webhook,
+    Channel, Failure, Kind, Notification, attempt_delivery, by_id, digest, email, record, webhook,
 };
-use crate::http::AppState;
+use crate::{http::AppState, settings};
 
 /// The most notifications a channel holds, waiting or being delivered.
 pub const MAX_WAITING: usize = 10_000;
@@ -33,6 +37,11 @@ pub const MAX_WAITING: usize = 10_000;
 pub const SETTLE: Duration = Duration::from_secs(1);
 /// The most webhook requests a channel has open at once.
 pub const WEBHOOK_IN_FLIGHT: usize = 4;
+/// More notifications than this waiting together for a chat or push service
+/// go out as one digest message.
+pub const MESSAGE_DIGEST_THRESHOLD: usize = 5;
+/// How many summaries a service's digest lists before saying how many more.
+pub const MESSAGE_DIGEST_LINES: usize = 25;
 /// How often a worker writes how its deliveries went to the channel, at
 /// most, and reads the channel again while it delivers webhooks.
 const RECORD_EVERY: Duration = Duration::from_secs(1);
@@ -169,7 +178,7 @@ pub(super) async fn run(state: AppState, channel_id: String) {
                 );
             }
             Some(channel) => match channel.kind() {
-                Some(Kind::Email) if !settled => {
+                Some(kind) if kind != Kind::Webhook && !settled => {
                     settled = true;
                     tokio::time::sleep(SETTLE).await;
                     // Read the channel again: it may have changed meanwhile.
@@ -177,6 +186,7 @@ pub(super) async fn run(state: AppState, channel_id: String) {
                 }
                 Some(Kind::Email) => deliver_emails(&state, &channel, &mut recorder).await,
                 Some(Kind::Webhook) => deliver_webhooks(&state, channel, &mut recorder).await,
+                Some(_) => deliver_messages(&state, channel, &mut recorder).await,
                 None => {
                     let unknown = state.notifications.take(&channel_id, usize::MAX);
                     state.notifications.finished(&channel_id, unknown.len());
@@ -216,6 +226,92 @@ async fn deliver_emails(state: &AppState, channel: &Channel, recorder: &mut Reco
     }
     state.notifications.finished(&channel.id, batch.len());
     recorder.note(outcome.map_err(|failure| failure.message));
+}
+
+/// How long to wait before retrying a delivery that failed after `attempts`
+/// earlier failures: the next of [`webhook::RETRY_DELAYS`], or longer if the
+/// receiver asked; `None` if it shouldn't be retried.
+fn retry_delay(failure: &Failure, attempts: usize) -> Option<Duration> {
+    let delay = webhook::RETRY_DELAYS
+        .get(attempts)
+        .filter(|_| failure.retry)?;
+    Some(
+        failure
+            .retry_after
+            .map_or(*delay, |after| after.max(*delay)),
+    )
+}
+
+/// Sends what is waiting for a chat or push service channel, one message at
+/// a time in dispatch order, or as one digest when more than
+/// [`MESSAGE_DIGEST_THRESHOLD`] wait. A failed message is retried before the
+/// next is sent; meanwhile new notifications wait, to be digested if they
+/// pile up. A channel turned off or deleted during a retry drops the rest.
+async fn deliver_messages(state: &AppState, mut channel: Channel, recorder: &mut Recorder) {
+    let batch = state.notifications.take(&channel.id, usize::MAX);
+    if batch.is_empty() {
+        return;
+    }
+    let digested;
+    let messages: Vec<&Notification> = if batch.len() > MESSAGE_DIGEST_THRESHOLD {
+        let instance_name = match settings::load(&mut &state.database).await {
+            Ok(settings) => settings.instance_name,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the instance's name for a digest");
+                "MeshRMM".to_owned()
+            }
+        };
+        let all: Vec<&Notification> = batch.iter().map(Arc::as_ref).collect();
+        digested = digest(
+            &all,
+            &instance_name,
+            &state.config.public_origin(),
+            "message",
+            MESSAGE_DIGEST_LINES,
+        );
+        vec![&digested]
+    } else {
+        batch.iter().map(Arc::as_ref).collect()
+    };
+    'messages: for message in messages {
+        let mut attempts = 0;
+        loop {
+            let outcome = attempt_delivery(state, &channel, message).await;
+            let Some(delay) = outcome
+                .as_ref()
+                .err()
+                .and_then(|failure| retry_delay(failure, attempts))
+            else {
+                if let Err(failure) = &outcome {
+                    tracing::warn!(
+                        channel_id = channel.id,
+                        event = message.event,
+                        error = failure.message,
+                        "could not deliver a notification"
+                    );
+                }
+                recorder.note(outcome.map_err(|failure| failure.message));
+                recorder.flush_if_due(state, &channel.id).await;
+                break;
+            };
+            tracing::info!(
+                channel_id = channel.id,
+                error = outcome.err().map(|failure| failure.message),
+                retry_in_seconds = delay.as_secs(),
+                "a notification delivery failed; retrying"
+            );
+            attempts += 1;
+            tokio::time::sleep(delay).await;
+            match by_id(&mut &state.database, &channel.id).await {
+                Ok(Some(current)) if current.enabled => channel = current,
+                Ok(_) => break 'messages,
+                Err(error) => {
+                    tracing::warn!(channel_id = channel.id, %error, "could not read a notification channel");
+                }
+            }
+        }
+    }
+    state.notifications.finished(&channel.id, batch.len());
 }
 
 /// A webhook delivery waiting for its retry.
@@ -278,7 +374,7 @@ async fn deliver_webhooks(state: &AppState, channel: Channel, recorder: &mut Rec
         tokio::select! {
             Some((attempts, notification, outcome)) = in_flight.next(), if !in_flight.is_empty() => {
                 let retry = match &outcome {
-                    Err(failure) if failure.retry && open => webhook::RETRY_DELAYS.get(attempts),
+                    Err(failure) if open => retry_delay(failure, attempts),
                     _ => None,
                 };
                 if let Some(delay) = retry {
@@ -288,7 +384,7 @@ async fn deliver_webhooks(state: &AppState, channel: Channel, recorder: &mut Rec
                         retry_in_seconds = delay.as_secs(),
                         "a notification delivery failed; retrying"
                     );
-                    retries.push(Retry { due: Instant::now() + *delay, attempts: attempts + 1, notification });
+                    retries.push(Retry { due: Instant::now() + delay, attempts: attempts + 1, notification });
                 } else {
                     if let Err(failure) = &outcome {
                         tracing::warn!(
@@ -411,6 +507,8 @@ mod tests {
             event: "test",
             summary: format!("Notification {n}"),
             body: String::new(),
+            tone: crate::notifications::Tone::Info,
+            link: None,
             data: Map::new(),
         })
     }
@@ -455,6 +553,21 @@ mod tests {
             "a new worker"
         );
         assert_eq!(queues.discard("b"), 1);
+    }
+
+    #[test]
+    fn retries_wait_as_long_as_the_receiver_asks() {
+        let busy = Failure::transient("busy");
+        assert_eq!(retry_delay(&busy, 0), Some(webhook::RETRY_DELAYS[0]));
+        assert_eq!(retry_delay(&busy, 2), Some(webhook::RETRY_DELAYS[2]));
+        assert_eq!(retry_delay(&busy, 3), None, "out of attempts");
+        let slow_down = Failure {
+            retry_after: Some(Duration::from_secs(30)),
+            ..Failure::transient("slow down")
+        };
+        assert_eq!(retry_delay(&slow_down, 0), Some(Duration::from_secs(30)));
+        assert_eq!(retry_delay(&slow_down, 1), Some(webhook::RETRY_DELAYS[1]));
+        assert_eq!(retry_delay(&Failure::permanent("no"), 0), None);
     }
 
     #[test]

@@ -2,22 +2,25 @@
 //! happened, such as an alert being raised. See docs/alerts.md.
 //!
 //! A channel is an email to chosen users and everyone holding chosen roles,
-//! sent through the server's SMTP settings, or a webhook: a signed JSON POST
-//! to a URL. Whatever notifies (alert rules and automation policies) names
-//! its channels and hands [`dispatch`] a [`Notification`], which only queues
-//! it. Each channel has one queue and, while it has something to deliver, one
-//! worker ([`queue`]), so a burst can't open more than a few connections:
-//! notifications are delivered in the order they were dispatched, up to
-//! [`queue::MAX_WAITING`] wait and later ones are dropped, an email channel
-//! sends many waiting notifications as one digest, and a webhook channel
-//! keeps a few requests open at once and retries failed ones a few times.
-//! Each channel keeps how its last deliveries went. Notifications waiting,
-//! or waiting for a retry, are lost if the server stops.
+//! sent through the server's SMTP settings; a webhook, a signed JSON POST to
+//! a URL; or a message through a chat or push service (Slack, Discord,
+//! Microsoft Teams, ntfy, Pushover or Telegram), in the form that service
+//! takes ([`services`]). Whatever notifies (alert rules and automation
+//! policies) names its channels and hands [`dispatch`] a [`Notification`],
+//! which only queues it. Each channel has one queue and, while it has
+//! something to deliver, one worker ([`queue`]), so a burst can't open more
+//! than a few connections: notifications are delivered in the order they
+//! were dispatched, up to [`queue::MAX_WAITING`] wait and later ones are
+//! dropped, email and service channels send many waiting notifications as
+//! one digest, and webhook and service channels retry failed requests a few
+//! times. Each channel keeps how its last deliveries went. Notifications
+//! waiting, or waiting for a retry, are lost if the server stops.
 pub mod email;
 pub mod queue;
+pub mod services;
 pub mod webhook;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use sea_query::{Expr, ExprTrait, Order, Query};
 use serde::{Deserialize, Serialize};
@@ -29,9 +32,11 @@ use crate::{
     time::now_ms,
 };
 
-/// The encryption context of a webhook's signing secret.
+/// The encryption context of a channel's secret: a webhook's signing
+/// secret, an ntfy access token, a Pushover application token or a Telegram
+/// bot token.
 pub fn secret_context(channel_id: &str) -> String {
-    format!("notification-channel:{channel_id}:webhook-secret")
+    format!("notification-channel:{channel_id}:secret")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,23 +44,90 @@ pub fn secret_context(channel_id: &str) -> String {
 pub enum Kind {
     Email,
     Webhook,
+    Slack,
+    Discord,
+    Teams,
+    Ntfy,
+    Pushover,
+    Telegram,
 }
 
 impl Kind {
+    pub const ALL: [Self; 8] = [
+        Self::Email,
+        Self::Webhook,
+        Self::Slack,
+        Self::Discord,
+        Self::Teams,
+        Self::Ntfy,
+        Self::Pushover,
+        Self::Telegram,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Email => "email",
             Self::Webhook => "webhook",
+            Self::Slack => "slack",
+            Self::Discord => "discord",
+            Self::Teams => "teams",
+            Self::Ntfy => "ntfy",
+            Self::Pushover => "pushover",
+            Self::Telegram => "telegram",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "email" => Some(Self::Email),
-            "webhook" => Some(Self::Webhook),
-            _ => None,
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    /// What delivery errors call the receiver.
+    pub fn receiver(self) -> &'static str {
+        match self {
+            Self::Email => "the mail server",
+            Self::Webhook => "the webhook",
+            Self::Slack => "Slack",
+            Self::Discord => "Discord",
+            Self::Teams => "Microsoft Teams",
+            Self::Ntfy => "ntfy",
+            Self::Pushover => "Pushover",
+            Self::Telegram => "Telegram",
         }
     }
+
+    /// Whether the channel posts to a URL it is given.
+    pub fn has_url(self) -> bool {
+        matches!(
+            self,
+            Self::Webhook | Self::Slack | Self::Discord | Self::Teams | Self::Ntfy
+        )
+    }
+
+    /// Whether the channel is a chat or push service, which gets a message
+    /// in its own form, one at a time, and a digest for a burst.
+    pub fn is_service(self) -> bool {
+        !matches!(self, Self::Email | Self::Webhook)
+    }
+}
+
+/// How a notification should look and sound: its color, and its priority on
+/// services that have one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    /// Something got better, such as an alert being resolved: quiet.
+    Resolved,
+    Info,
+    Warning,
+    Critical,
+}
+
+/// Where a notification's reader can see more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// What the link shows, such as "See the device's alerts".
+    pub label: String,
+    pub url: String,
 }
 
 /// Something to tell a channel's recipients.
@@ -63,13 +135,82 @@ impl Kind {
 pub struct Notification {
     /// What happened, such as `alert.raised`. Webhooks get it as `event`.
     pub event: &'static str,
-    /// One line: the email's subject, and the webhook's `summary` and `text`.
+    /// One line: the email's subject, the webhook's `summary` and `text`, and
+    /// a service message's title.
     pub summary: String,
-    /// The email's body.
+    /// Plain text, without the link: the email's body, and a service
+    /// message's text.
     pub body: String,
+    pub tone: Tone,
+    /// Where to see more, under the body.
+    pub link: Option<Link>,
     /// What the webhook's JSON body carries besides its envelope, such as
     /// `{"alert": {...}}`.
     pub data: Map<String, Value>,
+}
+
+impl Notification {
+    /// The body with the link under it, for email.
+    pub fn text(&self) -> String {
+        match &self.link {
+            Some(link) => format!("{}\n{}: {}\n", self.body, link.label, link.url),
+            None => self.body.clone(),
+        }
+    }
+}
+
+/// One notification standing for many that came at once: how many, and
+/// each one's summary, up to `max_lines` of them. `medium` is what it
+/// arrives as, such as "email".
+pub fn digest(
+    notifications: &[&Notification],
+    instance_name: &str,
+    origin: &str,
+    medium: &str,
+    max_lines: usize,
+) -> Notification {
+    let count = notifications.len();
+    let event = notifications
+        .first()
+        .map(|first| first.event)
+        .filter(|event| notifications.iter().all(|other| other.event == *event));
+    let what = match event {
+        Some("alert.raised") => "alerts raised",
+        Some("alert.resolved") => "alerts resolved",
+        _ => "notifications",
+    };
+    let mut body = format!(
+        "{count} notifications from {instance_name} came at once, so they are listed in this one {medium}:\n\n"
+    );
+    for notification in notifications.iter().take(max_lines) {
+        body.push_str(&notification.summary);
+        body.push('\n');
+    }
+    if count > max_lines {
+        body.push_str(&format!("and {} more\n", count - max_lines));
+    }
+    let alerts = notifications
+        .iter()
+        .all(|notification| notification.event.starts_with("alert."));
+    Notification {
+        event: "digest",
+        summary: format!("{count} {what} on {instance_name}"),
+        body,
+        tone: notifications
+            .iter()
+            .map(|notification| notification.tone)
+            .max()
+            .unwrap_or(Tone::Info),
+        link: Some(Link {
+            label: "See them".to_owned(),
+            url: if alerts {
+                format!("{origin}/alerts")
+            } else {
+                origin.to_owned()
+            },
+        }),
+        data: Map::new(),
+    }
 }
 
 /// A channel as stored.
@@ -79,8 +220,14 @@ pub struct Channel {
     pub name: String,
     pub kind: String,
     pub enabled: bool,
-    pub webhook_url: Option<String>,
-    pub webhook_secret_encrypted: Option<Vec<u8>>,
+    /// Where a webhook, Slack, Discord, Teams or ntfy channel posts.
+    pub url: Option<String>,
+    /// The channel's secret, sealed with the instance key; see
+    /// [`secret_context`].
+    pub secret_encrypted: Option<Vec<u8>>,
+    /// Who a Pushover (a user or group key) or Telegram (a chat ID) channel
+    /// messages.
+    pub recipient: Option<String>,
     pub last_delivery_at: Option<i64>,
     pub last_delivery_error: Option<String>,
     pub created_at: i64,
@@ -100,8 +247,9 @@ pub fn select() -> sea_query::SelectStatement {
             NotificationChannels::Name,
             NotificationChannels::Kind,
             NotificationChannels::Enabled,
-            NotificationChannels::WebhookUrl,
-            NotificationChannels::WebhookSecretEncrypted,
+            NotificationChannels::Url,
+            NotificationChannels::SecretEncrypted,
+            NotificationChannels::Recipient,
             NotificationChannels::LastDeliveryAt,
             NotificationChannels::LastDeliveryError,
             NotificationChannels::CreatedAt,
@@ -155,20 +303,24 @@ pub async fn deliver_now(
 pub struct Failure {
     pub message: String,
     pub retry: bool,
+    /// How long the receiver asked us to wait before trying again.
+    pub retry_after: Option<Duration>,
 }
 
 impl Failure {
-    fn permanent(message: impl Into<String>) -> Self {
+    pub(crate) fn permanent(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             retry: false,
+            retry_after: None,
         }
     }
 
-    fn transient(message: impl Into<String>) -> Self {
+    pub(crate) fn transient(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             retry: true,
+            retry_after: None,
         }
     }
 }
@@ -178,33 +330,50 @@ async fn attempt_delivery(
     channel: &Channel,
     notification: &Notification,
 ) -> Result<(), Failure> {
-    match channel.kind() {
-        Some(Kind::Email) => email::send(state, &channel.id, &[notification]).await,
-        Some(Kind::Webhook) => {
-            let url = channel
-                .webhook_url
-                .as_deref()
-                .ok_or_else(|| Failure::permanent("the webhook has no URL"))?;
-            let secret = channel
-                .webhook_secret_encrypted
-                .as_deref()
-                .map(|sealed| {
-                    state
-                        .instance_key
-                        .decrypt(&secret_context(&channel.id), sealed)
-                        .map_err(|_| Failure::permanent("the signing secret can't be decrypted"))
-                })
-                .transpose()?;
-            webhook::send(
-                url,
-                secret.as_deref(),
-                notification,
-                &state.config.public_origin(),
-            )
-            .await
-        }
-        None => Err(Failure::permanent("the channel's kind is unknown")),
+    let kind = channel
+        .kind()
+        .ok_or_else(|| Failure::permanent("the channel's kind is unknown"))?;
+    if kind == Kind::Email {
+        return email::send(state, &channel.id, &[notification]).await;
     }
+    let secret = channel
+        .secret_encrypted
+        .as_deref()
+        .map(|sealed| {
+            state
+                .instance_key
+                .decrypt(&secret_context(&channel.id), sealed)
+                .map_err(|_| Failure::permanent("the channel's secret can't be decrypted"))
+        })
+        .transpose()?;
+    let request = if kind == Kind::Webhook {
+        let url = channel
+            .url
+            .as_deref()
+            .ok_or_else(|| Failure::permanent("the webhook has no URL"))?;
+        webhook::request(
+            url,
+            secret.as_deref(),
+            notification,
+            &state.config.public_origin(),
+        )
+    } else {
+        let secret = secret
+            .map(String::from_utf8)
+            .transpose()
+            .map_err(|_| Failure::permanent("the channel's secret isn't text"))?;
+        services::request(
+            kind,
+            &services::Destination {
+                url: channel.url.as_deref(),
+                secret: secret.as_deref(),
+                recipient: channel.recipient.as_deref(),
+            },
+            notification,
+            now_ms(),
+        )?
+    };
+    webhook::post(kind.receiver(), request).await
 }
 
 /// Keeps how the channel's latest deliveries went, for the website.
@@ -225,7 +394,7 @@ async fn record(database: &Database, channel_id: &str, outcome: Result<(), Strin
 }
 
 /// What a channel's test sends.
-pub fn test_notification(instance_name: &str, channel_name: &str) -> Notification {
+pub fn test_notification(instance_name: &str, channel_name: &str, origin: &str) -> Notification {
     Notification {
         event: "test",
         summary: format!("Test notification from {instance_name}"),
@@ -233,6 +402,11 @@ pub fn test_notification(instance_name: &str, channel_name: &str) -> Notificatio
             "This is a test of the notification channel \"{channel_name}\" on {instance_name}. \
              It's working.\n"
         ),
+        tone: Tone::Info,
+        link: Some(Link {
+            label: "See the channels".to_owned(),
+            url: format!("{origin}/notification-channels"),
+        }),
         data: Map::new(),
     }
 }

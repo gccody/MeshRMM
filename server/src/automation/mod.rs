@@ -39,7 +39,7 @@ use self::jobs::{Counts, Job, Outcome};
 use crate::{
     db::tables::{AutomationPolicyChannels, Jobs},
     http::AppState,
-    notifications::{self, Notification},
+    notifications::{self, Link, Notification, Tone},
     settings,
     time::{MINUTE_MS, SECOND_MS, now_ms},
 };
@@ -752,7 +752,6 @@ fn failure_notification(
     if counts.failures() > named {
         body.push_str(&format!("- and {} more\n", counts.failures() - named));
     }
-    body.push_str(&format!("\nSee the job: {origin}/job?id={}\n", job.id));
     let mut data = Map::new();
     data.insert(
         "job".into(),
@@ -762,6 +761,11 @@ fn failure_notification(
         event: "job.failed",
         summary,
         body,
+        tone: Tone::Warning,
+        link: Some(Link {
+            label: "See the job".to_owned(),
+            url: format!("{origin}/job?id={}", job.id),
+        }),
         data,
     }
 }
@@ -875,9 +879,10 @@ mod tests {
         assert!(!notification.body.contains("- A"));
         assert!(
             notification
-                .body
-                .contains("https://rmm.example.com/job?id=j")
+                .text()
+                .ends_with("\nSee the job: https://rmm.example.com/job?id=j\n")
         );
+        assert_eq!(notification.tone, Tone::Warning);
         assert_eq!(notification.data["job"]["counts"]["failed"], 1);
     }
 

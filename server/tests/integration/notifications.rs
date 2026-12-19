@@ -1,6 +1,7 @@
 //! How notification channels deliver a burst: in order, over few
-//! connections, as a digest when many emails wait, a few webhook requests at
-//! a time, and no more than a channel's queue holds.
+//! connections, as a digest when many emails or service messages wait, a few
+//! webhook requests at a time, and no more than a channel's queue holds. And
+//! what chat and push services are sent.
 use crate::common;
 
 use std::{
@@ -12,12 +13,12 @@ use std::{
     time::Duration,
 };
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use common::{App, Browser, FakeSmtp, apps, set_up};
 use meshrmm_server::notifications::{
     self, Notification,
     email::DIGEST_THRESHOLD,
-    queue::{MAX_WAITING, WEBHOOK_IN_FLIGHT},
+    queue::{MAX_WAITING, MESSAGE_DIGEST_THRESHOLD, WEBHOOK_IN_FLIGHT},
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, watch};
@@ -29,6 +30,8 @@ fn notification(n: usize) -> Notification {
         event: "alert.raised",
         summary: format!("Critical: Offline on PC-{n}"),
         body: format!("PC-{n} has been offline for 15 minutes.\n"),
+        tone: notifications::Tone::Critical,
+        link: None,
         data,
     }
 }
@@ -227,7 +230,7 @@ async fn webhook_bursts_keep_a_few_requests_open_and_deliver_each_once() {
         let mut receiver = Receiver::start(true, Duration::from_millis(20)).await;
         let channel = create_channel(
             &mut admin,
-            json!({ "name": "On-call", "kind": "webhook", "webhook_url": receiver.url }),
+            json!({ "name": "On-call", "kind": "webhook", "url": receiver.url }),
         )
         .await;
 
@@ -252,6 +255,7 @@ async fn webhook_bursts_keep_a_few_requests_open_and_deliver_each_once() {
                     "server",
                     "summary",
                     "text",
+                    "url",
                     "n"
                 ]),
                 "{name}: {body}"
@@ -287,7 +291,7 @@ async fn a_stalled_channel_keeps_its_bound_and_says_how_many_it_dropped() {
         let mut receiver = Receiver::start(false, Duration::ZERO).await;
         let channel = create_channel(
             &mut admin,
-            json!({ "name": "On-call", "kind": "webhook", "webhook_url": receiver.url }),
+            json!({ "name": "On-call", "kind": "webhook", "url": receiver.url }),
         )
         .await;
 
@@ -320,6 +324,267 @@ async fn a_stalled_channel_keeps_its_bound_and_says_how_many_it_dropped() {
             format!("25 notifications were dropped because {MAX_WAITING} were already waiting"),
             "{name}"
         );
+        app.finish().await;
+    }
+}
+
+/// A service stand-in that answers every POST with `status` and `answer`
+/// and hands over each request's path, headers and JSON body.
+struct Service {
+    origin: String,
+    requests: mpsc::UnboundedReceiver<(String, HeaderMap, Value)>,
+}
+
+impl Service {
+    async fn start(status: StatusCode, answer: &'static str) -> Self {
+        let (sender, requests) = mpsc::unbounded_channel();
+        let router = axum::Router::new().fallback(axum::routing::post(
+            move |uri: Uri, headers: HeaderMap, body: axum::body::Bytes| {
+                let sender = sender.clone();
+                async move {
+                    sender
+                        .send((
+                            uri.path().to_owned(),
+                            headers,
+                            serde_json::from_slice(&body).unwrap(),
+                        ))
+                        .ok();
+                    (status, answer)
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Self { origin, requests }
+    }
+
+    async fn next(&mut self) -> (String, HeaderMap, Value) {
+        tokio::time::timeout(Duration::from_secs(10), self.requests.recv())
+            .await
+            .expect("no request arrived")
+            .unwrap()
+    }
+
+    async fn quiet(&mut self) {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1500), self.requests.recv())
+                .await
+                .is_err(),
+            "no request expected"
+        );
+    }
+}
+
+/// The error for a channel the server refuses to create.
+async fn refused(admin: &mut Browser, channel: Value) -> String {
+    let response = admin.post("/v1/notification-channels", channel).await;
+    assert_eq!(
+        response.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        response.body
+    );
+    response.body["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+async fn test_channel(admin: &mut Browser, channel: &str) -> Value {
+    admin
+        .post(
+            &format!("/v1/notification-channels/{channel}/test"),
+            json!({}),
+        )
+        .await
+        .body
+}
+
+#[tokio::test]
+async fn services_get_messages_in_their_own_form() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let mut service = Service::start(StatusCode::NO_CONTENT, "").await;
+
+        let discord = create_channel(
+            &mut admin,
+            json!({ "name": "Discord", "kind": "discord", "url": format!("{}/api/webhooks/1/token", service.origin) }),
+        )
+        .await;
+        assert_eq!(
+            test_channel(&mut admin, &discord).await,
+            json!({ "delivered": true, "error": null }),
+            "{name}"
+        );
+        let (path, headers, body) = service.next().await;
+        assert_eq!(path, "/api/webhooks/1/token");
+        assert!(!headers.contains_key("x-meshrmm-signature"));
+        assert_eq!(body["embeds"][0]["title"], "Test notification from Acme IT");
+        assert!(
+            body["embeds"][0]["url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/notification-channels")
+        );
+
+        let slack = create_channel(
+            &mut admin,
+            json!({ "name": "Slack", "kind": "slack", "url": format!("{}/services/T/B/x", service.origin) }),
+        )
+        .await;
+        test_channel(&mut admin, &slack).await;
+        let (_, _, body) = service.next().await;
+        assert!(
+            body["text"]
+                .as_str()
+                .unwrap()
+                .contains("|Test notification from Acme IT>"),
+            "{body}"
+        );
+
+        let teams = create_channel(
+            &mut admin,
+            json!({ "name": "Teams", "kind": "teams", "url": format!("{}/workflows/x", service.origin) }),
+        )
+        .await;
+        test_channel(&mut admin, &teams).await;
+        let (_, _, body) = service.next().await;
+        assert_eq!(body["attachments"][0]["content"]["type"], "AdaptiveCard");
+
+        // ntfy publishes JSON to the server, with the token.
+        let created = admin
+            .post(
+                "/v1/notification-channels",
+                json!({ "name": "Phones", "kind": "ntfy", "url": format!("{}/meshrmm-alerts", service.origin), "secret": "tk_secret" }),
+            )
+            .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+        assert_eq!(created.body["has_secret"], true);
+        let ntfy = created.body["id"].as_str().unwrap().to_owned();
+        test_channel(&mut admin, &ntfy).await;
+        let (path, headers, body) = service.next().await;
+        assert_eq!(path, "/");
+        assert_eq!(headers["authorization"], "Bearer tk_secret");
+        assert_eq!(body["topic"], "meshrmm-alerts");
+        assert_eq!(body["priority"], 3);
+
+        // A few notifications arrive one by one, in order; a burst as one
+        // digest, colored by the most severe.
+        dispatch(&app, &discord, 0..3);
+        for n in 0..3 {
+            let (_, _, body) = service.next().await;
+            assert_eq!(
+                body["embeds"][0]["title"],
+                format!("Critical: Offline on PC-{n}"),
+                "{name}"
+            );
+        }
+        service.quiet().await;
+        dispatch(&app, &discord, 0..MESSAGE_DIGEST_THRESHOLD * 4);
+        let (_, _, body) = service.next().await;
+        let embed = &body["embeds"][0];
+        assert_eq!(
+            embed["title"],
+            format!("{} alerts raised on Acme IT", MESSAGE_DIGEST_THRESHOLD * 4),
+            "{name}"
+        );
+        let description = embed["description"].as_str().unwrap();
+        assert!(
+            description.contains("Critical: Offline on PC-0\n"),
+            "{description}"
+        );
+        assert_eq!(embed["color"], 0xD9_30_25);
+        service.quiet().await;
+
+        // Settings each service needs.
+        refused(&mut admin, json!({ "name": "D", "kind": "discord" })).await;
+        refused(
+            &mut admin,
+            json!({ "name": "N", "kind": "ntfy", "url": "https://ntfy.sh/" }),
+        )
+        .await;
+        let key = "uQiRzpo4DXghDmr9QzzfQu27cmVRsG";
+        assert!(
+            refused(
+                &mut admin,
+                json!({ "name": "P", "kind": "pushover", "recipient": key })
+            )
+            .await
+            .contains("application token")
+        );
+        refused(
+            &mut admin,
+            json!({ "name": "P", "kind": "pushover", "secret": key, "recipient": "me" }),
+        )
+        .await;
+        let token = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
+        refused(
+            &mut admin,
+            json!({ "name": "T", "kind": "telegram", "secret": token }),
+        )
+        .await;
+        let telegram = create_channel(
+            &mut admin,
+            json!({ "name": "Telegram", "kind": "telegram", "secret": token, "recipient": "-1001234567890" }),
+        )
+        .await;
+        let kept = admin
+            .put(
+                &format!("/v1/notification-channels/{telegram}"),
+                json!({ "name": "Telegram", "kind": "telegram", "recipient": "@acme_alerts" }),
+            )
+            .await;
+        assert_eq!(kept.status, StatusCode::OK, "{:?}", kept.body);
+        assert_eq!(kept.body["has_secret"], true);
+        assert_eq!(kept.body["recipient"], "@acme_alerts");
+        assert!(kept.body.get("secret").is_none());
+        let removed = admin
+            .put(
+                &format!("/v1/notification-channels/{telegram}"),
+                json!({ "name": "Telegram", "kind": "telegram", "recipient": "@acme_alerts", "secret": null }),
+            )
+            .await;
+        assert_eq!(
+            removed.status,
+            StatusCode::BAD_REQUEST,
+            "the token is needed"
+        );
+        let audited = common::audit_events(&app, "notification_channel.create").await;
+        assert!(
+            !audited
+                .iter()
+                .any(|event| event.metadata.to_string().contains("tk_secret")
+                    || event.metadata.to_string().contains(token)),
+            "secrets stay out of the audit log"
+        );
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn service_errors_say_what_the_service_said() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let service = Service::start(
+            StatusCode::NOT_FOUND,
+            r#"{"message": "Unknown Webhook", "code": 10015}"#,
+        )
+        .await;
+        let discord = create_channel(
+            &mut admin,
+            json!({ "name": "Discord", "kind": "discord", "url": format!("{}/api/webhooks/1/gone", service.origin) }),
+        )
+        .await;
+        assert_eq!(
+            test_channel(&mut admin, &discord).await,
+            json!({ "delivered": false, "error": "Discord answered 404 Not Found: Unknown Webhook" }),
+            "{name}"
+        );
+        dispatch(&app, &discord, 0..1);
+        delivery_error_containing(&mut admin, &discord, "Unknown Webhook").await;
         app.finish().await;
     }
 }

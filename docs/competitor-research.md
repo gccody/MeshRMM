@@ -86,6 +86,11 @@ Small effort, high payoff.
 - **Do:** channel kinds that build each service's payload (Discord, Teams,
   ntfy, Pushover, Telegram), or a body template with `{{alert.*}}`
   placeholders. Optionally repeat the notice for alerts left open.
+- **Status:** started; Slack, Discord, Microsoft Teams, ntfy, Pushover and
+  Telegram channels build each service's own message, and send a burst as
+  one digest; see [notification channels](alerts.md#notification-channels).
+  Not done: a body template for the generic webhook, and repeating the
+  notice for alerts left open.
 
 ### Q3. View-only, clipboard and file direction permissions
 

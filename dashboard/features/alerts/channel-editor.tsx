@@ -4,7 +4,7 @@ import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useWorkspace } from "../workspace/workspace-context";
 import { saveChannel } from "./alerts-api";
-import { type Channel, type ChannelForm, type Recipients, channelForm, channelFormProblem, channelInput } from "./model";
+import { CHANNEL_KINDS, type Channel, type ChannelForm, type ChannelKind, type Recipients, channelForm, channelFormProblem, channelInput, inSentence } from "./model";
 
 // Creates a channel, or edits one. A channel's kind can't change once saved.
 export function ChannelEditor({ channel, recipients, emailAvailable, returnFocus, onClose, onSaved }: {
@@ -21,6 +21,7 @@ export function ChannelEditor({ channel, recipients, emailAvailable, returnFocus
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const problem = channelFormProblem(form);
+  const kind = CHANNEL_KINDS[form.kind];
   const update = (change: Partial<ChannelForm>) => setForm((current) => ({ ...current, ...change }));
   const toggle = (list: "userIds" | "roleIds", id: string, checked: boolean) => {
     setForm((current) => ({
@@ -50,18 +51,17 @@ export function ChannelEditor({ channel, recipients, emailAvailable, returnFocus
         <fieldset className="form-fields" disabled={busy}>
           <label htmlFor="channel-name">Name<input id="channel-name" required maxLength={80} value={form.name} onChange={(event) => update({ name: event.target.value })} placeholder="On-call team" /></label>
           {!channel && (
-            <fieldset className="run-as-choice">
-              <legend>Kind</legend>
-              <label>
-                <input type="radio" name="channel-kind" checked={form.kind === "email"} disabled={!emailAvailable} onChange={() => update({ kind: "email" })} />
-                <span><strong>Email</strong>{emailAvailable ? "To chosen users, or everyone with a role." : "Unavailable: email isn't set up on this server."}</span>
-              </label>
-              <label>
-                <input type="radio" name="channel-kind" checked={form.kind === "webhook"} onChange={() => update({ kind: "webhook" })} />
-                <span><strong>Webhook</strong>A JSON POST to a URL, such as a chat service or ticketing system.</span>
-              </label>
-            </fieldset>
+            <label htmlFor="channel-kind">Kind
+              <select id="channel-kind" value={form.kind} onChange={(event) => update({ kind: event.target.value as ChannelKind })}>
+                {(Object.keys(CHANNEL_KINDS) as ChannelKind[]).map((kind) => (
+                  <option key={kind} value={kind} disabled={kind === "email" && !emailAvailable}>
+                    {CHANNEL_KINDS[kind].label}{kind === "email" && !emailAvailable ? " (email isn't set up)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
+          <p className="field-help">{kind.description}</p>
 
           {form.kind === "email" ? (
             <>
@@ -88,23 +88,41 @@ export function ChannelEditor({ channel, recipients, emailAvailable, returnFocus
             </>
           ) : (
             <>
-              <label htmlFor="channel-url">URL<input id="channel-url" type="url" required maxLength={2048} value={form.url} onChange={(event) => update({ url: event.target.value })} placeholder="https://hooks.example.com/meshrmm" /></label>
-              {channel?.has_secret ? (
+              {kind.url && (
+                <>
+                  <label htmlFor="channel-url">{kind.url.label}<input id="channel-url" type="url" required maxLength={2048} value={form.url} onChange={(event) => update({ url: event.target.value })} placeholder={kind.url.placeholder} /></label>
+                  {kind.url.help && <p className="field-help">{kind.url.help}</p>}
+                </>
+              )}
+              {kind.recipient && (
+                <>
+                  <label htmlFor="channel-recipient">{kind.recipient.label}<input id="channel-recipient" required maxLength={64} value={form.recipient} onChange={(event) => update({ recipient: event.target.value })} placeholder={kind.recipient.placeholder} /></label>
+                  {kind.recipient.help && <p className="field-help">{kind.recipient.help}</p>}
+                </>
+              )}
+              {kind.secret && channel?.has_secret ? (
                 <fieldset className="choice-list">
-                  <legend>Signing secret</legend>
-                  <label><input type="radio" name="secret-mode" checked={form.secretMode === "keep"} onChange={() => update({ secretMode: "keep" })} /><strong>Keep the saved secret</strong></label>
+                  <legend>{kind.secret.label}</legend>
+                  <label><input type="radio" name="secret-mode" checked={form.secretMode === "keep"} onChange={() => update({ secretMode: "keep" })} /><strong>Keep the saved {inSentence(kind.secret.label)}</strong></label>
                   <label><input type="radio" name="secret-mode" checked={form.secretMode === "replace"} onChange={() => update({ secretMode: "replace" })} /><strong>Replace it</strong></label>
-                  <label><input type="radio" name="secret-mode" checked={form.secretMode === "remove"} onChange={() => update({ secretMode: "remove" })} /><span><strong>Remove it</strong>Requests are no longer signed.</span></label>
+                  {!kind.secret.required && (
+                    <label><input type="radio" name="secret-mode" checked={form.secretMode === "remove"} onChange={() => update({ secretMode: "remove" })} /><span><strong>Remove it</strong>{form.kind === "webhook" ? "Requests are no longer signed." : "Messages are sent without it."}</span></label>
+                  )}
                 </fieldset>
               ) : null}
-              {form.secretMode === "replace" && (
-                <label htmlFor="channel-secret">{channel?.has_secret ? "New signing secret" : "Signing secret (optional)"}
-                  <input id="channel-secret" type="password" autoComplete="new-password" maxLength={256} value={form.secret} onChange={(event) => update({ secret: event.target.value })} />
+              {kind.secret && form.secretMode === "replace" && (
+                <label htmlFor="channel-secret">{channel?.has_secret ? `New ${inSentence(kind.secret.label)}` : kind.secret.required ? kind.secret.label : `${kind.secret.label} (optional)`}
+                  <input id="channel-secret" type="password" autoComplete="new-password" required={kind.secret.required} maxLength={256} value={form.secret} onChange={(event) => update({ secret: event.target.value })} />
                 </label>
               )}
-              <p className="field-help">
-                With a secret, each request carries <code>X-MeshRMM-Signature: sha256=…</code>, the HMAC-SHA256 of the <code>X-MeshRMM-Timestamp</code> header, a dot and the body. Failed deliveries are tried again three times over about six minutes.
-              </p>
+              {kind.secret?.help && <p className="field-help">{kind.secret.help}</p>}
+              {form.kind === "webhook" ? (
+                <p className="field-help">
+                  With a secret, each request carries <code>X-MeshRMM-Signature: sha256=…</code>, the HMAC-SHA256 of the <code>X-MeshRMM-Timestamp</code> header, a dot and the body. Failed deliveries are tried again three times over about six minutes.
+                </p>
+              ) : (
+                <p className="field-help">More than five notifications at once arrive as one message listing them. Failed messages are tried again three times over about six minutes.</p>
+              )}
             </>
           )}
           <label className="checkbox-row">

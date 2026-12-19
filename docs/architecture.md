@@ -240,7 +240,8 @@ input.
   the disk encryption recovery keys they escrow, sealed with the instance
   key. See [security posture](security-posture.md).
 - `alerts`: alert rules, the engine that judges them and the alerts they
-  raise. `notifications`: email and webhook channels, each with a bounded
+  raise. `notifications`: email, webhook and chat and push service
+  channels, each with a bounded
   queue and one worker that delivers it in order. See
   [alerts](alerts.md).
 - `reports`: report templates, the aggregate queries they read, the HTML page
