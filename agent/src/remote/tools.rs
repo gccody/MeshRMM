@@ -802,12 +802,17 @@ mod tests {
         assert_eq!(ended.ended.len(), 1, "{ended:?}");
         assert_eq!(ended.ended[0].pid, pid);
         child.wait().unwrap();
+        // The Child's handle keeps an exited process listed on Windows, and
+        // ending a process that has already exited counts as ended there, so
+        // let it go and accept either answer for the process that is gone.
+        drop(child);
         let gone = end_processes(&[ProcessTarget { pid, started_at }], &deadline).unwrap();
         assert!(
-            matches!(
-                gone.failed[0].error.code,
-                ToolErrorCode::NotFound | ToolErrorCode::Changed
-            ),
+            gone.ended.iter().any(|ended| ended.pid == pid)
+                || gone.failed.first().is_some_and(|failure| matches!(
+                    failure.error.code,
+                    ToolErrorCode::NotFound | ToolErrorCode::Changed
+                )),
             "{gone:?}"
         );
     }
