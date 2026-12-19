@@ -1,4 +1,5 @@
 import type { ToolboxScript } from "../toolbox/model";
+import { ParameterInputs } from "../toolbox/parameter-inputs";
 import { RunAsChoice, ScriptChoice } from "./monitor-fields";
 import { MAX_ATTEMPTS, MAX_RETRY_MINUTES, REMEDIATION_LABELS, type RemediationForm, type RemediationKind } from "./model";
 
@@ -44,10 +45,13 @@ export function RemediationFields({ form, choices, scripts, scriptsError, canRun
             </label>
           </div>
           {action === "script" && (
-            <div className="form-row">
-              <ScriptChoice id="remediation-script" label="Script" value={form.scriptId} scripts={scripts} error={scriptsError} onChange={(scriptId) => onChange({ scriptId })} />
-              <RunAsChoice id="remediation-run-as" value={form.runAs} onChange={(runAs) => onChange({ runAs })} />
-            </div>
+            <>
+              <div className="form-row">
+                <ScriptChoice id="remediation-script" label="Script" value={form.scriptId} scripts={scripts} error={scriptsError} onChange={(scriptId) => onChange({ scriptId, parameters: {} })} />
+                <RunAsChoice id="remediation-run-as" value={form.runAs} onChange={(runAs) => onChange({ runAs })} />
+              </div>
+              <ParameterInputs parameters={scripts?.find((script) => script.id === form.scriptId)?.parameters ?? []} values={form.parameters} onChange={(parameters) => onChange({ parameters })} idPrefix="remediation" saved />
+            </>
           )}
           {hasChannels && (
             <label className="checkbox-row">

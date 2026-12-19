@@ -60,9 +60,22 @@ impl Monitor {
             )));
         }
         self.check.validate().map_err(invalid)?;
-        if let MonitorCheck::ScriptCheck { language, body, .. } = &mut self.check {
+        if let MonitorCheck::ScriptCheck {
+            language,
+            body,
+            parameters,
+            values,
+            ..
+        } = &mut self.check
+        {
             *language = None;
             body.clear();
+            values.clear();
+            *parameters = std::mem::take(parameters)
+                .into_iter()
+                .map(|(name, value)| (name, value.trim().to_owned()))
+                .filter(|(_, value)| !value.is_empty())
+                .collect();
         }
         if !(MIN_MONITOR_INTERVAL_SECONDS..=MAX_MONITOR_INTERVAL_SECONDS)
             .contains(&self.interval_seconds)
@@ -264,6 +277,9 @@ pub struct Remediation {
     pub script_id: Option<String>,
     #[serde(default)]
     pub run_as: Option<RunAs>,
+    /// A script's values for its parameters, by name; never secrets.
+    #[serde(default)]
+    pub parameters: meshrmm_protocol_types::ParameterValues,
     /// At most this many attempts per alert.
     #[serde(default = "three")]
     pub attempts: u32,
@@ -293,6 +309,7 @@ impl Remediation {
                     return Err(invalid("only a service monitor can restart its service"));
                 }
                 (self.script_id, self.run_as) = (None, None);
+                self.parameters.clear();
             }
             RemediationKind::EndProcess => {
                 if !matches!(
@@ -304,6 +321,7 @@ impl Remediation {
                     ));
                 }
                 (self.script_id, self.run_as) = (None, None);
+                self.parameters.clear();
             }
             RemediationKind::Script => {
                 let Some(script_id) = self.script_id.as_deref() else {
@@ -312,6 +330,11 @@ impl Remediation {
                 crate::agents::parse_id(script_id, "script")
                     .map_err(|_| invalid("choose the script self-healing runs"))?;
                 self.run_as.get_or_insert(RunAs::System);
+                self.parameters = std::mem::take(&mut self.parameters)
+                    .into_iter()
+                    .map(|(name, value)| (name, value.trim().to_owned()))
+                    .filter(|(_, value)| !value.is_empty())
+                    .collect();
             }
         }
         if !(1..=MAX_REMEDIATION_ATTEMPTS).contains(&self.attempts) {

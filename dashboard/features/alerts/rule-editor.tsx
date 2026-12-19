@@ -5,6 +5,7 @@ import { ModalDialog } from "../../lib/modal-dialog";
 import { MONITOR_CONDITION_HELP, isMonitorCondition, needsScriptsRun, scriptsRunReason } from "../monitors/model";
 import { MonitorFields, useSharedScripts } from "../monitors/monitor-fields";
 import { RemediationFields } from "../monitors/remediation-fields";
+import { parameterValuesProblem } from "../toolbox/parameters";
 import { TagTargetFields } from "../tags/tag-chip";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useCompanies, useTags } from "../agents/use-devices";
@@ -66,9 +67,12 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
   const [form, setForm] = useState<RuleForm>(() => ruleForm(rule));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const problem = ruleFormProblem(form);
   const update = (change: Partial<RuleForm>) => setForm((current) => ({ ...current, ...change }));
   const { scripts, error: scriptsError } = useSharedScripts(form.condition === "script_check" || form.remediation.enabled);
+  const declared = (scriptId: string) => scripts?.find((script) => script.id === scriptId)?.parameters ?? [];
+  const problem = ruleFormProblem(form)
+    ?? (form.condition === "script_check" ? parameterValuesProblem(declared(form.monitor.scriptId), form.monitor.parameters, true) : null)
+    ?? (form.remediation.enabled && form.remediation.action === "script" ? parameterValuesProblem(declared(form.remediation.scriptId), form.remediation.parameters, true) : null);
   const toggle = (list: "companyIds" | "channelIds", id: string, checked: boolean) => {
     setForm((current) => ({
       ...current,

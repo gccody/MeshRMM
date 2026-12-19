@@ -31,6 +31,7 @@ pub mod rbac;
 pub mod realtime;
 pub mod reports;
 pub mod scim;
+pub mod script_parameters;
 pub mod secrets;
 pub mod security;
 pub mod serve;

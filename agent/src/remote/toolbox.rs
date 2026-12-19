@@ -247,7 +247,7 @@ mod shared {
                         // The token works only while the script runs.
                         let grant = fields.as_ref().and_then(|fields| fields.grant(&run));
                         let variables = crate::script_fields::variables(&run, grant.as_ref());
-                        platform::execute_script(mode, &run, &variables)
+                        mask_report(platform::execute_script(mode, &run, &variables), &run)
                     }
                     None => failed(
                         platform::own_account(),
@@ -285,7 +285,21 @@ mod shared {
                 ),
             );
         }
-        platform::execute_script(mode, run, &[])
+        let variables = crate::script_fields::parameter_variables(run);
+        mask_report(platform::execute_script(mode, run, &variables), run)
+    }
+
+    /// `report` with the run's secret parameter values hidden in its output
+    /// and error, before it is stored or sent.
+    fn mask_report(mut report: ScriptRunReport, run: &ScriptRunRequest) -> ScriptRunReport {
+        if run.parameters.iter().any(|parameter| parameter.secret) {
+            report.stdout = meshrmm_protocol::mask_secrets(&report.stdout, &run.parameters);
+            report.stderr = meshrmm_protocol::mask_secrets(&report.stderr, &run.parameters);
+            report.error = report
+                .error
+                .map(|error| meshrmm_protocol::mask_secrets(&error, &run.parameters));
+        }
+        report
     }
 
     /// Saves `delivery`'s file on its own thread and hands how it went to
@@ -484,6 +498,8 @@ mod tests {
                 run_as: meshrmm_protocol::RunAs::User,
                 timeout_seconds,
                 fields: Vec::new(),
+                parameters: Vec::new(),
+                device: None,
             },
             &[],
         )
@@ -626,6 +642,8 @@ mod tests {
                 run_as: meshrmm_protocol::RunAs::User,
                 timeout_seconds: 30,
                 fields: Vec::new(),
+                parameters: Vec::new(),
+                device: None,
             },
             link.activity(),
             move |run_id, report| {

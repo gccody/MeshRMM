@@ -1420,8 +1420,10 @@ mod tests {
             check: MonitorCheck::ScriptCheck {
                 script_id: "script-1".into(),
                 run_as: meshrmm_protocol::RunAs::System,
+                parameters: Default::default(),
                 language: Some(meshrmm_protocol::ScriptLanguage::Shell),
                 body: "exit 0".into(),
+                values: Vec::new(),
             },
         }
     }

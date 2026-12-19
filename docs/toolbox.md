@@ -76,6 +76,65 @@ scripts may read as `MESHRMM_FIELD_<KEY>` variables, and sets the ones
 they may write with `meshrmm-agent field set <key> <value>`, recorded as
 its run's change.
 
+Every run also gets `MESHRMM_DEVICE_ID` (the device's ID in MeshRMM),
+`MESHRMM_DEVICE_NAME` and, when the device belongs to one,
+`MESHRMM_COMPANY_NAME`. [Script checks](monitors.md) don't: their result
+must depend on the device alone.
+
+### Parameters
+
+A script can ask for up to 20 values each time it runs. The script editor's
+**Parameters** section declares each one:
+
+- a **name**: a lowercase letter, then up to 63 lowercase letters, digits and
+  underscores. The script reads it as `MESHRMM_PARAM_<NAME>`, so `days` is
+  `$env:MESHRMM_PARAM_DAYS` in PowerShell, `%MESHRMM_PARAM_DAYS%` in Command
+  Prompt and `"$MESHRMM_PARAM_DAYS"` in a shell;
+- an optional **label** (up to 80 characters) and **description**, which the
+  forms show;
+- its **type**:
+
+  | Type | Value |
+  | --- | --- |
+  | Text | Any one line. |
+  | Number | Digits with an optional sign and decimal point, such as `30`, `-1` or `2.5`. |
+  | Yes or no | `true` or `false`. |
+  | Choice | One of up to 50 options, up to 120 characters each. |
+  | Secret | Any one line, never stored with the script or in saved automation. |
+
+- an optional **default**, used when a run gives no value (secrets have
+  none), and whether it is **required**.
+
+A value is at most 1,024 bytes, leading and trailing spaces are dropped,
+and an empty value counts as none. A
+parameter that gets no value and has no default has no variable, so a script
+can tell an unset value from an empty one.
+
+**Run script**, a [job](automation.md), a
+[policy](automation.md#policies), a [script check](monitors.md) and
+[self-healing](monitors.md#self-healing) ask for the values, with the
+defaults filled in. The server checks them against the parameters when the
+run starts, fills in the defaults, and refuses a run that gives a parameter
+the script doesn't have, a value that doesn't suit its type, or no value for
+a required one (`400 invalid_parameters`). The viewer's toolbox can't ask, so
+it lists only scripts whose required parameters all have defaults.
+
+Secrets are for values a technician types for one run or job, such as a
+password for a domain join. The Agent replaces each secret value of four
+characters or more with `********` in the run's output and error before it
+reports them, and the audit log records secret values as `********`. A job
+keeps its values, encrypted with the server's instance key, until its runs
+have started. Policies and alert rules run on their own long after they are
+saved, so they keep no secrets, and the website won't save one for a script
+with a required secret. Have such a script read a secret
+[custom field](custom-fields.md) instead.
+
+A policy or rule saves its values and the server checks them again every time
+it runs, so a value that no longer suits the script shows as the policy's or
+rule's problem instead of running. Changing the parameters of a shared script
+that a policy or rule gives values that would then break is refused
+(`409 script_in_use`) and names them; change those first.
+
 ## Files
 
 Library files are uploaded from the browser into a folder, private or shared,

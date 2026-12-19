@@ -8,6 +8,8 @@ import { useDevice, useDevices } from "../agents/use-devices";
 import { DeviceSelect } from "../device-picker/device-select";
 import { useWorkspace } from "../workspace/workspace-context";
 import { type RunAs, type ScriptRun, type ToolboxScript, LANGUAGE_LABELS, RUN_AS_LABELS, groupByFolder, isRunFinished, runsOn } from "./model";
+import { ParameterInputs } from "./parameter-inputs";
+import { type ParameterValues, parameterValuesBody, parameterValuesProblem } from "./parameters";
 import { RunResult, useScriptRun } from "./run-result";
 import { fetchToolbox, runScript } from "./toolbox-api";
 
@@ -30,6 +32,7 @@ export function RunScriptModal({ scripts: givenScripts, initialAgentId, initialS
   const [scriptId, setScriptId] = useState(initialScriptId ?? "");
   const [agentId, setAgentId] = useState(initialAgentId ?? "");
   const [runAs, setRunAs] = useState<RunAs>("user");
+  const [values, setValues] = useState<ParameterValues>({});
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [started, setStarted] = useState<ScriptRun | null>(null);
@@ -52,7 +55,9 @@ export function RunScriptModal({ scripts: givenScripts, initialAgentId, initialS
   const script = scripts?.find((candidate) => candidate.id === scriptId);
   const agent = useDevice(inventory.devices, agentId);
   const compatible = !script || !agent || runsOn(script.language, agent.platform);
-  const canRun = Boolean(script && agent?.connected && compatible && !starting);
+  const parameters = script?.parameters ?? [];
+  const valuesProblem = parameterValuesProblem(parameters, values);
+  const canRun = Boolean(script && agent?.connected && compatible && !valuesProblem && !starting);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -60,7 +65,7 @@ export function RunScriptModal({ scripts: givenScripts, initialAgentId, initialS
     setStarting(true);
     setStartError(null);
     try {
-      setStarted(await runScript(authorizedFetch, agent.id, script.id, runAs));
+      setStarted(await runScript(authorizedFetch, agent.id, script.id, runAs, parameterValuesBody(parameters, values)));
     } catch (error) {
       if (!(error instanceof AuthenticationRequired)) {
         setStartError(error instanceof Error ? error.message : "The script could not be run.");
@@ -87,7 +92,7 @@ export function RunScriptModal({ scripts: givenScripts, initialAgentId, initialS
           <p>The script runs on the device in the background. Its output appears here when it finishes.</p>
           <form onSubmit={(event) => void submit(event)}>
             <label htmlFor="run-script">Script
-              <select id="run-script" value={scriptId} onChange={(event) => setScriptId(event.target.value)} disabled={!scripts}>
+              <select id="run-script" value={scriptId} onChange={(event) => { setScriptId(event.target.value); setValues({}); }} disabled={!scripts}>
                 <option value="" disabled>{scripts ? (scripts.length ? "Choose a script" : "No scripts yet") : "Loading scripts…"}</option>
                 {folders.map(({ folder, items }) => (
                   <optgroup key={folder} label={folder || "Top level"}>
@@ -121,6 +126,8 @@ export function RunScriptModal({ scripts: givenScripts, initialAgentId, initialS
                 </label>
               ))}
             </fieldset>
+            <ParameterInputs parameters={parameters} values={values} onChange={setValues} idPrefix="run" />
+            {script && valuesProblem && <small className="field-help field-problem">{valuesProblem}</small>}
             {startError && <p role="alert" className="dialog-error">{startError}</p>}
             <div className="dialog-actions">
               <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>

@@ -720,6 +720,8 @@ mod tests {
                 run_as: crate::RunAs::User,
                 timeout_seconds: 300,
                 fields: Vec::new(),
+                parameters: Vec::new(),
+                device: None,
             },
         };
         let json = serde_json::to_string(&run).unwrap();
@@ -745,10 +747,20 @@ mod tests {
                     writable: true,
                 },
             ],
+            parameters: vec![crate::ScriptParameterValue {
+                name: "days".into(),
+                value: "30".into(),
+                secret: false,
+            }],
+            device: Some(crate::ScriptDevice {
+                id: "dev-1".into(),
+                name: "FRONT-DESK".into(),
+                company: String::new(),
+            }),
         };
         let fields_json = serde_json::to_string(&with_fields).unwrap();
         assert!(
-            fields_json.ends_with(r#""fields":[{"key":"tier","value":"Gold","writable":false},{"key":"last_backup","writable":true}]}"#),
+            fields_json.ends_with(r#""fields":[{"key":"tier","value":"Gold","writable":false},{"key":"last_backup","writable":true}],"parameters":[{"name":"days","value":"30"}],"device":{"id":"dev-1","name":"FRONT-DESK"}}"#),
             "{fields_json}"
         );
         assert_eq!(

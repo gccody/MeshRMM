@@ -507,9 +507,13 @@ async fn due(state: &AppState, alert_id: &str, now: i64) -> anyhow::Result<()> {
         Some(problem) => Err(problem),
         None if remediation.action == RemediationKind::Script => {
             let script_id = remediation.script_id.as_deref().unwrap_or_default();
-            runnable(&mut database, script_id, &alert.device_id)
-                .await?
-                .map(|(script, language)| Start::Script { script, language })
+            runnable(
+                &mut database,
+                script_id,
+                &remediation.parameters,
+                &alert.device_id,
+            )
+            .await?
         }
         None => remediation
             .agent_action(rule.monitor.as_ref())
@@ -588,6 +592,7 @@ enum Start {
     Script {
         script: RunnableScript,
         language: ScriptLanguage,
+        parameters: Vec<meshrmm_protocol_types::ScriptParameterValue>,
     },
     Action(meshrmm_protocol_types::RemediationAction),
 }
@@ -642,7 +647,11 @@ async fn start_attempt(
     }
     let owner = rule.owner_user_id.as_deref();
     let started = match start {
-        Start::Script { script, language } => {
+        Start::Script {
+            script,
+            language,
+            parameters,
+        } => {
             let run_as = remediation.run_as.unwrap_or(RunAs::System);
             let script_id = remediation.script_id.as_deref().unwrap_or_default();
             let run_id = new_id();
@@ -686,6 +695,7 @@ async fn start_attempt(
                     "script_id": script_id,
                     "script_name": script.name,
                     "run_as": run_as.as_str(),
+                    "parameters": meshrmm_protocol_types::masked_values(&parameters),
                     "source": Source::Remediation.as_str(),
                     "owner_user_id": rule.owner_user_id,
                 }),
@@ -707,6 +717,8 @@ async fn start_attempt(
             )
             .await
             .map_err(|_| anyhow::anyhow!("could not read the device's custom fields"))?;
+            let device =
+                crate::script_parameters::script_device(&mut transaction, &alert.device_id).await?;
             Started {
                 attempt_id,
                 run_id: Some(run_id.clone()),
@@ -718,6 +730,8 @@ async fn start_attempt(
                         run_as,
                         timeout_seconds: u32::try_from(script.timeout_seconds).unwrap_or(300),
                         fields,
+                        parameters,
+                        device,
                     },
                 },
             }
@@ -987,14 +1001,17 @@ struct RunnableScript {
     body: String,
     timeout_seconds: i64,
     shared: bool,
+    parameters: String,
 }
 
-/// The shared script, if the device can run it; otherwise why not.
+/// The shared script, if the device can run it with `values` for its
+/// parameters, and the values checked with its defaults; otherwise why not.
 async fn runnable(
     executor: &mut impl Executor,
     script_id: &str,
+    values: &meshrmm_protocol_types::ParameterValues,
     device_id: &str,
-) -> anyhow::Result<Result<(RunnableScript, ScriptLanguage), String>> {
+) -> anyhow::Result<Result<Start, String>> {
     let script: Option<RunnableScript> = executor
         .fetch_optional(
             &Query::select()
@@ -1004,6 +1021,7 @@ async fn runnable(
                     ToolboxScripts::Body,
                     ToolboxScripts::TimeoutSeconds,
                     ToolboxScripts::Shared,
+                    ToolboxScripts::Parameters,
                 ])
                 .from(ToolboxScripts::Table)
                 .and_where(Expr::col(ToolboxScripts::Id).eq(script_id))
@@ -1018,11 +1036,24 @@ async fn runnable(
     let Some(language) = ScriptLanguage::parse(&script.language) else {
         return Ok(Err("Its script's interpreter is unknown".to_owned()));
     };
+    let declared = crate::script_parameters::declared(script_id, &script.parameters);
+    let parameters = match meshrmm_protocol_types::resolve_parameters(&declared, values) {
+        Ok(parameters) => parameters,
+        Err(problem) => {
+            return Ok(Err(format!(
+                "Its values don't suit the script's parameters: {problem}"
+            )));
+        }
+    };
     let platform = agents::active_platform(executor, device_id)
         .await
         .map_err(|_| anyhow::anyhow!("could not read the device's platform"))?;
     match platform {
-        Some(platform) if language.runs_on(platform) => Ok(Ok((script, language))),
+        Some(platform) if language.runs_on(platform) => Ok(Ok(Start::Script {
+            script,
+            language,
+            parameters,
+        })),
         Some(platform) => Ok(Err(format!(
             "{} scripts don't run on {} devices",
             language.label(),

@@ -1,4 +1,6 @@
 import { LoaderCircle, X } from "lucide-react";
+import { ParameterInputs } from "../toolbox/parameter-inputs";
+import { parameterValuesProblem } from "../toolbox/parameters";
 import { type FormEvent, type RefObject, useId, useMemo, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
@@ -69,12 +71,13 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
   const [draft, setDraft] = useState<PolicyDraft>(() => policyDraft(policy, browserZone(), actions[0] ?? "script"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const problem = policyDraftProblem(draft, zones);
+  const script = scripts.find((candidate) => candidate.id === draft.scriptId);
+  const problem = policyDraftProblem(draft, zones)
+    ?? (draft.action === "script" && script ? parameterValuesProblem(script.parameters ?? [], draft.scriptParameters, true) : null);
   const update = (change: Partial<PolicyDraft>) => setDraft((current) => ({ ...current, ...change }));
   const toggle = (list: "companyIds" | "channelIds", id: string, checked: boolean) => {
     setDraft((current) => ({ ...current, [list]: checked ? [...current[list], id] : current[list].filter((candidate) => candidate !== id) }));
   };
-  const script = scripts.find((candidate) => candidate.id === draft.scriptId);
   // A script no longer shared stays shown, so the user sees why it can't save.
   const missingScript = policy && draft.scriptId === policy.script_id && !script;
   const folders = groupByFolder(scripts);
@@ -116,7 +119,7 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
           )}
           {isScript && <>
           <label htmlFor="policy-script">Script
-            <select id="policy-script" value={draft.scriptId} onChange={(event) => update({ scriptId: event.target.value })}>
+            <select id="policy-script" value={draft.scriptId} onChange={(event) => update({ scriptId: event.target.value, scriptParameters: {} })}>
               <option value="" disabled>{scripts.length ? "Choose a shared script" : "No shared scripts yet"}</option>
               {missingScript && <option value={draft.scriptId} disabled>{policy?.script_name ?? "Deleted script"} (no longer shared)</option>}
               {folders.map(({ folder, items }) => (
@@ -136,6 +139,7 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
               </label>
             ))}
           </fieldset>
+          {script && <ParameterInputs parameters={script.parameters ?? []} values={draft.scriptParameters} onChange={(scriptParameters) => update({ scriptParameters })} idPrefix="policy" saved />}
           </>}
           {draft.action === "update_install" && <>
             <CategoryChoice categories={draft.updateCategories} onToggle={(category, checked) => update({ updateCategories: checked ? [...draft.updateCategories, category] : draft.updateCategories.filter((candidate) => candidate !== category) })} />

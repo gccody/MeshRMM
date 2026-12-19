@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { ParameterInputs } from "../toolbox/parameter-inputs";
 import { useResource } from "../../lib/use-resource";
 import { fetchToolbox } from "../toolbox/toolbox-api";
 import type { ToolboxScript } from "../toolbox/model";
@@ -162,10 +163,13 @@ export function MonitorFields({ condition, form, scripts, scriptsError, onChange
         </>
       )}
       {condition === "script_check" && (
-        <div className="form-row">
-          <ScriptChoice id="monitor-script" label="Script" value={form.scriptId} scripts={scripts} error={scriptsError} onChange={(scriptId) => onChange({ scriptId })} />
-          <RunAsChoice id="monitor-run-as" value={form.runAs} onChange={(runAs) => onChange({ runAs })} />
-        </div>
+        <>
+          <div className="form-row">
+            <ScriptChoice id="monitor-script" label="Script" value={form.scriptId} scripts={scripts} error={scriptsError} onChange={(scriptId) => onChange({ scriptId, parameters: {} })} />
+            <RunAsChoice id="monitor-run-as" value={form.runAs} onChange={(runAs) => onChange({ runAs })} />
+          </div>
+          <ParameterInputs parameters={scripts?.find((script) => script.id === form.scriptId)?.parameters ?? []} values={form.parameters} onChange={(parameters) => onChange({ parameters })} idPrefix="monitor" saved />
+        </>
       )}
       <div className="form-row">
         <label htmlFor="monitor-interval">Check every

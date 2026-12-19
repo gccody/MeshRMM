@@ -217,6 +217,8 @@ export type Policy = {
   script_language: ScriptLanguage | null;
   script_shared: boolean;
   run_as: RunAs | null;
+  // A script policy's values for the script's parameters, by name.
+  script_parameters?: Record<string, string> | null;
   // An install policy's categories (empty for every update) and restart.
   update_categories?: UpdateCategory[] | null;
   reboot?: RebootBehavior | null;
@@ -583,6 +585,8 @@ export type PolicyDraft = {
   action: PolicyAction;
   scriptId: string;
   runAs: RunAs;
+  // Values for the script's parameters, by name; never secrets.
+  scriptParameters: Record<string, string>;
   target: TargetKind;
   deviceIds: string[];
   companyIds: string[];
@@ -621,6 +625,7 @@ export function policyDraft(policy: Policy | null, timeZone: string, action: Pol
     action: policy?.action ?? action,
     scriptId: policy?.script_id ?? "",
     runAs: policy?.run_as ?? "system",
+    scriptParameters: { ...(policy?.script_parameters ?? {}) },
     target: policy?.target ?? "all",
     deviceIds: [...(policy?.device_ids ?? [])],
     companyIds: [...(policy?.company_ids ?? [])],
@@ -745,6 +750,9 @@ export function policyInput(draft: PolicyDraft) {
   if (draft.action === "script") {
     body.script_id = draft.scriptId;
     body.run_as = draft.runAs;
+    body.script_parameters = Object.fromEntries(
+      Object.entries(draft.scriptParameters).map(([name, value]) => [name, value.trim()]).filter(([, value]) => value),
+    );
   }
   if (draft.action === "update_install") {
     body.update_categories = [...draft.updateCategories];

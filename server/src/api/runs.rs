@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, Query as QueryParameters, State},
     http::StatusCode,
 };
-use meshrmm_protocol_types::{FileDeliveryDestination, RunAs};
+use meshrmm_protocol_types::{FileDeliveryDestination, ParameterValues, RunAs};
 use sea_query::{Expr, ExprTrait};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,9 @@ const LIST_LIMIT: u64 = 50;
 pub struct StartRun {
     script_id: String,
     run_as: RunAs,
+    /// Values for the script's parameters, by name.
+    #[serde(default)]
+    parameters: ParameterValues,
 }
 
 /// `POST /v1/agents/{id}/script-runs`: runs one of the user's scripts on the
@@ -50,6 +53,7 @@ pub async fn start_run(
         &device_id,
         &script_id,
         request.run_as,
+        &request.parameters,
         Source::Dashboard,
     )
     .await?;

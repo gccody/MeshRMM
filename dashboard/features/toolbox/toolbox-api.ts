@@ -1,4 +1,5 @@
 import { type AuthorizedFetch, errorMessage } from "../../lib/http";
+import type { ParameterValues } from "./parameters";
 import {
   type RunAs,
   type ScriptDraft,
@@ -106,11 +107,11 @@ export async function downloadFile(authorizedFetch: AuthorizedFetch, file: Toolb
   }
 }
 
-export async function runScript(authorizedFetch: AuthorizedFetch, deviceId: string, scriptId: string, runAs: RunAs) {
+export async function runScript(authorizedFetch: AuthorizedFetch, deviceId: string, scriptId: string, runAs: RunAs, parameters: ParameterValues = {}) {
   return expect<ScriptRun>(
     await authorizedFetch(`/v1/agents/${encodeURIComponent(deviceId)}/script-runs`, {
       method: "POST",
-      ...json({ script_id: scriptId, run_as: runAs }),
+      ...json({ script_id: scriptId, run_as: runAs, parameters }),
     }),
     "The script could not be run.",
   );

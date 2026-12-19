@@ -41,7 +41,7 @@ test("script drafts explain what keeps them from saving", () => {
   assert.equal(scriptDraftProblem(draft), null);
   assert.deepEqual(scriptBody({ ...draft, folder: " Maintenance / Printers " }), {
     name: "Restart spooler", folder: "Maintenance/Printers", description: "", language: "powershell",
-    body: "Restart-Service Spooler", timeout_seconds: 300, shared: false,
+    body: "Restart-Service Spooler", timeout_seconds: 300, parameters: [], shared: false,
   });
   assert.match(scriptDraftProblem({ ...draft, name: "  " }), /name/);
   assert.match(scriptDraftProblem({ ...draft, body: " \n " }), /empty/);

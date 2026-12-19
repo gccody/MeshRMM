@@ -149,10 +149,17 @@ fn metadata(policy: &Policy) -> Value {
         "channels": policy.channel_ids.len(),
     });
     match &policy.action {
-        Action::Script { script_id, run_as } => {
+        Action::Script {
+            script_id,
+            run_as,
+            parameters,
+        } => {
             metadata["script_id"] = script_id.as_str().into();
             metadata["script_name"] = policy.script_name.clone().into();
             metadata["run_as"] = run_as.as_str().into();
+            if !parameters.is_empty() {
+                metadata["parameters"] = json!(parameters);
+            }
         }
         Action::UpdateScan | Action::Wake => {}
         Action::UpdateInstall {

@@ -360,6 +360,7 @@ async fn follow_run(client: &Client, script_id: &str, run_as: RunAs) -> anyhow::
         .json(&StartScriptRun {
             script_id: script_id.to_owned(),
             run_as,
+            parameters: Default::default(),
         })
         .send()
         .await

@@ -28,8 +28,9 @@ the same job list.
 
 The dialog chooses:
 
-- the script and the account it runs as (the signed-in user or
-  SYSTEM/root), or the file and where it goes (the signed-in user's Documents
+- the script, the account it runs as (the signed-in user or
+  SYSTEM/root) and the values for its
+  [parameters](toolbox.md#parameters), or the file and where it goes (the signed-in user's Documents
   or Public Documents, as in [the toolbox](toolbox.md#files));
 - the devices: chosen ones, every device in chosen companies, every device
   with any (or all) of chosen tags, or every device. Companies, tags and
@@ -48,8 +49,8 @@ It previews how many devices the job covers, how many will be skipped and how
 many are offline, then opens the job's page. A device's **Scripts** button
 still runs a script on that one device and shows its output in place.
 
-The job keeps the script's body, interpreter and timeout as they were when it
-started, so every device runs the same script even if someone edits it while
+The job keeps the script's body, interpreter, timeout and parameter values
+(encrypted) as they were when it started, so every device runs the same script even if someone edits it while
 the job waits for offline devices. A file job keeps the file's ID; a device
 whose turn comes after the file was deleted from the library fails.
 
@@ -244,7 +245,8 @@ runs (with the last job's result), and any problem that stopped the last
 run. A policy has:
 
 - a name and an **On** switch;
-- what it does: run a **shared** script as an account; scan for updates;
+- what it does: run a **shared** script as an account, with values for its
+  [parameters](toolbox.md#parameters) but no secrets; scan for updates;
   install the pending updates of chosen categories (or all), restarting
   never, if required or always, after a delay (see
   [patch management](patch-management.md#installing)); install chosen
@@ -407,13 +409,13 @@ All routes need a signed-in user.
 
 | Route | |
 |---|---|
-| `POST /v1/jobs` | `{script_id, run_as}`, `{file_id, destination}` or `{updates: {action: "scan"}}` / `{updates: {action: "install", categories, reboot, reboot_delay_minutes}}` or `{applications: {action, application_ids, packages, mode, inventory}}` (see [application deployment](application-deployment.md#api)), with `target` (`devices`, `companies`, `tags` or `all`; for an update of applications also `outdated`, with `packages` as `source:id`, none for any that isn't pinned), `device_ids`, `company_ids` or `tag_ids` with `tag_match` (`any`, the default, or `all`), `offline` (`skip` or `wait`) and `wait_hours`. Returns the job with its counts. `400 no_devices` if the target covers none. |
+| `POST /v1/jobs` | `{script_id, run_as, parameters}` (`parameters` maps names to values; see [parameters](toolbox.md#parameters)), `{file_id, destination}` or `{updates: {action: "scan"}}` / `{updates: {action: "install", categories, reboot, reboot_delay_minutes}}` or `{applications: {action, application_ids, packages, mode, inventory}}` (see [application deployment](application-deployment.md#api)), with `target` (`devices`, `companies`, `tags` or `all`; for an update of applications also `outdated`, with `packages` as `source:id`, none for any that isn't pinned), `device_ids`, `company_ids` or `tag_ids` with `tag_match` (`any`, the default, or `all`), `offline` (`skip` or `wait`) and `wait_hours`. Returns the job with its counts. `400 no_devices` if the target covers none. |
 | `GET /v1/jobs?policy_id=&limit=` | Jobs the user may see, newest first, with counts (50 by default, at most 200). |
 | `GET /v1/jobs/{id}` | The job with its counts. |
 | `GET /v1/jobs/{id}/devices?outcome=&after=&offset=&limit=` | `{devices, matching}`: a page of the job's devices in device ID order, those with `outcome` (one of the counts' names) or every one, from after the device ID `after` and past `offset` more (100 by default, at most 200; `limit=0` for `matching` alone). `matching` is how many have the outcome, or the job's total, on the page or not. Each device has its `outcome`, `detail`, `run_id`, `delivery_id`, `update_run_id`, `application_run_id` or `wake_id`, exit code, saved path and times, and for an application job `applications`: `[{name, outcome, error}]` for those that failed or were skipped. 404 for a job the user may not see. |
 | `POST /v1/jobs/{id}/cancel` | Cancels the devices that haven't started; returns the job with its counts. |
 | `GET /v1/automation-policies` | Policies with their latest job (`automation.manage`). |
-| `POST /v1/automation-policies`, `PUT /v1/automation-policies/{id}` | A whole policy: `name`, `enabled`, `action` (`script`, `update_scan`, `update_install`, `wake`, `app_install` or `app_update`), `script_id` and `run_as` for a script, `update_categories`, `reboot` and `reboot_delay_minutes` for an install, `applications` (`{application_ids, packages, mode}`) for an application policy, `target` with `device_ids`, `company_ids` or `tag_ids` and `tag_match`, `trigger` (`interval`, `daily`, `weekly`, `once`, `enroll`) with `interval_minutes`, `time` (`HH:MM`), `weekdays` (1 = Monday to 7), `run_at` (`YYYY-MM-DDTHH:MM`) and `time_zone` as it needs, `offline`, `catch_up_hours` and `channel_ids`. |
+| `POST /v1/automation-policies`, `PUT /v1/automation-policies/{id}` | A whole policy: `name`, `enabled`, `action` (`script`, `update_scan`, `update_install`, `wake`, `app_install` or `app_update`), `script_id`, `run_as` and `script_parameters` (names to values, no secrets) for a script, `update_categories`, `reboot` and `reboot_delay_minutes` for an install, `applications` (`{application_ids, packages, mode}`) for an application policy, `target` with `device_ids`, `company_ids` or `tag_ids` and `tag_match`, `trigger` (`interval`, `daily`, `weekly`, `once`, `enroll`) with `interval_minutes`, `time` (`HH:MM`), `weekdays` (1 = Monday to 7), `run_at` (`YYYY-MM-DDTHH:MM`) and `time_zone` as it needs, `offline`, `catch_up_hours` and `channel_ids`. |
 | `DELETE /v1/automation-policies/{id}` | |
 | `POST /v1/automation-policies/{id}/run` | Run now; returns the job. |
 
