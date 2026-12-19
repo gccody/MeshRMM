@@ -15,7 +15,7 @@ mod sys;
 
 use std::ffi::{CStr, c_int, c_uint, c_void};
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{ChromaMode, Codec};
@@ -146,6 +146,9 @@ pub(super) struct Session {
     live_bitrate: bool,
     /// Boxed: the initialization parameters are large.
     running: Option<Box<Running>>,
+    /// Whether the session counts as a user of the first session
+    /// ([`FirstSession`]), which it lets go of once destroyed.
+    after_first: bool,
 }
 
 // SAFETY: the session and its context are used by one thread at a time,
@@ -174,6 +177,22 @@ impl Session {
     /// Opens a session for `codec` and `chroma` on the first GPU. Fails
     /// when there is no NVIDIA driver, no GPU or no encoder for them.
     pub(super) fn open(codec: Codec, chroma: ChromaMode) -> anyhow::Result<Self> {
+        FirstSession::enter()?;
+        match Self::open_alone(codec, chroma) {
+            Ok(mut session) => {
+                session.after_first = true;
+                Ok(session)
+            }
+            Err(error) => {
+                FirstSession::leave();
+                Err(error)
+            }
+        }
+    }
+
+    /// [`open`](Self::open), without opening [`FirstSession`] or counting
+    /// the session as one of its users.
+    fn open_alone(codec: Codec, chroma: ChromaMode) -> anyhow::Result<Self> {
         let library = library().map_err(|error| anyhow::anyhow!("{error}"))?;
         let context = create_context(library)?;
         let mut session = Self {
@@ -187,6 +206,7 @@ impl Session {
             },
             live_bitrate: false,
             running: None,
+            after_first: false,
         };
         let mut parameters: sys::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS = sys::zeroed();
         parameters.version = sys::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
@@ -670,6 +690,16 @@ impl Drop for Session {
         let api = &self.library.api;
         if !self.encoder.is_null() {
             if let Some(running) = self.running.take() {
+                // The encoder is flushed before anything of it is freed, as
+                // `nvEncDestroyEncoder`'s documentation asks.
+                if let Some(encode) = api.encode_picture {
+                    let mut end: sys::NV_ENC_PIC_PARAMS = sys::zeroed();
+                    end.version = sys::NV_ENC_PIC_PARAMS_VER;
+                    end.encode_pic_flags = sys::NV_ENC_PIC_FLAG_EOS;
+                    // SAFETY: an end-of-stream picture carries no buffers;
+                    // in synchronous mode the call returns once flushed.
+                    unsafe { encode(self.encoder, &mut end) };
+                }
                 // SAFETY: the buffers and resources belong to this session
                 // and are no longer locked or mapped.
                 unsafe {
@@ -694,6 +724,63 @@ impl Drop for Session {
                 // SAFETY: the session is open and nothing uses it now.
                 unsafe { destroy(self.encoder) };
             }
+        }
+        if self.after_first {
+            FirstSession::leave();
+        }
+    }
+}
+
+/// The session opened before the process's other NVENC sessions and
+/// destroyed after them: one of the smallest pictures, which encodes
+/// nothing.
+///
+/// NVIDIA's driver keeps the first of the sessions open together in a
+/// thread of its own, in `libnvcuvid`, after it is destroyed: destroying it
+/// while another session is open crashes the process about a second later,
+/// as when one viewer's stream stops while another's goes on (NVIDIA's bug
+/// 6610402, in drivers from 520 to at least 620). Sessions destroyed in the
+/// reverse of the order they opened are safe, so the first is one that
+/// waits for all the others. It is not kept for the life of the process:
+/// with a session open at exit, `libnvcuvid` can hang the process as it
+/// ends.
+struct FirstSession {
+    session: Option<Session>,
+    /// The sessions open after it.
+    users: usize,
+}
+
+static FIRST_SESSION: Mutex<FirstSession> = Mutex::new(FirstSession {
+    session: None,
+    users: 0,
+});
+
+impl FirstSession {
+    /// Counts a session about to open, opening the first session unless it
+    /// is open.
+    fn enter() -> anyhow::Result<()> {
+        let mut first = FIRST_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        if first.session.is_none() {
+            let mut session = Session::open_alone(Codec::H264, ChromaMode::Yuv420)
+                .context("could not open the first NVENC session")?;
+            let (width, height) = session.limits().min;
+            session
+                .initialize(width.max(2), height.max(2), 30, 100_000)
+                .context("could not start the first NVENC session")?;
+            first.session = Some(session);
+        }
+        first.users += 1;
+        Ok(())
+    }
+
+    /// Counts a session destroyed or never opened, destroying the first
+    /// session after the last.
+    fn leave() {
+        let mut first = FIRST_SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        first.users = first.users.saturating_sub(1);
+        if first.users == 0 {
+            // Opened alone, it leaves nothing to count.
+            drop(first.session.take());
         }
     }
 }
@@ -1114,5 +1201,57 @@ fn configure(
             hevc.idr_period = sys::NVENC_INFINITE_GOPLENGTH;
             hevc.vui = vui;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session of the smallest size the GPU encodes, or `None` without
+    /// NVENC.
+    fn smallest() -> Option<Session> {
+        let mut session = match Session::open(Codec::H264, ChromaMode::Yuv420) {
+            Ok(session) => session,
+            Err(error) => {
+                eprintln!("skipped: {error:#}");
+                return None;
+            }
+        };
+        let (width, height) = session.limits().min;
+        session
+            .initialize(width.max(2), height.max(2), 30, 100_000)
+            .unwrap();
+        Some(session)
+    }
+
+    #[test]
+    fn a_session_destroyed_while_a_later_one_is_open_leaves_the_process_running() {
+        // NVIDIA's bug 6610402: destroying the process's first session
+        // while another is open crashed it about a second later.
+        let Some(first) = smallest() else {
+            return;
+        };
+        let Some(second) = smallest() else {
+            return;
+        };
+        drop(first);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        drop(second);
+    }
+
+    #[test]
+    fn sessions_opened_after_all_others_closed_are_as_safe() {
+        // Every session closed, the next ones open a new first session.
+        let Some(alone) = smallest() else {
+            return;
+        };
+        drop(alone);
+        let (Some(first), Some(second)) = (smallest(), smallest()) else {
+            return;
+        };
+        drop(first);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        drop(second);
     }
 }
