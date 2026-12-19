@@ -421,8 +421,11 @@ yet.
   from NVIDIA's proprietary driver, version 520 or later, when a stream
   starts (`libnvidia-encode.so.1` and `libcuda.so.1`; nothing is linked at
   build time), and encodes H.264 or H.265, in 4:4:4 where the GPU can, at up
-  to 60 FPS (`agent/src/remote/linux/encoder/nvenc.rs`). Without NVENC it
-  tries VA-API (`libva.so.2` and `libva-drm.so.2`, also loaded at runtime)
+  to 60 FPS (`agent/src/remote/linux/encoder/nvenc.rs`). While it encodes,
+  it holds one more NVENC session, of the smallest picture, opened before
+  the others and closed after them: NVIDIA's drivers since 520 crash a
+  process that closes the first of its open sessions while another is open
+  (NVIDIA's bug 6610402). Without NVENC it tries VA-API (`libva.so.2` and `libva-drm.so.2`, also loaded at runtime)
   on each render node, which reaches Intel's and AMD's encoders, for H.264
   or H.265 4:2:0 at up to 60 FPS (`agent/src/remote/linux/encoder/vaapi.rs`).
   Without either, and for any profile a hardware encoder once failed on in

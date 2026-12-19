@@ -61,6 +61,7 @@ pub(super) const NV_ENC_PIC_TYPE_I: u32 = 2;
 pub(super) const NV_ENC_PIC_TYPE_IDR: u32 = 3;
 pub(super) const NV_ENC_PIC_FLAG_FORCEIDR: u32 = 0x2;
 pub(super) const NV_ENC_PIC_FLAG_OUTPUT_SPSPPS: u32 = 0x4;
+pub(super) const NV_ENC_PIC_FLAG_EOS: u32 = 0x8;
 pub(super) const NVENC_INFINITE_GOPLENGTH: u32 = u32::MAX;
 
 pub(super) const NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED: u32 = 5;
