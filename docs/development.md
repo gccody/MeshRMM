@@ -55,6 +55,19 @@ machine they run on.
 `cargo build` and `cargo test` without `-p` cover the Agent and the viewer
 only. Name the server: `cargo build -p meshrmm-server`.
 
+The release workflow and the build scripts below use the `dist` profile:
+`release` plus link-time optimization across crates, about twice as long to
+build and a fifth smaller. For a quick optimized build to test, use
+`cargo build --release`. Both strip symbols, so a panic reports its message,
+file and line, but a `RUST_BACKTRACE` backtrace has no function names.
+
+On Linux, debug builds keep their debuginfo in `.dwo` files in `target/`
+rather than in each binary (`.cargo/config.toml`), so a debug binary copied
+to another machine has no line numbers in its backtraces. `target/` keeps
+every build it has ever made, and grows by gigabytes as dependencies change:
+`cargo sweep --time 14` (from `cargo install cargo-sweep`) removes what
+hasn't been used in two weeks, and `cargo clean` everything.
+
 ## Run a server locally
 
 Build the website, then run the server in proxy mode with a throwaway data
@@ -216,6 +229,9 @@ node --test scripts/*.test.mjs
 
 The server's integration tests start it in-process and drive its HTTP and
 WebSocket APIs with fake Agents and viewers and a fake identity provider.
+They are one test binary, `server/tests/integration/`, with a module per
+area, since each binary links the whole server; run one area's tests with
+`cargo test -p meshrmm-server --test integration files::`.
 They run on SQLite, and also on PostgreSQL when `MESHRMM_TEST_POSTGRES_URL`
 names a server where they may create databases, for example
 `postgres://postgres:postgres@localhost:5432/postgres`. Without it they skip
@@ -235,7 +251,7 @@ directories in memory: `TMPDIR=/dev/shm cargo test --locked -p
 meshrmm-server` takes about half as long. The script above and CI do that
 already, and CI keeps its PostgreSQL's data in memory as well.
 
-`tests/schema_parity.rs` checks that the two backends' migrations make the
+`tests/integration/schema_parity.rs` checks that the two backends' migrations make the
 same tables and columns; change both `server/migrations/sqlite` and
 `server/migrations/postgres` together.
 

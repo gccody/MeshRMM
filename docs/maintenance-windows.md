@@ -229,7 +229,7 @@ Jobs carry whether they are a policy's scheduled run (`jobs.scheduled`, set
 by a schedule or an enrollment), which is what maintenance skips, at
 planning and again when the dispatcher would start a device.
 
-Tests are in `server/tests/maintenance_windows.rs`: every kind of alert held
+Tests are in `server/tests/integration/maintenance_windows.rs`: every kind of alert held
 back and judged again, scheduled runs skipped and recorded and manual runs
 not, start and end timing, companies, tags and every device, maintenance
 policies on time, late and missed, install windows, permissions, the audit

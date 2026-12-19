@@ -294,7 +294,7 @@ check, which only makes the Agent check again and isn't audited.
 
 ## Tests
 
-`cargo test -p meshrmm-server --test security` covers postures reported
+`cargo test -p meshrmm-server --test integration security::` covers postures reported
 over a real control connection, unchanged reports that write nothing,
 recovery keys sealed at rest, kept after removal and revealed with the
 permission (including roles limited to some companies), the audit

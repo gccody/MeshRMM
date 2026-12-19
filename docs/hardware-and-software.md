@@ -220,7 +220,7 @@ only makes the Agent collect again, so it isn't audited.
 
 ## Tests
 
-`cargo test -p meshrmm-server --test system_info` exercises snapshots posted
+`cargo test -p meshrmm-server --test integration system_info::` exercises snapshots posted
 over HTTPS beside a real control connection (one that trickles in for longer
 than the control connection's silence limit, one that stalls, oversized and
 unauthenticated ones), refreshes, change tracking, searches and

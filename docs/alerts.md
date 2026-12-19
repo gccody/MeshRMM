@@ -307,7 +307,7 @@ and the website reads its lists again. Monitor results arrive as
 - `cargo test -p meshrmm-server --lib` covers rule
   validation, the judging of each condition, and webhook bodies and
   signatures.
-- `cargo test -p meshrmm-server --test alerts` runs on SQLite and
+- `cargo test -p meshrmm-server --test integration alerts::` runs on SQLite and
   PostgreSQL: raising, acknowledging and resolving, notifications to a
   webhook receiver, restarts, company scope, script failures and lost runs,
   permissions, and email and webhook channels. `--test applications` covers

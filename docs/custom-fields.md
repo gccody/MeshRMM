@@ -253,7 +253,7 @@ See [the API](api.md#custom-fields) for the routes.
 
 ## Tests
 
-- `cargo test -p meshrmm-server --test custom_fields`, on SQLite and
+- `cargo test -p meshrmm-server --test integration custom_fields::`, on SQLite and
   PostgreSQL: definitions and who may change them, each type's checks,
   inheritance, secrets sealed in the database, masked everywhere and
   revealed only with the permission and on the record, the filter, bulk

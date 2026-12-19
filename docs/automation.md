@@ -513,7 +513,7 @@ should read the lists again.
 
 - `cargo test -p meshrmm-server automation` runs the unit tests for
   schedules, outcomes and policy checks.
-- `cargo test -p meshrmm-server --test automation`, on SQLite and
+- `cargo test -p meshrmm-server --test integration automation::`, on SQLite and
   PostgreSQL: jobs across platforms with skips, waiting and expiry,
   cancelling, the dispatcher's limits (growing with the connected Agents,
   each class's ceiling, small jobs beside large ones, wakes however full),
@@ -531,7 +531,7 @@ should read the lists again.
   starts its devices. A connected device whose command backlog is full
   stays queued and starts once it has room, while one that went offline is
   still missed.
-- `cargo test -p meshrmm-server --test job_creation`, on SQLite and
+- `cargo test -p meshrmm-server --test integration job_creation::`, on SQLite and
   PostgreSQL, pauses the creation of a job on 2,500 devices between its
   transactions: each writes at most 1,000 devices, and the counts and
   audit event are of the whole job. While it is paused, passes start,
@@ -541,7 +541,7 @@ should read the lists again.
   firing stopped part-way fires once on the next pass. A device deleted
   during creation is missed or left out, and a policy deleted during its
   firing starts nothing.
-- `cargo test -p meshrmm-server --test job_outcomes` keeps the old way of
+- `cargo test -p meshrmm-server --test integration job_outcomes::` keeps the old way of
   working out each device's outcome, by joining it to its run, and checks
   that the stored outcomes and the counts say the same for a job of each
   kind through every change: starting, each kind of report, timeouts,
@@ -551,7 +551,7 @@ should read the lists again.
   devices the counts put in it, and pages by `after` and by `offset`
   neither repeat nor miss one; through the API too, where a user who may
   not see the job gets 404.
-- `cargo test -p meshrmm-server --test query_plans` checks that a job's
+- `cargo test -p meshrmm-server --test integration query_plans::` checks that a job's
   counts, the dispatcher's reads and the write of a report into its job
   device find the job's devices by index, never the run tables, and that a
   page of a job's devices (every one, queued, waiting, succeeded, failed or

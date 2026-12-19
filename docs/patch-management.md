@@ -381,7 +381,7 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
 
 ## Tests
 
-- `cargo test -p meshrmm-server --test updates`, on SQLite and PostgreSQL:
+- `cargo test -p meshrmm-server --test integration updates::`, on SQLite and PostgreSQL:
   scans, pending lists and first-seen times, scans and installs from the
   website with progress and outcomes, pacman and unsupported devices, update
   jobs and policies, the three alert conditions, lost runs, the setting and

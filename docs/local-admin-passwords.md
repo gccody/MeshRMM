@@ -362,7 +362,7 @@ never got.
 
 ## Tests
 
-- `cargo test -p meshrmm-server --test local_admin_passwords`, on SQLite
+- `cargo test -p meshrmm-server --test integration local_admin_passwords::`, on SQLite
   and PostgreSQL: policies and who may change them, which policy manages a
   device, a rotation confirmed, failed, and unanswered with both passwords
   kept and the same one sent again, rotations on schedule, after a reveal

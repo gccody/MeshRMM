@@ -153,6 +153,6 @@ by `Access::of`. `Authorized` (every request's caller) carries it, with
 `require_device` and `require_company` for single items (`403` without the
 permission anywhere, `404` out of reach) and `devices_condition` and
 `companies_condition` for SQL filters, so lists are filtered in one query.
-`server/tests/company_scope.rs` covers a limited technician across the
-device-facing routes, and `server/tests/query_plans.rs` the indexes the
+`server/tests/integration/company_scope.rs` covers a limited technician across the
+device-facing routes, and `server/tests/integration/query_plans.rs` the indexes the
 filtered queries use.

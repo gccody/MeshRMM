@@ -118,7 +118,7 @@ them, so congestion control slows the session down instead of building up
 delay. Relays pass datagrams to each other inside the server, so two
 tunneled peers connect even when the relay ports are closed to the internet.
 The code is `crates/signaling-client/src/relay.rs` and
-`server/src/turn/tunnel.rs`; `server/tests/remote_sessions.rs` connects two
+`server/src/turn/tunnel.rs`; `server/tests/integration/remote_sessions.rs` connects two
 WebRTC peers that have only their tunnels.
 
 ### TURN over TLS
@@ -157,7 +157,7 @@ permissions well within that, and when a write to it takes 10 seconds.
 Datagrams for a browser that doesn't keep up are dropped past a short
 backlog, as for a tunnel. The code is `server/src/serve.rs`,
 `server/src/turn/stream.rs` and, for the framing, `crates/turn-stream`;
-`server/tests/tls.rs` allocates and relays over TLS beside HTTP/1.1 and HTTP/2
+`server/tests/integration/tls.rs` allocates and relays over TLS beside HTTP/1.1 and HTTP/2
 on one listener.
 
 ### Channels
@@ -184,7 +184,7 @@ input.
   backends. Queries are written once with `sea-query` and run through `sqlx`,
   because the backend is chosen at run time. Each backend has its own
   migrations directory (`migrations/sqlite`, `migrations/postgres`), kept in
-  step by `tests/schema_parity.rs`. The server applies migrations when it
+  step by `tests/integration/schema_parity.rs`. The server applies migrations when it
   starts. On SQLite every transaction and every statement other than a
   `SELECT` goes through one writer connection, so writes queue in the server
   instead of contending for SQLite's lock; `SELECT`s go to a pool of
@@ -409,7 +409,7 @@ keep the schedule themselves (see [patch management](patch-management.md)). The 
 saved (`settings::Cache` on `AppState`), the monitor rules for 15 seconds,
 and a device's update status is read only while a website listens for it.
 `Database::counts` counts statements, writes and transactions, which
-`server/tests/realtime.rs` holds the connect to.
+`server/tests/integration/realtime.rs` holds the connect to.
 
 ### Sign-in and permissions
 
@@ -454,7 +454,7 @@ eight. An account is kept only for the access generation it was loaded in
 its response is sent, so the next request reads the database again, and a
 load that raced a change isn't kept. Entries also last at most 30 seconds,
 for changes made outside the server; past 1,000 users the oldest go.
-`server/tests/request_authentication.rs` holds a warm request to one
+`server/tests/integration/request_authentication.rs` holds a warm request to one
 statement.
 
 Roles are built from these permissions (`server/src/rbac.rs`):

@@ -263,7 +263,7 @@ signals, `parse` for the system tools' output, and `registry`). Server:
 
 - `cargo test -p meshrmm-protocol-types tools` covers the wire types and
   the size bounds.
-- `cargo test -p meshrmm-server --test tools` runs on SQLite and
+- `cargo test -p meshrmm-server --test integration tools::` runs on SQLite and
   PostgreSQL: lists and changes through a stand-in Agent, who may do what,
   API tokens, the audit log with failed and unconfirmed changes, offline and
   busy devices, the per-device bound and bad requests.
@@ -274,7 +274,7 @@ signals, `parse` for the system tools' output, and `registry`). Server:
   Control Manager's services. `--ignored` on Linux lists systemd's units,
   and, as root, starts, restarts, stops, masks and unmasks a throwaway unit
   it makes in `/run/systemd/system` and removes.
-- `cargo test -p meshrmm-server --test registry` covers the registry's
+- `cargo test -p meshrmm-server --test integration registry::` covers the registry's
   routes the same way, that the audit log never holds the data written,
   bad paths, names and data refused before the device is asked, and a Linux
   device answered without asking it.

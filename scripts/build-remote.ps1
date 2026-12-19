@@ -9,7 +9,7 @@ Set-StrictMode -Version Latest
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $manifestPath = Join-Path $repositoryRoot 'remote\Cargo.toml'
-$sourceExecutable = Join-Path $repositoryRoot 'target\release\meshrmm-remote.exe'
+$sourceExecutable = Join-Path $repositoryRoot 'target\dist\meshrmm-remote.exe'
 $distributionDirectory = Join-Path $repositoryRoot 'dist\remote'
 $destinationExecutable = Join-Path $distributionDirectory 'meshrmm-remote.exe'
 $downloadDirectory = Join-Path $repositoryRoot 'dist\downloads'
@@ -17,7 +17,7 @@ $downloadExecutable = Join-Path $downloadDirectory 'meshrmm-remote-windows-x64.e
 $artifactsWriter = Join-Path $PSScriptRoot 'release-artifacts.mjs'
 
 . (Join-Path $PSScriptRoot 'use-cmake.ps1')
-& cargo build --locked --release --manifest-path $manifestPath
+& cargo build --locked --profile dist --manifest-path $manifestPath
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

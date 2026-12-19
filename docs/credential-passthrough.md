@@ -372,7 +372,7 @@ under `settings.manage`.
 
 ## Tests
 
-- `cargo test -p meshrmm-server --test credentials`, on SQLite and
+- `cargo test -p meshrmm-server --test integration credentials::`, on SQLite and
   PostgreSQL: who may list, add, change and delete credentials, passwords
   sealed in the database and never returned or audited, the session's
   listing and its reasons, and fills: refused without the setting, the

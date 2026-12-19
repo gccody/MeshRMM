@@ -403,7 +403,7 @@ and `files/` (`account`, `listing`, `operations`, `uploads`, `transfer`,
 ## Tests
 
 - `cargo test -p meshrmm-protocol-types files` covers the wire types.
-- `cargo test -p meshrmm-server --test files` runs on SQLite and PostgreSQL:
+- `cargo test -p meshrmm-server --test integration files::` runs on SQLite and PostgreSQL:
   listings and changes through a stand-in Agent, who may do what as whom,
   API tokens, downloads streamed, checked, resumed and aborted, archives,
   uploads interrupted and resumed, checksum and disk-full failures, the
