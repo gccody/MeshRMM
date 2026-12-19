@@ -34,7 +34,7 @@ tickets, so a client that reconnects resumes its session: the handshake
 still exchanges fresh keys, but skips the certificate and its signature.
 The ticket keys are random, kept only in memory, and replaced every 6 hours;
 a ticket is good for 12 hours at most. The server accepts no early (0-RTT)
-data. `server/tests/tls.rs` checks that a second connection resumes.
+data. `server/tests/integration/tls.rs` checks that a second connection resumes.
 
 ## The peer connection
 

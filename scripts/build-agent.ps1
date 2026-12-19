@@ -9,7 +9,7 @@ Set-StrictMode -Version Latest
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $manifestPath = Join-Path $repositoryRoot 'agent\Cargo.toml'
-$sourceExecutable = Join-Path $repositoryRoot 'target\release\meshrmm-agent.exe'
+$sourceExecutable = Join-Path $repositoryRoot 'target\dist\meshrmm-agent.exe'
 $distributionDirectory = Join-Path $repositoryRoot 'dist\agent'
 $destinationExecutable = Join-Path $distributionDirectory 'meshrmm-agent.exe'
 $downloadDirectory = Join-Path $repositoryRoot 'dist\downloads'
@@ -20,7 +20,7 @@ $downloadExecutable = Join-Path $downloadDirectory "meshrmm-agent-windows-$archi
 $artifactsWriter = Join-Path $PSScriptRoot 'release-artifacts.mjs'
 
 . (Join-Path $PSScriptRoot 'use-cmake.ps1')
-& cargo build --locked --release --manifest-path $manifestPath
+& cargo build --locked --profile dist --manifest-path $manifestPath
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

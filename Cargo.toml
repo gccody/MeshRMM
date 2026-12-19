@@ -76,7 +76,15 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
-[profile.server-release]
+# Panics still report their file and line; only RUST_BACKTRACE frames lose
+# their function names. A third of the Agent was its symbol table.
+[profile.release]
+strip = "symbols"
+
+# What the release workflow and the packaging scripts ship: about twice as long
+# to build as `release` and a fifth smaller; LTO across crates usually makes it
+# faster too.
+[profile.dist]
 inherits = "release"
 codegen-units = 1
-lto = true
+lto = "fat"

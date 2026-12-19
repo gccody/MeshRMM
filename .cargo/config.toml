@@ -1,0 +1,7 @@
+# Debug builds keep their debuginfo in .dwo files beside each crate's objects
+# instead of copying it into every binary that links them: a server test binary
+# is about a third the size, and links faster. Backtraces and gdb read the .dwo
+# files, so a debug binary copied to another machine has no line numbers.
+# macOS already works this way, and Windows (MSVC) refuses this value.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-Csplit-debuginfo=unpacked"]

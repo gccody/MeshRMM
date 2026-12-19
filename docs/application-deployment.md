@@ -645,7 +645,7 @@ application history. A deleted device's packages go with it; its runs stay.
   --ignored` scans the computer it runs on, read-only.
 - `cargo test -p meshrmm-protocol-types` covers package ID and version
   rules, version comparison and name matching.
-- `cargo test -p meshrmm-server --test applications`, on SQLite and
+- `cargo test -p meshrmm-server --test integration applications::`, on SQLite and
   PostgreSQL, covers:
   - the library's checks and permissions, including `scripts.run` for
     custom installers;

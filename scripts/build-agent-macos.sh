@@ -17,7 +17,7 @@ CODESIGN_IDENTITY=$(meshrmm_codesign_identity)
 VERSION=$(node "$ROOT_DIR/scripts/release-config.mjs" version)
 
 for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --locked --release --target "$TARGET" --manifest-path "$ROOT_DIR/agent/Cargo.toml"
+    cargo build --locked --profile dist --target "$TARGET" --manifest-path "$ROOT_DIR/agent/Cargo.toml"
 done
 
 APP_DIR="$ROOT_DIR/dist/agent-macos/MeshRMM Agent.app"
@@ -25,8 +25,8 @@ CONTENTS_DIR="$APP_DIR/Contents"
 rm -rf -- "$APP_DIR"
 mkdir -p -- "$CONTENTS_DIR/MacOS" "$CONTENTS_DIR/Resources"
 lipo -create -output "$CONTENTS_DIR/MacOS/meshrmm-agent" \
-    "$ROOT_DIR/target/aarch64-apple-darwin/release/meshrmm-agent" \
-    "$ROOT_DIR/target/x86_64-apple-darwin/release/meshrmm-agent"
+    "$ROOT_DIR/target/aarch64-apple-darwin/dist/meshrmm-agent" \
+    "$ROOT_DIR/target/x86_64-apple-darwin/dist/meshrmm-agent"
 cp -- "$ROOT_DIR/THIRD_PARTY_NOTICES.txt" "$CONTENTS_DIR/Resources/THIRD_PARTY_NOTICES.txt"
 
 cat > "$CONTENTS_DIR/Info.plist" <<PLIST

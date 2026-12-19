@@ -252,11 +252,11 @@ jobs:
         with:
           shared-key: server-${{ matrix.arch }}-musl
       - name: Build the static server with the website
-        run: cargo zigbuild --locked --profile server-release -p meshrmm-server --target ${{ matrix.arch }}-unknown-linux-musl
+        run: cargo zigbuild --locked --profile dist -p meshrmm-server --target ${{ matrix.arch }}-unknown-linux-musl
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: server-${{ matrix.arch }}-${{ needs.validate.outputs.version }}
-          path: target/${{ matrix.arch }}-unknown-linux-musl/server-release/meshrmm-server
+          path: target/${{ matrix.arch }}-unknown-linux-musl/dist/meshrmm-server
           if-no-files-found: error
           retention-days: 14
 

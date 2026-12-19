@@ -197,7 +197,7 @@ delivered. Behind a proxy that limits request bodies, keep
 - `cargo test -p meshrmm-protocol-types`, `-p meshrmm-agent` and
   `-p meshrmm-remote` cover validation, the run and delivery helpers, the
   toolbox menu and the output report.
-- `cargo test -p meshrmm-server --test toolbox` runs on SQLite and PostgreSQL:
+- `cargo test -p meshrmm-server --test integration toolbox::` runs on SQLite and PostgreSQL:
   private and shared items and who may change them, checked uploads,
   downloads, runs and deliveries through a connected Agent, Agent reports,
   and lost runs and deliveries.

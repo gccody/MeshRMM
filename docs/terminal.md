@@ -220,7 +220,7 @@ and the relay), `server/src/api/terminals.rs`. Agent:
 ## Tests
 
 - `cargo test -p meshrmm-protocol-types terminal` covers the wire types.
-- `cargo test -p meshrmm-server --test terminals` runs on SQLite and
+- `cargo test -p meshrmm-server --test integration terminals::` runs on SQLite and
   PostgreSQL: who may open a terminal, the relay both ways, acknowledgements,
   every way a terminal ends, the limits, the setting and the audit log.
 - `cargo test -p meshrmm-agent terminal` starts real shells on a

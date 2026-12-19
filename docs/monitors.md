@@ -342,7 +342,7 @@ carries `output`, `notified` and the `remediation_*` columns;
 - `cargo test -p meshrmm-protocol-types` covers validating checks.
 - `cargo test -p meshrmm-server --lib` covers the monitor and self-healing
   settings and their wording, and turning script runs into attempts.
-- `cargo test -p meshrmm-server --test monitors` runs on SQLite and
+- `cargo test -p meshrmm-server --test integration monitors::` runs on SQLite and
   PostgreSQL: monitors reaching Agents on connect and after changes, with
   what the server holds of their results and for how many statements,
   results raising and resolving alerts with thresholds, a message of

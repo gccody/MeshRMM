@@ -31,16 +31,16 @@ if [ -n "$CONFIG_PATH" ] && [ ! -f "$CONFIG_PATH" ]; then
 fi
 
 if [ -n "$BUILD_TARGET" ]; then
-    cargo build --locked --release --target "$BUILD_TARGET" --manifest-path "$ROOT_DIR/remote/Cargo.toml"
-    SOURCE_EXECUTABLE="$ROOT_DIR/target/$BUILD_TARGET/release/meshrmm-remote"
+    cargo build --locked --profile dist --target "$BUILD_TARGET" --manifest-path "$ROOT_DIR/remote/Cargo.toml"
+    SOURCE_EXECUTABLE="$ROOT_DIR/target/$BUILD_TARGET/dist/meshrmm-remote"
     case "$BUILD_TARGET" in
         aarch64-apple-darwin) UPDATE_TARGET=client-macos-arm64 ; OUTPUT_DIRECTORY=dist/remote-macos ;;
         x86_64-apple-darwin) UPDATE_TARGET=client-macos-x64 ; OUTPUT_DIRECTORY=dist/remote-macos-x64 ;;
         *) echo "Unsupported macOS build target: $BUILD_TARGET" >&2; exit 1 ;;
     esac
 else
-    cargo build --locked --release --manifest-path "$ROOT_DIR/remote/Cargo.toml"
-    SOURCE_EXECUTABLE="$ROOT_DIR/target/release/meshrmm-remote"
+    cargo build --locked --profile dist --manifest-path "$ROOT_DIR/remote/Cargo.toml"
+    SOURCE_EXECUTABLE="$ROOT_DIR/target/dist/meshrmm-remote"
     OUTPUT_DIRECTORY=dist/remote-macos
     case "$(uname -m)" in
         arm64) UPDATE_TARGET=client-macos-arm64 ;;

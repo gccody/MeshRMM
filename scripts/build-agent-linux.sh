@@ -30,10 +30,10 @@ for ARCH in "$@"; do
             exit 1
             ;;
     esac
-    cargo zigbuild --locked --release -p meshrmm-agent --target "$TARGET.$GLIBC" \
+    cargo zigbuild --locked --profile dist -p meshrmm-agent --target "$TARGET.$GLIBC" \
         --manifest-path "$ROOT_DIR/Cargo.toml"
     OUTPUT="$DOWNLOAD_DIR/meshrmm-agent-linux-$ARCH"
-    cp -- "$ROOT_DIR/target/$TARGET/release/meshrmm-agent" "$OUTPUT"
+    cp -- "$ROOT_DIR/target/$TARGET/dist/meshrmm-agent" "$OUTPUT"
     chmod 755 "$OUTPUT"
     echo "Built the Linux Agent: $OUTPUT"
 done
