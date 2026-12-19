@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use sea_query::{Expr, ExprTrait, Query};
 
-use super::{Failure, Notification};
+use super::{Failure, Notification, digest};
 use crate::{
     db::{
         self, Executor,
@@ -64,7 +64,7 @@ pub const DIGEST_MAX_LINES: usize = 300;
 /// Emails `notifications`, in order, to each recipient separately, so nobody
 /// sees the others' addresses. The recipients are looked up once and the
 /// messages share an SMTP connection. More than [`DIGEST_THRESHOLD`] become
-/// one [`digest`] for each recipient.
+/// one [`digest`] for each recipient, listing up to [`DIGEST_MAX_LINES`].
 pub async fn send(
     state: &AppState,
     channel_id: &str,
@@ -85,18 +85,23 @@ pub async fn send(
             "nobody receives this channel: its users and roles have no enabled accounts",
         ));
     }
-    let messages = if notifications.len() > DIGEST_THRESHOLD {
-        vec![digest(
+    let digested;
+    let messages: Vec<&Notification> = if notifications.len() > DIGEST_THRESHOLD {
+        digested = digest(
             notifications,
             &settings.instance_name,
             &state.config.public_origin(),
-        )]
+            "email",
+            DIGEST_MAX_LINES,
+        );
+        vec![&digested]
     } else {
-        notifications
-            .iter()
-            .map(|notification| (notification.summary.clone(), notification.body.clone()))
-            .collect()
+        notifications.to_vec()
     };
+    let messages: Vec<(&str, String)> = messages
+        .iter()
+        .map(|notification| (notification.summary.as_str(), notification.text()))
+        .collect();
     let mut failed = BTreeSet::new();
     for (subject, body) in &messages {
         for to in &recipients {
@@ -121,51 +126,27 @@ pub async fn send(
     }
 }
 
-/// One email's subject and body for many notifications: how many, and each
-/// one's summary, up to [`DIGEST_MAX_LINES`] of them.
-pub fn digest(
-    notifications: &[&Notification],
-    instance_name: &str,
-    origin: &str,
-) -> (String, String) {
-    let count = notifications.len();
-    let event = notifications
-        .first()
-        .map(|first| first.event)
-        .filter(|event| notifications.iter().all(|other| other.event == *event));
-    let what = match event {
-        Some("alert.raised") => "alerts raised",
-        Some("alert.resolved") => "alerts resolved",
-        _ => "notifications",
-    };
-    let subject = format!("{count} {what} on {instance_name}");
-    let mut body = format!(
-        "{count} notifications from {instance_name} came at once, so they are listed in this one email:\n\n"
-    );
-    for notification in notifications.iter().take(DIGEST_MAX_LINES) {
-        body.push_str(&notification.summary);
-        body.push('\n');
-    }
-    if count > DIGEST_MAX_LINES {
-        body.push_str(&format!("and {} more\n", count - DIGEST_MAX_LINES));
-    }
-    body.push_str(&format!("\nSee them at {origin}\n"));
-    (subject, body)
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::Map;
 
     use super::*;
+    use crate::notifications::Tone;
 
     fn notification(event: &'static str, summary: String) -> Notification {
         Notification {
             event,
             summary,
             body: String::new(),
+            tone: Tone::Warning,
+            link: None,
             data: Map::new(),
         }
+    }
+
+    fn email_digest(notifications: &[&Notification], origin: &str) -> (String, String, Tone) {
+        let digest = digest(notifications, "Acme IT", origin, "email", DIGEST_MAX_LINES);
+        (digest.summary.clone(), digest.text(), digest.tone)
     }
 
     #[test]
@@ -174,7 +155,7 @@ mod tests {
             .map(|n| notification("alert.raised", format!("Critical: Offline on PC-{n}")))
             .collect();
         let all: Vec<_> = raised.iter().collect();
-        let (subject, body) = digest(&all, "Acme IT", "https://rmm.example.com");
+        let (subject, body, _) = email_digest(&all, "https://rmm.example.com");
         assert_eq!(subject, "307 alerts raised on Acme IT");
         assert!(body.starts_with("307 notifications from Acme IT"), "{body}");
         assert!(body.contains("\nCritical: Offline on PC-0\nCritical: Offline on PC-1\n"));
@@ -183,11 +164,16 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains("PC-300"));
-        assert!(body.ends_with("See them at https://rmm.example.com\n"));
+        assert!(body.ends_with("\nSee them: https://rmm.example.com/alerts\n"));
 
-        let mixed = notification("job.failed", "A job failed".into());
-        let (subject, body) = digest(&[&raised[0], &mixed], "Acme IT", "https://x");
+        let mixed = Notification {
+            tone: Tone::Critical,
+            ..notification("job.failed", "A job failed".into())
+        };
+        let (subject, body, tone) = email_digest(&[&raised[0], &mixed], "https://x");
         assert_eq!(subject, "2 notifications on Acme IT");
         assert!(!body.contains("more"));
+        assert!(body.ends_with("\nSee them: https://x\n"), "{body}");
+        assert_eq!(tone, Tone::Critical, "the most severe");
     }
 }

@@ -826,8 +826,8 @@ Then, in the website:
   holds `api_tokens.manage`.
 - **Settings** holds the company's remote-session policy and how long an
   idle [terminal](terminal.md) stays open.
-- **Alerts** holds the alert rules and the email and webhook channels they
-  notify. Email channels need email set up. See [alerts](alerts.md).
+- **Alerts** holds the alert rules and the channels they notify: email,
+  webhooks, and chat and push services. Email channels need email set up. See [alerts](alerts.md).
 - **Devices → Add device** downloads a Windows installer or shows the macOS
   or Linux install command, each for one computer within 30 minutes. For a
   rollout through Group Policy, an MDM or a script, **Deployment tokens**

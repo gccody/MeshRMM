@@ -1,7 +1,8 @@
-//! Webhook channels: a JSON POST to the channel's URL.
+//! Webhook channels: a JSON POST to the channel's URL. Also [`post`], which
+//! sends every webhook and service request.
 //!
 //! The body is the notification's data in an envelope:
-//! `{"event", "delivery_id", "sent_at", "server", "summary", "text", ...}`.
+//! `{"event", "delivery_id", "sent_at", "server", "summary", "text", "url", ...}`.
 //! `text` repeats the summary for chat services that show that field. With a
 //! signing secret, `X-MeshRMM-Signature` is `sha256=` and the hex
 //! HMAC-SHA256 of `<X-MeshRMM-Timestamp>.<body>` keyed with the secret, so
@@ -26,11 +27,18 @@ pub const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(5 * 60),
 ];
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest a receiver's `Retry-After` can make a retry wait.
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How much of a failed request's answer is read, to say why it failed.
+const MAX_ANSWER_BYTES: usize = 8 * 1024;
+/// How much of that answer an error message quotes.
+const MAX_EXPLANATION_CHARS: usize = 200;
 pub const MAX_URL_LENGTH: usize = 2048;
 pub const MAX_SECRET_LENGTH: usize = 256;
 
-/// The client for every webhook. It never follows redirects, so a receiver
-/// can't send the request, and its signature, somewhere else.
+/// The client for every webhook and service. It never follows redirects, so
+/// a receiver can't send the request, and its signature or token, somewhere
+/// else.
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
@@ -74,6 +82,7 @@ pub fn body(notification: &Notification, delivery_id: &str, sent_at: i64, server
         "server": server,
         "summary": notification.summary,
         "text": notification.summary,
+        "url": notification.link.as_ref().map(|link| link.url.as_str()),
     });
     if let Value::Object(fields) = &mut body {
         for (key, value) in &notification.data {
@@ -92,29 +101,67 @@ pub fn signature(secret: &[u8], timestamp: i64, body: &[u8]) -> String {
     format!("sha256={}", hex(&mac.finalize().into_bytes()))
 }
 
-/// Posts `notification` to `url` once. A 2xx answer is success; a network
-/// error, a 5xx, 408 or 429 may succeed later.
-pub async fn send(
+/// An HTTP POST, as [`post`] sends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub url: String,
+    pub content_type: &'static str,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    pub fn json(url: impl Into<String>, body: &Value) -> Self {
+        Self {
+            url: url.into(),
+            content_type: "application/json",
+            headers: Vec::new(),
+            body: serde_json::to_vec(body).expect("JSON values serialize"),
+        }
+    }
+}
+
+/// The signed request for `notification` to a webhook.
+pub fn request(
     url: &str,
     secret: Option<&[u8]>,
     notification: &Notification,
     server: &str,
-) -> Result<(), Failure> {
+) -> Request {
     let delivery_id = uuid::Uuid::new_v4().to_string();
     let sent_at = now_ms();
     let body = body(notification, &delivery_id, sent_at, server);
-    let mut request = client()
-        .post(url)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(EVENT_HEADER, notification.event)
-        .header(DELIVERY_HEADER, &delivery_id)
-        .header(TIMESTAMP_HEADER, sent_at.to_string());
+    let mut headers = vec![
+        (EVENT_HEADER, notification.event.to_owned()),
+        (DELIVERY_HEADER, delivery_id),
+        (TIMESTAMP_HEADER, sent_at.to_string()),
+    ];
     if let Some(secret) = secret {
-        request = request.header(SIGNATURE_HEADER, signature(secret, sent_at, &body));
+        headers.push((SIGNATURE_HEADER, signature(secret, sent_at, &body)));
     }
-    let response = request.body(body).send().await.map_err(|error| {
+    Request {
+        url: url.to_owned(),
+        content_type: "application/json",
+        headers,
+        body,
+    }
+}
+
+/// Sends `request` once; `receiver` names who it goes to in errors, such as
+/// "the webhook" or "Discord". A 2xx answer is success; a network error, a
+/// 5xx, 408 or 429 may succeed later, after the receiver's `Retry-After` if
+/// it gives one. An error quotes what the receiver said was wrong, if it
+/// said.
+pub async fn post(receiver: &str, request: Request) -> Result<(), Failure> {
+    let mut builder = client()
+        .post(&request.url)
+        .header(reqwest::header::CONTENT_TYPE, request.content_type);
+    for (name, value) in &request.headers {
+        builder = builder.header(*name, value);
+    }
+    let mut response = builder.body(request.body).send().await.map_err(|error| {
         Failure::transient(format!(
-            "could not reach the webhook: {}",
+            "could not reach {receiver}: {}",
             without_url(&error)
         ))
     })?;
@@ -122,15 +169,91 @@ pub async fn send(
     if status.is_success() {
         return Ok(());
     }
-    let message = format!("the webhook answered {status}");
+    let header_retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<f64>().ok());
+    let mut answer = Vec::new();
+    while answer.len() < MAX_ANSWER_BYTES {
+        match response.chunk().await {
+            Ok(Some(chunk)) => answer.extend_from_slice(&chunk),
+            _ => break,
+        }
+    }
+    let json: Option<Value> = serde_json::from_slice(&answer).ok();
+    let mut message = format!("{receiver} answered {status}");
+    if let Some(explanation) = explanation(json.as_ref(), &answer) {
+        message.push_str(": ");
+        message.push_str(&explanation);
+    }
     if status.is_server_error()
         || status == reqwest::StatusCode::REQUEST_TIMEOUT
         || status == reqwest::StatusCode::TOO_MANY_REQUESTS
     {
-        Err(Failure::transient(message))
+        // Discord says how long in its JSON as `retry_after`, Telegram as
+        // `parameters.retry_after`.
+        let retry_after = header_retry_after.or_else(|| {
+            json.as_ref().and_then(|json| {
+                json.get("retry_after")
+                    .or_else(|| json.pointer("/parameters/retry_after"))
+                    .and_then(Value::as_f64)
+            })
+        });
+        Err(Failure {
+            retry_after: retry_after
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                .map(|seconds| Duration::from_secs_f64(seconds).min(MAX_RETRY_AFTER)),
+            ..Failure::transient(message)
+        })
     } else {
         Err(Failure::permanent(message))
     }
+}
+
+/// What a failed request's answer says went wrong: the error field services
+/// use (Telegram's `description`, Discord's `message`, ntfy's `error`,
+/// Pushover's `errors`, Teams' `error.message`), or a short line of plain
+/// text, such as Slack's `no_service`.
+fn explanation(json: Option<&Value>, answer: &[u8]) -> Option<String> {
+    let text = match json {
+        Some(json) => {
+            let field = |pointer: &str| json.pointer(pointer).and_then(Value::as_str);
+            let errors = json.get("errors").and_then(Value::as_array).map(|errors| {
+                errors
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            });
+            field("/description")
+                .or_else(|| field("/message"))
+                .or_else(|| field("/error"))
+                .or_else(|| field("/error/message"))
+                .map(str::to_owned)
+                .or(errors)?
+        }
+        None => {
+            let text = std::str::from_utf8(answer).ok()?.trim();
+            if text.starts_with('<') || text.lines().count() != 1 {
+                return None;
+            }
+            text.to_owned()
+        }
+    };
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut short: String = text.chars().take(MAX_EXPLANATION_CHARS).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    Some(short)
 }
 
 /// Why the request failed, without its URL, which may carry a secret token
@@ -166,6 +289,11 @@ mod tests {
             event: "alert.raised",
             summary: "CPU above 90% on DESK-1".into(),
             body: String::new(),
+            tone: crate::notifications::Tone::Critical,
+            link: Some(crate::notifications::Link {
+                label: "See the device's alerts".into(),
+                url: "https://rmm.example.com/alerts?device=d".into(),
+            }),
             data,
         }
     }
@@ -188,6 +316,7 @@ mod tests {
                 "server": "https://rmm.example.com",
                 "summary": "CPU above 90% on DESK-1",
                 "text": "CPU above 90% on DESK-1",
+                "url": "https://rmm.example.com/alerts?device=d",
                 "alert": { "id": "a1" },
             })
         );
@@ -209,6 +338,44 @@ mod tests {
             signature(b"secret", 1, b"body"),
             signature(b"secret", 2, b"body")
         );
+    }
+
+    #[test]
+    fn errors_quote_what_the_receiver_said() {
+        let quote = |answer: &str| {
+            explanation(
+                serde_json::from_str(answer).ok().as_ref(),
+                answer.as_bytes(),
+            )
+        };
+        assert_eq!(
+            quote(r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}"#),
+            Some("Bad Request: chat not found".into())
+        );
+        assert_eq!(
+            quote(r#"{"message": "Unknown Webhook", "code": 10015}"#),
+            Some("Unknown Webhook".into())
+        );
+        assert_eq!(
+            quote(
+                r#"{"user":"invalid","errors":["user key is invalid","token is invalid"],"status":0}"#
+            ),
+            Some("user key is invalid; token is invalid".into())
+        );
+        assert_eq!(
+            quote(
+                r#"{"error":{"code":"DirectApiAuthorizationRequired","message":"Unauthorized."}}"#
+            ),
+            Some("Unauthorized.".into())
+        );
+        assert_eq!(quote("no_service"), Some("no_service".into()));
+        assert_eq!(quote("<html><body>Bad gateway</body></html>"), None);
+        assert_eq!(quote("two\nlines"), None);
+        assert_eq!(quote(""), None);
+        assert_eq!(quote(r#"{"status": 0}"#), None);
+        let long = quote(&"x".repeat(500)).unwrap();
+        assert_eq!(long.chars().count(), MAX_EXPLANATION_CHARS + 1);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

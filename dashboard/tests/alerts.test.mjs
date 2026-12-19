@@ -7,6 +7,7 @@ import {
   alertEventEffect,
   alertFilterParams,
   applyAlertChanges,
+  channelDestination,
   channelForm,
   channelFormProblem,
   channelInput,
@@ -275,13 +276,45 @@ test("the channel form keeps, replaces or removes a webhook's secret", () => {
   assert.equal(channelFormProblem(webhook), "The URL must start with https:// or http://.");
   const fresh = { ...webhook, url: " https://hooks.example.com/x " };
   assert.equal(channelFormProblem(fresh), null);
-  assert.deepEqual(channelInput(fresh), { name: "Hook", kind: "webhook", enabled: true, webhook_url: "https://hooks.example.com/x", webhook_secret: null });
-  assert.equal(channelInput({ ...fresh, secret: "s3cret" }).webhook_secret, "s3cret");
+  assert.deepEqual(channelInput(fresh), { name: "Hook", kind: "webhook", enabled: true, url: "https://hooks.example.com/x", secret: null });
+  assert.equal(channelInput({ ...fresh, secret: "s3cret" }).secret, "s3cret");
 
-  const saved = channelForm({ id: "c", name: "Hook", kind: "webhook", enabled: true, webhook_url: "https://h/x", has_secret: true, user_ids: [], role_ids: [] }, true);
+  const saved = channelForm({ id: "c", name: "Hook", kind: "webhook", enabled: true, url: "https://h/x", has_secret: true, recipient: null, user_ids: [], role_ids: [] }, true);
   assert.equal(saved.secretMode, "keep");
-  assert.equal("webhook_secret" in channelInput(saved), false, "a kept secret isn't sent");
-  assert.equal(channelInput({ ...saved, secretMode: "remove" }).webhook_secret, null);
+  assert.equal("secret" in channelInput(saved), false, "a kept secret isn't sent");
+  assert.equal(channelInput({ ...saved, secretMode: "remove" }).secret, null);
+});
+
+test("service channels ask for what their service needs", () => {
+  const form = (kind, change = {}) => ({ ...channelForm(null, true), name: "Alerts", kind, ...change });
+  assert.equal(channelFormProblem(form("discord")), "Enter the webhook URL.");
+  assert.deepEqual(channelInput(form("discord", { url: "https://discord.com/api/webhooks/1/x", recipient: "ignored" })), {
+    name: "Alerts", kind: "discord", enabled: true, url: "https://discord.com/api/webhooks/1/x",
+  });
+  assert.match(channelFormProblem(form("ntfy", { url: "https://ntfy.sh/" })), /topic URL/);
+  assert.match(channelFormProblem(form("ntfy", { url: "https://ntfy.sh/alerts?auth=x" })), /topic URL/);
+  assert.equal(channelFormProblem(form("ntfy", { url: "https://ntfy.sh/alerts" })), null, "the token is optional");
+  assert.deepEqual(channelInput(form("ntfy", { url: "https://ntfy.sh/alerts", secret: " tk_x " })), {
+    name: "Alerts", kind: "ntfy", enabled: true, url: "https://ntfy.sh/alerts", secret: "tk_x",
+  });
+
+  assert.equal(channelFormProblem(form("telegram", { recipient: "42" })), "Enter the bot token.");
+  assert.equal(channelFormProblem(form("telegram", { secret: "1:abc" })), "Enter the chat ID.");
+  assert.deepEqual(channelInput(form("telegram", { secret: "1:abc", recipient: " @acme " })), {
+    name: "Alerts", kind: "telegram", enabled: true, recipient: "@acme", secret: "1:abc",
+  });
+  const telegram = channelForm({ id: "t", name: "Alerts", kind: "telegram", enabled: true, url: null, has_secret: true, recipient: "42", user_ids: [], role_ids: [] }, true);
+  assert.equal(channelFormProblem(telegram), null, "the saved token is kept");
+  assert.equal(channelFormProblem({ ...telegram, secretMode: "remove" }), "Enter the bot token.");
+  assert.deepEqual(channelInput(telegram), { name: "Alerts", kind: "telegram", enabled: true, recipient: "42" });
+
+  assert.equal(channelFormProblem(form("pushover", { secret: "a".repeat(30) })), "Enter the user or group key.");
+
+  const channel = { id: "c", name: "C", enabled: true, has_secret: false, recipient: null, user_ids: [], role_ids: [] };
+  assert.equal(channelDestination({ ...channel, kind: "discord", url: "https://discord.com/api/webhooks/1/x" }), "discord.com");
+  assert.equal(channelDestination({ ...channel, kind: "ntfy", url: "https://ntfy.sh/alerts" }), "ntfy.sh/alerts");
+  assert.equal(channelDestination({ ...channel, kind: "telegram", url: null, recipient: "@acme" }), "@acme");
+  assert.equal(channelDestination({ ...channel, kind: "pushover", url: null, recipient: "uQiRzpo4DXghDmr9QzzfQu27cmVRsG" }), "Key ending VRsG");
 });
 
 const upsert = (alert) => ({ type: "alert_upsert", alert, counts });

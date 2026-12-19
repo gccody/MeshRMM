@@ -1,4 +1,5 @@
-//! Notification channels, which alert rules notify. See docs/alerts.md.
+//! Notification channels, which alert rules and automation policies notify.
+//! See docs/alerts.md.
 use std::collections::HashMap;
 
 use axum::{
@@ -22,7 +23,7 @@ use crate::{
         },
     },
     http::{ApiError, AppState, JsonBody},
-    notifications::{self, Channel, Kind, webhook},
+    notifications::{self, Channel, Kind, services, webhook},
     rbac::Permission,
     settings,
     time::now_ms,
@@ -37,9 +38,14 @@ pub struct ChannelView {
     name: String,
     kind: Kind,
     enabled: bool,
-    webhook_url: Option<String>,
-    /// Whether the webhook's requests are signed. The secret is never shown.
+    /// Where a webhook, Slack, Discord, Teams or ntfy channel posts.
+    url: Option<String>,
+    /// Whether the channel has a secret: a webhook's signing secret, an ntfy
+    /// access token, a Pushover application token or a Telegram bot token.
+    /// The secret is never shown.
     has_secret: bool,
+    /// A Pushover user or group key, or a Telegram chat ID.
+    recipient: Option<String>,
     user_ids: Vec<String>,
     role_ids: Vec<String>,
     last_delivery_at: Option<i64>,
@@ -107,12 +113,13 @@ fn view(
     Ok(ChannelView {
         user_ids: users.get(&channel.id).cloned().unwrap_or_default(),
         role_ids: roles.get(&channel.id).cloned().unwrap_or_default(),
-        has_secret: channel.webhook_secret_encrypted.is_some(),
+        has_secret: channel.secret_encrypted.is_some(),
         id: channel.id,
         name: channel.name,
         kind,
         enabled: channel.enabled,
-        webhook_url: channel.webhook_url,
+        url: channel.url,
+        recipient: channel.recipient,
         last_delivery_at: channel.last_delivery_at,
         last_delivery_error: channel.last_delivery_error,
         created_at: channel.created_at,
@@ -209,10 +216,12 @@ pub struct ChannelInput {
     #[serde(default = "enabled_by_default")]
     enabled: bool,
     #[serde(default)]
-    webhook_url: Option<String>,
-    /// A new signing secret; `null` removes it and a missing field keeps it.
+    url: Option<String>,
+    /// A new secret; `null` removes it and a missing field keeps it.
     #[serde(default, deserialize_with = "double_option")]
-    webhook_secret: Option<Option<String>>,
+    secret: Option<Option<String>>,
+    #[serde(default)]
+    recipient: Option<String>,
     #[serde(default)]
     user_ids: Vec<String>,
     #[serde(default)]
@@ -228,13 +237,20 @@ struct Checked {
     name: String,
     kind: Kind,
     enabled: bool,
-    webhook_url: Option<String>,
-    webhook_secret: Option<Option<String>>,
+    url: Option<String>,
+    /// A new secret, `Some(None)` to remove it, or `None` to keep it.
+    secret: Option<Option<String>>,
+    recipient: Option<String>,
     user_ids: Vec<String>,
     role_ids: Vec<String>,
 }
 
-async fn check(executor: &mut impl Executor, input: ChannelInput) -> Result<Checked, ApiError> {
+/// Checks `input`, for a new channel or a change to `existing`.
+async fn check(
+    executor: &mut impl Executor,
+    input: ChannelInput,
+    existing: Option<&Channel>,
+) -> Result<Checked, ApiError> {
     let invalid =
         |message: &str| ApiError::bad_request(message.to_owned()).with_code("invalid_channel");
     let name = input.name.trim().to_owned();
@@ -250,25 +266,59 @@ async fn check(executor: &mut impl Executor, input: ChannelInput) -> Result<Chec
         name,
         kind: input.kind,
         enabled: input.enabled,
-        webhook_url: None,
-        webhook_secret: None,
+        url: None,
+        secret: None,
+        recipient: None,
         user_ids: Vec::new(),
         role_ids: Vec::new(),
+    };
+    // A blank secret is none.
+    let secret = match input.secret {
+        Some(Some(secret)) if secret.trim().is_empty() => Some(None),
+        Some(Some(secret)) if secret.chars().count() > webhook::MAX_SECRET_LENGTH => {
+            return Err(invalid("the secret must be at most 256 characters"));
+        }
+        other => other,
     };
     match input.kind {
         Kind::Webhook => {
             let url = input
-                .webhook_url
+                .url
                 .as_deref()
                 .ok_or_else(|| invalid("a webhook needs a URL"))?;
-            checked.webhook_url = Some(webhook::validate_url(url).map_err(invalid)?);
-            checked.webhook_secret = match input.webhook_secret {
-                Some(Some(secret)) if secret.trim().is_empty() => Some(None),
-                Some(Some(secret)) if secret.chars().count() > webhook::MAX_SECRET_LENGTH => {
-                    return Err(invalid("the signing secret must be at most 256 characters"));
+            checked.url = Some(webhook::validate_url(url).map_err(invalid)?);
+            checked.secret = secret;
+        }
+        Kind::Slack
+        | Kind::Discord
+        | Kind::Teams
+        | Kind::Ntfy
+        | Kind::Pushover
+        | Kind::Telegram => {
+            let kind = input.kind;
+            let new_secret = secret.clone().flatten();
+            let (url, recipient) = services::validate(
+                kind,
+                input.url.as_deref(),
+                new_secret.as_deref().map(str::trim),
+                input.recipient.as_deref(),
+            )
+            .map_err(|message| invalid(&message))?;
+            checked.url = url;
+            checked.recipient = recipient;
+            if let Some(name) = services::secret_name(kind) {
+                checked.secret = secret.map(|secret| secret.map(|secret| secret.trim().to_owned()));
+                let has_secret = match &checked.secret {
+                    Some(secret) => secret.is_some(),
+                    None => existing.is_some_and(|channel| channel.secret_encrypted.is_some()),
+                };
+                if services::secret_required(kind) && !has_secret {
+                    return Err(invalid(&format!(
+                        "a {} channel needs its {name}",
+                        kind.receiver()
+                    )));
                 }
-                other => other,
-            };
+            }
         }
         Kind::Email => {
             let mut user_ids = input.user_ids;
@@ -393,14 +443,15 @@ async fn write_members(
     Ok(())
 }
 
-/// What the audit log keeps: a webhook's host, not its URL, which may carry
-/// a secret token.
+/// What the audit log keeps: a URL's host, not the URL, which may carry a
+/// secret token.
 fn metadata(checked: &Checked) -> serde_json::Value {
     json!({
         "name": checked.name,
         "kind": checked.kind.as_str(),
         "enabled": checked.enabled,
-        "webhook_host": checked.webhook_url.as_deref().map(webhook::url_host),
+        "url_host": checked.url.as_deref().map(webhook::url_host),
+        "recipient": checked.recipient,
         "user_ids": checked.user_ids,
         "role_ids": checked.role_ids,
     })
@@ -420,11 +471,11 @@ pub async fn create(
         .with_code("email_unavailable"));
     }
     let mut transaction = state.database.begin().await?;
-    let checked = check(&mut transaction, input).await?;
+    let checked = check(&mut transaction, input, None).await?;
     ensure_name_free(&mut transaction, &checked.name, None).await?;
     let id = new_id();
     let now = now_ms();
-    let secret = checked.webhook_secret.clone().flatten().map(|secret| {
+    let secret = checked.secret.clone().flatten().map(|secret| {
         state
             .instance_key
             .encrypt(&notifications::secret_context(&id), secret.as_bytes())
@@ -438,8 +489,9 @@ pub async fn create(
                     NotificationChannels::Name,
                     NotificationChannels::Kind,
                     NotificationChannels::Enabled,
-                    NotificationChannels::WebhookUrl,
-                    NotificationChannels::WebhookSecretEncrypted,
+                    NotificationChannels::Url,
+                    NotificationChannels::SecretEncrypted,
+                    NotificationChannels::Recipient,
                     NotificationChannels::CreatedAt,
                     NotificationChannels::UpdatedAt,
                 ])
@@ -448,8 +500,9 @@ pub async fn create(
                     checked.name.as_str().into(),
                     checked.kind.as_str().into(),
                     checked.enabled.into(),
-                    checked.webhook_url.clone().into(),
+                    checked.url.clone().into(),
                     secret.into(),
+                    checked.recipient.clone().into(),
                     now.into(),
                     now.into(),
                 ])
@@ -489,22 +542,20 @@ pub async fn update(
             ApiError::bad_request("a channel's kind can't change").with_code("invalid_channel")
         );
     }
-    let checked = check(&mut transaction, input).await?;
+    let checked = check(&mut transaction, input, Some(&existing)).await?;
     ensure_name_free(&mut transaction, &checked.name, Some(&id)).await?;
     let mut update = Query::update();
     update
         .table(NotificationChannels::Table)
         .value(NotificationChannels::Name, checked.name.as_str())
         .value(NotificationChannels::Enabled, checked.enabled)
-        .value(
-            NotificationChannels::WebhookUrl,
-            checked.webhook_url.clone(),
-        )
+        .value(NotificationChannels::Url, checked.url.clone())
+        .value(NotificationChannels::Recipient, checked.recipient.clone())
         .value(NotificationChannels::UpdatedAt, now_ms())
         .and_where(Expr::col(NotificationChannels::Id).eq(id.as_str()));
-    if let Some(secret) = &checked.webhook_secret {
+    if let Some(secret) = &checked.secret {
         update.value(
-            NotificationChannels::WebhookSecretEncrypted,
+            NotificationChannels::SecretEncrypted,
             secret.as_ref().map(|secret| {
                 state
                     .instance_key
@@ -516,7 +567,7 @@ pub async fn update(
     write_members(&mut transaction, &id, &checked).await?;
     let mut details = metadata(&checked);
     details["previous_name"] = json!(existing.name);
-    if let Some(secret) = &checked.webhook_secret {
+    if let Some(secret) = &checked.secret {
         details["secret"] = json!(if secret.is_some() {
             "replaced"
         } else {
@@ -591,7 +642,11 @@ pub async fn test(
     let outcome = notifications::deliver_now(
         &state,
         &channel,
-        &notifications::test_notification(&instance_name, &channel.name),
+        &notifications::test_notification(
+            &instance_name,
+            &channel.name,
+            &state.config.public_origin(),
+        ),
     )
     .await;
     audit::record(

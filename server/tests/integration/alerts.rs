@@ -110,12 +110,12 @@ async fn create_webhook(admin: &mut Browser, url: &str) -> String {
     let created = admin
         .post(
             "/v1/notification-channels",
-            json!({ "name": "On-call", "kind": "webhook", "webhook_url": url, "webhook_secret": "hook secret" }),
+            json!({ "name": "On-call", "kind": "webhook", "url": url, "secret": "hook secret" }),
         )
         .await;
     assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
     assert_eq!(created.body["has_secret"], true);
-    assert!(created.body.get("webhook_secret").is_none());
+    assert!(created.body.get("secret").is_none());
     created.body["id"].as_str().unwrap().to_owned()
 }
 
@@ -881,14 +881,14 @@ async fn channels_email_users_and_roles_and_test_webhooks() {
         let kept = admin
             .put(
                 &format!("/v1/notification-channels/{webhook}"),
-                json!({ "name": "On-call", "kind": "webhook", "webhook_url": hook.url }),
+                json!({ "name": "On-call", "kind": "webhook", "url": hook.url }),
             )
             .await;
         assert_eq!(kept.body["has_secret"], true, "{:?}", kept.body);
         let removed = admin
             .put(
                 &format!("/v1/notification-channels/{webhook}"),
-                json!({ "name": "On-call", "kind": "webhook", "webhook_url": hook.url, "webhook_secret": null }),
+                json!({ "name": "On-call", "kind": "webhook", "url": hook.url, "secret": null }),
             )
             .await;
         assert_eq!(removed.body["has_secret"], false);
@@ -906,7 +906,7 @@ async fn channels_email_users_and_roles_and_test_webhooks() {
         let failing = admin
             .post(
                 "/v1/notification-channels",
-                json!({ "name": "Broken", "kind": "webhook", "webhook_url": format!("{}?token=secret", broken.url) }),
+                json!({ "name": "Broken", "kind": "webhook", "url": format!("{}?token=secret", broken.url) }),
             )
             .await;
         let failing = failing.body["id"].as_str().unwrap().to_owned();
@@ -919,7 +919,7 @@ async fn channels_email_users_and_roles_and_test_webhooks() {
         assert_eq!(tested.body["delivered"], false);
         assert_eq!(tested.body["error"], "the webhook answered 400 Bad Request");
         let created = audit_events(&app, "notification_channel.create").await;
-        assert_eq!(created[0].metadata["webhook_host"], "127.0.0.1");
+        assert_eq!(created[0].metadata["url_host"], "127.0.0.1");
         assert!(!created[0].metadata.to_string().contains("token=secret"));
         assert_eq!(
             admin

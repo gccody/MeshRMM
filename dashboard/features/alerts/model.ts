@@ -140,7 +140,60 @@ export type AlertRule = {
   updated_at: number;
 };
 
-export type ChannelKind = "email" | "webhook";
+export type ChannelKind = "email" | "webhook" | "slack" | "discord" | "teams" | "ntfy" | "pushover" | "telegram";
+
+type KindField = { label: string; placeholder?: string; help?: string };
+
+// What each kind of channel is, and the fields it asks for besides email's
+// recipients: a URL it posts to, a secret and who it messages.
+export const CHANNEL_KINDS: Record<ChannelKind, {
+  label: string;
+  description: string;
+  url?: KindField;
+  secret?: KindField & { required: boolean };
+  recipient?: KindField;
+}> = {
+  email: { label: "Email", description: "To chosen users, or everyone with a role." },
+  webhook: {
+    label: "Webhook",
+    description: "A JSON POST to a URL, such as a ticketing system or an automation service.",
+    url: { label: "URL", placeholder: "https://hooks.example.com/meshrmm" },
+    secret: { label: "Signing secret", required: false },
+  },
+  slack: {
+    label: "Slack",
+    description: "A message in a Slack channel.",
+    url: { label: "Webhook URL", placeholder: "https://hooks.slack.com/services/…", help: "Create a Slack app with Incoming Webhooks turned on, add a webhook to the channel and copy its URL." },
+  },
+  discord: {
+    label: "Discord",
+    description: "A message in a Discord channel.",
+    url: { label: "Webhook URL", placeholder: "https://discord.com/api/webhooks/…", help: "In the channel's settings, under Integrations, create a webhook and copy its URL." },
+  },
+  teams: {
+    label: "Microsoft Teams",
+    description: "A card in a Teams channel.",
+    url: { label: "Workflow URL", placeholder: "https://…/workflows/…", help: "In the channel's Workflows, add “Send webhook alerts to a channel” (or “Post to a channel when a webhook request is received”) and copy its URL." },
+  },
+  ntfy: {
+    label: "ntfy",
+    description: "A push notification to the ntfy app, through ntfy.sh or your own ntfy server.",
+    url: { label: "Topic URL", placeholder: "https://ntfy.sh/meshrmm-alerts", help: "Anyone who knows a topic on ntfy.sh can read it: choose a name that's hard to guess, or reserve the topic and use an access token." },
+    secret: { label: "Access token", required: false },
+  },
+  pushover: {
+    label: "Pushover",
+    description: "A push notification to the Pushover app.",
+    secret: { label: "Application token", required: true, help: "Create an application on pushover.net and copy its API token." },
+    recipient: { label: "User or group key", placeholder: "uQiRzpo4DXghDmr9QzzfQu27cmVRsG", help: "Your user key is on your Pushover dashboard." },
+  },
+  telegram: {
+    label: "Telegram",
+    description: "A message from a bot to a chat, group or channel.",
+    secret: { label: "Bot token", required: true, help: "BotFather gives it when you create the bot. Then add the bot to the group or channel." },
+    recipient: { label: "Chat ID", placeholder: "-1001234567890", help: "The chat's or group's number, or a public channel's @name." },
+  },
+};
 
 // GET /v1/notification-channels
 export type Channel = {
@@ -148,8 +201,9 @@ export type Channel = {
   name: string;
   kind: ChannelKind;
   enabled: boolean;
-  webhook_url: string | null;
+  url: string | null;
   has_secret: boolean;
+  recipient: string | null;
   user_ids: string[];
   role_ids: string[];
   last_delivery_at: number | null;
@@ -561,8 +615,8 @@ export function scopeLabel(
   return names.length <= 2 ? names.join(", ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
 }
 
-// The channel editor's fields. A saved webhook secret is never shown: it's
-// kept, replaced or removed.
+// The channel editor's fields. A saved secret is never shown: it's kept,
+// replaced or removed.
 export type ChannelForm = {
   name: string;
   kind: ChannelKind;
@@ -570,6 +624,7 @@ export type ChannelForm = {
   url: string;
   secret: string;
   secretMode: "keep" | "replace" | "remove";
+  recipient: string;
   userIds: string[];
   roleIds: string[];
 };
@@ -579,33 +634,77 @@ export function channelForm(channel: Channel | null, emailAvailable: boolean): C
     name: channel?.name ?? "",
     kind: channel?.kind ?? (emailAvailable ? "email" : "webhook"),
     enabled: channel?.enabled ?? true,
-    url: channel?.webhook_url ?? "",
+    url: channel?.url ?? "",
     secret: "",
     secretMode: channel?.has_secret ? "keep" : "replace",
+    recipient: channel?.recipient ?? "",
     userIds: channel?.user_ids ?? [],
     roleIds: channel?.role_ids ?? [],
   };
 }
 
+// A field's label inside a sentence: "Chat ID" is "chat ID".
+export function inSentence(label: string) {
+  return label.charAt(0).toLowerCase() + label.slice(1);
+}
+
 export function channelFormProblem(form: ChannelForm): string | null {
   if (!form.name.trim()) return "Name the channel.";
   if (form.kind === "email") return form.userIds.length || form.roleIds.length ? null : "Choose who to email.";
-  try {
-    const url = new URL(form.url.trim());
+  const kind = CHANNEL_KINDS[form.kind];
+  if (kind.url) {
+    let url: URL;
+    try {
+      url = new URL(form.url.trim());
+    } catch {
+      return `Enter the ${inSentence(kind.url.label)}.`;
+    }
     if (url.protocol !== "https:" && url.protocol !== "http:") return "The URL must start with https:// or http://.";
-  } catch {
-    return "Enter the webhook's URL.";
+    if (form.kind === "ntfy" && (url.search || url.hash || !/\/[A-Za-z0-9_-]{1,64}$/.test(url.pathname))) {
+      return "The topic URL is the server's address and the topic, such as https://ntfy.sh/meshrmm-alerts.";
+    }
   }
+  if (kind.secret?.required && (form.secretMode === "remove" || (form.secretMode === "replace" && !form.secret.trim()))) {
+    return `Enter the ${inSentence(kind.secret.label)}.`;
+  }
+  if (kind.recipient && !form.recipient.trim()) return `Enter the ${inSentence(kind.recipient.label)}.`;
   return null;
 }
 
-// The form as the server takes it. A missing webhook_secret keeps the saved
-// one; null removes it.
+// The form as the server takes it. A missing secret keeps the saved one; null
+// removes it.
 export function channelInput(form: ChannelForm) {
   const base = { name: form.name.trim(), kind: form.kind, enabled: form.enabled };
   if (form.kind === "email") return { ...base, user_ids: form.userIds, role_ids: form.roleIds };
-  const input: Record<string, unknown> = { ...base, webhook_url: form.url.trim() };
-  if (form.secretMode === "remove") input.webhook_secret = null;
-  else if (form.secretMode === "replace") input.webhook_secret = form.secret.trim() ? form.secret : null;
+  const kind = CHANNEL_KINDS[form.kind];
+  const input: Record<string, unknown> = { ...base };
+  if (kind.url) input.url = form.url.trim();
+  if (kind.recipient) input.recipient = form.recipient.trim();
+  if (kind.secret) {
+    if (form.secretMode === "remove") input.secret = null;
+    else if (form.secretMode === "replace") input.secret = form.secret.trim() ? form.secret.trim() : null;
+  }
   return input;
+}
+
+// Where a channel sends, for the channel list: the host it posts to, or the
+// chat it messages. Email's recipients are named by the page.
+export function channelDestination(channel: Channel): string {
+  if (channel.kind === "ntfy" && channel.url) {
+    try {
+      const url = new URL(channel.url);
+      return `${url.host}${url.pathname}`;
+    } catch {
+      return channel.url;
+    }
+  }
+  if (channel.url) {
+    try {
+      return new URL(channel.url).host;
+    } catch {
+      return channel.url;
+    }
+  }
+  if (channel.kind === "pushover" && channel.recipient) return `Key ending ${channel.recipient.slice(-4)}`;
+  return channel.recipient ?? "";
 }

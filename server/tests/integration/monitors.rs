@@ -65,7 +65,7 @@ async fn create_webhook(admin: &mut Browser, url: &str) -> String {
     let created = admin
         .post(
             "/v1/notification-channels",
-            json!({ "name": "On-call", "kind": "webhook", "webhook_url": url }),
+            json!({ "name": "On-call", "kind": "webhook", "url": url }),
         )
         .await;
     assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);

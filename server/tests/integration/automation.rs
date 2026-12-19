@@ -1094,7 +1094,7 @@ async fn failing_jobs_raise_script_alerts_and_notify_their_policys_channels() {
         let channel = admin
             .post(
                 "/v1/notification-channels",
-                json!({ "name": "On-call", "kind": "webhook", "webhook_url": hook.url }),
+                json!({ "name": "On-call", "kind": "webhook", "url": hook.url }),
             )
             .await
             .body["id"]

@@ -1,7 +1,8 @@
 # Alerts
 
 Alert rules watch the devices and raise alerts; notification channels tell
-people about them by email or webhook. Most rules are judged on the server,
+people about them by email, webhook, or a chat or push service (Slack,
+Discord, Microsoft Teams, ntfy, Pushover or Telegram). Most rules are judged on the server,
 from what Agents already report: their connection, their resource usage
 (every 5 seconds while someone watches the device, once a minute otherwise;
 see [resource monitoring](devices.md#resource-monitoring)), the toolbox runs
@@ -23,8 +24,8 @@ The **Alerts** area has three pages:
   severe.
 - **Rules** (`/alert-rules`): every rule, with its condition, severity,
   which devices it covers and which channels it notifies.
-- **Notification channels** (`/notification-channels`): email and webhook
-  channels, how each one's last delivery went, and **Send test**.
+- **Notification channels** (`/notification-channels`): every channel,
+  where it sends, how its last delivery went, and **Send test**.
 
 A device's page lists its unresolved alerts and its latest resolved ones.
 Every page updates live over the website's event socket.
@@ -174,14 +175,53 @@ A channel is turned on or off, and is one of:
   the secret. Check it, and that the timestamp is recent, before trusting a
   request. The server never shows the secret again; it is stored encrypted
   with the instance key. Redirects aren't followed.
+- **Slack**: a message in a channel, through an
+  [incoming webhook](https://api.slack.com/messaging/webhooks) URL. The
+  summary links to the alert, and the details are under it, in a bar colored
+  by severity.
+- **Discord**: a message in a channel, through the channel's webhook URL
+  (the channel's settings, **Integrations → Webhooks**): one embed with the
+  summary as its linked title, the details, the severity's color and the
+  time. It mentions nobody.
+- **Microsoft Teams**: an Adaptive Card in a channel, through the URL of a
+  Teams Workflows flow that posts webhook requests to a channel (the
+  templates "Send webhook alerts to a channel" or "Post to a channel when a
+  webhook request is received"), with a button to the alert.
+- **ntfy**: a push notification through [ntfy](https://ntfy.sh), to a topic
+  URL such as `https://ntfy.sh/meshrmm-alerts` (or a topic on your own ntfy
+  server), with an optional access token. The severity is its priority,
+  with an emoji tag: critical is urgent (5), warning high (4), info default
+  (3) and a resolved alert low (2). Tapping it opens the alert. Anyone who
+  knows a topic on ntfy.sh can read it, so pick a name that's hard to guess
+  or reserve the topic and use a token.
+- **Pushover**: a push notification through [Pushover](https://pushover.net),
+  with an application's API token and a user or group key. A critical alert
+  is high priority, which sounds during quiet hours; a resolved one is low,
+  which doesn't sound. It links to the alert.
+- **Telegram**: a message from a bot (its token from BotFather) to a chat
+  ID, such as a group's `-1001234567890`, or a public channel's `@name`. The
+  bot must be in the group or channel.
+
+The URL of a Slack, Discord or Teams channel, and the secret of an ntfy,
+Pushover or Telegram channel, is all anyone needs to post to it, so treat
+them as passwords. Secrets (a webhook's signing secret, an ntfy token, a
+Pushover application token and a Telegram bot token) are stored encrypted
+with the instance key and never shown again; the URL is shown to those who
+can manage channels. Each service limits how long a message can be (Pushover
+to 1,024 characters, Discord to 4,096), so longer details are cut short with
+an ellipsis.
 
 A rule notifies its chosen channels when it raises an alert, or only once
 its self-healing has failed if it says so, and also when the alert is
 resolved if the rule says so and its channels heard about the alert. An
 [automation policy](automation.md#failure-notifications) notifies its
-channels when one of its jobs finishes with failures. A failed webhook delivery (no
-answer, a 5xx, 408 or 429) is tried again after 10 seconds, a minute and five
-minutes; retries waiting when the server stops are lost. Each channel keeps
+channels when one of its jobs finishes with failures. A failed webhook or
+service delivery (no answer, a 5xx, 408 or 429) is tried again after 10
+seconds, a minute and five minutes, or after as long as the receiver asks
+in `Retry-After` if that's longer (up to five minutes); retries waiting when
+the server stops are lost. A failed delivery's error quotes what the
+receiver said was wrong, if it said, such as Discord's `Unknown Webhook` or
+Telegram's `Bad Request: chat not found`. Each channel keeps
 when its last delivery happened and why it failed, if it did. **Send test**
 delivers a test notification once, even to a channel that's off.
 
@@ -195,6 +235,7 @@ A webhook's body:
   "server": "https://rmm.example.com",
   "summary": "Critical: Servers offline on FILESRV-01",
   "text": "Critical: Servers offline on FILESRV-01",
+  "url": "https://rmm.example.com/alerts?device=…",
   "alert": { "id": "…", "rule_name": "Servers offline", "severity": "critical", "condition": "device_offline", "device_id": "…", "device_name": "FILESRV-01", "company_name": "Acme", "state": "open", "value": 16.0, "detail": "Offline for 16 minutes", "raised_at": 1761100000000, "…": "…" }
 }
 ```
@@ -202,8 +243,9 @@ A webhook's body:
 `event` is `alert.raised`, `alert.resolved`, `alert.remediation_failed` or
 `test`, and is also in the
 `X-MeshRMM-Event` header, as `delivery_id` is in `X-MeshRMM-Delivery`. `text`
-repeats the summary for chat services, such as Slack's and Mattermost's
-incoming webhooks, that show that field.
+repeats the summary for chat services that show that field, such as
+Mattermost's incoming webhooks. `url` is where to see more in the website:
+the device's alerts, or a failed job.
 
 An `alert.remediation_failed` also carries the alert's last self-healing
 attempt as `last_attempt` (how it ended in `status`, `detail` and
@@ -221,8 +263,10 @@ same on a `Last attempt:` line.
 ```
 
 Channels are generic: `notifications::dispatch` takes channel IDs and a
-`Notification` (an event name, a summary, an email body and the webhook's
-data), so other features can notify the same channels.
+`Notification` (an event name, a summary, a plain-text body, a tone that
+colors it and sets its priority, a link, and the webhook's data), so other
+features can notify the same channels. `notifications::services` builds
+each service's request from it.
 
 ### Delivery
 
@@ -249,6 +293,13 @@ rather than one per device.
   channel; the rest wait. They start in order, so up to 4 may arrive out of
   order. A delivery waiting for its retry gives its place to the next one,
   so it arrives after those dispatched later.
+- **Services** (Slack, Discord, Teams, ntfy, Pushover, Telegram): a channel
+  waits a second, like email, then sends one message at a time, in order.
+  Up to 5 waiting go out one message each; more than 5 become one message
+  titled with how many and listing up to 25 summaries, colored by the most
+  severe, since services limit how fast a webhook or bot may post and
+  nobody reads 300 messages. A failed message is retried before the next
+  is sent, and whatever arrives meanwhile waits for the next batch.
 - **Last delivery**: a channel's last delivery time and error are written
   once a batch, and at most once a second while a burst is delivered. The
   error is the latest failure in that time, if any.
@@ -263,8 +314,8 @@ rather than one per device.
 
 The Technician role starts with `alerts.view` and `alerts.respond`. The
 audit log records `alert_rule.create`, `.update` and `.delete`,
-`notification_channel.create`, `.update`, `.delete` and `.test` (a webhook's
-host only, since its URL may carry a token), `alert.acknowledge` and
+`notification_channel.create`, `.update`, `.delete` and `.test` (a URL's
+host only, since the URL may carry a token, and never a secret), `alert.acknowledge` and
 `alert.resolve`, and, for monitors, `monitor.check` and `alert.remediate`.
 A rule with self-healing, or with a script, ping, port, website, certificate
 or event log check, also needs `scripts.run` to create, change or turn on,
@@ -281,7 +332,7 @@ and runs with its owner's access; turning it off or deleting it needs only
 | `GET /v1/alerts/{id}` | One alert |
 | `POST /v1/alerts/{id}/acknowledge`, `/resolve` | |
 | `GET`, `POST /v1/alert-rules`; `PUT`, `DELETE /v1/alert-rules/{id}` | A rule's devices are `target` (`all`, `companies` or `tags`) with `company_ids`, or `tag_ids` and `tag_match` (`any` or `all`). Its `threshold`, `threshold_unit`, `duration_minutes`, `nonzero_exit_fails`, `update_category` (`any` or a category) and `days` as its condition needs. An install failure alert carries `update_run_id`. An application alert's `subject` is the application's name. |
-| `GET`, `POST /v1/notification-channels`; `PUT`, `DELETE /v1/notification-channels/{id}` | A missing `webhook_secret` keeps the saved one; `null` removes it |
+| `GET`, `POST /v1/notification-channels`; `PUT`, `DELETE /v1/notification-channels/{id}` | `kind` is `email`, `webhook`, `slack`, `discord`, `teams`, `ntfy`, `pushover` or `telegram`, and can't change. `url` for a webhook, Slack, Discord, Teams or ntfy; `recipient` for Pushover (the user or group key) and Telegram (the chat ID); `secret` for a webhook (optional), ntfy (optional), Pushover (the application token) and Telegram (the bot token): a missing `secret` keeps the saved one, `null` removes it. Responses say `has_secret`, never the secret. `user_ids` and `role_ids` for email |
 | `POST /v1/notification-channels/{id}/test` | `{ "delivered": bool, "error": string or null }` |
 | `GET /v1/notification-channels/recipients` | Users and roles an email channel can reach |
 
@@ -305,12 +356,15 @@ and the website reads its lists again. Monitor results arrive as
 ## Tests
 
 - `cargo test -p meshrmm-server --lib` covers rule
-  validation, the judging of each condition, and webhook bodies and
-  signatures.
+  validation, the judging of each condition, webhook bodies and
+  signatures, each service's request and settings, and quoting a
+  receiver's error.
 - `cargo test -p meshrmm-server --test integration alerts::` runs on SQLite and
   PostgreSQL: raising, acknowledging and resolving, notifications to a
   webhook receiver, restarts, company scope, script failures and lost runs,
-  permissions, and email and webhook channels. `--test applications` covers
-  the application rules.
+  permissions, and email and webhook channels. `--test integration
+  notifications::` covers bursts, digests and bounds, and service channels
+  against a local stand-in. `--test applications` covers the application
+  rules.
 - `npm test` in `dashboard` covers the alert filters and lists, the rule and
   channel forms, and alert events on the socket.
