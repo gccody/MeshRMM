@@ -274,6 +274,8 @@ For developers:
   installing local builds
 - [Fuzzing](docs/fuzzing.md): the fuzz targets for what MeshRMM reads from
   other computers, and running them
+- [Competitor research](docs/competitor-research.md): what other remote
+  desktop and RMM products do better, ranked as candidate features
 - [Devices](docs/devices.md): enrollment, companies, tags, notes, the
   device list, resource monitoring, updates and removal
 - [Custom fields](docs/custom-fields.md): fields on devices and companies,
