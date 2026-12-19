@@ -2,6 +2,7 @@
 // a problem before saving. See docs/toolbox.md.
 
 import type { DevicePlatform } from "../agents/types.ts";
+import { type ParameterDraft, type ScriptParameter, parameterDraft, parameterDraftsProblem, parameterFromDraft } from "./parameters.ts";
 
 export type ScriptLanguage = "powershell" | "cmd" | "shell";
 export type RunAs = "user" | "system";
@@ -14,6 +15,8 @@ export type ToolboxScript = {
   description: string;
   language: ScriptLanguage;
   timeout_seconds: number;
+  /** What a run asks for, in order. */
+  parameters: ScriptParameter[];
   /** Shared with the whole company, rather than private to its owner. */
   shared: boolean;
   /** The signed-in user added it. */
@@ -79,6 +82,7 @@ export type ScriptDraft = {
   language: ScriptLanguage;
   body: string;
   timeoutSeconds: string;
+  parameters: ParameterDraft[];
   shared: boolean;
 };
 
@@ -125,6 +129,7 @@ export const emptyScriptDraft = (folder = ""): ScriptDraft => ({
   language: "powershell",
   body: "",
   timeoutSeconds: String(DEFAULT_SCRIPT_TIMEOUT_SECONDS),
+  parameters: [],
   shared: false,
 });
 
@@ -135,6 +140,7 @@ export const scriptDraft = (script: ToolboxScript): ScriptDraft => ({
   language: script.language,
   body: script.body ?? "",
   timeoutSeconds: String(script.timeout_seconds),
+  parameters: (script.parameters ?? []).map(parameterDraft),
   shared: script.shared,
 });
 
@@ -184,7 +190,7 @@ export function scriptDraftProblem(draft: ScriptDraft): string | null {
   if (!Number.isInteger(timeout) || timeout < MIN_SCRIPT_TIMEOUT_SECONDS || timeout > MAX_SCRIPT_TIMEOUT_SECONDS) {
     return `The timeout must be a whole number of seconds from ${MIN_SCRIPT_TIMEOUT_SECONDS} to ${MAX_SCRIPT_TIMEOUT_SECONDS}.`;
   }
-  return null;
+  return parameterDraftsProblem(draft.parameters);
 }
 
 /** The request body that saves the draft. Call only when it has no problem. */
@@ -195,6 +201,7 @@ export const scriptBody = (draft: ScriptDraft) => ({
   language: draft.language,
   body: draft.body,
   timeout_seconds: Number(draft.timeoutSeconds),
+  parameters: draft.parameters.map(parameterFromDraft),
   shared: draft.shared,
 });
 

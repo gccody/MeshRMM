@@ -10,9 +10,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use meshrmm_protocol_types::{
-    DEFAULT_SCRIPT_TIMEOUT_SECONDS, ScriptLanguage, normalize_folder, valid_file_name,
-    valid_script_body, valid_script_description, valid_script_name, valid_script_timeout,
-    valid_sha256_hex,
+    DEFAULT_SCRIPT_TIMEOUT_SECONDS, ScriptLanguage, ScriptParameter, normalize_folder,
+    valid_file_name, valid_script_body, valid_script_description, valid_script_name,
+    valid_script_timeout, valid_sha256_hex, validate_parameters,
 };
 use sea_query::{Expr, ExprTrait, Query};
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,8 @@ pub struct ScriptView {
     description: String,
     language: String,
     timeout_seconds: i64,
+    /// What a run asks for, in order.
+    parameters: Vec<ScriptParameter>,
     shared: bool,
     /// The user added it.
     owned: bool,
@@ -68,6 +70,7 @@ fn script_view(row: ScriptRow, user: &ToolboxUser, with_body: bool) -> ScriptVie
     ScriptView {
         owned: row.owner_user_id == user.user_id,
         can_edit: user.can_edit(Kind::Script, &row.owner_user_id, row.shared),
+        parameters: row.parameters(),
         id: row.id,
         name: row.name,
         folder: row.folder,
@@ -168,6 +171,9 @@ pub struct ScriptInput {
     body: String,
     #[serde(default = "default_timeout_seconds")]
     timeout_seconds: u32,
+    /// What a run asks for, in order. See docs/toolbox.md#parameters.
+    #[serde(default)]
+    parameters: Vec<ScriptParameter>,
     #[serde(default)]
     shared: bool,
 }
@@ -199,6 +205,7 @@ impl ScriptInput {
                 "the timeout must be between 10 and 3600 seconds",
             ));
         }
+        validate_parameters(&mut self.parameters).map_err(crate::script_parameters::invalid)?;
         Ok(self)
     }
 }
@@ -247,6 +254,7 @@ pub async fn create_script(
                     ToolboxScripts::Language,
                     ToolboxScripts::Body,
                     ToolboxScripts::TimeoutSeconds,
+                    ToolboxScripts::Parameters,
                     ToolboxScripts::CreatedAt,
                     ToolboxScripts::UpdatedAt,
                     ToolboxScripts::UpdatedByUserId,
@@ -261,6 +269,7 @@ pub async fn create_script(
                     input.language.as_str().into(),
                     input.body.as_str().into(),
                     i64::from(input.timeout_seconds).into(),
+                    crate::script_parameters::store(&input.parameters).into(),
                     now.into(),
                     now.into(),
                     user.user_id.as_str().into(),
@@ -302,6 +311,9 @@ pub async fn update_script(
     require_edit(&user, Kind::Script, current.shared)?;
     if input.shared {
         user.require(Kind::Script.manage_permission())?;
+        if input.parameters != current.parameters() {
+            refuse_if_saved_values_break(&mut transaction, &id, &input.parameters).await?;
+        }
     } else if current.shared {
         refuse_if_policies_use(&mut transaction, &id).await?;
     }
@@ -318,6 +330,10 @@ pub async fn update_script(
                 .value(
                     ToolboxScripts::TimeoutSeconds,
                     i64::from(input.timeout_seconds),
+                )
+                .value(
+                    ToolboxScripts::Parameters,
+                    crate::script_parameters::store(&input.parameters),
                 )
                 .value(ToolboxScripts::UpdatedAt, now_ms())
                 .value(ToolboxScripts::UpdatedByUserId, user.user_id.as_str())
@@ -368,6 +384,37 @@ async fn refuse_if_policies_use(
         .with_code("script_in_use")),
         None => Ok(()),
     }
+}
+
+/// Policies and alert rules keep values for a shared script's parameters,
+/// so a change to the parameters that leaves any of them without what the
+/// script needs, or with a value it no longer takes, is refused.
+async fn refuse_if_saved_values_break(
+    executor: &mut impl crate::db::Executor,
+    script_id: &str,
+    parameters: &[ScriptParameter],
+) -> Result<(), ApiError> {
+    let mut users = crate::automation::policies::script_values(executor, script_id)
+        .await?
+        .into_iter()
+        .map(|(name, values)| (format!("policy \u{201c}{name}\u{201d}"), values))
+        .collect::<Vec<_>>();
+    users.extend(
+        crate::alerts::rules::script_values(executor, script_id)
+            .await?
+            .into_iter()
+            .map(|(name, values)| (format!("alert rule \u{201c}{name}\u{201d}"), values)),
+    );
+    for (user, values) in users {
+        if let Err(problem) = crate::script_parameters::check_saved(parameters, values) {
+            return Err(ApiError::conflict(format!(
+                "The {user} runs this script, and its values wouldn't work with these parameters: {}. Change it first.",
+                problem.message()
+            ))
+            .with_code("script_in_use"));
+        }
+    }
+    Ok(())
 }
 
 fn changed_meanwhile() -> ApiError {

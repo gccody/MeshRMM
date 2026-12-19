@@ -410,6 +410,7 @@ pub async fn greeting(state: &AppState, device_id: &str) -> anyhow::Result<Optio
 struct Script {
     language: Option<ScriptLanguage>,
     body: String,
+    parameters: Vec<meshrmm_protocol_types::ScriptParameter>,
 }
 
 /// The enabled monitor rules, with why devices can't check each if they
@@ -445,12 +446,13 @@ impl RuleSet {
             HashMap::new()
         } else {
             executor
-                .fetch_all::<(String, String, String), _>(
+                .fetch_all::<(String, String, String, String), _>(
                     &Query::select()
                         .columns([
                             ToolboxScripts::Id,
                             ToolboxScripts::Language,
                             ToolboxScripts::Body,
+                            ToolboxScripts::Parameters,
                         ])
                         .from(ToolboxScripts::Table)
                         .and_where(Expr::col(ToolboxScripts::Id).is_in(script_ids))
@@ -459,12 +461,14 @@ impl RuleSet {
                 )
                 .await?
                 .into_iter()
-                .map(|(id, language, body)| {
+                .map(|(id, language, body, parameters)| {
+                    let parameters = crate::script_parameters::declared(&id, &parameters);
                     (
                         id,
                         Script {
                             language: ScriptLanguage::parse(&language),
                             body,
+                            parameters,
                         },
                     )
                 })
@@ -561,8 +565,10 @@ impl Catalog {
         let mut check = monitor.check.clone();
         if let MonitorCheck::ScriptCheck {
             script_id,
+            parameters,
             language,
             body,
+            values,
             ..
         } = &mut check
         {
@@ -571,6 +577,10 @@ impl Catalog {
                 .scripts
                 .get(script_id.as_str())
                 .ok_or("Its script was deleted or is no longer shared")?;
+            *values = meshrmm_protocol_types::resolve_parameters(&script.parameters, parameters)
+                .map_err(|problem| {
+                    format!("Its values don't suit the script's parameters: {problem}")
+                })?;
             *language = script.language;
             body.clone_from(&script.body);
         }

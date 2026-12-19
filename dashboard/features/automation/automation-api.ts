@@ -24,6 +24,8 @@ export async function fetchJobDevices(authorizedFetch: AuthorizedFetch, id: stri
 export type StartJobInput = {
   script_id?: string;
   run_as?: "user" | "system";
+  /** Values for the script's parameters, by name. */
+  parameters?: Record<string, string>;
   file_id?: string;
   destination?: "user" | "public";
   target: "devices" | "companies" | "tags" | "all";

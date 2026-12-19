@@ -64,8 +64,9 @@ pub(super) fn run(check: &MonitorCheck, context: &Context, memory: &mut Memory) 
             run_as,
             language,
             body,
+            values,
             ..
-        } => script(*language, body, *run_as, context),
+        } => script(*language, body, values, *run_as, context),
     }
 }
 
@@ -407,6 +408,7 @@ pub(super) fn judge_events(
 fn script(
     language: Option<ScriptLanguage>,
     body: &str,
+    parameters: &[meshrmm_protocol::ScriptParameterValue],
     run_as: RunAs,
     context: &Context,
 ) -> Outcome {
@@ -420,6 +422,8 @@ fn script(
         run_as,
         timeout_seconds: context.timeout.as_secs().max(1) as u32,
         fields: Vec::new(),
+        parameters: parameters.to_vec(),
+        device: None,
     };
     let report = crate::remote::toolbox::run_check(context.mode, &run);
     let mut output = report.stdout;

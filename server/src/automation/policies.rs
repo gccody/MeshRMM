@@ -27,7 +27,8 @@
 use std::collections::HashMap;
 
 use meshrmm_protocol_types::{
-    MAX_REBOOT_DELAY_MINUTES, RebootBehavior, RunAs, ScriptLanguage, UpdateCategory,
+    MAX_REBOOT_DELAY_MINUTES, ParameterValues, RebootBehavior, RunAs, ScriptLanguage,
+    UpdateCategory,
 };
 use sea_query::{Alias, Expr, ExprTrait, Order, Query};
 use serde::{Deserialize, Serialize};
@@ -148,6 +149,8 @@ pub enum Action {
     Script {
         script_id: String,
         run_as: RunAs,
+        /// Values for the script's parameters; never secrets.
+        parameters: ParameterValues,
     },
     UpdateScan,
     /// Installs the pending updates in `categories`, or every one; with
@@ -231,6 +234,9 @@ pub struct PolicyInput {
     pub script_id: Option<String>,
     #[serde(default)]
     pub run_as: Option<RunAs>,
+    /// For a script policy: values for the script's parameters, by name.
+    #[serde(default)]
+    pub script_parameters: ParameterValues,
     /// For an install policy: none for every pending update.
     #[serde(default)]
     pub update_categories: Vec<UpdateCategory>,
@@ -323,6 +329,12 @@ impl PolicyInput {
                     run_as: self
                         .run_as
                         .ok_or_else(|| invalid("choose the account the script runs as"))?,
+                    parameters: self
+                        .script_parameters
+                        .into_iter()
+                        .map(|(name, value)| (name, value.trim().to_owned()))
+                        .filter(|(_, value)| !value.is_empty())
+                        .collect(),
                 }
             }
             ActionKind::UpdateScan => Action::UpdateScan,
@@ -486,25 +498,35 @@ impl Valid {
     /// Checks that the script, if any, is shared and the companies, devices
     /// and channels exist.
     pub async fn check_references(&self, executor: &mut impl Executor) -> Result<(), ApiError> {
-        if let Some(script_id) = self.action.script_id() {
-            let script: Option<(bool,)> = executor
+        if let Action::Script {
+            script_id,
+            parameters,
+            ..
+        } = &self.action
+        {
+            let script: Option<(bool, String)> = executor
                 .fetch_optional(
                     &Query::select()
-                        .column(ToolboxScripts::Shared)
+                        .columns([ToolboxScripts::Shared, ToolboxScripts::Parameters])
                         .from(ToolboxScripts::Table)
-                        .and_where(Expr::col(ToolboxScripts::Id).eq(script_id))
+                        .and_where(Expr::col(ToolboxScripts::Id).eq(script_id.as_str()))
                         .to_owned(),
                 )
                 .await?;
             match script {
                 None => return Err(ApiError::not_found("Script not found")),
-                Some((false,)) => {
+                Some((false, _)) => {
                     return Err(ApiError::bad_request(
                         "policies run shared scripts only; share the script first",
                     )
                     .with_code("script_not_shared"));
                 }
-                Some((true,)) => {}
+                Some((true, declared)) => {
+                    crate::script_parameters::check_saved(
+                        &crate::script_parameters::declared(script_id, &declared),
+                        parameters.clone(),
+                    )?;
+                }
             }
         }
         let count = |found: usize, wanted: usize, what: &'static str| {
@@ -590,6 +612,8 @@ pub struct PolicyView {
     pub script_language: Option<ScriptLanguage>,
     pub script_shared: bool,
     pub run_as: Option<RunAs>,
+    /// A script policy's values for the script's parameters.
+    pub script_parameters: Option<ParameterValues>,
     pub update_categories: Option<Vec<UpdateCategory>>,
     pub reboot: Option<RebootBehavior>,
     pub reboot_delay_minutes: Option<u32>,
@@ -655,9 +679,17 @@ impl Policy {
             ),
             Trigger::Enroll => (None, None, None, None, None),
         };
-        let (script_id, run_as) = match &self.action {
-            Action::Script { script_id, run_as } => (Some(script_id.clone()), Some(*run_as)),
-            _ => (None, None),
+        let (script_id, run_as, script_parameters) = match &self.action {
+            Action::Script {
+                script_id,
+                run_as,
+                parameters,
+            } => (
+                Some(script_id.clone()),
+                Some(*run_as),
+                Some(parameters.clone()),
+            ),
+            _ => (None, None, None),
         };
         let (update_categories, reboot, reboot_delay_minutes, maintenance_during_install) =
             match &self.action {
@@ -698,6 +730,7 @@ impl Policy {
             script_language: self.script_language,
             script_shared: self.script_shared,
             run_as,
+            script_parameters,
             update_categories,
             reboot,
             reboot_delay_minutes,
@@ -739,6 +772,7 @@ struct PolicyRow {
     script_language: Option<String>,
     script_shared: Option<bool>,
     run_as: Option<String>,
+    script_parameters: Option<String>,
     update_categories: Option<String>,
     reboot: Option<String>,
     reboot_delay_minutes: Option<i64>,
@@ -773,6 +807,7 @@ fn action_of(row: &PolicyRow, applications: Option<&PolicySpec>) -> Option<Actio
         ActionKind::Script => Action::Script {
             script_id: row.script_id.clone()?,
             run_as: RunAs::parse(row.run_as.as_deref()?)?,
+            parameters: crate::script_parameters::stored_values(row.script_parameters.as_deref()),
         },
         ActionKind::UpdateScan => Action::UpdateScan,
         ActionKind::Wake => Action::Wake,
@@ -848,6 +883,10 @@ pub async fn load(executor: &mut impl Executor, id: Option<&str>) -> db::Result<
         )
         .columns([
             (AutomationPolicies::Table, AutomationPolicies::RunAs),
+            (
+                AutomationPolicies::Table,
+                AutomationPolicies::ScriptParameters,
+            ),
             (
                 AutomationPolicies::Table,
                 AutomationPolicies::UpdateCategories,
@@ -1039,6 +1078,36 @@ pub async fn using_script(
     Ok(rows.into_iter().map(|(name,)| name).collect())
 }
 
+/// The policies that run `script_id`, by name, with the values they give
+/// its parameters.
+pub async fn script_values(
+    executor: &mut impl Executor,
+    script_id: &str,
+) -> db::Result<Vec<(String, ParameterValues)>> {
+    let rows: Vec<(String, Option<String>)> = executor
+        .fetch_all(
+            &Query::select()
+                .columns([
+                    AutomationPolicies::Name,
+                    AutomationPolicies::ScriptParameters,
+                ])
+                .from(AutomationPolicies::Table)
+                .and_where(Expr::col(AutomationPolicies::ScriptId).eq(script_id))
+                .order_by(AutomationPolicies::Name, Order::Asc)
+                .to_owned(),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, values)| {
+            (
+                name,
+                crate::script_parameters::stored_values(values.as_deref()),
+            )
+        })
+        .collect())
+}
+
 /// When a saved policy fires next, counting intervals from `now`: `None`
 /// when it is off or fires on enrollment.
 pub fn next_run(policy: &Valid, now: i64) -> Option<i64> {
@@ -1093,9 +1162,17 @@ pub async fn save(
         ),
         Trigger::Enroll => (None, None, None, None, None),
     };
-    let (script_id, run_as) = match &policy.action {
-        Action::Script { script_id, run_as } => (Some(script_id.as_str()), Some(run_as.as_str())),
-        _ => (None, None),
+    let (script_id, run_as, script_parameters) = match &policy.action {
+        Action::Script {
+            script_id,
+            run_as,
+            parameters,
+        } => (
+            Some(script_id.as_str()),
+            Some(run_as.as_str()),
+            crate::script_parameters::store_values(parameters),
+        ),
+        _ => (None, None, None),
     };
     let (categories, reboot, reboot_delay_minutes, maintenance_during_install) =
         match &policy.action {
@@ -1124,7 +1201,7 @@ pub async fn save(
         ),
         _ => (None, None, None),
     };
-    let values: [(AutomationPolicies, sea_query::Value); 25] = [
+    let values: [(AutomationPolicies, sea_query::Value); 26] = [
         (AutomationPolicies::Name, policy.name.as_str().into()),
         (AutomationPolicies::Enabled, policy.enabled.into()),
         (
@@ -1133,6 +1210,10 @@ pub async fn save(
         ),
         (AutomationPolicies::ScriptId, script_id.into()),
         (AutomationPolicies::RunAs, run_as.into()),
+        (
+            AutomationPolicies::ScriptParameters,
+            script_parameters.into(),
+        ),
         (AutomationPolicies::UpdateCategories, categories.into()),
         (AutomationPolicies::Reboot, reboot.into()),
         (
@@ -1300,24 +1381,35 @@ async fn problem(executor: &mut impl Executor, policy: &Policy) -> db::Result<Op
     Ok(None)
 }
 
-/// What the policy does, as a job's payload: `None` when its script is gone.
-async fn payload(executor: &mut impl Executor, policy: &Policy) -> db::Result<Option<Payload>> {
-    let (script_id, run_as) = match &policy.action {
-        Action::Script { script_id, run_as } => (script_id, *run_as),
-        Action::UpdateScan => return Ok(Some(Payload::UpdateScan)),
-        Action::Wake => return Ok(Some(Payload::Wake)),
+/// What the policy does, as a job's payload, or the problem that stops it:
+/// its script or applications are gone, or its values no longer suit the
+/// script's parameters.
+async fn payload(
+    executor: &mut impl Executor,
+    policy: &Policy,
+) -> db::Result<Result<Payload, String>> {
+    let (script_id, run_as, values) = match &policy.action {
+        Action::Script {
+            script_id,
+            run_as,
+            parameters,
+        } => (script_id, *run_as, parameters),
+        Action::UpdateScan => return Ok(Ok(Payload::UpdateScan)),
+        Action::Wake => return Ok(Ok(Payload::Wake)),
         // It starts windows, not a job.
-        Action::Maintenance { .. } => return Ok(None),
+        Action::Maintenance { .. } => {
+            return Ok(Err("A maintenance policy starts no job".to_owned()));
+        }
         Action::Applications { install, spec } => {
             return Ok(match spec.spec(executor, *install).await {
-                Ok(spec) => Some(Payload::Applications(Box::new(spec))),
+                Ok(spec) => Ok(Payload::Applications(Box::new(spec))),
                 Err(error) => {
                     tracing::warn!(
                         policy_id = policy.id,
                         error = error.message(),
                         "an application policy's applications are unusable"
                     );
-                    None
+                    Err("Its applications are no longer in the library".to_owned())
                 }
             });
         }
@@ -1327,7 +1419,7 @@ async fn payload(executor: &mut impl Executor, policy: &Policy) -> db::Result<Op
             reboot_delay_minutes,
             maintenance,
         } => {
-            return Ok(Some(Payload::UpdateInstall {
+            return Ok(Ok(Payload::UpdateInstall {
                 categories: categories.clone(),
                 reboot: *reboot,
                 reboot_delay_minutes: *reboot_delay_minutes,
@@ -1335,7 +1427,7 @@ async fn payload(executor: &mut impl Executor, policy: &Policy) -> db::Result<Op
             }));
         }
     };
-    let script: Option<(String, String, String, i64)> = executor
+    let script: Option<(String, String, String, i64, String)> = executor
         .fetch_optional(
             &Query::select()
                 .columns([
@@ -1343,6 +1435,7 @@ async fn payload(executor: &mut impl Executor, policy: &Policy) -> db::Result<Op
                     ToolboxScripts::Language,
                     ToolboxScripts::Body,
                     ToolboxScripts::TimeoutSeconds,
+                    ToolboxScripts::Parameters,
                 ])
                 .from(ToolboxScripts::Table)
                 .and_where(Expr::col(ToolboxScripts::Id).eq(script_id.as_str()))
@@ -1350,15 +1443,30 @@ async fn payload(executor: &mut impl Executor, policy: &Policy) -> db::Result<Op
                 .to_owned(),
         )
         .await?;
-    Ok(script.and_then(|(name, language, body, timeout_seconds)| {
-        Some(Payload::Script {
-            script_id: script_id.clone(),
-            name,
-            language: ScriptLanguage::parse(&language)?,
-            body,
-            timeout_seconds,
-            run_as,
-        })
+    let gone = || "Its script was deleted or is no longer shared".to_owned();
+    let Some((name, language, body, timeout_seconds, declared)) = script else {
+        return Ok(Err(gone()));
+    };
+    let Some(language) = ScriptLanguage::parse(&language) else {
+        return Ok(Err(gone()));
+    };
+    let declared = crate::script_parameters::declared(script_id, &declared);
+    let parameters = match meshrmm_protocol_types::resolve_parameters(&declared, values) {
+        Ok(parameters) => parameters,
+        Err(problem) => {
+            return Ok(Err(format!(
+                "Its values don't suit the script's parameters: {problem}"
+            )));
+        }
+    };
+    Ok(Ok(Payload::Script {
+        script_id: script_id.clone(),
+        name,
+        language,
+        body,
+        timeout_seconds,
+        run_as,
+        parameters,
     }))
 }
 
@@ -1401,14 +1509,9 @@ async fn prepare(
     {
         return Ok(Prepared::Problem(problem));
     }
-    let Some(payload) = payload(&mut database, policy).await? else {
-        return Ok(Prepared::Problem(
-            if matches!(policy.action, Action::Applications { .. }) {
-                "Its applications are no longer in the library".to_owned()
-            } else {
-                "Its script was deleted or is no longer shared".to_owned()
-            },
-        ));
+    let payload = match payload(&mut database, policy).await? {
+        Ok(payload) => payload,
+        Err(problem) => return Ok(Prepared::Problem(problem)),
     };
     // Its own runs skip devices in maintenance; Run now is a person's.
     let scheduled = matches!(starter, Starter::Policy).then(|| Scheduled {
@@ -1562,7 +1665,14 @@ async fn start_job(
             transaction.rollback().await?;
             return Ok(None);
         }
-        let mut written = jobs::draft(&mut transaction, &state.automation, plan, now).await?;
+        let mut written = jobs::draft(
+            &mut transaction,
+            &state.automation,
+            &state.instance_key,
+            plan,
+            now,
+        )
+        .await?;
         transaction = written.write_devices(state, transaction).await?;
         draft = Some(written);
     }

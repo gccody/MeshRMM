@@ -520,6 +520,7 @@ struct JobRow {
     body: Option<String>,
     timeout_seconds: Option<i64>,
     run_as: Option<String>,
+    parameters_encrypted: Option<Vec<u8>>,
     destination: Option<String>,
     update_categories: Option<String>,
     reboot: Option<String>,
@@ -535,7 +536,7 @@ struct JobRow {
 }
 
 /// The columns of [`JobRow`].
-const JOB_COLUMNS: [Jobs; 20] = [
+const JOB_COLUMNS: [Jobs; 21] = [
     Jobs::Id,
     Jobs::Kind,
     Jobs::ItemId,
@@ -544,6 +545,7 @@ const JOB_COLUMNS: [Jobs; 20] = [
     Jobs::Body,
     Jobs::TimeoutSeconds,
     Jobs::RunAs,
+    Jobs::ParametersEncrypted,
     Jobs::Destination,
     Jobs::UpdateCategories,
     Jobs::Reboot,
@@ -1130,6 +1132,15 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                 tracing::error!(job_id = job.id, "stored script job is invalid");
                 return Ok(false);
             };
+            let parameters = crate::script_parameters::open_job_values(
+                &state.instance_key,
+                &job.id,
+                job.parameters_encrypted.as_deref(),
+            )
+            .map_err(|error| {
+                tracing::error!(job_id = job.id, %error, "a script job's parameters don't decrypt");
+                anyhow::anyhow!("could not read the job's parameters")
+            })?;
             toolbox::insert_run(
                 &mut transaction,
                 NewRun {
@@ -1161,6 +1172,9 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                     )
                     .await
                     .map_err(|_| anyhow::anyhow!("could not read the device's custom fields"))?,
+                    parameters,
+                    device: crate::script_parameters::script_device(&mut transaction, device_id)
+                        .await?,
                 },
             })
         }

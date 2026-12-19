@@ -29,6 +29,10 @@ pub(crate) const TOKEN_VARIABLE: &str = "MESHRMM_FIELDS_TOKEN";
 /// The Agent's executable, which scripts run as `meshrmm-agent field …`.
 pub(crate) const AGENT_VARIABLE: &str = "MESHRMM_AGENT";
 pub(crate) const RUN_VARIABLE: &str = "MESHRMM_RUN_ID";
+/// The device the script runs on: its ID, name and company.
+pub(crate) const DEVICE_ID_VARIABLE: &str = "MESHRMM_DEVICE_ID";
+pub(crate) const DEVICE_NAME_VARIABLE: &str = "MESHRMM_DEVICE_NAME";
+pub(crate) const COMPANY_NAME_VARIABLE: &str = "MESHRMM_COMPANY_NAME";
 /// A request: the token, key and value, quoted as JSON.
 const MAX_REQUEST_BYTES: usize = MAX_SCRIPT_FIELD_VALUE_BYTES * 6 + 1024;
 /// Connections handled at once; more are closed at once.
@@ -250,8 +254,8 @@ impl Drop for Grant {
 }
 
 /// The environment variables a run's script gets: each readable field's
-/// value, the run's ID, the Agent's executable, and the local channel and
-/// token when it may write fields.
+/// value, each parameter's value, the device, the run's ID, the Agent's
+/// executable, and the local channel and token when it may write fields.
 pub(crate) fn variables(run: &ScriptRunRequest, grant: Option<&Grant>) -> Vec<(String, String)> {
     let mut variables = run
         .fields
@@ -262,6 +266,18 @@ pub(crate) fn variables(run: &ScriptRunRequest, grant: Option<&Grant>) -> Vec<(S
             (!value.contains('\0')).then(|| (field_variable(&field.key), value.clone()))
         })
         .collect::<Vec<_>>();
+    variables.extend(parameter_variables(run));
+    if let Some(device) = &run.device {
+        for (name, value) in [
+            (DEVICE_ID_VARIABLE, &device.id),
+            (DEVICE_NAME_VARIABLE, &device.name),
+            (COMPANY_NAME_VARIABLE, &device.company),
+        ] {
+            if !value.contains('\0') {
+                variables.push((name.to_owned(), value.clone()));
+            }
+        }
+    }
     variables.push((RUN_VARIABLE.to_owned(), run.run_id.clone()));
     if let Ok(executable) = std::env::current_exe() {
         variables.push((AGENT_VARIABLE.to_owned(), executable.display().to_string()));
@@ -271,6 +287,24 @@ pub(crate) fn variables(run: &ScriptRunRequest, grant: Option<&Grant>) -> Vec<(S
         variables.push((TOKEN_VARIABLE.to_owned(), grant.token.clone()));
     }
     variables
+}
+
+/// The variables that carry a run's parameter values, such as
+/// `MESHRMM_PARAM_DAYS`. The server checked them; a name that isn't a
+/// variable name, or a value with NUL, is left out all the same.
+pub(crate) fn parameter_variables(run: &ScriptRunRequest) -> Vec<(String, String)> {
+    run.parameters
+        .iter()
+        .filter(|parameter| {
+            meshrmm_protocol::valid_field_key(&parameter.name) && !parameter.value.contains('\0')
+        })
+        .map(|parameter| {
+            (
+                meshrmm_protocol::parameter_variable(&parameter.name),
+                parameter.value.clone(),
+            )
+        })
+        .collect()
 }
 
 /// The folder of the Agent's executable, which a script's `PATH` ends with
@@ -519,6 +553,8 @@ mod tests {
             run_as: RunAs::System,
             timeout_seconds: 60,
             fields,
+            parameters: Vec::new(),
+            device: None,
         }
     }
 
@@ -558,6 +594,54 @@ mod tests {
 
     fn arguments(text: &[&str]) -> Vec<String> {
         text.iter().map(|argument| (*argument).to_owned()).collect()
+    }
+
+    #[test]
+    fn scripts_read_parameters_and_their_device_from_their_environment() {
+        let mut request = run(Vec::new());
+        request.parameters = vec![
+            meshrmm_protocol::ScriptParameterValue {
+                name: "target_folder".into(),
+                value: r"C:\Temp".into(),
+                secret: false,
+            },
+            meshrmm_protocol::ScriptParameterValue {
+                name: "password".into(),
+                value: "hunter2".into(),
+                secret: true,
+            },
+            meshrmm_protocol::ScriptParameterValue {
+                name: "Not-A-Name".into(),
+                value: "x".into(),
+                secret: false,
+            },
+            meshrmm_protocol::ScriptParameterValue {
+                name: "nul".into(),
+                value: "a\0b".into(),
+                secret: false,
+            },
+        ];
+        request.device = Some(meshrmm_protocol::ScriptDevice {
+            id: "device-1".into(),
+            name: "FRONT-DESK".into(),
+            company: "Acme".into(),
+        });
+        let variables = variables(&request, None);
+        let read = environment(&variables);
+        assert_eq!(
+            read("MESHRMM_PARAM_TARGET_FOLDER").as_deref(),
+            Some(r"C:\Temp")
+        );
+        assert_eq!(read("MESHRMM_PARAM_PASSWORD").as_deref(), Some("hunter2"));
+        assert_eq!(read(DEVICE_ID_VARIABLE).as_deref(), Some("device-1"));
+        assert_eq!(read(DEVICE_NAME_VARIABLE).as_deref(), Some("FRONT-DESK"));
+        assert_eq!(read(COMPANY_NAME_VARIABLE).as_deref(), Some("Acme"));
+        assert!(
+            !variables
+                .iter()
+                .any(|(name, _)| name.contains("NOT") || name.ends_with("_NUL")),
+            "names that aren't variables and values with NUL are left out"
+        );
     }
 
     #[test]

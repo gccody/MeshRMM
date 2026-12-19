@@ -93,7 +93,7 @@ export type MonitorCheck =
   | { kind: "tcp_port"; host: string; port: number }
   | { kind: "http"; url: string; status: number; keyword: string; verify_tls: boolean }
   | { kind: "certificate"; host: string; port: number; days: number }
-  | { kind: "script_check"; script_id: string; run_as: RunAs };
+  | { kind: "script_check"; script_id: string; run_as: RunAs; parameters?: Record<string, string> };
 
 export type MonitorSettings = {
   interval_seconds: number;
@@ -109,6 +109,8 @@ export type RemediationSettings = {
   action: RemediationKind;
   script_id?: string | null;
   run_as?: RunAs | null;
+  // A script's values for its parameters, by name; never secrets.
+  parameters?: Record<string, string>;
   // At most this many attempts per alert, this many minutes apart.
   attempts: number;
   retry_minutes: number;
@@ -284,6 +286,8 @@ export type MonitorForm = {
   days: string;
   scriptId: string;
   runAs: RunAs;
+  // A script check's values for its script's parameters.
+  parameters: Record<string, string>;
 };
 
 export function monitorForm(monitor: MonitorSettings | null | undefined, condition: MonitorCondition): MonitorForm {
@@ -311,6 +315,7 @@ export function monitorForm(monitor: MonitorSettings | null | undefined, conditi
     days: "14",
     scriptId: "",
     runAs: "system",
+    parameters: {},
   };
   if (!monitor || monitor.check.kind !== condition) return form;
   form.interval = monitor.interval_seconds;
@@ -340,7 +345,7 @@ export function monitorForm(monitor: MonitorSettings | null | undefined, conditi
     case "certificate":
       return { ...form, host: check.host, port: String(check.port), days: String(check.days) };
     case "script_check":
-      return { ...form, scriptId: check.script_id, runAs: check.run_as };
+      return { ...form, scriptId: check.script_id, runAs: check.run_as, parameters: { ...(check.parameters ?? {}) } };
   }
 }
 
@@ -429,11 +434,15 @@ export function monitorInput(form: MonitorForm, condition: MonitorCondition): Mo
       case "certificate":
         return { kind: "certificate", host: form.host.trim(), port: integer(form.port), days: integer(form.days) };
       case "script_check":
-        return { kind: "script_check", script_id: form.scriptId, run_as: form.runAs };
+        return { kind: "script_check", script_id: form.scriptId, run_as: form.runAs, parameters: filledValues(form.parameters) };
     }
   })();
   return { ...base, check };
 }
+
+// Values as the server keeps them: trimmed, without empty ones.
+const filledValues = (values: Record<string, string>) =>
+  Object.fromEntries(Object.entries(values).map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
 
 // Conditions whose alerts self-healing can't act on: the device can't be
 // reached, or a person has to look.
@@ -455,6 +464,7 @@ export type RemediationForm = {
   action: RemediationKind;
   scriptId: string;
   runAs: RunAs;
+  parameters: Record<string, string>;
   attempts: string;
   retryMinutes: string;
   notifyWhen: NotifyWhen;
@@ -466,6 +476,7 @@ export function remediationForm(remediation: RemediationSettings | null | undefi
     action: remediation?.action ?? (condition === "service" ? "restart_service" : "script"),
     scriptId: remediation?.script_id ?? "",
     runAs: remediation?.run_as ?? "system",
+    parameters: { ...(remediation?.parameters ?? {}) },
     attempts: String(remediation?.attempts ?? 3),
     retryMinutes: String(remediation?.retry_minutes ?? 5),
     notifyWhen: notifyWhen ?? "raised",
@@ -491,6 +502,7 @@ export function remediationInput(form: RemediationForm, choices: readonly Remedi
       action: form.action,
       script_id: script ? form.scriptId : null,
       run_as: script ? form.runAs : null,
+      parameters: script ? filledValues(form.parameters) : {},
       attempts: integer(form.attempts),
       retry_minutes: integer(form.retryMinutes),
     } satisfies RemediationSettings,

@@ -7,6 +7,8 @@ import { LANGUAGE_LABELS, RUN_AS_LABELS, type RunAs, type Toolbox, formatBytes, 
 import type { TagMatch } from "../tags/model";
 import { TagTargetFields } from "../tags/tag-chip";
 import { fetchToolbox } from "../toolbox/toolbox-api";
+import { ParameterInputs } from "../toolbox/parameter-inputs";
+import { type ParameterValues, parameterValuesBody, parameterValuesProblem } from "../toolbox/parameters";
 import { canEverywhere } from "../auth/types";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useCompanies, useDevices, useTags } from "../agents/use-devices";
@@ -50,6 +52,7 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
   const [scriptId, setScriptId] = useState(initialKind === "script" ? itemId ?? "" : "");
   const [fileId, setFileId] = useState(initialKind === "file" ? itemId ?? "" : "");
   const [runAs, setRunAs] = useState<RunAs>("user");
+  const [values, setValues] = useState<ParameterValues>({});
   const [destination, setDestination] = useState<Destination>("user");
   const wide = can("jobs.run_wide");
   // Every device at once needs both permissions in every company.
@@ -78,6 +81,9 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
   const script = toolbox?.scripts.find((candidate) => candidate.id === scriptId);
   const file = toolbox?.files.find((candidate) => candidate.id === fileId);
   const language = kind === "script" ? script?.language ?? null : null;
+  // Checked before the preview is memoized, which reads the script too.
+  const valuesProblem = kind === "script" && script ? parameterValuesProblem(script.parameters ?? [], values) : null;
+  const valuesBody = kind === "script" && script ? parameterValuesBody(script.parameters ?? [], values) : {};
   const preview = useMemo(
     () => jobPreview(agents, { kind: target, deviceIds: chosenDevices, companyIds: chosenCompanies, tagIds: chosenTags, tagMatch }, language),
     [agents, target, chosenDevices, chosenCompanies, chosenTags, tagMatch, language],
@@ -88,7 +94,7 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
     : target === "devices" && !chosenDevices.length ? "Choose at least one device."
     : target === "companies" && !chosenCompanies.length ? "Choose at least one company."
     : target === "tags" && !chosenTags.length ? "Choose at least one tag."
-    : waitProblem;
+    : valuesProblem ?? waitProblem;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -97,7 +103,9 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
     setStartError(null);
     try {
       const job = await startJob(authorizedFetch, {
-        ...(kind === "script" ? { script_id: item.id, run_as: runAs } : { file_id: item.id, destination }),
+        ...(kind === "script" && script
+          ? { script_id: script.id, run_as: runAs, parameters: valuesBody }
+          : { file_id: item.id, destination }),
         target,
         device_ids: target === "devices" ? [...chosenDevices] : [],
         company_ids: target === "companies" ? [...chosenCompanies] : [],
@@ -133,7 +141,7 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
           {kind === "script" ? (
             <>
               <label htmlFor="job-script">Script
-                <select id="job-script" value={scriptId} onChange={(event) => setScriptId(event.target.value)} disabled={!toolbox}>
+                <select id="job-script" value={scriptId} onChange={(event) => { setScriptId(event.target.value); setValues({}); }} disabled={!toolbox}>
                   <option value="" disabled>{toolbox ? (toolbox.scripts.length ? "Choose a script" : "No scripts yet") : "Loading scripts…"}</option>
                   {scriptFolders.map(({ folder, items }) => (
                     <optgroup key={folder} label={folder || "Top level"}>
@@ -152,6 +160,7 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
                   </label>
                 ))}
               </fieldset>
+              {script && <ParameterInputs parameters={script.parameters ?? []} values={values} onChange={setValues} idPrefix="job" />}
             </>
           ) : (
             <>

@@ -2,7 +2,7 @@
 //! cover and which notification channels they notify.
 use std::collections::HashMap;
 
-use meshrmm_protocol_types::UpdateCategory;
+use meshrmm_protocol_types::{MonitorCheck, ParameterValues, UpdateCategory};
 use sea_query::{Expr, ExprTrait, Order, Query};
 use serde::{Deserialize, Serialize};
 
@@ -582,11 +582,29 @@ impl RuleInput {
 
     /// The toolbox scripts the rule runs.
     pub fn script_ids(&self) -> Vec<&str> {
-        let check = self.monitor.as_ref().and_then(Monitor::script_id);
-        let remediation = self
-            .remediation
+        self.script_values()
+            .into_iter()
+            .map(|(script_id, _)| script_id)
+            .collect()
+    }
+
+    /// The toolbox scripts the rule runs, each with the values it gives the
+    /// script's parameters.
+    fn script_values(&self) -> Vec<(&str, &ParameterValues)> {
+        let check = self
+            .monitor
             .as_ref()
-            .and_then(|remediation| remediation.script_id.as_deref());
+            .and_then(|monitor| match &monitor.check {
+                MonitorCheck::ScriptCheck {
+                    script_id,
+                    parameters,
+                    ..
+                } => Some((script_id.as_str(), parameters)),
+                _ => None,
+            });
+        let remediation = self.remediation.as_ref().and_then(|remediation| {
+            Some((remediation.script_id.as_deref()?, &remediation.parameters))
+        });
         check.into_iter().chain(remediation).collect()
     }
 
@@ -611,11 +629,11 @@ impl RuleInput {
 
     /// Checks that the companies, tags and channels named exist.
     pub async fn check_references(&self, executor: &mut impl Executor) -> Result<(), ApiError> {
-        for script_id in self.script_ids() {
-            let script: Option<(bool,)> = executor
+        for (script_id, values) in self.script_values() {
+            let script: Option<(bool, String)> = executor
                 .fetch_optional(
                     &Query::select()
-                        .column(ToolboxScripts::Shared)
+                        .columns([ToolboxScripts::Shared, ToolboxScripts::Parameters])
                         .from(ToolboxScripts::Table)
                         .and_where(Expr::col(ToolboxScripts::Id).eq(script_id))
                         .to_owned(),
@@ -623,13 +641,18 @@ impl RuleInput {
                 .await?;
             match script {
                 None => return Err(ApiError::not_found("Script not found")),
-                Some((false,)) => {
+                Some((false, _)) => {
                     return Err(ApiError::bad_request(
                         "rules run shared scripts only; share the script first",
                     )
                     .with_code("script_not_shared"));
                 }
-                Some((true,)) => {}
+                Some((true, declared)) => {
+                    crate::script_parameters::check_saved(
+                        &crate::script_parameters::declared(script_id, &declared),
+                        values.clone(),
+                    )?;
+                }
             }
         }
         for id in &self.channel_ids {
@@ -681,6 +704,7 @@ struct RuleRow {
     remediation_action: Option<String>,
     remediation_script_id: Option<String>,
     remediation_run_as: Option<String>,
+    remediation_parameters: Option<String>,
     remediation_attempts: Option<i64>,
     remediation_retry_minutes: Option<i64>,
     notify_when: String,
@@ -715,6 +739,9 @@ impl RuleRow {
                 .remediation_run_as
                 .as_deref()
                 .and_then(meshrmm_protocol_types::RunAs::parse),
+            parameters: crate::script_parameters::stored_values(
+                self.remediation_parameters.as_deref(),
+            ),
             attempts: u32::try_from(self.remediation_attempts?).ok()?,
             retry_minutes: u32::try_from(self.remediation_retry_minutes?).ok()?,
         }))
@@ -755,6 +782,7 @@ pub async fn load(executor: &mut impl Executor, id: Option<&str>) -> db::Result<
             AlertRules::RemediationAction,
             AlertRules::RemediationScriptId,
             AlertRules::RemediationRunAs,
+            AlertRules::RemediationParameters,
             AlertRules::RemediationAttempts,
             AlertRules::RemediationRetryMinutes,
             AlertRules::NotifyWhen,
@@ -883,6 +911,54 @@ async fn scripts(
         .collect())
 }
 
+/// The rules that run `script_id`, by name, with the values they give its
+/// parameters: one entry for a check, and one for self-healing.
+pub async fn script_values(
+    executor: &mut impl Executor,
+    script_id: &str,
+) -> db::Result<Vec<(String, ParameterValues)>> {
+    /// A rule's name, check, self-healing script and that script's values.
+    type Row = (String, Option<String>, Option<String>, Option<String>);
+    let rows: Vec<Row> = executor
+        .fetch_all(
+            &Query::select()
+                .columns([
+                    AlertRules::Name,
+                    AlertRules::MonitorCheck,
+                    AlertRules::RemediationScriptId,
+                    AlertRules::RemediationParameters,
+                ])
+                .from(AlertRules::Table)
+                .cond_where(
+                    sea_query::Cond::any()
+                        .add(Expr::col(AlertRules::CheckScriptId).eq(script_id))
+                        .add(Expr::col(AlertRules::RemediationScriptId).eq(script_id)),
+                )
+                .order_by(AlertRules::Name, Order::Asc)
+                .to_owned(),
+        )
+        .await?;
+    let mut found = Vec::new();
+    for (name, check, remediation_script_id, remediation_parameters) in rows {
+        if let Some(MonitorCheck::ScriptCheck {
+            script_id: checked,
+            parameters,
+            ..
+        }) = check.and_then(|check| serde_json::from_str(&check).ok())
+            && checked == script_id
+        {
+            found.push((name.clone(), parameters));
+        }
+        if remediation_script_id.as_deref() == Some(script_id) {
+            found.push((
+                name,
+                crate::script_parameters::stored_values(remediation_parameters.as_deref()),
+            ));
+        }
+    }
+    Ok(found)
+}
+
 /// The names of the rules that run `script_id`.
 pub async fn using_script(
     executor: &mut impl Executor,
@@ -931,7 +1007,7 @@ pub async fn save(
 ) -> db::Result<()> {
     let monitor = input.monitor.as_ref();
     let remediation = input.remediation.as_ref();
-    let values: [(AlertRules, sea_query::Value); 26] = [
+    let values: [(AlertRules, sea_query::Value); 27] = [
         (AlertRules::Name, input.name.as_str().into()),
         (AlertRules::Severity, input.severity.as_str().into()),
         (AlertRules::Enabled, input.enabled.into()),
@@ -1000,6 +1076,14 @@ pub async fn save(
             remediation
                 .and_then(|remediation| remediation.run_as)
                 .map(meshrmm_protocol_types::RunAs::as_str)
+                .into(),
+        ),
+        (
+            AlertRules::RemediationParameters,
+            remediation
+                .and_then(|remediation| {
+                    crate::script_parameters::store_values(&remediation.parameters)
+                })
                 .into(),
         ),
         (

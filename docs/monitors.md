@@ -30,7 +30,7 @@ raise its alert (1 to 100). A check that passes resolves the alert
 | Port not answering | a TCP connection to the host's port fails within the time limit |
 | Website check fails | an `http://` or `https://` request doesn't answer with the expected status (200 by default), or its page (the first MB) lacks the keyword; redirects aren't followed, so a 301 is what is checked; a certificate the device doesn't trust is named in words (expired, not yet valid, self-signed or from an unknown authority, for another name), with TLS's own error as the output |
 | Certificate expiring | the certificate a TLS server presents has expired or expires within N days (1 to 365) |
-| Script check fails | a shared toolbox script exits with a code other than 0, can't run, or runs out of time |
+| Script check fails | a shared toolbox script exits with a code other than 0, can't run, or runs out of time; the rule gives values for its [parameters](toolbox.md#parameters), but no secrets |
 
 Each result carries a sentence (`detail`), a value where one makes sense
 (milliseconds for ping, ports and websites, days left for a certificate, the
@@ -193,7 +193,8 @@ the next (1 to 1,440, 5 by default):
   busy process: every process of that name, with `TerminateProcess` on
   Windows, or `SIGTERM` and, after five seconds, `SIGKILL`.
 - **Run a shared script**, for any rule that may heal: a toolbox run (source
-  `remediation`) as SYSTEM or root, or as the signed-in user.
+  `remediation`) as SYSTEM or root, or as the signed-in user, with the
+  rule's values for its [parameters](toolbox.md#parameters) (no secrets).
 
 The Agent never restarts its own service or ends itself, and refuses to end
 processes the operating system can't do without (such as `csrss`, `lsass`,
@@ -319,7 +320,7 @@ rule editor marks the other conditions as needing `scripts.run`.
 
 | Route | Permission | |
 |---|---|---|
-| `GET`, `POST /v1/alert-rules`; `PUT /v1/alert-rules/{id}` | `alerts.view`; `alerts.manage` (and `scripts.run` for self-healing, or a script, ping, port, website, certificate or event log check, except to turn such a rule off) | A monitor rule's `monitor`: `interval_seconds`, `timeout_seconds`, `failures` and `check` (`kind` and its fields, as in `crates/protocol-types/src/monitors.rs`). Any rule's `remediation`: `action` (`restart_service`, `end_process` or `script`), `script_id` and `run_as` for a script, `attempts` and `retry_minutes`; and `notify_when` (`raised` or `remediation_failed`). Rules list with `remediation_description`, `owner` and `problem`. |
+| `GET`, `POST /v1/alert-rules`; `PUT /v1/alert-rules/{id}` | `alerts.view`; `alerts.manage` (and `scripts.run` for self-healing, or a script, ping, port, website, certificate or event log check, except to turn such a rule off) | A monitor rule's `monitor`: `interval_seconds`, `timeout_seconds`, `failures` and `check` (`kind` and its fields, as in `crates/protocol-types/src/monitors.rs`). Any rule's `remediation`: `action` (`restart_service`, `end_process` or `script`), `script_id`, `run_as` and `parameters` (names to values, no secrets) for a script, `attempts` and `retry_minutes`; and `notify_when` (`raised` or `remediation_failed`). Rules list with `remediation_description`, `owner` and `problem`. |
 | `GET /v1/agents/{id}/monitors` | `devices.view` and `alerts.view` | The monitors that apply to the device, each with its latest `state`, unresolved alert and why the device doesn't run it (`problem`) |
 | `POST /v1/agents/{id}/monitors/check` | `devices.view` and `alerts.respond` | `{ "rule_ids": [...] }`, or every monitor when empty; `202`, `404` for a monitor the device doesn't run, `409 device_offline`; audited as `monitor.check` |
 | `GET /v1/monitor-states?rule=` | `alerts.view` | A monitor's latest result on each device that reported one, failing first |

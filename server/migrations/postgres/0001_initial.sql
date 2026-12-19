@@ -906,6 +906,8 @@ CREATE TABLE toolbox_scripts (
   language TEXT NOT NULL CHECK (language IN ('powershell', 'cmd', 'shell')),
   body TEXT NOT NULL CHECK (octet_length(body) BETWEEN 1 AND 131072),
   timeout_seconds BIGINT NOT NULL DEFAULT 300 CHECK (timeout_seconds BETWEEN 10 AND 3600),
+  -- The parameters a run asks for, as a JSON array (docs/toolbox.md#parameters).
+  parameters TEXT NOT NULL DEFAULT '[]',
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,
   updated_by_user_id TEXT NOT NULL
@@ -1049,6 +1051,9 @@ CREATE TABLE alert_rules (
   remediation_action TEXT CHECK (remediation_action IS NULL OR remediation_action IN ('restart_service', 'end_process', 'script')),
   remediation_script_id TEXT,
   remediation_run_as TEXT CHECK (remediation_run_as IS NULL OR remediation_run_as IN ('system', 'user')),
+  -- The values it gives the script's parameters, as a JSON object; never
+  -- secrets. A script check's are in monitor_check.
+  remediation_parameters TEXT,
   remediation_attempts BIGINT,
   remediation_retry_minutes BIGINT,
   -- 'raised': channels hear of each alert at once; 'remediation_failed':
@@ -1143,6 +1148,9 @@ CREATE TABLE jobs (
   body TEXT,
   timeout_seconds BIGINT,
   run_as TEXT CHECK (run_as IS NULL OR run_as IN ('system', 'user')),
+  -- Scripts: their parameter values, checked and with defaults, as a JSON
+  -- array encrypted with the instance key, since secrets are among them.
+  parameters_encrypted BYTEA,
   -- Files: the folder they go to.
   destination TEXT CHECK (destination IS NULL OR destination IN ('user', 'public')),
   -- Update installs: the categories installed (comma-separated; NULL for
@@ -1227,6 +1235,9 @@ CREATE TABLE automation_policies (
   action TEXT NOT NULL DEFAULT 'script' CHECK (action IN ('script', 'update_scan', 'update_install', 'wake', 'app_install', 'app_update', 'maintenance')),
   script_id TEXT,
   run_as TEXT CHECK (run_as IS NULL OR run_as IN ('system', 'user')),
+  -- The values it gives the script's parameters, as a JSON object; never
+  -- secrets, which policies keep in secret custom fields.
+  script_parameters TEXT,
   update_categories TEXT,
   reboot TEXT CHECK (reboot IS NULL OR reboot IN ('never', 'if_required', 'always')),
   reboot_delay_minutes BIGINT,

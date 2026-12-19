@@ -28,7 +28,8 @@
 use std::collections::{HashMap, HashSet};
 
 use meshrmm_protocol_types::{
-    DevicePlatform, FileDeliveryDestination, RebootBehavior, RunAs, ScriptLanguage, UpdateCategory,
+    DevicePlatform, FileDeliveryDestination, RebootBehavior, RunAs, ScriptLanguage,
+    ScriptParameterValue, UpdateCategory, masked_values,
 };
 use sea_query::{Expr, ExprTrait, InsertStatement, Order, Query};
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,7 @@ use crate::{
     http::{ApiError, AppState},
     rbac::{Permission, Permissions},
     realtime::AgentHub,
+    secrets::InstanceKey,
     time::{HOUR_MS, SECOND_MS},
     toolbox::{DELIVERY_WINDOW_MS, RUN_REPORT_GRACE_MS},
     updates::runs::{INSTALL_REPORT_WINDOW_MS, Install, SCAN_REPORT_WINDOW_MS},
@@ -168,6 +170,9 @@ pub enum Payload {
         body: String,
         timeout_seconds: i64,
         run_as: RunAs,
+        /// The parameter values each device's run gets, checked against
+        /// the script.
+        parameters: Vec<ScriptParameterValue>,
     },
     File {
         file_id: String,
@@ -1231,6 +1236,7 @@ pub struct Draft<'a> {
 pub async fn draft<'a>(
     executor: &mut impl Executor,
     engine: &Engine,
+    key: &InstanceKey,
     plan: &'a Plan,
     now: i64,
 ) -> db::Result<Draft<'a>> {
@@ -1241,6 +1247,12 @@ pub async fn draft<'a>(
     let creating = engine.hold_creation(&id);
     let columns = Columns::of(&job.payload);
     let (item_id, item_name) = job.payload.item();
+    let parameters = match &job.payload {
+        Payload::Script { parameters, .. } => {
+            crate::script_parameters::seal_job_values(key, &id, parameters)
+        }
+        _ => None,
+    };
     executor
         .execute(
             &Query::insert()
@@ -1254,6 +1266,7 @@ pub async fn draft<'a>(
                     Jobs::Body,
                     Jobs::TimeoutSeconds,
                     Jobs::RunAs,
+                    Jobs::ParametersEncrypted,
                     Jobs::Destination,
                     Jobs::UpdateCategories,
                     Jobs::Reboot,
@@ -1279,6 +1292,7 @@ pub async fn draft<'a>(
                     columns.body.into(),
                     columns.timeout_seconds.into(),
                     columns.run_as.into(),
+                    parameters.into(),
                     columns.destination.into(),
                     columns.categories.and_then(Install::categories_text).into(),
                     columns.reboot.into(),
@@ -1457,6 +1471,11 @@ impl Draft<'_> {
         if let Payload::Applications(spec) = &job.payload {
             metadata["applications"] = spec.audit();
         }
+        if let Payload::Script { parameters, .. } = &job.payload
+            && !parameters.is_empty()
+        {
+            metadata["parameters"] = json!(masked_values(parameters));
+        }
         if let Some((policy_id, policy_name)) = &job.policy {
             metadata["policy_id"] = policy_id.as_str().into();
             metadata["policy_name"] = policy_name.as_str().into();
@@ -1480,7 +1499,14 @@ impl Draft<'_> {
 /// fails, the job is removed again and the error returned.
 pub async fn create(state: &AppState, plan: &Plan, now: i64) -> Result<Created, ApiError> {
     let mut transaction = state.database.begin().await?;
-    let mut draft = draft(&mut transaction, &state.automation, plan, now).await?;
+    let mut draft = draft(
+        &mut transaction,
+        &state.automation,
+        &state.instance_key,
+        plan,
+        now,
+    )
+    .await?;
     let id = draft.id.clone();
     let created = async {
         let mut transaction = draft.write_devices(state, transaction).await?;

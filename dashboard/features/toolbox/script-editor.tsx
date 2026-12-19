@@ -15,6 +15,7 @@ import {
   scriptDraftProblem,
 } from "./model";
 import type { Sharing } from "./access";
+import { ParameterEditor } from "./parameter-editor";
 import { fetchScript, saveScript } from "./toolbox-api";
 
 type Props = {
@@ -110,6 +111,7 @@ export function ScriptEditor({ script, folders, initialFolder = "", sharing, onC
           <label htmlFor="script-body">Script
             <textarea id="script-body" className="script-body" rows={14} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={loading ? "Loading…" : draft.body} placeholder={PLACEHOLDERS[draft.language]} onChange={(event) => update({ body: event.target.value })} />
           </label>
+          <ParameterEditor drafts={draft.parameters} language={draft.language} onChange={(parameters) => update({ parameters })} />
           <label className="toolbox-share">
             <input type="checkbox" checked={draft.shared} disabled={sharing !== "optional"} onChange={(event) => update({ shared: event.target.checked })} />
             <span><strong>Share with the whole company</strong>Everyone in the company can see and run it. Otherwise only you can.</span>

@@ -15,7 +15,8 @@
 //!   `scripts.manage_shared` (or `files.manage_shared`).
 use meshrmm_protocol_types::{
     AgentCommand, FileDelivery, FileDeliveryDestination, FileDeliveryRequest, FileDeliveryStatus,
-    RunAs, ScriptLanguage, ScriptRun, ScriptRunRequest, ScriptRunStatus,
+    ParameterValues, RunAs, ScriptLanguage, ScriptParameter, ScriptRun, ScriptRunRequest,
+    ScriptRunStatus, masked_values,
 };
 use sea_query::{Expr, ExprTrait, Order, Query};
 use serde::Serialize;
@@ -139,11 +140,18 @@ pub struct ScriptRow {
     pub language: String,
     pub body: String,
     pub timeout_seconds: i64,
+    /// The parameters a run asks for, as JSON; see [`ScriptRow::parameters`].
+    pub parameters: String,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 impl ScriptRow {
+    /// The parameters a run asks for.
+    pub fn parameters(&self) -> Vec<ScriptParameter> {
+        crate::script_parameters::declared(&self.id, &self.parameters)
+    }
+
     pub fn language(&self) -> Result<ScriptLanguage, ApiError> {
         ScriptLanguage::parse(&self.language).ok_or_else(|| {
             tracing::error!(script_id = self.id, "stored script has an unknown language");
@@ -191,6 +199,7 @@ fn script_select(with_body: bool) -> sea_query::SelectStatement {
     select
         .columns([
             ToolboxScripts::TimeoutSeconds,
+            ToolboxScripts::Parameters,
             ToolboxScripts::CreatedAt,
             ToolboxScripts::UpdatedAt,
         ])
@@ -461,14 +470,16 @@ fn unix_ms(value: i64) -> u64 {
     u64::try_from(value).unwrap_or_default()
 }
 
-/// Starts one of the user's scripts on `device_id` and returns the run. The
-/// run is recorded, and audited, before the Agent gets it.
+/// Starts one of the user's scripts on `device_id` with `values` for its
+/// parameters and returns the run. The run is recorded, and audited, before
+/// the Agent gets it.
 pub async fn start_script_run(
     state: &AppState,
     user: &ToolboxUser,
     device_id: &str,
     script_id: &str,
     run_as: RunAs,
+    values: &ParameterValues,
     source: Source,
 ) -> Result<ScriptRun, ApiError> {
     user.require(Permission::ScriptsRun)?;
@@ -491,6 +502,7 @@ pub async fn start_script_run(
         ))
         .with_code("language_unsupported"));
     }
+    let parameters = crate::script_parameters::resolve(&script.parameters(), values)?;
     let place = hold_place(state, device_id)?;
     let run_id = new_id();
     let now = now_ms();
@@ -521,6 +533,7 @@ pub async fn start_script_run(
             "script_id": script.id,
             "script_name": script.name,
             "run_as": run_as.as_str(),
+            "parameters": masked_values(&parameters),
             "source": source.as_str(),
         }),
     )
@@ -528,6 +541,7 @@ pub async fn start_script_run(
     let fields =
         crate::custom_fields::script_fields(&mut transaction, &state.instance_key, device_id)
             .await?;
+    let device = crate::script_parameters::script_device(&mut transaction, device_id).await?;
     transaction.commit().await?;
     let timeout_seconds =
         u32::try_from(script.timeout_seconds).map_err(|_| ApiError::internal())?;
@@ -539,6 +553,8 @@ pub async fn start_script_run(
             run_as,
             timeout_seconds,
             fields,
+            parameters,
+            device,
         },
     };
     if !place.is_some_and(|place| place.send(command)) {

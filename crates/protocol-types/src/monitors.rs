@@ -218,15 +218,21 @@ pub enum MonitorCheck {
         days: u32,
     },
     /// A shared toolbox script exits with 0 within the timeout. The rule
-    /// keeps `script_id`; the server fills in the script's `language` and
-    /// `body` when it sends the monitor.
+    /// keeps `script_id` and the values it gives the script's `parameters`;
+    /// the server fills in the script's `language` and `body`, and the
+    /// parameter values checked against the script with its defaults
+    /// (`values`), when it sends the monitor.
     ScriptCheck {
         script_id: String,
         run_as: RunAs,
+        #[serde(default, skip_serializing_if = "crate::ParameterValues::is_empty")]
+        parameters: crate::ParameterValues,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         language: Option<ScriptLanguage>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         body: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        values: Vec<crate::ScriptParameterValue>,
     },
 }
 
@@ -628,8 +634,10 @@ mod tests {
         let script = MonitorCheck::ScriptCheck {
             script_id: "s".into(),
             run_as: RunAs::System,
+            parameters: crate::ParameterValues::new(),
             language: None,
             body: String::new(),
+            values: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&script).unwrap(),

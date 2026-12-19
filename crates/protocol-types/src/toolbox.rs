@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::DevicePlatform;
+use crate::{DevicePlatform, ParameterValues, ScriptParameterValue};
 
 /// A script's source, in UTF-8. The server stores it and sends it to the
 /// Agent inside one coordinator message.
@@ -120,6 +120,24 @@ pub struct ScriptRunRequest {
     /// and whether it may write them. See docs/custom-fields.md.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<ScriptField>,
+    /// The run's parameter values, checked against the script's
+    /// declaration. See docs/toolbox.md#parameters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<ScriptParameterValue>,
+    /// The device it runs on, as the website names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<ScriptDevice>,
+}
+
+/// The device a run is on, which the script reads as `MESHRMM_DEVICE_ID`,
+/// `MESHRMM_DEVICE_NAME` and `MESHRMM_COMPANY_NAME`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptDevice {
+    pub id: String,
+    pub name: String,
+    /// Empty when the device is in no company.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub company: String,
 }
 
 /// A field key is a lowercase letter, then up to 63 lowercase letters,
@@ -346,7 +364,9 @@ pub struct ToolboxFile {
 }
 
 /// The scripts and files a technician may use in a session: their own and
-/// their company's shared ones.
+/// their company's shared ones. The viewer runs scripts with their
+/// parameters' defaults, so it gets only those whose required parameters
+/// all have one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolboxListing {
     pub scripts: Vec<ToolboxScript>,
@@ -358,6 +378,10 @@ pub struct ToolboxListing {
 pub struct StartScriptRun {
     pub script_id: String,
     pub run_as: RunAs,
+    /// Values for the script's parameters, by name; the rest get their
+    /// defaults.
+    #[serde(default, skip_serializing_if = "ParameterValues::is_empty")]
+    pub parameters: ParameterValues,
 }
 
 /// A run of a script on a device.

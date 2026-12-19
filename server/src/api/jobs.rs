@@ -9,7 +9,8 @@ use axum::{
     http::StatusCode,
 };
 use meshrmm_protocol_types::{
-    FileDeliveryDestination, MAX_REBOOT_DELAY_MINUTES, RebootBehavior, RunAs, UpdateCategory,
+    FileDeliveryDestination, MAX_REBOOT_DELAY_MINUTES, ParameterValues, RebootBehavior, RunAs,
+    UpdateCategory,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -72,6 +73,9 @@ pub struct StartJob {
     script_id: Option<String>,
     #[serde(default)]
     run_as: Option<RunAs>,
+    /// Values for the script's parameters, by name.
+    #[serde(default)]
+    parameters: ParameterValues,
     #[serde(default)]
     file_id: Option<String>,
     #[serde(default)]
@@ -250,6 +254,8 @@ pub async fn start(
                 toolbox::visible_script(&mut database, &user, &parse_id(&script_id, "script")?)
                     .await?
                     .ok_or_else(|| ApiError::not_found("Script not found"))?;
+            let parameters =
+                crate::script_parameters::resolve(&script.parameters(), &request.parameters)?;
             Payload::Script {
                 language: script.language()?,
                 script_id: script.id,
@@ -257,6 +263,7 @@ pub async fn start(
                 body: script.body,
                 timeout_seconds: script.timeout_seconds,
                 run_as,
+                parameters,
             }
         }
         (None, Some(file_id), None, None) => {

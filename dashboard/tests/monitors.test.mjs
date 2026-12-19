@@ -61,7 +61,12 @@ test("monitor rules send their check, and only theirs", () => {
   assert.equal(script.monitor.timeout, "60");
   assert.equal(ruleFormProblem(script), "Choose the script to run.");
   assert.equal(ruleFormProblem({ ...script, monitor: { ...script.monitor, scriptId: "s", timeout: "5" } }), "Enter a timeout of 10 to 3,600 seconds.");
-  assert.deepEqual(ruleInput({ ...script, monitor: { ...script.monitor, scriptId: "s", runAs: "user" } }).monitor.check, { kind: "script_check", script_id: "s", run_as: "user" });
+  assert.deepEqual(ruleInput({ ...script, monitor: { ...script.monitor, scriptId: "s", runAs: "user" } }).monitor.check, { kind: "script_check", script_id: "s", run_as: "user", parameters: {} });
+  assert.deepEqual(
+    ruleInput({ ...script, monitor: { ...script.monitor, scriptId: "s", parameters: { mode: " full ", empty: " " } } }).monitor.check.parameters,
+    { mode: "full" },
+    "values are trimmed and empty ones left out",
+  );
 });
 
 test("saved monitors fill the form back", () => {
@@ -72,11 +77,11 @@ test("saved monitors fill the form back", () => {
     id: "r", name: "Mail", severity: "warning", enabled: true, condition: "certificate", threshold: null, threshold_unit: null,
     duration_minutes: null, nonzero_exit_fails: false, target: "all", company_ids: [], tag_ids: [], tag_match: "any",
     channel_ids: ["c"], notify_on_resolve: false, monitor, description: "", created_at: 0, updated_at: 0,
-    remediation: { action: "script", script_id: "s", run_as: "system", attempts: 2, retry_minutes: 10 }, notify_when: "remediation_failed",
+    remediation: { action: "script", script_id: "s", run_as: "system", parameters: { days: "7" }, attempts: 2, retry_minutes: 10 }, notify_when: "remediation_failed",
   });
   assert.equal(rule.monitor.host, "mail.example");
-  assert.deepEqual(rule.remediation, { enabled: true, action: "script", scriptId: "s", runAs: "system", attempts: "2", retryMinutes: "10", notifyWhen: "remediation_failed" });
-  assert.deepEqual(ruleInput(rule).remediation, { action: "script", script_id: "s", run_as: "system", attempts: 2, retry_minutes: 10 });
+  assert.deepEqual(rule.remediation, { enabled: true, action: "script", scriptId: "s", runAs: "system", parameters: { days: "7" }, attempts: "2", retryMinutes: "10", notifyWhen: "remediation_failed" });
+  assert.deepEqual(ruleInput(rule).remediation, { action: "script", script_id: "s", run_as: "system", parameters: { days: "7" }, attempts: 2, retry_minutes: 10 });
   assert.equal(ruleInput(rule).notify_when, "remediation_failed");
 });
 
@@ -93,7 +98,7 @@ test("self-healing offers what fits the condition", () => {
   const form = named("service");
   const healing = { ...form, monitor: { ...form.monitor, name: "nginx" }, remediation: { ...form.remediation, enabled: true } };
   assert.equal(healing.remediation.action, "restart_service");
-  assert.deepEqual(ruleInput(healing).remediation, { action: "restart_service", script_id: null, run_as: null, attempts: 3, retry_minutes: 5 });
+  assert.deepEqual(ruleInput(healing).remediation, { action: "restart_service", script_id: null, run_as: null, parameters: {}, attempts: 3, retry_minutes: 5 });
   assert.equal(ruleFormProblem({ ...healing, remediation: { ...healing.remediation, action: "script" } }), "Choose the script self-healing runs.");
   assert.equal(ruleFormProblem({ ...healing, remediation: { ...healing.remediation, attempts: "11" } }), "Enter 1 to 10 attempts.");
   // Switching to a process that must run takes ending it off the table.

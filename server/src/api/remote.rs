@@ -375,6 +375,7 @@ pub async fn session_toolbox(
         .filter(|row| {
             row.language()
                 .is_ok_and(|language| language.runs_on(platform))
+                && meshrmm_protocol_types::runs_with_defaults(&row.parameters())
         })
         .map(|row| {
             Ok(ToolboxScript {
@@ -418,6 +419,7 @@ pub async fn session_run_script(
         &device_id,
         &script_id,
         start.run_as,
+        &start.parameters,
         Source::Session,
     )
     .await?;
