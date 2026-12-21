@@ -47,6 +47,26 @@ Products covered:
   annotations, chat, detect-and-fix script monitors, and an executive summary
   report.
 
+## Planned for 1.0
+
+From 1.0.0 on, each release must migrate the database of the one before it
+([upgrades](self-hosting.md#upgrades)). So 1.0 waits for what a real fleet
+needs to run safely, and for what reshapes permissions, schema or result
+semantics, which is cheaper before migrations are promised. Everything else
+in this document comes after 1.0.
+
+- [Q3](#q3-view-only-clipboard-and-file-direction-permissions): view-only,
+  clipboard and file direction permissions.
+- [Q4](#q4-latency-breakdown-in-the-diagnostics-overlay): latency
+  breakdown in the diagnostics overlay.
+- From [Q5](#q5-smaller-items): scheduled server backups; patch exclusions
+  and restart postponement; script check severity (the chart of values can
+  wait); the audit log to syslog or a JSON-lines file.
+- [B3](#b3-quick-support-without-enrollment): Quick Support without
+  enrollment.
+- [B4](#b4-request-help-and-self-service-in-the-tray-menu): "Request help"
+  and self-service in the tray menu.
+
 ## Quick wins
 
 Small effort, high payoff.
