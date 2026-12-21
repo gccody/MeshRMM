@@ -277,6 +277,8 @@ For developers:
   other computers, and running them
 - [Competitor research](docs/competitor-research.md): what other remote
   desktop and RMM products do better, ranked as candidate features
+- [Roadmap](docs/roadmap.md): what comes before 1.0, in the order to build
+  it
 - [Devices](docs/devices.md): enrollment, companies, tags, notes, the
   device list, resource monitoring, updates and removal
 - [Custom fields](docs/custom-fields.md): fields on devices and companies,
