@@ -110,6 +110,7 @@ impl Running {
             EncoderSettings {
                 frames_per_second: settings.frames_per_second,
                 bitrate_bits_per_second: settings.bitrate_bits_per_second,
+                scale_percent: settings.scale_percent,
                 codec: settings.codec,
                 chroma: settings.chroma,
             },
@@ -228,9 +229,12 @@ fn stream_format(
     profile: &StreamProfile,
 ) -> VideoFormat {
     let (width, height) = profile.encoded_size(size.0, size.1);
+    let (source_width, source_height) = profile.full_size(size.0, size.1);
     VideoFormat {
         width,
         height,
+        source_width,
+        source_height,
         frames_per_second: profile.frames_per_second as u16,
         codec: profile.codec,
         pixel_format: profile.pixel_format(),
@@ -1001,6 +1005,7 @@ mod tests {
         StreamSettings {
             frames_per_second: 30,
             bitrate_bits_per_second: 2_000_000,
+            scale_percent: 100,
             codec: Codec::H264,
             chroma: ChromaMode::Yuv420,
             capture_cursor: true,
@@ -1107,7 +1112,7 @@ mod tests {
             None,
             settings(),
             Arc::new(|_| {}),
-            size.map(|size| (size, StreamProfile::software(30))),
+            size.map(|size| (size, StreamProfile::software(30, 100))),
             first_frame,
         )
     }
@@ -1153,7 +1158,7 @@ mod tests {
 
     #[test]
     fn the_format_is_the_frames_encoded_size_whatever_the_displays_scale() {
-        let software = StreamProfile::software(30);
+        let software = StreamProfile::software(30, 100);
         // A 3840x2160 panel at 100%, 150% and 200%: its display in the
         // logical layout, and the frames PipeWire delivers.
         for (display, frames) in [
@@ -1184,6 +1189,7 @@ mod tests {
             chroma: ChromaMode::Yuv444,
             frames_per_second: 60,
             max_size: (8192, 8192),
+            scale_percent: 100,
         };
         let format = stream_format((5120, 2880), &settings(), &hardware);
         assert_eq!((format.width, format.height), (5120, 2880));

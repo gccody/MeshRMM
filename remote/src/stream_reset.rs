@@ -46,6 +46,8 @@ mod tests {
     const CURRENT: VideoFormat = VideoFormat {
         width: 1920,
         height: 1080,
+        source_width: 1920,
+        source_height: 1080,
         frames_per_second: 60,
         codec: Codec::H264,
         pixel_format: PixelFormat::Nv12,
@@ -87,6 +89,8 @@ mod tests {
             let plan = plan(VideoFormat {
                 width,
                 height,
+                source_width: width,
+                source_height: height,
                 ..CURRENT
             });
             assert!(plan.recreate_processor, "{width}x{height}");

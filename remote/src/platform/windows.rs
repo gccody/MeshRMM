@@ -998,6 +998,8 @@ mod tests {
     const FORMAT: VideoFormat = VideoFormat {
         width: 1920,
         height: 1080,
+        source_width: 1920,
+        source_height: 1080,
         frames_per_second: 60,
         codec: Codec::H264,
         pixel_format: PixelFormat::Nv12,
@@ -1102,6 +1104,8 @@ mod tests {
         let replacement = VideoFormat {
             width: 2560,
             height: 1440,
+            source_width: 2560,
+            source_height: 1440,
             ..FORMAT
         };
         let reset = presenter.reset_stream(replacement, display(2), vec![display(1), display(2)]);

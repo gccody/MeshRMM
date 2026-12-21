@@ -25,6 +25,7 @@ use crate::encoder::{
     self, Error, MediaFoundationRuntime, OnPlatform, OutputFramer, Transform, VideoEncoder,
     make_video_type, set_optional_initial_codec_value, set_required_runtime_codec_value,
 };
+use crate::scale::Scale;
 use crate::{EncodedAccessUnit, VideoCodec, VideoPixelFormat};
 
 /// Safe Mode has no GPU drivers and disables Media Foundation's hardware
@@ -174,6 +175,9 @@ pub(crate) struct SoftwareEncoder {
     context: ID3D11DeviceContext,
     width: u32,
     height: u32,
+    /// How captured frames are scaled down to the picture, when they are
+    /// larger, and the scaled frame.
+    scale: Option<(Scale, Vec<u8>)>,
     frame_duration_100ns: i64,
     output: OutputFramer,
     inputs: InputSamples,
@@ -295,10 +299,11 @@ impl Drop for ComApartment {
 }
 
 impl SoftwareH264Encoder {
+    /// Encodes frames of `source` size as pictures of `size`.
     pub(crate) fn new(
         device: &ID3D11Device,
-        width: u32,
-        height: u32,
+        source: (u32, u32),
+        size: (u32, u32),
         frames_per_second: u32,
         bitrate_bits_per_second: u32,
     ) -> Result<Self, Error> {
@@ -314,8 +319,8 @@ impl SoftwareH264Encoder {
         };
         let encoder = SoftwareEncoder::new(
             device,
-            width,
-            height,
+            source,
+            size,
             frames_per_second,
             bitrate_bits_per_second,
         )?;
@@ -326,11 +331,17 @@ impl SoftwareH264Encoder {
 impl SoftwareEncoder {
     fn new(
         device: &ID3D11Device,
-        width: u32,
-        height: u32,
+        source: (u32, u32),
+        (width, height): (u32, u32),
         frames_per_second: u32,
         bitrate_bits_per_second: u32,
     ) -> Result<Self, Error> {
+        let scale = (source != (width, height)).then(|| {
+            (
+                Scale::new(source, (width, height)),
+                vec![0; width as usize * height as usize * 4],
+            )
+        });
         let context = unsafe { device.GetImmediateContext() }.map_err(Error::Configuration)?;
         // Safety: the transform and its interfaces stay on this capture thread.
         unsafe {
@@ -410,6 +421,8 @@ impl SoftwareEncoder {
             tracing::info!(
                 width,
                 height,
+                source_width = source.0,
+                source_height = source.1,
                 frames_per_second,
                 bitrate_bits_per_second,
                 safe_mode = safe_mode(),
@@ -423,6 +436,7 @@ impl SoftwareEncoder {
                 context,
                 width,
                 height,
+                scale,
                 frame_duration_100ns: 10_000_000_i64 / i64::from(frames_per_second.max(1)),
                 output,
                 inputs: InputSamples::new(width * height * 3 / 2),
@@ -439,7 +453,8 @@ impl SoftwareEncoder {
             Some(index) => index,
             None => {
                 let index = self.inputs.writable()?;
-                self.write_nv12(staging, &self.inputs.samples[index].buffer)?;
+                let buffer = self.inputs.samples[index].buffer.clone();
+                self.write_nv12(staging, &buffer)?;
                 self.inputs.newest = copy.map(|copy| (index, copy));
                 index
             }
@@ -447,8 +462,13 @@ impl SoftwareEncoder {
         Ok(self.inputs.samples[index].sample.clone())
     }
 
-    /// Converts a staging copy into `buffer`, which holds a whole NV12 frame.
-    fn write_nv12(&self, staging: &ID3D11Texture2D, buffer: &IMFMediaBuffer) -> Result<(), Error> {
+    /// Converts a staging copy into `buffer`, which holds a whole NV12
+    /// frame, scaling it down first when the picture is smaller.
+    fn write_nv12(
+        &mut self,
+        staging: &ID3D11Texture2D,
+        buffer: &IMFMediaBuffer,
+    ) -> Result<(), Error> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { staging.GetDesc(&mut desc) };
         let rgba = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -469,19 +489,20 @@ impl SoftwareEncoder {
                 return Err(Error::Input(error));
             }
             assert!(capacity as usize >= length);
+            let source_rows = desc.Height as usize;
             let source = std::slice::from_raw_parts(
                 mapped.pData.cast::<u8>(),
-                mapped.RowPitch as usize * (height - 1) + width * 4,
+                mapped.RowPitch as usize * (source_rows - 1) + desc.Width as usize * 4,
             );
             let target = std::slice::from_raw_parts_mut(target, length);
-            bgra_to_nv12(
-                source,
-                mapped.RowPitch as usize,
-                width,
-                height,
-                rgba,
-                target,
-            );
+            let (source, pitch) = match self.scale.as_mut() {
+                Some((scale, scaled)) => {
+                    scale.frame(source, mapped.RowPitch as usize, scaled);
+                    (&scaled[..], width * 4)
+                }
+                None => (source, mapped.RowPitch as usize),
+            };
+            bgra_to_nv12(source, pitch, width, height, rgba, target);
             self.context.Unmap(staging, 0);
             buffer.Unlock().map_err(Error::Input)
         }
@@ -871,8 +892,10 @@ impl VideoEncoder for Encoder {
 
 /// Settings of one video stream, for [`pipeline`].
 pub(crate) struct PipelineConfig {
-    pub width: u32,
-    pub height: u32,
+    /// The captured frames' size.
+    pub source: (u32, u32),
+    /// The encoded picture's size: the source's, or smaller to scale it down.
+    pub size: (u32, u32),
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
     pub codec: VideoCodec,
@@ -929,8 +952,8 @@ fn hardware_pipeline(
     // not the missing video processor.
     let encoder = encoder::MediaFoundationVideoEncoder::new(
         device,
-        config.width,
-        config.height,
+        config.size.0,
+        config.size.1,
         config.frames_per_second,
         config.bitrate_bits_per_second,
         config.codec,
@@ -939,8 +962,8 @@ fn hardware_pipeline(
     let converter = converter::BgraToYuvConverter::new(
         device,
         context,
-        config.width,
-        config.height,
+        config.source,
+        config.size,
         config.frames_per_second,
         config.pixel_format,
     )?;
@@ -959,12 +982,12 @@ fn software_pipeline(
     let frames_per_second = config.frames_per_second.min(MAX_FRAMES_PER_SECOND);
     let encoder = SoftwareH264Encoder::new(
         device,
-        config.width,
-        config.height,
+        config.source,
+        config.size,
         frames_per_second,
         config.bitrate_bits_per_second,
     )?;
-    let pool = StagingPool::new(device, context, config.width, config.height);
+    let pool = StagingPool::new(device, context, config.source.0, config.source.1);
     Ok(Pipeline {
         converter: Converter::Software(pool),
         encoder: Encoder::Software(encoder),
@@ -1062,30 +1085,34 @@ mod tests {
                 .unwrap();
         }
         let texture = texture.unwrap();
-        let mut pool = StagingPool::new(&device, &context, width, height);
-        let mut encoder = SoftwareH264Encoder::new(&device, width, height, 30, 6_000_000).unwrap();
-        let mut encode_time = Duration::ZERO;
-        for index in 0..120_u64 {
-            if index == 100 {
-                encoder.request_keyframe().unwrap();
+        // At full size, and scaled down to three quarters and half.
+        for size in [(width, height), (1440, 810), (960, 540)] {
+            let mut pool = StagingPool::new(&device, &context, width, height);
+            let mut encoder =
+                SoftwareH264Encoder::new(&device, (width, height), size, 30, 6_000_000).unwrap();
+            let mut encode_time = Duration::ZERO;
+            for index in 0..120_u64 {
+                if index == 100 {
+                    encoder.request_keyframe().unwrap();
+                }
+                let started = Instant::now();
+                let copy = pool.copy(&texture).unwrap().clone();
+                let output = encoder.submit(&copy, index * 33_333 + 1).unwrap();
+                encode_time += started.elapsed();
+                assert_eq!(output.len(), 1, "frame {index} at {size:?}");
+                let unit = &output[0];
+                assert_eq!(unit.capture_timestamp_us, index * 33_333 + 1);
+                assert!(unit.data.starts_with(&[0, 0, 0, 1]) || unit.data.starts_with(&[0, 0, 1]));
+                assert_eq!(unit.keyframe, matches!(index, 0 | 100), "frame {index}");
+                if index == 0 {
+                    assert!(unit.codec_config.is_some() || unit.data.len() > 1000);
+                }
             }
-            let started = Instant::now();
-            let copy = pool.copy(&texture).unwrap().clone();
-            let output = encoder.submit(&copy, index * 33_333 + 1).unwrap();
-            encode_time += started.elapsed();
-            assert_eq!(output.len(), 1, "frame {index}");
-            let unit = &output[0];
-            assert_eq!(unit.capture_timestamp_us, index * 33_333 + 1);
-            assert!(unit.data.starts_with(&[0, 0, 0, 1]) || unit.data.starts_with(&[0, 0, 1]));
-            assert_eq!(unit.keyframe, matches!(index, 0 | 100), "frame {index}");
-            if index == 0 {
-                assert!(unit.codec_config.is_some() || unit.data.len() > 1000);
-            }
+            println!(
+                "mean software copy+convert+encode of a 1080p frame at {size:?}: {:?}",
+                encode_time / 120
+            );
         }
-        println!(
-            "mean software copy+convert+encode: {:?} per 1080p frame",
-            encode_time / 120
-        );
     }
 
     /// Process page faults so far: a fresh multi-megabyte buffer faults in
@@ -1190,9 +1217,14 @@ mod tests {
                 })
                 .collect();
             let mut pool = StagingPool::new(&device, &context, width as u32, height as u32);
-            let mut encoder =
-                SoftwareH264Encoder::new(&device, width as u32, height as u32, 30, 6_000_000)
-                    .unwrap();
+            let mut encoder = SoftwareH264Encoder::new(
+                &device,
+                (width as u32, height as u32),
+                (width as u32, height as u32),
+                30,
+                6_000_000,
+            )
+            .unwrap();
             // New frames, then one frame encoded again and again, as an idle
             // desktop is refined.
             let (warmup, frames) = (10_u64, 120_u64);
@@ -1473,7 +1505,9 @@ mod tests {
             })
             .collect();
         let mut pool = StagingPool::new(&device, &context, width, height);
-        let mut encoder = SoftwareH264Encoder::new(&device, width, height, 30, 2_000_000).unwrap();
+        let mut encoder =
+            SoftwareH264Encoder::new(&device, (width, height), (width, height), 30, 2_000_000)
+                .unwrap();
         let mut buffers = std::collections::HashSet::new();
         let mut timestamp = 1;
         let mut submit = |encoder: &mut SoftwareH264Encoder, copy: &ID3D11Texture2D| {

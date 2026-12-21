@@ -267,6 +267,8 @@ impl ToolbarProbe {
         let format = VideoFormat {
             width: 1280,
             height: 720,
+            source_width: 1280,
+            source_height: 720,
             frames_per_second: 60,
             codec: Codec::H264,
             pixel_format: PixelFormat::Nv12,

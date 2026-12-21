@@ -14,6 +14,7 @@ mod duplication;
 mod encoder;
 mod layout;
 mod refinement;
+mod scale;
 mod software;
 
 pub use duplication::WindowsDesktopDuplicationStreamer;
@@ -46,6 +47,9 @@ pub fn monotonic_timestamp_us() -> Result<u64, Error> {
 pub struct StreamConfig {
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
+    /// The share of each side of the captured picture that is encoded, in
+    /// percent: less on a slow network.
+    pub scale_percent: u32,
     pub codec: VideoCodec,
     pub pixel_format: VideoPixelFormat,
     pub capture_cursor: bool,
@@ -56,6 +60,7 @@ impl Default for StreamConfig {
         Self {
             frames_per_second: 60,
             bitrate_bits_per_second: 12_000_000,
+            scale_percent: 100,
             codec: VideoCodec::H264,
             pixel_format: VideoPixelFormat::Yuv420,
             capture_cursor: true,
@@ -65,8 +70,12 @@ impl Default for StreamConfig {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveFormat {
+    /// The encoded picture's size.
     pub width: u32,
     pub height: u32,
+    /// The captured picture's size, before it was scaled down.
+    pub source_width: u32,
+    pub source_height: u32,
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
     pub codec: VideoCodec,
@@ -114,6 +123,20 @@ impl VideoCodec {
 impl std::fmt::Display for VideoCodec {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.name())
+    }
+}
+
+/// `width` × `height` scaled to `percent` of each side, rounded down to even
+/// sides of at least 2 pixels, as encoders need.
+pub(crate) fn scaled_size(width: u32, height: u32, percent: u32) -> (u32, u32) {
+    let side = |length: u32| {
+        let scaled = u64::from(length) * u64::from(percent.clamp(1, 100)) / 100;
+        (u32::try_from(scaled).unwrap_or(u32::MAX) & !1).max(2)
+    };
+    if percent >= 100 {
+        (width, height)
+    } else {
+        (side(width), side(height))
     }
 }
 
@@ -329,8 +352,8 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             &context.device,
             &context.device_context,
             &PipelineConfig {
-                width: format.width,
-                height: format.height,
+                source: (format.source_width, format.source_height),
+                size: (format.width, format.height),
                 frames_per_second: format.frames_per_second,
                 bitrate_bits_per_second: config.bitrate_bits_per_second,
                 codec: config.codec,
@@ -531,9 +554,12 @@ impl WindowsScreenStreamer {
         if width < 2 || height < 2 {
             return Err(Error::InvalidDisplayDimensions);
         }
+        let (scaled_width, scaled_height) = scaled_size(width, height, config.scale_percent);
         let format = ActiveFormat {
-            width,
-            height,
+            width: scaled_width,
+            height: scaled_height,
+            source_width: width,
+            source_height: height,
             frames_per_second: config.frames_per_second,
             bitrate_bits_per_second: config.bitrate_bits_per_second,
             codec: config.codec,
@@ -889,6 +915,7 @@ mod tests {
                 StreamConfig {
                     frames_per_second: 60,
                     bitrate_bits_per_second: 6_000_000,
+                    scale_percent: 100,
                     codec: VideoCodec::H265,
                     pixel_format: VideoPixelFormat::Yuv420,
                     capture_cursor: true,

@@ -56,6 +56,8 @@ const BLACK: [u8; 2] = [16, 128];
 pub(crate) struct CaptureConfig {
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
+    /// The share of each side of the picture that is encoded, in percent.
+    pub scale_percent: u32,
     pub codec: Codec,
     pub capture_cursor: bool,
 }
@@ -64,6 +66,9 @@ pub(crate) struct CaptureConfig {
 pub(crate) struct ActiveFormat {
     pub width: u32,
     pub height: u32,
+    /// The picture's size at full scale.
+    pub source_width: u32,
+    pub source_height: u32,
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
     pub codec: Codec,
@@ -429,33 +434,43 @@ impl Capture {
         sink: impl Fn(EncodedAccessUnit) + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
         let first = members.first().context("there is no display to capture")?;
-        let layout = (members.len() > 1)
-            .then(|| {
-                let scales: Vec<f64> = members
-                    .iter()
-                    .map(|member| {
-                        f64::from(super::display::pixel_size(member).0)
-                            / f64::from(member.width.max(1))
-                    })
-                    .collect();
-                super::display::layout(members, &scales)
+        let scales: Vec<f64> = members
+            .iter()
+            .map(|member| {
+                f64::from(super::display::pixel_size(member).0) / f64::from(member.width.max(1))
             })
-            .flatten();
-        // Each source's size in pixels, and the picture's.
-        let (sizes, (width, height)) = match &layout {
-            Some(layout) => (
-                layout
-                    .rects
-                    .iter()
-                    .map(|&(_, _, width, height)| (width as u32, height as u32))
-                    .collect::<Vec<_>>(),
-                (layout.width as u32, layout.height as u32),
-            ),
+            .collect();
+        let layout_at = |scale_percent| {
+            (members.len() > 1)
+                .then(|| super::display::layout(members, &scales, scale_percent))
+                .flatten()
+        };
+        let layout = layout_at(config.scale_percent);
+        // Each source's size in pixels, the picture's, and the picture's at
+        // full scale. ScreenCaptureKit scales each display down.
+        let (sizes, (width, height), source) = match &layout {
+            Some(layout) => {
+                let full = layout_at(100).unwrap_or_else(|| layout.clone());
+                (
+                    layout
+                        .rects
+                        .iter()
+                        .map(|&(_, _, width, height)| (width as u32, height as u32))
+                        .collect::<Vec<_>>(),
+                    (layout.width as u32, layout.height as u32),
+                    (full.width as u32, full.height as u32),
+                )
+            }
             None => {
                 let (width, height) = super::display::pixel_size(first);
                 // 4:2:0 needs even dimensions.
-                let size = (width & !1, height & !1);
-                (vec![size], size)
+                let full = (width & !1, height & !1);
+                let size = if config.scale_percent < 100 {
+                    meshrmm_protocol::scaled_picture_size(full.0, full.1, config.scale_percent)
+                } else {
+                    full
+                };
+                (vec![size], size, full)
             }
         };
         let frames_per_second = config.frames_per_second.max(1);
@@ -497,6 +512,8 @@ impl Capture {
             format: ActiveFormat {
                 width,
                 height,
+                source_width: source.0,
+                source_height: source.1,
                 frames_per_second,
                 bitrate_bits_per_second: config.bitrate_bits_per_second,
                 codec: config.codec,
@@ -757,6 +774,7 @@ mod tests {
             CaptureConfig {
                 frames_per_second: 30,
                 bitrate_bits_per_second: 6_000_000,
+                scale_percent: 100,
                 codec,
                 capture_cursor: true,
             },

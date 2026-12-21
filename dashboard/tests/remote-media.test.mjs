@@ -46,7 +46,7 @@ test("profiles are named and compared as the technician sees them", () => {
 test("recordings are Matroska files of length-prefixed NAL units", () => {
   for (const [name, codec, pixelFormat] of FIXTURES) {
     const data = fixture(name);
-    const format = { width: 64, height: 48, frames_per_second: 30, codec, pixel_format: pixelFormat, bitrate_bits_per_second: 1_000_000 };
+    const format = { width: 64, height: 48, source_width: 64, source_height: 48, frames_per_second: 30, codec, pixel_format: pixelFormat, bitrate_bits_per_second: 1_000_000 };
     const header = matroskaHeader(format, data);
     assert.deepEqual([...header.subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3], name);
     assert.ok(includes(header, "matroska"), name);
@@ -166,7 +166,7 @@ test("a recording keeps every frame it queued, a part for each stream, and downl
   await recorder.start("Front desk");
   assert.equal(await new Recorder({ requestKeyframe() {}, onChange() {} }).stop(), null);
   assert.equal(recorder.active, true);
-  const format = (codec) => ({ width: 64, height: 48, frames_per_second: 30, codec, pixel_format: "Nv12", bitrate_bits_per_second: 1_000_000 });
+  const format = (codec) => ({ width: 64, height: 48, source_width: 64, source_height: 48, frames_per_second: 30, codec, pixel_format: "Nv12", bitrate_bits_per_second: 1_000_000 });
   const h264 = fixture("yuv420p-software.h264");
   const hevc = fixture("yuv420p.hevc");
   // A frame before the stream's first keyframe can't start a part.
@@ -222,7 +222,7 @@ test("a reconnection's stream gets a part of its own, timed from its own start, 
 
   const recorder = new Recorder({ requestKeyframe() {}, onChange() {}, now: () => 50_000 });
   await recorder.start("Front desk");
-  const format = { width: 64, height: 48, frames_per_second: 30, codec: "H264", pixel_format: "Nv12", bitrate_bits_per_second: 1_000_000 };
+  const format = { width: 64, height: 48, source_width: 64, source_height: 48, frames_per_second: 30, codec: "H264", pixel_format: "Nv12", bitrate_bits_per_second: 1_000_000 };
   const h264 = fixture("yuv420p-software.h264");
   // Before the device restarted and after: the same stream ID on the new
   // connection, and a capture clock that started over.

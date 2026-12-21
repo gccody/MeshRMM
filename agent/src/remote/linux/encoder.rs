@@ -116,6 +116,9 @@ impl RawFrame<'_> {
 pub(crate) struct EncoderSettings {
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
+    /// The share of each side of the captured picture that is encoded, in
+    /// percent.
+    pub scale_percent: u32,
     pub codec: Codec,
     pub chroma: ChromaMode,
 }
@@ -217,22 +220,39 @@ pub(crate) struct StreamProfile {
     /// The largest picture the encoder takes; larger frames are scaled
     /// down to fit.
     pub max_size: (u32, u32),
+    /// The share of each side of the fitted picture that is encoded, in
+    /// percent: less on a slow network.
+    pub scale_percent: u32,
 }
 
 impl StreamProfile {
     /// OpenH264's: H.264 4:2:0 at up to 30 frames a second and 3840x2160.
-    pub(crate) fn software(frames_per_second: u32) -> Self {
+    pub(crate) fn software(frames_per_second: u32, scale_percent: u32) -> Self {
         Self {
             kind: EncoderKind::OpenH264,
             codec: Codec::H264,
             chroma: ChromaMode::Yuv420,
             frames_per_second: frames_per_second.clamp(1, SOFTWARE_FRAMES_PER_SECOND),
             max_size: SOFTWARE_MAX_SIZE,
+            scale_percent,
+        }
+    }
+
+    pub(crate) fn fit(&self) -> PictureFit {
+        PictureFit {
+            max: self.max_size,
+            scale_percent: self.scale_percent,
         }
     }
 
     /// The size a frame of `width` by `height` is encoded at.
     pub(crate) fn encoded_size(&self, width: u32, height: u32) -> (u32, u32) {
+        self.fit().size(width, height)
+    }
+
+    /// The size a frame of `width` by `height` would be encoded at, were
+    /// the picture not scaled down for the network.
+    pub(crate) fn full_size(&self, width: u32, height: u32) -> (u32, u32) {
         encoded_size(width, height, self.max_size)
     }
 
@@ -338,6 +358,34 @@ fn encoded_size(width: u32, height: u32, (max_width, max_height): (u32, u32)) ->
     ((width & !1).max(2), (height & !1).max(2))
 }
 
+/// How large a frame is encoded: fitted within the encoder's largest
+/// picture, then scaled to a share of each side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PictureFit {
+    pub max: (u32, u32),
+    pub scale_percent: u32,
+}
+
+impl PictureFit {
+    pub(crate) fn size(self, width: u32, height: u32) -> (u32, u32) {
+        let (width, height) = encoded_size(width, height, self.max);
+        if self.scale_percent >= 100 {
+            return (width, height);
+        }
+        meshrmm_protocol::scaled_picture_size(width, height, self.scale_percent)
+    }
+}
+
+impl From<(u32, u32)> for PictureFit {
+    /// Fitted within `max`, at full scale.
+    fn from(max: (u32, u32)) -> Self {
+        Self {
+            max,
+            scale_percent: 100,
+        }
+    }
+}
+
 /// How a frame larger than the picture is sampled: for each picture column
 /// and row, the two source pixels around its centre and the second one's
 /// weight out of 256. Columns are byte offsets into a row.
@@ -394,17 +442,17 @@ impl Scale {
 }
 
 impl Picture {
-    /// Converts `frame` at its [`encoded_size`] within `max`, reusing this
-    /// picture's buffers. A larger frame is scaled down bilinearly. Bands of
-    /// rows are converted in parallel on `pool`.
+    /// Converts `frame` at the size `fit` gives it, reusing this picture's
+    /// buffers. A larger frame is scaled down bilinearly. Bands of rows are
+    /// converted in parallel on `pool`.
     fn convert(
         &mut self,
         frame: &RawFrame<'_>,
         chroma: ChromaMode,
-        max: (u32, u32),
+        fit: PictureFit,
         pool: &BandPool,
     ) {
-        let (width, height) = encoded_size(frame.width, frame.height, max);
+        let (width, height) = fit.size(frame.width, frame.height);
         let (width, height) = (width as usize, height as usize);
         self.width = width;
         self.height = height;
@@ -804,6 +852,7 @@ fn choose(settings: &EncoderSettings) -> anyhow::Result<(StreamProfile, Option<H
                     chroma,
                     frames_per_second: settings.frames_per_second.clamp(1, MAX_FRAMES_PER_SECOND),
                     max_size: session.limits().max,
+                    scale_percent: settings.scale_percent,
                 };
                 return Ok((profile, Some(session)));
             }
@@ -813,7 +862,10 @@ fn choose(settings: &EncoderSettings) -> anyhow::Result<(StreamProfile, Option<H
     let reasons = reasons.join("; ");
     if codec == Codec::H264 && chroma == ChromaMode::Yuv420 {
         tracing::info!(error = %reasons, "no hardware encoder; encoding in software");
-        return Ok((StreamProfile::software(settings.frames_per_second), None));
+        return Ok((
+            StreamProfile::software(settings.frames_per_second, settings.scale_percent),
+            None,
+        ));
     }
     bail!(
         "no hardware encoder for {codec:?} {chroma:?}, which software encoding does not offer ({reasons})"
@@ -898,7 +950,7 @@ impl VideoEncoder {
         settings: EncoderSettings,
         sink: FrameSink,
     ) -> anyhow::Result<Self> {
-        let profile = StreamProfile::software(settings.frames_per_second);
+        let profile = StreamProfile::software(settings.frames_per_second, settings.scale_percent);
         Self::start_profile(settings, profile, None, sink)
     }
 
@@ -933,7 +985,7 @@ impl VideoEncoder {
             &mut picture,
             self.shared.device_input.load(Ordering::SeqCst),
             self.profile.chroma,
-            self.profile.max_size,
+            self.profile.fit(),
             &self.pool,
         );
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -971,12 +1023,7 @@ impl VideoEncoder {
             .spare
             .take()
             .unwrap_or_default();
-        picture.convert(
-            frame,
-            self.profile.chroma,
-            self.profile.max_size,
-            &self.pool,
-        );
+        picture.convert(frame, self.profile.chroma, self.profile.fit(), &self.pool);
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.spare = state.pending.replace(picture);
         drop(state);
@@ -1382,10 +1429,10 @@ mod tests {
     fn convert_on_new_threads(
         frame: &RawFrame<'_>,
         chroma: ChromaMode,
-        max: (u32, u32),
+        fit: PictureFit,
     ) -> Picture {
         let mut picture = Picture::default();
-        let (width, height) = encoded_size(frame.width, frame.height, max);
+        let (width, height) = fit.size(frame.width, frame.height);
         let (width, height) = (width as usize, height as usize);
         picture.width = width;
         picture.height = height;
@@ -1465,13 +1512,13 @@ mod tests {
                     layout,
                     timestamp_us: 7,
                 };
-                let expected = convert_on_new_threads(&frame, chroma, max);
+                let expected = convert_on_new_threads(&frame, chroma, max.into());
                 for pool in &pools {
                     // Whatever a band leaves out stays wrong.
                     for plane in [&mut picture.y, &mut picture.u, &mut picture.v] {
                         plane.iter_mut().for_each(|byte| *byte = !*byte);
                     }
-                    picture.convert(&frame, chroma, max, pool);
+                    picture.convert(&frame, chroma, max.into(), pool);
                     let size = (picture.width, picture.height);
                     let label = format!(
                         "{width}x{height} {layout:?} {chroma:?} on {}",
@@ -1518,7 +1565,7 @@ mod tests {
         picture.convert(
             &frame(&white, 2, 2, PixelLayout::Bgrx),
             ChromaMode::Yuv420,
-            SOFTWARE_MAX_SIZE,
+            SOFTWARE_MAX_SIZE.into(),
             &pool,
         );
         assert_eq!(picture.y, [235; 4]);
@@ -1535,7 +1582,7 @@ mod tests {
             picture.convert(
                 &frame(&red, 2, 2, layout),
                 ChromaMode::Yuv420,
-                SOFTWARE_MAX_SIZE,
+                SOFTWARE_MAX_SIZE.into(),
                 &pool,
             );
             assert_eq!(picture.y[0], 63, "{layout:?}");
@@ -1551,7 +1598,7 @@ mod tests {
         picture.convert(
             &frame(&data, 3, 3, PixelLayout::Bgrx),
             ChromaMode::Yuv420,
-            SOFTWARE_MAX_SIZE,
+            SOFTWARE_MAX_SIZE.into(),
             &pool,
         );
         assert_eq!((picture.width, picture.height), (2, 2));
@@ -1587,7 +1634,7 @@ mod tests {
         picture.convert(
             &frame(&data, width, height, PixelLayout::Bgrx),
             ChromaMode::Yuv420,
-            SOFTWARE_MAX_SIZE,
+            SOFTWARE_MAX_SIZE.into(),
             &pool,
         );
         assert_eq!((picture.width, picture.height), (3840, 4));
@@ -1604,7 +1651,7 @@ mod tests {
         picture.convert(
             &frame(&data, width, height, PixelLayout::Bgrx),
             ChromaMode::Yuv420,
-            SOFTWARE_MAX_SIZE,
+            SOFTWARE_MAX_SIZE.into(),
             &pool,
         );
         assert_eq!(picture.y[0], 235);
@@ -1621,14 +1668,14 @@ mod tests {
         let mut picture = Picture::default();
         let max = SOFTWARE_MAX_SIZE;
         let frame = frame(&pixels, 2, 2, PixelLayout::Bgrx);
-        picture.convert(&frame, ChromaMode::Yuv444, max, &pool);
+        picture.convert(&frame, ChromaMode::Yuv444, max.into(), &pool);
         assert_eq!(picture.chroma_size(), (2, 2));
         assert_eq!(picture.y, [63, 32, 235, 16]);
         // White's blue difference rounds as in 4:2:0.
         assert_eq!(picture.u, [102, 240, 127, 128]);
         assert_eq!(picture.v, [240, 118, 128, 128]);
         // 4:2:0 averages the same four pixels into one.
-        picture.convert(&frame, ChromaMode::Yuv420, max, &pool);
+        picture.convert(&frame, ChromaMode::Yuv420, max.into(), &pool);
         assert_eq!(picture.chroma_size(), (1, 1));
         assert_eq!(picture.y, [63, 32, 235, 16]);
         assert_eq!((picture.u.len(), picture.v.len()), (1, 1));
@@ -1642,7 +1689,7 @@ mod tests {
         assert_eq!(encoded_size(5120, 2880, (4096, 4096)), (4096, 2304));
         assert_eq!(encoded_size(2160, 3840, (4096, 4096)), (2160, 3840));
         assert_eq!(encoded_size(10240, 4320, (8192, 8192)), (8192, 3456));
-        let software = StreamProfile::software(60);
+        let software = StreamProfile::software(60, 100);
         assert_eq!(software.frames_per_second, 30);
         assert_eq!(software.encoded_size(5120, 2880), (3840, 2160));
         assert_eq!(software.pixel_format(), PixelFormat::Nv12);
@@ -1652,6 +1699,7 @@ mod tests {
         EncoderSettings {
             frames_per_second,
             bitrate_bits_per_second: 12_000_000,
+            scale_percent: 100,
             codec,
             chroma,
         }
@@ -1771,7 +1819,7 @@ mod tests {
     #[test]
     fn encodes_a_keyframe_then_answers_keyframe_requests() {
         let settings = settings(Codec::H264, ChromaMode::Yuv420, 30);
-        let encoder = start(settings, Some(StreamProfile::software(30))).unwrap();
+        let encoder = start(settings, Some(StreamProfile::software(30, 100))).unwrap();
         assert_eq!(encoder.profile().kind, EncoderKind::OpenH264);
         exercise(&encoder, 320, 240);
     }
@@ -1830,6 +1878,7 @@ mod tests {
             chroma: settings.chroma,
             frames_per_second: settings.frames_per_second.clamp(1, MAX_FRAMES_PER_SECOND),
             max_size: session.limits().max,
+            scale_percent: settings.scale_percent,
         };
         let (sink, units) = collect();
         RECEIVER.with(|receiver| *receiver.borrow_mut() = Some(units));
@@ -1846,7 +1895,7 @@ mod tests {
             return;
         }
         let encoder = start(settings(Codec::H264, ChromaMode::Yuv420, 60), None).unwrap();
-        assert_eq!(encoder.profile(), StreamProfile::software(60));
+        assert_eq!(encoder.profile(), StreamProfile::software(60, 100));
         for (codec, chroma) in [
             (Codec::H265, ChromaMode::Yuv420),
             (Codec::H265, ChromaMode::Yuv444),
@@ -1882,7 +1931,7 @@ mod tests {
         expected.convert(
             &frame(&data, width as u32, height as u32, PixelLayout::Bgrx),
             ChromaMode::Yuv420,
-            profile.max_size,
+            profile.fit(),
             &BandPool::new(4),
         );
         let difference = mean_difference(&pictures[0].1, &expected.y);
@@ -2110,7 +2159,7 @@ mod tests {
             picture.convert(
                 &frame(&data, width as u32, height as u32, PixelLayout::Bgrx),
                 chroma,
-                profile.max_size,
+                profile.fit(),
                 &BandPool::new(4),
             );
             let (y, chroma_planes) = read.first.split_at(picture.y.len());
@@ -2151,7 +2200,7 @@ mod tests {
         expected.convert(
             &frame(&pixels, width as u32, height as u32, PixelLayout::Bgrx),
             ChromaMode::Yuv420,
-            encoder.profile().max_size,
+            encoder.profile().fit(),
             &BandPool::new(4),
         );
         for buffer in &buffers {
@@ -2197,7 +2246,7 @@ mod tests {
         };
         let encoder = start(
             settings(Codec::H264, ChromaMode::Yuv420, 30),
-            Some(StreamProfile::software(30)),
+            Some(StreamProfile::software(30, 100)),
         )
         .unwrap();
         assert_eq!(encoder.profile().kind, EncoderKind::OpenH264);

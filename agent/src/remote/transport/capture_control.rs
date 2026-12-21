@@ -174,7 +174,7 @@ pub(super) async fn run_capture_control(
     let quality = VideoQuality::default();
     let plan = RatePlan::new(
         quality,
-        (format.width, format.height),
+        (format.source_width, format.source_height),
         configured.frames_per_second,
         configured.bits_per_second,
     );
@@ -220,7 +220,7 @@ pub(super) async fn run_capture_control(
         capture.encoder_status.publish(
             EncodeTarget {
                 bits_per_second: capture.running_bitrate,
-                frames_per_second: u32::from(capture.format.frames_per_second),
+                ..running_target(capture.format)
             },
             capture.live_bitrate(),
             capture.recording,
@@ -237,11 +237,12 @@ pub(super) async fn run_capture_control(
     }
 }
 
-/// The bitrate and frame rate a stream started at.
+/// The bitrate, frame rate and scale a stream started at.
 fn running_target(format: VideoFormat) -> EncodeTarget {
     EncodeTarget {
         bits_per_second: format.bitrate_bits_per_second,
         frames_per_second: u32::from(format.frames_per_second),
+        scale_percent: crate::remote::bitrate::plan_scale(format.scale_percent()),
     }
 }
 
@@ -429,8 +430,10 @@ impl CaptureControl {
         self.displays = started.displays;
         self.active_display = started.active_display;
         let profile = started.format.profile();
-        let size_changed = (self.format.width, self.format.height)
-            != (started.format.width, started.format.height);
+        // The plan follows the picture's full size; a stream the plan scaled
+        // down keeps it.
+        let size_changed = (self.format.source_width, self.format.source_height)
+            != (started.format.source_width, started.format.source_height);
         let running = running_target(started.format);
         // An encoder that runs slower than it was asked to (software
         // encoders run at most 30 frames a second) caps the plan until the
@@ -466,7 +469,7 @@ impl CaptureControl {
             });
         self.plan = RatePlan::new(
             self.quality,
-            (self.format.width, self.format.height),
+            (self.format.source_width, self.format.source_height),
             frame_rate,
             self.configured.bits_per_second,
         );
@@ -482,6 +485,7 @@ impl CaptureControl {
             floor_bits_per_second = self.plan.range().minimum,
             bits_per_second = self.target.bits_per_second,
             frames_per_second = self.target.frames_per_second,
+            scale_percent = self.target.scale_percent,
             "video rate plan"
         );
     }
@@ -544,8 +548,8 @@ impl CaptureControl {
         Ok(())
     }
 
-    /// Restarts the encoder at another frame rate, or at another bitrate
-    /// when it cannot change bitrate live.
+    /// Restarts the encoder at another frame rate or scale, or at another
+    /// bitrate when it cannot change bitrate live.
     async fn restart_at(&mut self, target: EncodeTarget) -> anyhow::Result<()> {
         let range = self.plan.range();
         let bits_per_second = target.bits_per_second.clamp(range.minimum, range.maximum);
@@ -554,12 +558,13 @@ impl CaptureControl {
         self.target = EncodeTarget {
             bits_per_second,
             frames_per_second: target.frames_per_second.max(1),
+            scale_percent: target.scale_percent,
         };
         lock_streamer(&self.streamer)?.set_encoding(self.target);
         if !self.capture_running || self.paused {
             return Ok(());
         }
-        let restart = self.target.frames_per_second != previous.frames_per_second
+        let restart = self.target.shape() != previous.shape()
             || (!self.live_bitrate() && self.target.bits_per_second != previous.bits_per_second);
         if !restart {
             self.follow_plan_live();
@@ -573,8 +578,11 @@ impl CaptureControl {
                 tracing::info!(
                     previous_bits_per_second = previous.bits_per_second,
                     previous_frames_per_second = previous.frames_per_second,
+                    previous_scale_percent = previous.scale_percent,
                     bits_per_second = self.format.bitrate_bits_per_second,
                     frames_per_second = self.format.frames_per_second,
+                    width = self.format.width,
+                    height = self.format.height,
                     active_profile = ?self.active_profile,
                     stream_id = self.stream_id.0,
                     "restarted the video encoder at a new rate"
@@ -610,7 +618,7 @@ impl CaptureControl {
         if self.capture_running
             && !capture_changed
             && candidates.first() == Some(&self.active_profile)
-            && self.target.frames_per_second == running.frames_per_second
+            && self.target.shape() == running.shape()
             && (self.live_bitrate() || self.target.bits_per_second == running.bits_per_second)
         {
             self.follow_plan_live();

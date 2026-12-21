@@ -30,6 +30,9 @@ pub(crate) struct Hello {
 pub(crate) struct StreamSettings {
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
+    /// The share of each side of the captured picture that is encoded, in
+    /// percent: less on a slow network.
+    pub scale_percent: u32,
     pub codec: Codec,
     pub chroma: ChromaMode,
     pub capture_cursor: bool,

@@ -407,6 +407,7 @@ yet.
 | Live bitrate changes | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder |
 | Static screen sharpened after a keyframe | Yes | Yes | Yes |
 | Quality presets (Auto, Sharp, Smooth) and bandwidth limit | Yes | Yes | Yes |
+| Picture scaled down on a slow network (Auto, Smooth) | Yes: D3D11 video processor, or CPU for software H.264 | Yes: ScreenCaptureKit | Yes: GPU or CPU conversion |
 | Choose a monitor | Yes | Yes | Yes |
 | All displays in one view | Yes | Yes | X11, GNOME, KDE and wlroots, at mixed scales too |
 | Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, KWin, sway and Hyprland off the console, another seat's |

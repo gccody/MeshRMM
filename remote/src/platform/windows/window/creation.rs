@@ -188,8 +188,8 @@ impl WindowContext {
         Self {
             shows_video,
             window: Cell::new(HWND::default()),
-            video_width: Cell::new(format.width),
-            video_height: Cell::new(format.height),
+            video_width: Cell::new(format.source_width),
+            video_height: Cell::new(format.source_height),
             active_display: RefCell::new(active_display),
             displays: RefCell::new(displays),
             agent_pointer_display: Cell::new(None),
@@ -276,9 +276,11 @@ unsafe fn place_initial_window(window: HWND, style: WINDOW_STYLE, format: VideoF
     let frame_width = frame.right - frame.left;
     let frame_height = frame.bottom - frame.top;
     let toolbar = toolbar_height(dpi);
+    // At the picture's full size, which a stream scaled down for a slow
+    // network keeps.
     let (video_width, video_height) = video_layout::fit_within(
-        format.width,
-        format.height,
+        format.source_width,
+        format.source_height,
         work_width * 9 / 10 - frame_width,
         work_height * 9 / 10 - frame_height - toolbar,
     );
@@ -353,6 +355,8 @@ mod tests {
         let format = VideoFormat {
             width: 1280,
             height: 720,
+            source_width: 1280,
+            source_height: 720,
             frames_per_second: 60,
             codec: Codec::H264,
             pixel_format: PixelFormat::Nv12,

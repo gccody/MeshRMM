@@ -490,15 +490,43 @@ impl PixelFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoFormat {
+    /// The encoded picture's size.
     pub width: u32,
     pub height: u32,
+    /// The picture's size before the Agent scaled it down for a slow
+    /// network: the size it streams at full scale. Viewers lay the picture
+    /// out at this size, so a downscaled stream does not shrink the window.
+    /// It equals `width` and `height` when the picture is not scaled.
+    pub source_width: u32,
+    pub source_height: u32,
     pub frames_per_second: u16,
     pub codec: Codec,
     pub pixel_format: PixelFormat,
     pub bitrate_bits_per_second: u32,
 }
 
+/// `width` × `height` scaled to `percent` of each side, rounded down to even
+/// sides of at least 2 pixels, as encoders need.
+pub fn scaled_picture_size(width: u32, height: u32, percent: u32) -> (u32, u32) {
+    let side = |length: u32| {
+        let scaled = u64::from(length) * u64::from(percent.min(100)) / 100;
+        (u32::try_from(scaled).unwrap_or(u32::MAX) & !1).max(2)
+    };
+    (side(width), side(height))
+}
+
 impl VideoFormat {
+    /// The percentage of each side of the source picture this stream
+    /// encodes, nearest to a whole percent.
+    pub fn scale_percent(self) -> u32 {
+        if self.source_width == 0 {
+            return 100;
+        }
+        let percent = (u64::from(self.width) * 100 + u64::from(self.source_width) / 2)
+            / u64::from(self.source_width);
+        u32::try_from(percent).unwrap_or(100).min(100)
+    }
+
     pub fn profile(self) -> VideoProfile {
         VideoProfile {
             codec: self.codec,
@@ -657,6 +685,8 @@ mod tests {
             format: VideoFormat {
                 width: 1920,
                 height: 1080,
+                source_width: 1920,
+                source_height: 1080,
                 frames_per_second: 60,
                 codec: Codec::H264,
                 pixel_format: PixelFormat::Nv12,
@@ -673,6 +703,8 @@ mod tests {
         let format = VideoFormat {
             width: 2_560,
             height: 1_440,
+            source_width: 2_560,
+            source_height: 1_440,
             frames_per_second: 60,
             codec: Codec::H264,
             pixel_format: PixelFormat::Nv12,
@@ -1050,6 +1082,8 @@ mod desktop_session_tests {
             format: VideoFormat {
                 width: 1920,
                 height: 1080,
+                source_width: 1920,
+                source_height: 1080,
                 frames_per_second: 30,
                 bitrate_bits_per_second: 8_000_000,
                 codec: Codec::H264,

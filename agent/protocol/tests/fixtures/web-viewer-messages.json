@@ -80,12 +80,14 @@
           "frames_per_second": 60,
           "height": 1080,
           "pixel_format": "Nv12",
+          "source_height": 2160,
+          "source_width": 3840,
           "width": 1920
         },
         "stream_id": 7
       }
     },
-    "postcard": "080400010c5c5c2e5c444953504c415931ff1d00800fb8080000feffffff0f0c416c6c206d6f6e69746f7273ff1d8f038023e80c000203045a6fc3abf0a204035244500000800ad005010302633203616e6e0878726470203a31300204787264700000a006d804010107800fb8083c0000809bee02"
+    "postcard": "080400010c5c5c2e5c444953504c415931ff1d00800fb8080000feffffff0f0c416c6c206d6f6e69746f7273ff1d8f038023e80c000203045a6fc3abf0a204035244500000800ad005010302633203616e6e0878726470203a31300204787264700000a006d804010107800fb808801ef0103c0000809bee02"
   },
   {
     "message": {
@@ -109,12 +111,14 @@
           "frames_per_second": 30,
           "height": 768,
           "pixel_format": "Ayuv",
+          "source_height": 768,
+          "source_width": 1024,
           "width": 1024
         },
         "stream_id": 300
       }
     },
-    "postcard": "080101fdffffff0f0a4261636b67726f756e6400008008800601fdffffff0fac02800880061e010101"
+    "postcard": "080101fdffffff0f0a4261636b67726f756e6400008008800601fdffffff0fac0280088006800880061e010101"
   },
   {
     "message": {

@@ -164,14 +164,16 @@ pub(crate) struct Layout {
 }
 
 /// Lays out `members` in one picture at the finest of their `scales` (pixels
-/// per point), scaled down to fit [`LARGEST_PICTURE`]. Every edge is even,
-/// as 4:2:0 needs.
-pub(crate) fn layout(members: &[Display], scales: &[f64]) -> Option<Layout> {
+/// per point), scaled down to fit [`LARGEST_PICTURE`] and then to
+/// `scale_percent` of each side. Every edge is even, as 4:2:0 needs.
+pub(crate) fn layout(members: &[Display], scales: &[f64], scale_percent: u32) -> Option<Layout> {
     let all = all_displays(members)?;
     let finest = scales.iter().copied().fold(1.0_f64, f64::max);
     let scale = finest
         .min(LARGEST_PICTURE.0 / f64::from(all.width))
-        .min(LARGEST_PICTURE.1 / f64::from(all.height));
+        .min(LARGEST_PICTURE.1 / f64::from(all.height))
+        * f64::from(scale_percent.clamp(1, 100))
+        / 100.0;
     let even = |value: f64| (value.round() as usize) & !1;
     // A size is at least one 4:2:0 block.
     let size = |value: f64| even(value).max(2);
@@ -242,13 +244,13 @@ mod tests {
             display(1, 0, 0, 1512, 982),
             display(2, 1512, -300, 2560, 1440),
         ];
-        let layout = layout(&displays, &[2.0, 1.0]).unwrap();
+        let layout = layout(&displays, &[2.0, 1.0], 100).unwrap();
         assert_eq!((layout.width, layout.height), (3840, 1358));
         assert_eq!(layout.rects[0], (0, 282, 1426, 926));
         assert_eq!(layout.rects[1], (1426, 0, 2414, 1358));
         // Two small displays keep the Retina scale.
         let small = [display(1, 0, 0, 800, 600), display(2, 800, 0, 800, 600)];
-        let layout = super::layout(&small, &[2.0, 2.0]).unwrap();
+        let layout = super::layout(&small, &[2.0, 2.0], 100).unwrap();
         assert_eq!((layout.width, layout.height), (3200, 1200));
         assert_eq!(layout.rects, [(0, 0, 1600, 1200), (1600, 0, 1600, 1200)]);
     }
