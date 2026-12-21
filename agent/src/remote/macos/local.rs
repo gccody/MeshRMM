@@ -181,7 +181,6 @@ impl LocalScreen {
                 bitrate_bits_per_second: settings.bitrate_bits_per_second,
                 codec: settings.codec,
                 capture_cursor: settings.capture_cursor,
-                grayscale: settings.grayscale,
             },
             &excluded,
             sink,

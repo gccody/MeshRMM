@@ -406,7 +406,7 @@ yet.
 | Largest picture | What the encoder accepts | What the encoder accepts | What the hardware encoder accepts; 3840 × 2160 in software, larger displays scaled down |
 | Live bitrate changes | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder | H.264 live; H.265 restarts the encoder |
 | Static screen sharpened after a keyframe | Yes | Yes | Yes |
-| Quality presets, grayscale Ultra data saver | Yes | Yes | Yes |
+| Quality presets (Auto, Sharp, Smooth) and bandwidth limit | Yes | Yes | Yes |
 | Choose a monitor | Yes | Yes | Yes |
 | All displays in one view | Yes | Yes | X11, GNOME, KDE and wlroots, at mixed scales too |
 | Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, KWin, sway and Hyprland off the console, another seat's |

@@ -15,10 +15,15 @@ use window_proc::{SettingsCategory, settings_window_proc, show_settings_category
 pub(super) const SETTINGS_WINDOW_WIDTH: i32 = 560;
 pub(super) const SETTINGS_WINDOW_HEIGHT: i32 = 690;
 
-const QUALITY_ULTRA_DATA_SAVER_ID: usize = 4104;
-const QUALITY_DATA_SAVER_ID: usize = 4101;
-const QUALITY_BALANCED_ID: usize = 4102;
-const QUALITY_BEST_ID: usize = 4103;
+const QUALITY_AUTO_ID: usize = 4101;
+const QUALITY_SHARP_ID: usize = 4102;
+const QUALITY_SMOOTH_ID: usize = 4103;
+const QUALITY_IDS: [(usize, QualityPreset); 3] = [
+    (QUALITY_AUTO_ID, QualityPreset::Auto),
+    (QUALITY_SHARP_ID, QualityPreset::Sharp),
+    (QUALITY_SMOOTH_ID, QualityPreset::Smooth),
+];
+pub(super) const SETTINGS_BANDWIDTH_ID: usize = 4104;
 const CHROMA_420_ID: usize = 4111;
 const CHROMA_444_ID: usize = 4112;
 const SETTINGS_DISPLAY_TAB_ID: usize = 4201;
@@ -63,7 +68,7 @@ const SETTINGS_CLOSE_ACTION_IDS: [(usize, SessionCloseAction); 3] = [
 pub(super) struct SettingsControls {
     pub(super) window: HWND,
     pub(super) dpi: u32,
-    pub(super) quality_buttons: [(HWND, QualityPreset); 4],
+    pub(super) quality_buttons: [(HWND, QualityPreset); 3],
     pub(super) chroma_buttons: [(HWND, ChromaMode); 2],
 }
 
@@ -450,4 +455,15 @@ pub(super) unsafe fn rescale_children(parent: HWND, from: u32, to: u32, font: HF
             LPARAM(&rescale as *const Rescale as isize),
         )
     };
+}
+
+/// Selects `limit` in the settings window's bandwidth limit choice.
+pub(super) fn show_bandwidth_limit(settings_window: HWND, limit: Option<u32>) {
+    let Ok(combo) = (unsafe { GetDlgItem(Some(settings_window), SETTINGS_BANDWIDTH_ID as i32) })
+    else {
+        return;
+    };
+    if let Some(index) = crate::toolbar::bandwidth_limits().position(|choice| choice == limit) {
+        unsafe { SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(index)), None) };
+    }
 }

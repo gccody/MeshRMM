@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use meshrmm_protocol::{
-    ChromaMode, Codec, DisplayId, EncodedFrame, HeadlessResolution, QualityPreset, VideoStreamId,
+    ChromaMode, Codec, DisplayId, EncodedFrame, HeadlessResolution, VideoStreamId,
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFType};
 use objc2_core_graphics::CGPreflightPostEventAccess;
@@ -99,9 +99,7 @@ fn on_main<T: Send + 'static>(
 }
 
 pub struct PlatformScreenStreamer {
-    frames_per_second: u32,
-    quality: QualityPreset,
-    bitrate: crate::remote::bitrate::StartBitrate,
+    encoding: crate::remote::bitrate::EncodeTarget,
     codec: Codec,
     capture_cursor: bool,
     headless: crate::remote::helper::VirtualDisplaySize,
@@ -142,9 +140,10 @@ impl PlatformScreenStreamer {
             }
         };
         Ok(Self {
-            frames_per_second,
-            quality: QualityPreset::BestQuality,
-            bitrate: crate::remote::bitrate::StartBitrate::new(bitrate_bits_per_second),
+            encoding: crate::remote::bitrate::EncodeTarget {
+                bits_per_second: bitrate_bits_per_second,
+                frames_per_second,
+            },
             codec: Codec::H264,
             capture_cursor: true,
             headless: Default::default(),
@@ -155,13 +154,12 @@ impl PlatformScreenStreamer {
 
     fn settings(&self) -> StreamSettings {
         StreamSettings {
-            frames_per_second: self.quality.frames_per_second(self.frames_per_second),
-            bitrate_bits_per_second: self.bitrate.bits_per_second(),
+            frames_per_second: self.encoding.frames_per_second,
+            bitrate_bits_per_second: self.encoding.bits_per_second,
             codec: self.codec,
             // VideoToolbox has no 4:4:4 hardware encoder.
             chroma: ChromaMode::Yuv420,
             capture_cursor: self.capture_cursor,
-            grayscale: self.quality.grayscale(),
             headless: self.headless.resolution,
         }
     }
@@ -251,20 +249,8 @@ impl ScreenStreamer for PlatformScreenStreamer {
         }
     }
 
-    fn set_bitrate(&mut self, bits_per_second: u32) {
-        self.bitrate.set_ceiling(bits_per_second);
-    }
-
-    fn set_congestion_bitrate(&mut self, bits_per_second: Option<u32>) {
-        self.bitrate.adapt(bits_per_second);
-    }
-
-    fn set_quality(&mut self, quality: QualityPreset) -> bool {
-        let changed = self.quality.grayscale() != quality.grayscale()
-            || self.quality.frames_per_second(self.frames_per_second)
-                != quality.frames_per_second(self.frames_per_second);
-        self.quality = quality;
-        changed
+    fn set_encoding(&mut self, target: crate::remote::bitrate::EncodeTarget) {
+        self.encoding = target;
     }
 
     fn set_adaptive_bitrate(&mut self, bits_per_second: u32) -> anyhow::Result<()> {

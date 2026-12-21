@@ -83,8 +83,11 @@ export type VideoFormat = {
 
 export type VideoProfile = { codec: VideoCodec; chroma: ChromaMode };
 
-export const QUALITY_PRESETS = ["DataSaver", "Balanced", "BestQuality", "UltraDataSaver"] as const;
+export const QUALITY_PRESETS = ["Auto", "Sharp", "Smooth"] as const;
 export type QualityPreset = (typeof QUALITY_PRESETS)[number];
+// A preset and, for a metered link, the most video bits a second the Agent
+// may send.
+export type VideoQuality = { preset: QualityPreset; bandwidth_limit_bits_per_second: number | null };
 
 export type HeadlessResolution = { width: number; height: number };
 
@@ -197,13 +200,13 @@ export type SessionMessage =
   | { FileTransfer: FileMessage }
   | "ServiceChannelReady"
   // From the viewer.
-  | { ViewerCapabilities: { profiles: VideoProfile[]; quality: QualityPreset; chroma: ChromaMode; headless_resolution: HeadlessResolution } }
+  | { ViewerCapabilities: { profiles: VideoProfile[]; quality: VideoQuality; chroma: ChromaMode; headless_resolution: HeadlessResolution } }
   | { SetAudio: { enabled: boolean; formats: AudioFormat[] } }
   | { RequestKeyframe: { stream_id: number } }
   | { SelectDisplay: { display_id: DisplayId } }
   | { Input: RemoteInput }
   | "StopTyping"
-  | { SetQuality: { preset: QualityPreset } }
+  | { SetQuality: { quality: VideoQuality } }
   | { SetChroma: { mode: ChromaMode } }
   | { VideoProfileRejected: { profile: VideoProfile; reason: string } }
   | "SendSecureAttention"
@@ -293,6 +296,7 @@ const point = struct({ display_id: u32, x: u16, y: u16 });
 const annotation = variants<Annotation>({ Start: [0, point], Extend: [1, point], Clear: [2, null] });
 
 const videoProfile = struct<VideoProfile>({ codec: videoCodec, chroma: chromaMode });
+const videoQuality = struct<VideoQuality>({ preset: units(QUALITY_PRESETS), bandwidth_limit_bits_per_second: option(u32) });
 
 // Each message's index in `SessionMessage`, which postcard writes first.
 const sessionMessage: Codec<SessionMessage> = variants<SessionMessage>({
@@ -305,11 +309,11 @@ const sessionMessage: Codec<SessionMessage> = variants<SessionMessage>({
   Clipboard: [12, struct({ text: string })],
   ViewerCapabilities: [13, struct({
     profiles: vec(videoProfile),
-    quality: units(QUALITY_PRESETS),
+    quality: videoQuality,
     chroma: chromaMode,
     headless_resolution: headlessResolution,
   })],
-  SetQuality: [14, struct({ preset: units(QUALITY_PRESETS) })],
+  SetQuality: [14, struct({ quality: videoQuality })],
   SetChroma: [15, struct({ mode: chromaMode })],
   VideoProfileRejected: [16, struct({ profile: videoProfile, reason: string })],
   Chat: [17, struct({ text: string })],

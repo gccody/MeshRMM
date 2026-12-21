@@ -116,7 +116,6 @@ impl RawFrame<'_> {
 pub(crate) struct EncoderSettings {
     pub frames_per_second: u32,
     pub bitrate_bits_per_second: u32,
-    pub grayscale: bool,
     pub codec: Codec,
     pub chroma: ChromaMode,
 }
@@ -401,7 +400,6 @@ impl Picture {
     fn convert(
         &mut self,
         frame: &RawFrame<'_>,
-        grayscale: bool,
         chroma: ChromaMode,
         max: (u32, u32),
         pool: &BandPool,
@@ -441,7 +439,6 @@ impl Picture {
                     width,
                     index * band,
                     Planes { y, u, v, chroma },
-                    grayscale,
                 );
             }
         });
@@ -645,7 +642,6 @@ fn convert_band(
     width: usize,
     first_row: usize,
     planes: Planes<'_>,
-    grayscale: bool,
 ) {
     let Planes { y, u, v, chroma } = planes;
     let offsets = frame.layout.offsets();
@@ -681,8 +677,8 @@ fn convert_band(
             ],
         };
         match chroma {
-            ChromaMode::Yuv420 => convert_pair(source, offsets, y, u, v, grayscale),
-            ChromaMode::Yuv444 => convert_pair_444(source, offsets, y, u, v, grayscale),
+            ChromaMode::Yuv420 => convert_pair(source, offsets, y, u, v),
+            ChromaMode::Yuv444 => convert_pair_444(source, offsets, y, u, v),
         }
     }
 }
@@ -695,7 +691,6 @@ fn convert_pair_444(
     y: &mut [u8],
     u: &mut [u8],
     v: &mut [u8],
-    grayscale: bool,
 ) {
     let width = y.len() / 2;
     for (line, source) in lines.into_iter().enumerate() {
@@ -709,13 +704,8 @@ fn convert_pair_444(
             let g = i32::from(pixel[green]);
             let b = i32::from(pixel[blue]);
             *y = ((47 * r + 157 * g + 16 * b + 128) >> 8) as u8 + 16;
-            if grayscale {
-                *u = 128;
-                *v = 128;
-            } else {
-                *u = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128) as u8;
-                *v = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
-            }
+            *u = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128) as u8;
+            *v = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
         }
     }
 }
@@ -728,7 +718,6 @@ fn convert_pair(
     y: &mut [u8],
     u: &mut [u8],
     v: &mut [u8],
-    grayscale: bool,
 ) {
     let width = y.len() / 2;
     for column in (0..width).step_by(2) {
@@ -746,14 +735,9 @@ fn convert_pair(
             }
         }
         let index = column / 2;
-        if grayscale {
-            u[index] = 128;
-            v[index] = 128;
-        } else {
-            // The sums are four pixels: shift by two more bits.
-            u[index] = (((-26 * sum_r - 87 * sum_g + 112 * sum_b + 512) >> 10) + 128) as u8;
-            v[index] = (((112 * sum_r - 102 * sum_g - 10 * sum_b + 512) >> 10) + 128) as u8;
-        }
+        // The sums are four pixels: shift by two more bits.
+        u[index] = (((-26 * sum_r - 87 * sum_g + 112 * sum_b + 512) >> 10) + 128) as u8;
+        v[index] = (((112 * sum_r - 102 * sum_g - 10 * sum_b + 512) >> 10) + 128) as u8;
     }
 }
 
@@ -839,7 +823,6 @@ fn choose(settings: &EncoderSettings) -> anyhow::Result<(StreamProfile, Option<H
 /// Encodes what a capture submits until it is dropped.
 pub(crate) struct VideoEncoder {
     shared: Arc<Shared>,
-    settings: EncoderSettings,
     profile: StreamProfile,
     pool: BandPool,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -901,7 +884,6 @@ impl VideoEncoder {
             .context("could not start the video encoder")?;
         Ok(Self {
             shared,
-            settings,
             profile,
             pool: BandPool::for_this_computer(),
             thread: Some(thread),
@@ -950,7 +932,6 @@ impl VideoEncoder {
             frame,
             &mut picture,
             self.shared.device_input.load(Ordering::SeqCst),
-            self.settings.grayscale,
             self.profile.chroma,
             self.profile.max_size,
             &self.pool,
@@ -992,7 +973,6 @@ impl VideoEncoder {
             .unwrap_or_default();
         picture.convert(
             frame,
-            self.settings.grayscale,
             self.profile.chroma,
             self.profile.max_size,
             &self.pool,
@@ -1401,7 +1381,6 @@ mod tests {
     /// each frame.
     fn convert_on_new_threads(
         frame: &RawFrame<'_>,
-        grayscale: bool,
         chroma: ChromaMode,
         max: (u32, u32),
     ) -> Picture {
@@ -1430,7 +1409,7 @@ mod tests {
                     let scale = scale.as_ref();
                     move || {
                         let planes = Planes { y, u, v, chroma };
-                        convert_band(frame, scale, width, index * band, planes, grayscale)
+                        convert_band(frame, scale, width, index * band, planes)
                     }
                 });
             let first = bands.next();
@@ -1470,33 +1449,13 @@ mod tests {
             (7680, 26, 30720),
         ] {
             let data: Vec<u8> = (0..stride * height).map(|_| random()).collect();
-            for (layout, grayscale, chroma, max) in [
-                (
-                    PixelLayout::Bgrx,
-                    false,
-                    ChromaMode::Yuv420,
-                    SOFTWARE_MAX_SIZE,
-                ),
-                (
-                    PixelLayout::Xrgb,
-                    false,
-                    ChromaMode::Yuv420,
-                    SOFTWARE_MAX_SIZE,
-                ),
-                (
-                    PixelLayout::Rgbx,
-                    true,
-                    ChromaMode::Yuv420,
-                    SOFTWARE_MAX_SIZE,
-                ),
-                (
-                    PixelLayout::Bgrx,
-                    false,
-                    ChromaMode::Yuv444,
-                    SOFTWARE_MAX_SIZE,
-                ),
-                (PixelLayout::Xbgr, true, ChromaMode::Yuv444, (4096, 4096)),
-                (PixelLayout::Rgbx, false, ChromaMode::Yuv420, (8192, 8192)),
+            for (layout, chroma, max) in [
+                (PixelLayout::Bgrx, ChromaMode::Yuv420, SOFTWARE_MAX_SIZE),
+                (PixelLayout::Xrgb, ChromaMode::Yuv420, SOFTWARE_MAX_SIZE),
+                (PixelLayout::Rgbx, ChromaMode::Yuv420, SOFTWARE_MAX_SIZE),
+                (PixelLayout::Bgrx, ChromaMode::Yuv444, SOFTWARE_MAX_SIZE),
+                (PixelLayout::Xbgr, ChromaMode::Yuv444, (4096, 4096)),
+                (PixelLayout::Rgbx, ChromaMode::Yuv420, (8192, 8192)),
             ] {
                 let frame = RawFrame {
                     data: &data,
@@ -1506,13 +1465,13 @@ mod tests {
                     layout,
                     timestamp_us: 7,
                 };
-                let expected = convert_on_new_threads(&frame, grayscale, chroma, max);
+                let expected = convert_on_new_threads(&frame, chroma, max);
                 for pool in &pools {
                     // Whatever a band leaves out stays wrong.
                     for plane in [&mut picture.y, &mut picture.u, &mut picture.v] {
                         plane.iter_mut().for_each(|byte| *byte = !*byte);
                     }
-                    picture.convert(&frame, grayscale, chroma, max, pool);
+                    picture.convert(&frame, chroma, max, pool);
                     let size = (picture.width, picture.height);
                     let label = format!(
                         "{width}x{height} {layout:?} {chroma:?} on {}",
@@ -1558,7 +1517,6 @@ mod tests {
         let mut picture = Picture::default();
         picture.convert(
             &frame(&white, 2, 2, PixelLayout::Bgrx),
-            false,
             ChromaMode::Yuv420,
             SOFTWARE_MAX_SIZE,
             &pool,
@@ -1576,21 +1534,12 @@ mod tests {
             let red = pixel.repeat(4);
             picture.convert(
                 &frame(&red, 2, 2, layout),
-                false,
                 ChromaMode::Yuv420,
                 SOFTWARE_MAX_SIZE,
                 &pool,
             );
             assert_eq!(picture.y[0], 63, "{layout:?}");
             assert_eq!((picture.u[0], picture.v[0]), (102, 240), "{layout:?}");
-            picture.convert(
-                &frame(&red, 2, 2, layout),
-                true,
-                ChromaMode::Yuv420,
-                SOFTWARE_MAX_SIZE,
-                &pool,
-            );
-            assert_eq!((picture.u[0], picture.v[0]), (128, 128), "{layout:?}");
         }
     }
 
@@ -1601,7 +1550,6 @@ mod tests {
         let mut picture = Picture::default();
         picture.convert(
             &frame(&data, 3, 3, PixelLayout::Bgrx),
-            false,
             ChromaMode::Yuv420,
             SOFTWARE_MAX_SIZE,
             &pool,
@@ -1638,7 +1586,6 @@ mod tests {
         let mut picture = Picture::default();
         picture.convert(
             &frame(&data, width, height, PixelLayout::Bgrx),
-            false,
             ChromaMode::Yuv420,
             SOFTWARE_MAX_SIZE,
             &pool,
@@ -1656,7 +1603,6 @@ mod tests {
         }
         picture.convert(
             &frame(&data, width, height, PixelLayout::Bgrx),
-            false,
             ChromaMode::Yuv420,
             SOFTWARE_MAX_SIZE,
             &pool,
@@ -1675,17 +1621,14 @@ mod tests {
         let mut picture = Picture::default();
         let max = SOFTWARE_MAX_SIZE;
         let frame = frame(&pixels, 2, 2, PixelLayout::Bgrx);
-        picture.convert(&frame, false, ChromaMode::Yuv444, max, &pool);
+        picture.convert(&frame, ChromaMode::Yuv444, max, &pool);
         assert_eq!(picture.chroma_size(), (2, 2));
         assert_eq!(picture.y, [63, 32, 235, 16]);
         // White's blue difference rounds as in 4:2:0.
         assert_eq!(picture.u, [102, 240, 127, 128]);
         assert_eq!(picture.v, [240, 118, 128, 128]);
-        picture.convert(&frame, true, ChromaMode::Yuv444, max, &pool);
-        assert_eq!(picture.u, [128; 4]);
-        assert_eq!(picture.v, [128; 4]);
         // 4:2:0 averages the same four pixels into one.
-        picture.convert(&frame, false, ChromaMode::Yuv420, max, &pool);
+        picture.convert(&frame, ChromaMode::Yuv420, max, &pool);
         assert_eq!(picture.chroma_size(), (1, 1));
         assert_eq!(picture.y, [63, 32, 235, 16]);
         assert_eq!((picture.u.len(), picture.v.len()), (1, 1));
@@ -1709,7 +1652,6 @@ mod tests {
         EncoderSettings {
             frames_per_second,
             bitrate_bits_per_second: 12_000_000,
-            grayscale: false,
             codec,
             chroma,
         }
@@ -1770,7 +1712,7 @@ mod tests {
             width as u32,
             height as u32,
             encoder.profile().frames_per_second,
-            encoder.settings.bitrate_bits_per_second,
+            settings(Codec::H264, ChromaMode::Yuv420, 30).bitrate_bits_per_second,
         );
         refinement.encoded(true);
         let expected =
@@ -1939,7 +1881,6 @@ mod tests {
         let data = desktop(width, height, 0);
         expected.convert(
             &frame(&data, width as u32, height as u32, PixelLayout::Bgrx),
-            false,
             ChromaMode::Yuv420,
             profile.max_size,
             &BandPool::new(4),
@@ -2168,7 +2109,6 @@ mod tests {
             let data = desktop(width, height, 0);
             picture.convert(
                 &frame(&data, width as u32, height as u32, PixelLayout::Bgrx),
-                false,
                 chroma,
                 profile.max_size,
                 &BandPool::new(4),
@@ -2210,7 +2150,6 @@ mod tests {
         let mut expected = Picture::default();
         expected.convert(
             &frame(&pixels, width as u32, height as u32, PixelLayout::Bgrx),
-            false,
             ChromaMode::Yuv420,
             encoder.profile().max_size,
             &BandPool::new(4),

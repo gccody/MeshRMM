@@ -1,9 +1,8 @@
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use meshrmm_protocol::{
-    ChromaMode, Codec, Display, DisplayId, HeadlessResolution, QualityPreset, SessionMessage,
-    VideoFormat, VideoProfile, VideoStreamId,
+    ChromaMode, Codec, Display, DisplayId, HeadlessResolution, SessionMessage, VideoFormat,
+    VideoProfile, VideoQuality, VideoStreamId,
 };
 use tokio::sync::mpsc;
 use webrtc::data_channel::RTCDataChannel;
@@ -12,6 +11,7 @@ use super::control_channel::send_control_message;
 use super::{
     CaptureStartup, ControlCommand, VideoPause, capture_cursor_for_session, lock_streamer,
 };
+use crate::remote::bitrate::{EncodeTarget, EncoderStatus, RatePlan, carried_network_rate};
 use crate::remote::platform::{ScreenStreamer, StartedScreen};
 use crate::remote::sender_failure::{initial_start_error, profile_start_error};
 use crate::remote::video::LatestFrameSlot;
@@ -48,7 +48,7 @@ pub(super) struct ProfileSelection {
     viewer_profiles: Vec<VideoProfile>,
     chroma: ChromaMode,
     /// None until the viewer has sent its capabilities.
-    quality: Option<QualityPreset>,
+    quality: Option<VideoQuality>,
     rejected: Vec<VideoProfile>,
 }
 
@@ -68,7 +68,7 @@ impl ProfileSelection {
     pub(super) fn negotiate(
         &mut self,
         profiles: Vec<VideoProfile>,
-        quality: QualityPreset,
+        quality: VideoQuality,
         chroma: ChromaMode,
     ) {
         self.viewer_profiles = profiles;
@@ -91,7 +91,7 @@ impl ProfileSelection {
     /// The person chose `quality`. False when it is the quality already
     /// asked for: then nothing changes. A rejection stays: the quality
     /// changes the bitrate, not which profiles the viewer can present.
-    pub(super) fn choose_quality(&mut self, quality: QualityPreset) -> bool {
+    pub(super) fn choose_quality(&mut self, quality: VideoQuality) -> bool {
         if self.quality == Some(quality) {
             return false;
         }
@@ -153,15 +153,13 @@ pub(super) async fn run_capture_control(
 ) -> anyhow::Result<()> {
     let stream_id = VideoStreamId(1);
     let CaptureStartup {
-        quality_ceiling,
         encoder_status,
         initial_display,
         session_close,
         video_pause,
     } = startup;
-    // Congestion steps belong to one connection; a resumed sender starts at
-    // the quality bitrate and adapts again.
-    lock_streamer(&streamer)?.set_congestion_bitrate(None);
+    // Each connection starts at the Agent's configured rate and adapts
+    // again; capture control sets the stream's plan once it knows the size.
     let started = lock_streamer(&streamer)?.start(initial_display, stream_id, Arc::clone(&slot));
     let started = match started {
         Ok(started) => started,
@@ -171,19 +169,31 @@ pub(super) async fn run_capture_control(
         }
     };
     let format = started.format;
-    let configured_maximum_bitrate = format.bitrate_bits_per_second;
-    quality_ceiling.store(configured_maximum_bitrate, Ordering::Release);
     let active_profile = format.profile();
+    let configured = running_target(format);
+    let quality = VideoQuality::default();
+    let plan = RatePlan::new(
+        quality,
+        (format.width, format.height),
+        configured.frames_per_second,
+        configured.bits_per_second,
+    );
     let mut capture = CaptureControl {
         streamer,
         slot,
         control_channel,
-        quality_ceiling,
+        encoder_status,
         stream_id,
         displays: started.displays.clone(),
         active_display: started.active_display.clone(),
         format,
-        configured_maximum_bitrate,
+        configured,
+        quality,
+        target: plan.target(None),
+        plan,
+        network: None,
+        running_bitrate: format.bitrate_bits_per_second,
+        frame_rate_cap: None,
         active_profile,
         selection: ProfileSelection::new(active_profile),
         capture_cursor: true,
@@ -195,6 +205,9 @@ pub(super) async fn run_capture_control(
         paused: false,
         video_pause,
     };
+    capture.encoder_status.set_plan(capture.plan.clone());
+    lock_streamer(&capture.streamer)?.set_encoding(capture.target);
+    capture.follow_plan_live();
     let _ = started_tx.send(Ok(started));
     let mut desktop_interval = tokio::time::interval(DESKTOP_LIFECYCLE_INTERVAL);
     desktop_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -204,9 +217,12 @@ pub(super) async fn run_capture_control(
         }
         session_close.set_target(&capture.active_display.session);
         // Live CodecAPI bitrate changes are unsafe on HEVC hardware encoders.
-        encoder_status.publish(
-            capture.format.bitrate_bits_per_second,
-            capture.format.codec != Codec::H265,
+        capture.encoder_status.publish(
+            EncodeTarget {
+                bits_per_second: capture.running_bitrate,
+                frames_per_second: u32::from(capture.format.frames_per_second),
+            },
+            capture.live_bitrate(),
             capture.recording,
         );
         tokio::select! {
@@ -221,16 +237,36 @@ pub(super) async fn run_capture_control(
     }
 }
 
+/// The bitrate and frame rate a stream started at.
+fn running_target(format: VideoFormat) -> EncodeTarget {
+    EncodeTarget {
+        bits_per_second: format.bitrate_bits_per_second,
+        frames_per_second: u32::from(format.frames_per_second),
+    }
+}
+
 struct CaptureControl {
     streamer: Arc<Mutex<Box<dyn ScreenStreamer>>>,
     slot: Arc<LatestFrameSlot>,
     control_channel: Arc<RTCDataChannel>,
-    quality_ceiling: Arc<AtomicU32>,
+    encoder_status: Arc<EncoderStatus>,
     stream_id: VideoStreamId,
     displays: Vec<Display>,
     active_display: Display,
     format: VideoFormat,
-    configured_maximum_bitrate: u32,
+    /// The Agent's configured bitrate and frame rate: the most any plan uses.
+    configured: EncodeTarget,
+    quality: VideoQuality,
+    /// The stream's plan, from the quality and the picture size.
+    plan: RatePlan,
+    /// What the next start runs the encoder at.
+    target: EncodeTarget,
+    /// The rate the network holds the session to, or None at the ceiling.
+    network: Option<u32>,
+    /// The bitrate the encoder runs at now, live changes included.
+    running_bitrate: u32,
+    /// The highest frame rate the encoder ran at when asked for more.
+    frame_rate_cap: Option<u32>,
     active_profile: VideoProfile,
     selection: ProfileSelection,
     capture_cursor: bool,
@@ -258,7 +294,7 @@ impl CaptureControl {
                 }
             }
             ControlCommand::Bitrate(value) => self.set_adaptive_bitrate(value)?,
-            ControlCommand::RestartBitrate(value) => self.restart_at_bitrate(value).await?,
+            ControlCommand::Restart(target) => self.restart_at(target).await?,
             ControlCommand::Quality(quality) => {
                 if self.selection.choose_quality(quality) {
                     self.apply_quality(quality, None).await?;
@@ -392,8 +428,82 @@ impl CaptureControl {
     fn adopt(&mut self, started: StartedScreen) {
         self.displays = started.displays;
         self.active_display = started.active_display;
-        self.active_profile = started.format.profile();
+        let profile = started.format.profile();
+        let size_changed = (self.format.width, self.format.height)
+            != (started.format.width, started.format.height);
+        let running = running_target(started.format);
+        // An encoder that runs slower than it was asked to (software
+        // encoders run at most 30 frames a second) caps the plan until the
+        // profile changes.
+        let cap = if profile != self.active_profile {
+            None
+        } else if running.frames_per_second < self.target.frames_per_second {
+            Some(running.frames_per_second)
+        } else {
+            self.frame_rate_cap
+        };
+        self.active_profile = profile;
         self.format = started.format;
+        self.running_bitrate = running.bits_per_second;
+        if size_changed || cap != self.frame_rate_cap {
+            self.frame_rate_cap = cap;
+            self.replan();
+            self.follow_plan_live();
+        }
+    }
+
+    fn live_bitrate(&self) -> bool {
+        self.format.codec != Codec::H265
+    }
+
+    /// Makes the plan from the quality, the picture size and the configured
+    /// limits, and carries the network rate over into it.
+    fn replan(&mut self) {
+        let frame_rate = self
+            .frame_rate_cap
+            .map_or(self.configured.frames_per_second, |cap| {
+                cap.min(self.configured.frames_per_second)
+            });
+        self.plan = RatePlan::new(
+            self.quality,
+            (self.format.width, self.format.height),
+            frame_rate,
+            self.configured.bits_per_second,
+        );
+        self.network = carried_network_rate(self.network, self.plan.range());
+        self.target = self.plan.target(self.network);
+        self.encoder_status.set_plan(self.plan.clone());
+        if let Ok(mut streamer) = lock_streamer(&self.streamer) {
+            streamer.set_encoding(self.target);
+        }
+        tracing::info!(
+            quality = ?self.quality,
+            ceiling_bits_per_second = self.plan.ceiling(),
+            floor_bits_per_second = self.plan.range().minimum,
+            bits_per_second = self.target.bits_per_second,
+            frames_per_second = self.target.frames_per_second,
+            "video rate plan"
+        );
+    }
+
+    /// Moves a running encoder that changes bitrate live to the target's
+    /// bitrate; any other change waits for the next restart.
+    fn follow_plan_live(&mut self) {
+        if !self.capture_running
+            || self.paused
+            || !self.live_bitrate()
+            || self.running_bitrate == self.target.bits_per_second
+        {
+            return;
+        }
+        match lock_streamer(&self.streamer)
+            .and_then(|mut streamer| streamer.set_adaptive_bitrate(self.target.bits_per_second))
+        {
+            Ok(()) => self.running_bitrate = self.target.bits_per_second,
+            Err(error) => {
+                tracing::warn!(error = %error, "could not set bitrate while the desktop is changing")
+            }
+        }
     }
 
     async fn resume(&mut self, started: StartedScreen) -> anyhow::Result<()> {
@@ -416,59 +526,65 @@ impl CaptureControl {
         .await
     }
 
-    fn set_adaptive_bitrate(&self, value: u32) -> anyhow::Result<()> {
-        // Several hardware HEVC MFTs accept the CodecAPI call and
-        // then terminate asynchronously on the next frame. That
-        // turns every AIMD adjustment into a capture restart and
-        // bootstrap keyframe. Keep HEVC at the selected quality
-        // preset; congestion handling can still drop frames and
-        // request recovery without destabilizing the encoder.
-        // A queued adjustment from before a preset change must
-        // never raise the encoder above the new quality ceiling.
-        // A restart of capture carries on at this rate.
-        let ceiling = self.quality_ceiling.load(Ordering::Acquire);
-        let value = value.min(ceiling);
-        let mut streamer = lock_streamer(&self.streamer)?;
-        streamer.set_congestion_bitrate((value < ceiling).then_some(value));
-        if self.paused {
-            // No encoder runs; the stream that resumes starts at this rate.
-            return Ok(());
-        }
-        if let Err(error) = streamer.set_adaptive_bitrate(value) {
-            tracing::warn!(error = %error, "could not set bitrate while the desktop is changing");
-        }
+    /// A network rate from the sender for an encoder that changes bitrate
+    /// live. A restart of capture carries on at this rate.
+    fn set_adaptive_bitrate(&mut self, value: u32) -> anyhow::Result<()> {
+        // A queued adjustment from before a plan change must never take
+        // the encoder outside the new plan.
+        let range = self.plan.range();
+        let value = value.clamp(range.minimum, range.maximum);
+        self.network = (value < range.maximum).then_some(value);
+        self.target.bits_per_second = value;
+        lock_streamer(&self.streamer)?.set_encoding(self.target);
+        // Several hardware HEVC MFTs accept the CodecAPI call and then
+        // terminate asynchronously on the next frame, so HEVC changes
+        // bitrate only by restarting (`restart_at`). With no encoder
+        // running, the stream that resumes starts at this rate.
+        self.follow_plan_live();
         Ok(())
     }
 
-    async fn restart_at_bitrate(&mut self, value: u32) -> anyhow::Result<()> {
-        // Restarting with static settings is the safe way to
-        // change an HEVC encoder's bitrate. Later restarts in
-        // this connection keep the congestion bitrate.
-        let ceiling = self.quality_ceiling.load(Ordering::Acquire);
-        let value = value.min(ceiling).max(1);
-        let previous = self.format.bitrate_bits_per_second;
-        if !self.capture_running || self.format.codec != Codec::H265 || value == previous {
+    /// Restarts the encoder at another frame rate, or at another bitrate
+    /// when it cannot change bitrate live.
+    async fn restart_at(&mut self, target: EncodeTarget) -> anyhow::Result<()> {
+        let range = self.plan.range();
+        let bits_per_second = target.bits_per_second.clamp(range.minimum, range.maximum);
+        self.network = (bits_per_second < range.maximum).then_some(bits_per_second);
+        let previous = running_target(self.format);
+        self.target = EncodeTarget {
+            bits_per_second,
+            frames_per_second: target.frames_per_second.max(1),
+        };
+        lock_streamer(&self.streamer)?.set_encoding(self.target);
+        if !self.capture_running || self.paused {
             return Ok(());
         }
-        lock_streamer(&self.streamer)?.set_congestion_bitrate((value < ceiling).then_some(value));
+        let restart = self.target.frames_per_second != previous.frames_per_second
+            || (!self.live_bitrate() && self.target.bits_per_second != previous.bits_per_second);
+        if !restart {
+            self.follow_plan_live();
+            return Ok(());
+        }
         self.end_stream()?;
         let candidates = self.candidates();
         match self.start(self.active_display.id, &candidates) {
             Ok(started) => {
                 self.resume(started).await?;
                 tracing::info!(
-                    previous_bits_per_second = previous,
+                    previous_bits_per_second = previous.bits_per_second,
+                    previous_frames_per_second = previous.frames_per_second,
                     bits_per_second = self.format.bitrate_bits_per_second,
+                    frames_per_second = self.format.frames_per_second,
                     active_profile = ?self.active_profile,
                     stream_id = self.stream_id.0,
-                    "restarted the video encoder at a congestion bitrate step"
+                    "restarted the video encoder at a new rate"
                 );
             }
             Err(error) => {
-                // A congestion step must never end the session;
-                // the desktop lifecycle retries the start.
+                // A rate change must never end the session; the desktop
+                // lifecycle retries the start.
                 self.mark_unavailable();
-                tracing::warn!(error = ?error, bits_per_second = value, "video encoder did not restart at a congestion bitrate step; retrying");
+                tracing::warn!(error = ?error, ?self.target, "video encoder did not restart at a new rate; retrying");
             }
         }
         Ok(())
@@ -476,17 +592,12 @@ impl CaptureControl {
 
     async fn apply_quality(
         &mut self,
-        quality: QualityPreset,
+        quality: VideoQuality,
         headless_resolution: Option<HeadlessResolution>,
     ) -> anyhow::Result<()> {
-        let value = quality.bitrate(self.configured_maximum_bitrate);
-        let previous_ceiling = self.quality_ceiling.swap(value, Ordering::AcqRel);
-        // Recreate the encoder with its static bitrate settings.
-        // Live CodecAPI updates may be ignored, rejected, or even
-        // terminate HEVC encoders after the call reports success.
-        // A rate the network holds the session to stays in force.
-        lock_streamer(&self.streamer)?.set_bitrate(value);
-        let mut capture_changed = lock_streamer(&self.streamer)?.set_quality(quality);
+        self.quality = quality;
+        self.replan();
+        let mut capture_changed = false;
         if let Some(resolution) = headless_resolution {
             capture_changed |= lock_streamer(&self.streamer)?.set_headless_resolution(resolution);
         }
@@ -495,11 +606,14 @@ impl CaptureControl {
             return Ok(());
         }
         let candidates = self.candidates();
+        let running = running_target(self.format);
         if self.capture_running
             && !capture_changed
             && candidates.first() == Some(&self.active_profile)
-            && previous_ceiling == value
+            && self.target.frames_per_second == running.frames_per_second
+            && (self.live_bitrate() || self.target.bits_per_second == running.bits_per_second)
         {
+            self.follow_plan_live();
             // Echo the settled configuration even when no
             // restart is needed. The viewer deliberately does
             // not paint the mandatory bootstrap profile until
@@ -520,7 +634,8 @@ impl CaptureControl {
         tracing::info!(
             active_profile = ?self.active_profile,
             ?quality,
-            bits_per_second = value,
+            bits_per_second = self.format.bitrate_bits_per_second,
+            frames_per_second = self.format.frames_per_second,
             "video quality/profile selection applied"
         );
         Ok(())
@@ -728,9 +843,9 @@ impl CaptureControl {
             let capture_ended = lock_streamer(&self.streamer)?.poll_ended();
             if let Some(capture_result) = capture_ended {
                 if let Err(error) = capture_result {
-                    tracing::warn!(error = ?error, stream_id = self.stream_id.0, active_profile = ?self.active_profile, configured_bitrate_bits_per_second = self.quality_ceiling.load(Ordering::Acquire), "visible desktop changed; restarting capture");
+                    tracing::warn!(error = ?error, stream_id = self.stream_id.0, active_profile = ?self.active_profile, ceiling_bits_per_second = self.plan.ceiling(), "visible desktop changed; restarting capture");
                 } else {
-                    tracing::warn!(stream_id = self.stream_id.0, active_profile = ?self.active_profile, configured_bitrate_bits_per_second = self.quality_ceiling.load(Ordering::Acquire), "desktop capture helper stopped; replacing it");
+                    tracing::warn!(stream_id = self.stream_id.0, active_profile = ?self.active_profile, ceiling_bits_per_second = self.plan.ceiling(), "desktop capture helper stopped; replacing it");
                 }
                 self.mark_unavailable();
                 self.next_stream();

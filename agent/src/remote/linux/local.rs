@@ -110,7 +110,6 @@ impl Running {
             EncoderSettings {
                 frames_per_second: settings.frames_per_second,
                 bitrate_bits_per_second: settings.bitrate_bits_per_second,
-                grayscale: settings.grayscale,
                 codec: settings.codec,
                 chroma: settings.chroma,
             },
@@ -1005,7 +1004,6 @@ mod tests {
             codec: Codec::H264,
             chroma: ChromaMode::Yuv420,
             capture_cursor: true,
-            grayscale: false,
             headless: HeadlessResolution::HD,
         }
     }

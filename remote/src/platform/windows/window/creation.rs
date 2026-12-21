@@ -331,9 +331,11 @@ mod tests {
             meshrmm_chat::ChatSession::default(),
         );
         // The session's choices, sent once from the settings.
-        control.send(SessionMessage::SetQuality {
-            preset: QualityPreset::BestQuality,
-        });
+        let quality = meshrmm_protocol::VideoQuality {
+            preset: QualityPreset::Sharp,
+            bandwidth_limit_bits_per_second: Some(5_000_000),
+        };
+        control.send(SessionMessage::SetQuality { quality });
         control.send(SessionMessage::SetChroma {
             mode: ChromaMode::Yuv444,
         });
@@ -381,15 +383,27 @@ mod tests {
         );
         let context = unsafe { window_context(window) }.expect("the window's context");
         let state = context.toolbar_state();
-        assert_eq!(state.quality, QualityPreset::BestQuality);
+        assert_eq!(state.quality, quality);
         assert!(matches!(state.chroma, Some((ChromaMode::Yuv444, _))));
         let checked = |button: HWND| {
             unsafe { SendMessageW(button, BM_GETCHECK, None, None) }.0 == BST_CHECKED.0 as isize
         };
         let controls = context.controls();
         for (button, preset) in controls.quality_buttons {
-            assert_eq!(checked(button), preset == QualityPreset::BestQuality);
+            assert_eq!(checked(button), preset == QualityPreset::Sharp);
         }
+        let bandwidth = unsafe {
+            GetDlgItem(
+                Some(controls.settings_window),
+                settings::SETTINGS_BANDWIDTH_ID as i32,
+            )
+        }
+        .expect("the bandwidth limit choice");
+        let selected = unsafe { SendMessageW(bandwidth, CB_GETCURSEL, None, None) }.0;
+        assert_eq!(
+            crate::toolbar::bandwidth_limits().nth(selected as usize),
+            Some(Some(5_000_000))
+        );
         for (button, mode) in controls.chroma_buttons {
             assert_eq!(checked(button), mode == ChromaMode::Yuv444);
         }

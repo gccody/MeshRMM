@@ -675,7 +675,7 @@ impl View {
             pointer_display: self
                 .agent_pointer_display
                 .and_then(|id| visible.iter().position(|display| display.id == id)),
-            quality: control.quality_preset(),
+            quality: control.video_quality(),
             // The viewer decodes 4:2:0 only.
             chroma: None,
             credentials: control.credential_state(),
@@ -773,7 +773,8 @@ impl View {
                     self.send(SessionMessage::SelectDisplay { display_id });
                 }
             }
-            Command::Quality(preset) => self.send(SessionMessage::SetQuality { preset }),
+            Command::Quality(preset) => self.control.set_quality_preset(preset),
+            Command::BandwidthLimit(limit) => self.control.set_bandwidth_limit(limit),
             // The viewer decodes 4:2:0 only and does not offer the choice.
             Command::Chroma(_) => {}
             Command::PromptCredentials => {

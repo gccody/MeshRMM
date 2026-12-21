@@ -56,7 +56,6 @@ pub(super) fn write_command(mut writer: impl Write, command: &ParentCommand) -> 
             codec,
             pixel_format,
             capture_cursor,
-            grayscale,
             headless,
         } => {
             writer.write_all(&[COMMAND_START])?;
@@ -67,8 +66,7 @@ pub(super) fn write_command(mut writer: impl Write, command: &ParentCommand) -> 
             write_u32(&mut writer, *bitrate_bits_per_second)
                 .and_then(|()| writer.write_all(&[codec_byte(*codec)]))
                 .and_then(|()| writer.write_all(&[pixel_format_byte(*pixel_format)]))
-                .and_then(|()| writer.write_all(&[u8::from(*capture_cursor)]))
-                .and_then(|()| writer.write_all(&[u8::from(*grayscale)]))?;
+                .and_then(|()| writer.write_all(&[u8::from(*capture_cursor)]))?;
             write_headless_target(&mut writer, headless.as_ref())
         }
         ParentCommand::SetWallpaperHidden(hidden) => writer.write_all(&[19, u8::from(*hidden)]),
@@ -211,7 +209,6 @@ fn read_start_command(reader: &mut impl Read) -> io::Result<ParentCommand> {
         codec: read_codec(reader)?,
         pixel_format: read_pixel_format(reader)?,
         capture_cursor: read_bool(reader)?,
-        grayscale: read_bool(reader)?,
         headless: read_headless_target(reader)?,
     })
 }

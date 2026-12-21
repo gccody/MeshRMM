@@ -52,7 +52,6 @@ pub fn run_child() -> anyhow::Result<()> {
             codec,
             pixel_format,
             capture_cursor,
-            grayscale,
             headless,
         } => run_capture_child(
             command_rx,
@@ -64,7 +63,6 @@ pub fn run_child() -> anyhow::Result<()> {
                 codec,
                 pixel_format,
                 capture_cursor,
-                grayscale,
             },
         ),
         ParentCommand::EnumerateDisplays => {
@@ -434,7 +432,6 @@ impl CaptureStream {
                     codec,
                     pixel_format,
                     capture_cursor,
-                    grayscale,
                     headless,
                 })) => {
                     return Ok(CaptureEnd::Restart(CaptureStart {
@@ -446,7 +443,6 @@ impl CaptureStream {
                             codec,
                             pixel_format,
                             capture_cursor,
-                            grayscale,
                         },
                     }));
                 }

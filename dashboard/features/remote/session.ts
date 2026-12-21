@@ -75,6 +75,7 @@ import {
   FILE_CHANNEL,
   type HeadlessResolution,
   type QualityPreset,
+  type VideoQuality,
   type RemoteInput,
   SERVICE_CHANNELS,
   type ServiceChannel,
@@ -131,7 +132,7 @@ export type ViewerShortcut = "diagnostics" | "nextDisplay";
 // choice follows the company's policy. The last five are kept for the next
 // session too.
 export type SessionSettings = {
-  quality: QualityPreset;
+  quality: VideoQuality;
   preventIdleLock: boolean | null;
   clearClipboard: boolean | null;
   displayBorder: boolean | null;
@@ -330,7 +331,7 @@ function headlessPreference(value: string | null): HeadlessResolution {
 // The choices kept from earlier sessions.
 function savedSettings(): SessionSettings {
   return {
-    quality: "Balanced",
+    quality: { preset: "Auto", bandwidth_limit_bits_per_second: null },
     preventIdleLock: null,
     clearClipboard: null,
     displayBorder: null,
@@ -531,9 +532,18 @@ export class RemoteSession {
     this.selectDisplay(same[(index + 1) % same.length].id);
   }
 
-  setQuality(quality: QualityPreset) {
+  setQuality(preset: QualityPreset) {
+    this.#chooseQuality({ ...this.#snapshot.settings.quality, preset });
+  }
+
+  // Keeps video under `limit` bits a second; null removes the limit.
+  setBandwidthLimit(limit: number | null) {
+    this.#chooseQuality({ ...this.#snapshot.settings.quality, bandwidth_limit_bits_per_second: limit });
+  }
+
+  #chooseQuality(quality: VideoQuality) {
     this.#updateSettings({ quality });
-    this.#control({ SetQuality: { preset: quality } });
+    this.#control({ SetQuality: { quality } });
   }
 
   setChroma(chroma: ChromaMode) {

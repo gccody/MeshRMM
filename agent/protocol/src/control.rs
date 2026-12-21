@@ -69,13 +69,13 @@ pub enum SessionMessage {
     /// are ordered from most to least preferred.
     ViewerCapabilities {
         profiles: Vec<VideoProfile>,
-        quality: QualityPreset,
+        quality: VideoQuality,
         chroma: ChromaMode,
         headless_resolution: HeadlessResolution,
     },
-    /// Changes the encoder quality ceiling without changing the network path.
+    /// Changes the preset and bandwidth limit the sender keeps the video to.
     SetQuality {
-        preset: QualityPreset,
+        quality: VideoQuality,
     },
     /// Changes chroma fidelity. The sender selects the best mutually supported
     /// codec profile and restarts only the video stream.
@@ -419,44 +419,59 @@ pub struct VideoProfile {
     pub chroma: ChromaMode,
 }
 
+/// What the person asks of the picture when the network cannot carry it in
+/// full. Within the network's capacity the sender spends bits on each frame
+/// first, then gives up frames, then picture size, in the order the preset
+/// prefers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QualityPreset {
-    DataSaver,
+    /// Sharp frames at the full frame rate while the network allows, then
+    /// fewer frames, then a smaller picture.
     #[default]
-    Balanced,
-    BestQuality,
-    // Append to preserve the existing postcard discriminants.
-    UltraDataSaver,
+    Auto,
+    /// Keeps each frame sharp: gives up frames first, down to 5 a second,
+    /// and never makes the picture smaller.
+    Sharp,
+    /// Keeps motion smooth: at least 30 frames a second, giving up sharpness
+    /// and then picture size instead.
+    Smooth,
 }
-
-pub const MAX_QUALITY_BITRATE_BITS_PER_SECOND: u32 = 12_000_000;
 
 impl QualityPreset {
-    pub fn grayscale(self) -> bool {
-        self == Self::UltraDataSaver
-    }
+    /// The presets in the order viewers list them.
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Sharp, Self::Smooth];
 
-    /// Never raise a lower administrator-configured capture rate.
-    pub fn frames_per_second(self, configured: u32) -> u32 {
-        if self.grayscale() {
-            configured.min(24)
-        } else {
-            configured
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Sharp => "Sharp",
+            Self::Smooth => "Smooth",
         }
     }
+}
 
-    /// Applies the preset without exceeding the 12 Mbps application cap or the
-    /// lower administrator-configured cap.
-    pub fn bitrate(self, configured_maximum: u32) -> u32 {
-        let preferred = match self {
-            Self::UltraDataSaver => 1_000_000,
-            Self::DataSaver => 3_000_000,
-            Self::Balanced => 6_000_000,
-            Self::BestQuality => MAX_QUALITY_BITRATE_BITS_PER_SECOND,
-        };
-        preferred.min(configured_maximum).max(1)
+/// The picture the person asks for: a preset and, for a metered link, the
+/// most video bits a second the sender may use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoQuality {
+    pub preset: QualityPreset,
+    pub bandwidth_limit_bits_per_second: Option<u32>,
+}
+
+impl VideoQuality {
+    /// The limits viewers offer, largest first.
+    pub const BANDWIDTH_LIMITS: [u32; 4] = [10_000_000, 5_000_000, 2_000_000, 1_000_000];
+
+    pub fn bandwidth_limit_label(limit: Option<u32>) -> String {
+        match limit {
+            None => "No limit".to_owned(),
+            Some(bits) => format!("{} Mbps", f64::from(bits) / 1_000_000.0),
+        }
     }
 }
+
+/// The most video bits a second any session uses.
+pub const MAX_VIDEO_BITRATE_BITS_PER_SECOND: u32 = 40_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PixelFormat {
@@ -595,24 +610,31 @@ mod tests {
     }
 
     #[test]
-    fn quality_presets_preserve_wire_tags_and_capture_limits() {
+    fn quality_presets_and_limits_have_stable_wire_tags() {
         for (preset, tag) in [
-            (QualityPreset::DataSaver, 0),
-            (QualityPreset::Balanced, 1),
-            (QualityPreset::BestQuality, 2),
-            (QualityPreset::UltraDataSaver, 3),
+            (QualityPreset::Auto, 0),
+            (QualityPreset::Sharp, 1),
+            (QualityPreset::Smooth, 2),
         ] {
             assert_eq!(postcard::to_stdvec(&preset).unwrap(), vec![tag]);
             assert_eq!(
                 postcard::from_bytes::<QualityPreset>(&[tag]).unwrap(),
                 preset
             );
-            assert_eq!(preset.frames_per_second(15), 15);
-            assert_eq!(preset.bitrate(500_000), 500_000);
-            assert_eq!(preset.grayscale(), tag == 3);
-            assert_eq!(preset.frames_per_second(60), if tag == 3 { 24 } else { 60 });
         }
-        assert_eq!(QualityPreset::UltraDataSaver.bitrate(12_000_000), 1_000_000);
+        let quality = VideoQuality {
+            preset: QualityPreset::Sharp,
+            bandwidth_limit_bits_per_second: Some(2_000_000),
+        };
+        assert_eq!(
+            SessionMessage::SetQuality { quality }.encode().unwrap(),
+            vec![14, 1, 1, 0x80, 0x89, 0x7a]
+        );
+        assert_eq!(
+            VideoQuality::bandwidth_limit_label(Some(2_000_000)),
+            "2 Mbps"
+        );
+        assert_eq!(VideoQuality::bandwidth_limit_label(None), "No limit");
     }
 
     #[test]
@@ -791,21 +813,15 @@ mod tests {
                     chroma: ChromaMode::Yuv420,
                 },
             ],
-            quality: QualityPreset::Balanced,
+            quality: VideoQuality {
+                preset: QualityPreset::Smooth,
+                bandwidth_limit_bits_per_second: None,
+            },
             chroma: ChromaMode::Yuv444,
             headless_resolution: HeadlessResolution::new(1920, 1080),
         };
         let encoded = message.encode().unwrap();
         assert_eq!(SessionMessage::decode(&encoded).unwrap(), message);
-    }
-
-    #[test]
-    fn quality_presets_respect_the_configured_cap() {
-        assert_eq!(QualityPreset::DataSaver.bitrate(12_000_000), 3_000_000);
-        assert_eq!(QualityPreset::Balanced.bitrate(12_000_000), 6_000_000);
-        assert_eq!(QualityPreset::BestQuality.bitrate(12_000_000), 12_000_000);
-        assert_eq!(QualityPreset::BestQuality.bitrate(100_000_000), 12_000_000);
-        assert_eq!(QualityPreset::Balanced.bitrate(4_000_000), 4_000_000);
     }
 }
 

@@ -173,7 +173,6 @@ enum ParentCommand {
         codec: VideoCodec,
         pixel_format: VideoPixelFormat,
         capture_cursor: bool,
-        grayscale: bool,
         /// The virtual monitor the service added to a console without one.
         headless: Option<HeadlessTarget>,
     },

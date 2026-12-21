@@ -179,7 +179,6 @@ impl DesktopCaptureStreamer {
                 codec: config.codec,
                 pixel_format: config.pixel_format,
                 capture_cursor: config.capture_cursor,
-                grayscale: config.grayscale,
                 headless: self.virtual_display.as_ref().map(VirtualDisplay::target),
             },
         )?;
@@ -284,7 +283,6 @@ impl DesktopCaptureStreamer {
             codec: config.codec,
             pixel_format: config.pixel_format,
             capture_cursor: config.capture_cursor,
-            grayscale: config.grayscale,
             headless: self.virtual_display.as_ref().map(VirtualDisplay::target),
         };
         if let Err(error) = send_command(&input, &start) {

@@ -92,16 +92,26 @@ impl WindowContext {
     }
 
     pub(super) fn set_quality(&self, preset: QualityPreset) {
-        self.send(SessionMessage::SetQuality { preset });
-        self.show_quality(preset);
+        self.control.set_quality_preset(preset);
+        self.show_quality(self.control.video_quality());
     }
 
-    /// Shows `preset` in the toolbar and settings without sending it.
-    pub(super) fn show_quality(&self, preset: QualityPreset) {
-        for (button, candidate) in self.controls().quality_buttons {
-            let state = usize::from(candidate == preset);
+    pub(super) fn set_bandwidth_limit(&self, limit: Option<u32>) {
+        self.control.set_bandwidth_limit(limit);
+        self.show_quality(self.control.video_quality());
+    }
+
+    /// Shows `quality` in the toolbar and settings without sending it.
+    pub(super) fn show_quality(&self, quality: meshrmm_protocol::VideoQuality) {
+        let controls = self.controls();
+        for (button, candidate) in controls.quality_buttons {
+            let state = usize::from(candidate == quality.preset);
             unsafe { SendMessageW(button, BM_SETCHECK, Some(WPARAM(state)), None) };
         }
+        settings::show_bandwidth_limit(
+            controls.settings_window,
+            quality.bandwidth_limit_bits_per_second,
+        );
         self.refresh_toolbar();
     }
 
@@ -117,7 +127,7 @@ impl WindowContext {
     /// on connect, and sending them again with every window would undo a
     /// codec fallback the new window was opened for.
     pub(super) fn show_session_choices(&self) {
-        self.show_quality(self.control.quality_preset());
+        self.show_quality(self.control.video_quality());
         self.show_chroma(self.control.chroma_mode());
     }
 
@@ -158,7 +168,7 @@ impl WindowContext {
                 .agent_pointer_display
                 .get()
                 .and_then(|id| visible.iter().position(|display| display.id == id)),
-            quality: self.control.quality_preset(),
+            quality: self.control.video_quality(),
             chroma: Some((
                 self.control.chroma_mode(),
                 self.control.supports_chroma(ChromaMode::Yuv444),
@@ -532,6 +542,7 @@ impl WindowContext {
             }
             Command::Display(index) => self.select_display(index),
             Command::Quality(preset) => self.set_quality(preset),
+            Command::BandwidthLimit(limit) => self.set_bandwidth_limit(limit),
             Command::Chroma(mode) => self.set_chroma(mode),
             Command::PromptCredentials => {
                 self.release_input();

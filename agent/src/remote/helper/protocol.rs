@@ -33,7 +33,6 @@ pub(crate) struct StreamSettings {
     pub codec: Codec,
     pub chroma: ChromaMode,
     pub capture_cursor: bool,
-    pub grayscale: bool,
     /// The size of the virtual display the helper adds when the session has
     /// no monitor.
     pub headless: HeadlessResolution,

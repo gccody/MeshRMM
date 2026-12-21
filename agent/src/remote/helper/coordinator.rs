@@ -2996,7 +2996,6 @@ mod tests {
             codec: meshrmm_protocol::Codec::H264,
             chroma: meshrmm_protocol::ChromaMode::Yuv420,
             capture_cursor: true,
-            grayscale: false,
             headless: meshrmm_protocol::HeadlessResolution::HD,
         }
     }
@@ -3883,7 +3882,6 @@ mod tests {
                     codec: meshrmm_protocol::Codec::H264,
                     chroma: meshrmm_protocol::ChromaMode::Yuv420,
                     capture_cursor: true,
-                    grayscale: false,
                     headless: meshrmm_protocol::HeadlessResolution::HD,
                 },
                 move |frame| {

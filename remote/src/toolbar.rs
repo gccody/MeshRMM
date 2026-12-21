@@ -11,7 +11,7 @@ mod icons;
 mod items;
 mod menu;
 
-use meshrmm_protocol::{ChromaMode, CredentialState, DevicePlatform, QualityPreset};
+use meshrmm_protocol::{ChromaMode, CredentialState, DevicePlatform, QualityPreset, VideoQuality};
 
 pub use icons::icon;
 pub use items::items;
@@ -68,7 +68,7 @@ pub struct State {
     pub displays: Vec<String>,
     pub display: usize,
     pub pointer_display: Option<usize>,
-    pub quality: QualityPreset,
+    pub quality: VideoQuality,
     /// The color mode and whether 4:4:4 is available, where the viewer
     /// offers the choice.
     pub chroma: Option<(ChromaMode, bool)>,
@@ -221,21 +221,27 @@ impl Item {
     }
 }
 
+/// A preset's menu label, with what it gives up first.
 pub fn quality_label(preset: QualityPreset) -> &'static str {
     match preset {
-        QualityPreset::UltraDataSaver => "Ultra data saver",
-        QualityPreset::DataSaver => "Data saver",
-        QualityPreset::Balanced => "Balanced",
-        QualityPreset::BestQuality => "Best quality",
+        QualityPreset::Auto => "Auto",
+        QualityPreset::Sharp => "Sharp: fewer frames, crisp text",
+        QualityPreset::Smooth => "Smooth: full frame rate",
     }
 }
 
-const QUALITY_PRESETS: [QualityPreset; 4] = [
-    QualityPreset::UltraDataSaver,
-    QualityPreset::DataSaver,
-    QualityPreset::Balanced,
-    QualityPreset::BestQuality,
-];
+/// A bandwidth limit's menu label.
+pub fn bandwidth_limit_label(limit: Option<u32>) -> String {
+    match limit {
+        None => "No bandwidth limit".to_owned(),
+        limit => format!("Limit to {}", VideoQuality::bandwidth_limit_label(limit)),
+    }
+}
+
+/// The bandwidth limits the menu offers, no limit first.
+pub fn bandwidth_limits() -> impl Iterator<Item = Option<u32>> {
+    std::iter::once(None).chain(VideoQuality::BANDWIDTH_LIMITS.map(Some))
+}
 
 /// A rectangle in toolbar coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

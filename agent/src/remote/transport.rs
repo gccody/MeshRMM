@@ -1,11 +1,9 @@
-use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use meshrmm_protocol::{
     CONTROL_CHANNEL_LABEL, CONTROL_CHANNEL_PROTOCOL, ChromaMode, DisplayId, HeadlessResolution,
-    IceServer, QualityPreset, RemoteSessionId, SessionState, SignalMessage, VideoProfile,
-    VideoStreamId,
+    IceServer, RemoteSessionId, SessionState, SignalMessage, VideoProfile, VideoStreamId,
 };
 use meshrmm_session_transport::identity::PeerIdentity;
 use meshrmm_signaling_client::SessionSignaling;
@@ -16,7 +14,7 @@ use webrtc::data_channel::RTCDataChannel;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::peer_connection::{RTCPeerConnection, peer_connection_state::RTCPeerConnectionState};
 
-use super::bitrate::EncoderStatus;
+use super::bitrate::{EncodeTarget, EncoderStatus};
 use super::native_task::NativeTask;
 use super::platform::{ScreenInput, ScreenStreamer, StartedScreen};
 use super::sender_failure::failure_signal;
@@ -127,16 +125,18 @@ fn capture_cursor_for_session(
 enum ControlCommand {
     MaintenanceError(String),
     Keyframe,
+    /// A network rate for an encoder that changes bitrate live.
     Bitrate(u32),
-    /// Restart an encoder that cannot change bitrate live (HEVC).
-    RestartBitrate(u32),
+    /// Restart the encoder at another frame rate, or at another bitrate when
+    /// it cannot change bitrate live (HEVC).
+    Restart(EncodeTarget),
     ViewerCapabilities {
         profiles: Vec<VideoProfile>,
-        quality: QualityPreset,
+        quality: meshrmm_protocol::VideoQuality,
         chroma: ChromaMode,
         headless_resolution: HeadlessResolution,
     },
-    Quality(QualityPreset),
+    Quality(meshrmm_protocol::VideoQuality),
     HeadlessResolution(HeadlessResolution),
     Chroma(ChromaMode),
     CursorCapture(bool),
@@ -166,7 +166,6 @@ struct VideoPause {
 }
 
 struct CaptureStartup {
-    quality_ceiling: Arc<AtomicU32>,
     encoder_status: Arc<EncoderStatus>,
     initial_display: Option<DisplayId>,
     session_close: Arc<SessionClose>,
@@ -281,7 +280,6 @@ async fn run_connected_sender(
         channels.decoder_ready,
         Arc::clone(&capture.slot),
         control_tx.clone(),
-        Arc::clone(&capture.quality_ceiling),
         capture.encoder_status,
         Arc::clone(&channels.audio.bits),
         capture.video_pause.subscribe(),
@@ -429,7 +427,6 @@ async fn open_session_channels(
 
 struct StartedCapture {
     slot: Arc<LatestFrameSlot>,
-    quality_ceiling: Arc<AtomicU32>,
     encoder_status: Arc<EncoderStatus>,
     video_pause: Arc<tokio::sync::watch::Sender<VideoPause>>,
     commands: mpsc::Sender<ControlCommand>,
@@ -445,7 +442,6 @@ async fn start_capture(
     cleanup: &mut SenderCleanup,
 ) -> anyhow::Result<StartedCapture> {
     let slot = Arc::new(LatestFrameSlot::default());
-    let quality_ceiling = Arc::new(AtomicU32::new(1));
     let encoder_status = Arc::new(EncoderStatus::default());
     // Each connection starts unpaused; a viewer that shows no video says so.
     let video_pause = Arc::new(tokio::sync::watch::Sender::new(VideoPause::default()));
@@ -455,7 +451,6 @@ async fn start_capture(
     let capture_slot = Arc::clone(&slot);
     let capture_channel = Arc::clone(control_channel);
     let startup = CaptureStartup {
-        quality_ceiling: Arc::clone(&quality_ceiling),
         encoder_status: Arc::clone(&encoder_status),
         initial_display: start_in_background
             .then_some(DisplayId(meshrmm_protocol::BACKGROUND_DISPLAY_ID.0)),
@@ -501,7 +496,6 @@ async fn start_capture(
     };
     Ok(StartedCapture {
         slot,
-        quality_ceiling,
         encoder_status,
         video_pause,
         commands: capture_tx,

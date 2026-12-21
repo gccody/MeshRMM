@@ -819,7 +819,7 @@ impl ControlHandler {
         viewer_control.send(crate::platform::audio_preference(sink.audio_muted()));
         viewer_control.send(SessionMessage::ViewerCapabilities {
             profiles: profiles.as_ref().clone(),
-            quality: sink.quality_preset(),
+            quality: sink.video_quality(),
             chroma: sink.chroma_mode(),
             headless_resolution: crate::preferences::headless_resolution(),
         });

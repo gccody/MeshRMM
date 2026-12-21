@@ -353,7 +353,6 @@ struct Program {
     scale: c_int,
     /// The source's size in texels.
     size: c_int,
-    grayscale: c_int,
     /// Whether to write the chroma's two differences the other way round.
     swap: c_int,
 }
@@ -479,7 +478,6 @@ precision highp float;
 uniform highp sampler2D source;
 uniform vec2 scale;
 uniform vec2 size;
-uniform int grayscale;
 vec3 rgb(vec2 position) {
     return texture(source, position * scale / size).rgb;
 }
@@ -488,9 +486,6 @@ float luma(vec3 c) {
     return dot(c, vec3(47.0, 157.0, 16.0)) / 256.0 + 16.0 / 255.0;
 }
 vec2 chroma(vec3 c) {
-    if (grayscale != 0) {
-        return vec2(128.0 / 255.0);
-    }
     return vec2(dot(c, vec3(-26.0, -87.0, 112.0)), dot(c, vec3(112.0, -102.0, -10.0))) / 256.0
         + 128.0 / 255.0;
 }
@@ -666,11 +661,10 @@ impl Converter {
         frame: &DmaBufFrame<'_>,
         (width, height): (u32, u32),
         chroma: ChromaMode,
-        grayscale: bool,
         copy: impl FnOnce(Planes<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         let _current = self.current()?;
-        self.draw_targets(frame, (width, height), chroma, grayscale)?;
+        self.draw_targets(frame, (width, height), chroma)?;
         copy(Planes {
             targets: self.targets.as_ref().expect("drawn above"),
         })
@@ -684,11 +678,10 @@ impl Converter {
         frame: &DmaBufFrame<'_>,
         (width, height): (u32, u32),
         chroma: ChromaMode,
-        grayscale: bool,
         planes: [&mut Vec<u8>; 3],
     ) -> anyhow::Result<()> {
         let _current = self.current()?;
-        self.draw_targets(frame, (width, height), chroma, grayscale)?;
+        self.draw_targets(frame, (width, height), chroma)?;
         let targets = self.targets.as_ref().expect("drawn above");
         let [y, u, v] = planes;
         let gl = &self.gl;
@@ -759,7 +752,6 @@ impl Converter {
         &mut self,
         frame: &DmaBufFrame<'_>,
         (width, height): (u32, u32),
-        grayscale: bool,
         key: u64,
         planes: [&DmaBufFrame<'_>; 2],
     ) -> anyhow::Result<()> {
@@ -783,7 +775,7 @@ impl Converter {
                 swap: destination.swapped,
             },
         ];
-        self.draw(source, frame, (width, height), grayscale, &passes)
+        self.draw(source, frame, (width, height), &passes)
     }
 
     /// Imports `frame` and draws it into the converter's own planes.
@@ -792,7 +784,6 @@ impl Converter {
         frame: &DmaBufFrame<'_>,
         (width, height): (u32, u32),
         chroma: ChromaMode,
-        grayscale: bool,
     ) -> anyhow::Result<()> {
         let source = self.import(frame)?;
         self.prepare_targets(width, height, chroma)?;
@@ -821,7 +812,7 @@ impl Converter {
                 3,
             )],
         };
-        self.draw(source, frame, (width, height), grayscale, &passes)
+        self.draw(source, frame, (width, height), &passes)
     }
 
     /// Draws the imported `source`, which is `frame`, as a picture of
@@ -831,7 +822,6 @@ impl Converter {
         source: c_uint,
         frame: &DmaBufFrame<'_>,
         (width, height): (u32, u32),
-        grayscale: bool,
         passes: &[Pass<'_>],
     ) -> anyhow::Result<()> {
         let gl = &self.gl;
@@ -870,7 +860,6 @@ impl Converter {
                 (gl.use_program)(program.id);
                 (gl.uniform2f)(program.scale, scale.0, scale.1);
                 (gl.uniform2f)(program.size, frame.width as f32, frame.height as f32);
-                (gl.uniform1i)(program.grayscale, c_int::from(grayscale));
                 (gl.uniform1i)(program.swap, c_int::from(swap));
                 (gl.draw_arrays)(GL_TRIANGLES, 0, 3);
             }
@@ -919,7 +908,6 @@ impl Converter {
             (gl.use_program)(self.copy.id);
             (gl.uniform2f)(self.copy.scale, 1.0, 1.0);
             (gl.uniform2f)(self.copy.size, width as f32, height as f32);
-            (gl.uniform1i)(self.copy.grayscale, 0);
             (gl.draw_arrays)(GL_TRIANGLES, 0, 3);
             (gl.pixel_storei)(GL_PACK_ALIGNMENT, 4);
             (gl.read_pixels)(
@@ -1887,7 +1875,6 @@ fn link(gl: &Gl, vertex: c_uint, fragment: &str) -> anyhow::Result<Program> {
             id: program,
             scale: uniform(c"scale"),
             size: uniform(c"size"),
-            grayscale: uniform(c"grayscale"),
             swap: uniform(c"swap"),
         })
     }

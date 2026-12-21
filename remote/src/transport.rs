@@ -6,7 +6,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use meshrmm_protocol::{ChromaMode, QualityPreset, SessionMessage, VideoProfile, VideoStreamId};
+use meshrmm_protocol::{ChromaMode, SessionMessage, VideoProfile, VideoQuality, VideoStreamId};
 use tokio::sync::mpsc;
 
 use crate::platform::Presenter;
@@ -79,7 +79,7 @@ pub struct ViewerResumeState {
     remote_cursor_hidden: Arc<AtomicBool>,
     wallpaper_hidden: Arc<AtomicBool>,
     session_close_action: Arc<Mutex<meshrmm_protocol::SessionCloseAction>>,
-    quality: Arc<Mutex<QualityPreset>>,
+    quality: Arc<Mutex<VideoQuality>>,
     chroma: Arc<Mutex<ChromaMode>>,
     display_id: Arc<Mutex<Option<meshrmm_protocol::DisplayId>>>,
     audio: meshrmm_audio::PlaybackState,

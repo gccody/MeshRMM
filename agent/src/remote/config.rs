@@ -109,7 +109,7 @@ impl Config {
         let bitrate_bits_per_second = arguments
             .bitrate_bits_per_second
             .or(file.bitrate_bits_per_second)
-            .unwrap_or(12_000_000);
+            .unwrap_or(meshrmm_protocol::MAX_VIDEO_BITRATE_BITS_PER_SECOND);
         if frames_per_second == 0 || bitrate_bits_per_second == 0 {
             anyhow::bail!("frame rate and bitrate must be greater than zero");
         }

@@ -3,6 +3,9 @@
 //! ladder for encoders that cannot change bitrate live.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use meshrmm_protocol::{MAX_VIDEO_BITRATE_BITS_PER_SECOND, QualityPreset, VideoQuality};
 
 // Video queued behind the network, in time at the current bitrate (see
 // `MeteredChannel::queued`): bytes in flight are not counted, so these mean the
@@ -12,19 +15,157 @@ const VIDEO_BUFFER_CONGESTED_MS: u32 = 150;
 const BITRATE_DECREASE_INTERVAL_US: u64 = 500_000;
 const BITRATE_INCREASE_INTERVAL_US: u64 = 1_000_000;
 
-// The lowest rate at which full-colour desktop video at usual resolutions
-// stays legible; ceilings below 2 Mbit/s (Ultra Data Saver's grayscale) get a
-// quarter of their ceiling instead, so every ceiling has room to adapt down.
-const MINIMUM_VIDEO_BITRATE: u32 = 500_000;
+/// The rates the network rate moves between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RateRange {
+    pub(super) minimum: u32,
+    pub(super) maximum: u32,
+}
 
-/// The lowest rate the bitrate controller and the restart ladder go to under
-/// `maximum`: an eighth of it, at least 500 kbit/s, and never more than a
-/// quarter of it.
-fn bitrate_floor(maximum: u32) -> u32 {
-    (maximum / 8)
-        .max(MINIMUM_VIDEO_BITRATE)
-        .min(maximum / 4)
-        .max(1)
+impl RateRange {
+    fn new(minimum: u32, maximum: u32) -> Self {
+        let maximum = maximum.max(1);
+        Self {
+            minimum: minimum.clamp(1, maximum),
+            maximum,
+        }
+    }
+}
+
+/// How a preset spends bits, in bits per pixel of each frame.
+struct RatePolicy {
+    /// At the ceiling, in thousandths.
+    ceiling_millibits: u64,
+    /// The fewest before the frame rate drops, in thousandths.
+    minimum_millibits: u64,
+    frame_rates: std::ops::RangeInclusive<u32>,
+}
+
+impl RatePolicy {
+    // Auto drops 60 to 30 frames a second at about 5 Mbit/s for 1080p, Sharp
+    // drops below 30 at about 6 Mbit/s and Smooth holds 60 down to about
+    // 2.5 Mbit/s. Each ceiling leaves every lower frame rate at least as
+    // many bits per frame as the step above it had.
+    fn of(preset: QualityPreset) -> Self {
+        match preset {
+            QualityPreset::Auto => Self {
+                ceiling_millibits: 100,
+                minimum_millibits: 40,
+                frame_rates: 10..=60,
+            },
+            QualityPreset::Sharp => Self {
+                ceiling_millibits: 200,
+                minimum_millibits: 100,
+                frame_rates: 5..=30,
+            },
+            QualityPreset::Smooth => Self {
+                ceiling_millibits: 80,
+                minimum_millibits: 20,
+                frame_rates: 30..=60,
+            },
+        }
+    }
+}
+
+/// The frame rates below the highest that a plan steps down through.
+const FRAME_RATE_STEPS: [u32; 5] = [30, 20, 15, 10, 5];
+/// The lowest network rate any plan goes down to.
+const LOWEST_VIDEO_BITRATE: u32 = 150_000;
+
+/// What an encoder runs at: its bitrate and frame rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EncodeTarget {
+    pub(crate) bits_per_second: u32,
+    pub(crate) frames_per_second: u32,
+}
+
+/// How one stream spends the network's rate: the range the rate moves in,
+/// and the frame rate for each rate. Capture control makes it from the
+/// person's [`VideoQuality`], the picture size and the Agent's configured
+/// limits; the video sender adapts within it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RatePlan {
+    range: RateRange,
+    /// Frame rates from the highest down, each with the lowest rate it runs
+    /// at; the last runs at any rate.
+    frame_rates: Vec<(u32, u32)>,
+}
+
+impl RatePlan {
+    pub(super) fn new(
+        quality: VideoQuality,
+        (width, height): (u32, u32),
+        configured_frames_per_second: u32,
+        configured_bits_per_second: u32,
+    ) -> Self {
+        let policy = RatePolicy::of(quality.preset);
+        let pixels = u64::from(width.max(1)) * u64::from(height.max(1));
+        let bits = |millibits: u64, frames_per_second: u32| {
+            u32::try_from(millibits * pixels * u64::from(frames_per_second) / 1_000)
+                .unwrap_or(u32::MAX)
+        };
+        let top = configured_frames_per_second.clamp(1, *policy.frame_rates.end());
+        let ceiling = bits(policy.ceiling_millibits, top)
+            .min(configured_bits_per_second)
+            .min(quality.bandwidth_limit_bits_per_second.unwrap_or(u32::MAX))
+            .clamp(1, MAX_VIDEO_BITRATE_BITS_PER_SECOND);
+        let mut frame_rates = vec![(top, bits(policy.minimum_millibits, top))];
+        frame_rates.extend(
+            FRAME_RATE_STEPS
+                .into_iter()
+                .filter(|&rate| rate < top && policy.frame_rates.contains(&rate))
+                .map(|rate| (rate, bits(policy.minimum_millibits, rate))),
+        );
+        let lowest = frame_rates.last().map_or(0, |&(_, bits)| bits);
+        if let Some(last) = frame_rates.last_mut() {
+            last.1 = 0;
+        }
+        // Below the lowest frame rate's minimum the picture loses sharpness
+        // instead; a quarter of that minimum is as far as it goes.
+        let floor = (lowest / 4).max(LOWEST_VIDEO_BITRATE).min(ceiling / 2);
+        Self {
+            range: RateRange::new(floor, ceiling),
+            frame_rates,
+        }
+    }
+
+    pub(super) fn range(&self) -> RateRange {
+        self.range
+    }
+
+    /// A plan at one frame rate whose floor is an eighth of its ceiling.
+    #[cfg(test)]
+    pub(super) fn fixed(ceiling: u32, frames_per_second: u32) -> Self {
+        Self {
+            range: RateRange::new(ceiling / 8, ceiling),
+            frame_rates: vec![(frames_per_second, 0)],
+        }
+    }
+
+    pub(super) fn ceiling(&self) -> u32 {
+        self.range.maximum
+    }
+
+    /// The highest frame rate the plan runs at `bits_per_second`.
+    pub(super) fn frame_rate(&self, bits_per_second: u32) -> u32 {
+        self.frame_rates
+            .iter()
+            .find(|&&(_, minimum)| bits_per_second >= minimum)
+            .or(self.frame_rates.last())
+            .map_or(1, |&(rate, _)| rate)
+    }
+
+    /// What an encoder starts at while the network allows `network`, or the
+    /// ceiling when it is None.
+    pub(super) fn target(&self, network: Option<u32>) -> EncodeTarget {
+        let bits_per_second = network
+            .unwrap_or(self.range.maximum)
+            .clamp(self.range.minimum, self.range.maximum);
+        EncodeTarget {
+            bits_per_second,
+            frames_per_second: self.frame_rate(bits_per_second),
+        }
+    }
 }
 
 // Encoder CBR is a target, not a transport limit. Pace video fragments even
@@ -85,41 +226,52 @@ pub(super) struct AdaptiveBitrate {
     congested_bitrate: u32,
     last_decrease_us: u64,
     healthy_since_us: u64,
+    /// What the network carried lately (see [`DeliveryMeter`]).
+    delivered: Option<u32>,
 }
 
 impl AdaptiveBitrate {
-    pub(super) fn new(maximum: u32) -> Self {
-        let maximum = maximum.max(1);
+    pub(super) fn new(range: RateRange) -> Self {
         Self {
-            minimum: bitrate_floor(maximum),
-            maximum,
-            current: maximum,
+            minimum: range.minimum,
+            maximum: range.maximum,
+            current: range.maximum,
             congested_bitrate: 0,
             last_decrease_us: 0,
             healthy_since_us: 0,
+            delivered: None,
         }
     }
 
-    /// A new quality ceiling. A rate the network held below the old ceiling
-    /// stays in force, within the new ceiling and floor, and climbs from
-    /// there; a rate at the old ceiling moves to the new one at once.
-    /// [`StartBitrate`] starts encoders by the same rule.
-    pub(super) fn set_maximum(&mut self, maximum: u32) -> Option<u32> {
-        let maximum = maximum.max(1);
-        if self.maximum == maximum {
+    /// A new range, from a new plan. A rate the network held below the old
+    /// ceiling stays in force, within the new range, and climbs from there;
+    /// a rate at the old ceiling moves to the new one at once. Capture
+    /// control starts encoders by the same rule ([`carried_network_rate`]).
+    pub(super) fn set_range(&mut self, range: RateRange) -> Option<u32> {
+        if (self.minimum, self.maximum) == (range.minimum, range.maximum) {
             return None;
         }
-        let adapted = self.current < self.maximum;
-        self.maximum = maximum;
-        self.minimum = bitrate_floor(maximum);
-        self.current = if adapted {
-            self.current.clamp(self.minimum, maximum)
-        } else {
-            maximum
-        };
+        let previous = self.current;
+        self.current =
+            carried_network_rate((self.current < self.maximum).then_some(self.current), range)
+                .unwrap_or(range.maximum);
+        self.minimum = range.minimum;
+        self.maximum = range.maximum;
         self.last_decrease_us = 0;
         self.healthy_since_us = 0;
-        Some(self.current)
+        (self.current != previous).then_some(self.current)
+    }
+
+    /// The network rate.
+    pub(super) fn current(&self) -> u32 {
+        self.current
+    }
+
+    /// What the network carried lately. A cut while the queue grows goes at
+    /// least to just under it, so a link far below the rate is found in one
+    /// step instead of many.
+    pub(super) fn observe_delivery(&mut self, delivered: Option<u32>) {
+        self.delivered = delivered;
     }
 
     /// Forgets how long the link has looked healthy, after a pause in which
@@ -142,7 +294,12 @@ impl AdaptiveBitrate {
                 || now_us.saturating_sub(self.last_decrease_us) >= BITRATE_DECREASE_INTERVAL_US
             {
                 self.last_decrease_us = now_us.max(1);
-                let reduced = ((u64::from(self.current) * 3) / 4) as u32;
+                let mut reduced = ((u64::from(self.current) * 3) / 4) as u32;
+                if queued_bytes >= self.congested_bytes()
+                    && let Some(delivered) = self.delivered
+                {
+                    reduced = reduced.min((u64::from(delivered) * 9 / 10) as u32);
+                }
                 let reduced = reduced.max(self.minimum);
                 if reduced < self.current {
                     self.congested_bitrate = self.current;
@@ -230,8 +387,9 @@ fn bitrate_duration_bytes(bits_per_second: u32, duration_ms: u32) -> usize {
     .max(16 * 1024)
 }
 
-// HEVC encoders only change bitrate by restarting (see `RestartLadder`).
-const LADDER_STEPS_PERCENT: [u64; 5] = [100, 70, 50, 35, 25];
+// HEVC encoders only change bitrate by restarting (see `RestartLadder`):
+// each step is this much of the one above, down to the floor.
+const LADDER_STEP_PERCENT: u64 = 70;
 const LADDER_CONGESTED_US: u64 = 2_500_000;
 // Frame drops and keyframe recovery briefly empty the buffer during a
 // congestion episode; short clear gaps do not end it.
@@ -251,34 +409,47 @@ const LADDER_STABLE_STEP_UP_US: u64 = 60_000_000;
 /// step-up congested soon after.
 #[derive(Debug)]
 pub(super) struct RestartLadder {
-    maximum: u32,
+    range: RateRange,
     congested_since_us: u64,
     last_congested_us: u64,
     healthy_since_us: u64,
     last_restart_us: u64,
     last_step_up_us: u64,
     hold_us: u64,
+    delivered: Option<u32>,
 }
 
 impl RestartLadder {
-    pub(super) fn new(maximum: u32) -> Self {
+    pub(super) fn new(range: RateRange) -> Self {
         Self {
-            maximum: maximum.max(1),
+            range,
             congested_since_us: 0,
             last_congested_us: 0,
             healthy_since_us: 0,
             last_restart_us: 0,
             last_step_up_us: 0,
             hold_us: LADDER_INITIAL_HOLD_US,
+            delivered: None,
         }
     }
 
-    /// A quality change restarts the encoder by [`StartBitrate`]'s rule.
-    pub(super) fn set_maximum(&mut self, maximum: u32) {
-        let maximum = maximum.max(1);
-        if self.maximum != maximum {
-            *self = Self::new(maximum);
+    /// What the network carried lately: a step down goes at least to the
+    /// highest step under it.
+    pub(super) fn observe_delivery(&mut self, delivered: Option<u32>) {
+        self.delivered = delivered;
+    }
+
+    /// A new plan restarts the encoder by [`carried_network_rate`]'s rule.
+    pub(super) fn set_range(&mut self, range: RateRange) {
+        if self.range != range {
+            *self = Self::new(range);
         }
+    }
+
+    /// Another restart, such as a frame rate change, counts toward the
+    /// spacing between restarts.
+    pub(super) fn note_restart(&mut self, now_us: u64) {
+        self.last_restart_us = now_us.max(1);
     }
 
     /// Forgets how long the link has looked healthy or congested, after a
@@ -289,10 +460,20 @@ impl RestartLadder {
         self.congested_since_us = 0;
     }
 
-    fn steps(&self) -> [u32; LADDER_STEPS_PERCENT.len()] {
-        let floor = bitrate_floor(self.maximum);
-        LADDER_STEPS_PERCENT
-            .map(|percent| ((u64::from(self.maximum) * percent / 100) as u32).max(floor))
+    /// The rates the ladder restarts at, from the ceiling down.
+    fn steps(&self) -> Vec<u32> {
+        let mut steps = vec![self.range.maximum];
+        loop {
+            let last = u64::from(*steps.last().unwrap_or(&self.range.maximum));
+            let next = (last * LADDER_STEP_PERCENT / 100) as u32;
+            if next <= self.range.minimum {
+                if last > u64::from(self.range.minimum) {
+                    steps.push(self.range.minimum);
+                }
+                return steps;
+            }
+            steps.push(next);
+        }
     }
 
     /// Returns the bitrate to restart the encoder at, given the bitrate it is
@@ -331,7 +512,14 @@ impl RestartLadder {
             if !spaced {
                 return None;
             }
-            let lower = steps.into_iter().find(|&step| step < encoder_bitrate)?;
+            let under = self
+                .delivered
+                .map_or(u32::MAX, |delivered| (u64::from(delivered) * 9 / 10) as u32);
+            let lower = steps
+                .iter()
+                .copied()
+                .find(|&step| step < encoder_bitrate && step <= under)
+                .or_else(|| steps.last().copied().filter(|&step| step < encoder_bitrate))?;
             self.last_restart_us = now_us;
             self.congested_since_us = 0;
             self.last_congested_us = 0;
@@ -367,61 +555,241 @@ impl RestartLadder {
     }
 }
 
-/// The bitrate an encoder starts at: the quality ceiling, or the rate the
-/// network last held the session to while that is below the ceiling, so a
-/// capture restart (a display, codec or quality change, a desktop or helper
-/// restart) carries on at the adapted rate instead of bursting at the ceiling.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct StartBitrate {
-    ceiling: u32,
-    adapted: Option<u32>,
+/// What the network carried over about the last second: the bytes the
+/// sender handed to the channel less what is still queued behind the
+/// network. It measures only while video stays queued: then the network,
+/// not the screen, sets the pace, and this is the link's capacity. A
+/// screen that changes little sends little, so a run in which the queue
+/// emptied says nothing about the link.
+#[derive(Debug, Default)]
+pub(super) struct DeliveryMeter {
+    /// When, the bytes sent by then, and the bytes then queued, since the
+    /// queue last emptied.
+    samples: std::collections::VecDeque<(u64, u64, usize)>,
 }
 
-impl StartBitrate {
-    pub(super) fn new(ceiling: u32) -> Self {
+const DELIVERY_WINDOW_US: u64 = 1_000_000;
+const DELIVERY_MINIMUM_WINDOW_US: u64 = 500_000;
+
+impl DeliveryMeter {
+    pub(super) fn record(&mut self, now_us: u64, sent: u64, queued: usize) {
+        if queued == 0 {
+            // The run starts again here.
+            self.samples.clear();
+        }
+        while self.samples.len() > 1
+            && self
+                .samples
+                .get(1)
+                .is_some_and(|&(at, _, _)| now_us.saturating_sub(at) >= DELIVERY_WINDOW_US)
+        {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((now_us, sent, queued));
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.samples.clear();
+    }
+
+    /// Bits a second, once video has stayed queued for half a second.
+    pub(super) fn rate(&self) -> Option<u32> {
+        let &(first_us, first_sent, first_queued) = self.samples.front()?;
+        let &(last_us, last_sent, last_queued) = self.samples.back()?;
+        let elapsed_us = last_us.saturating_sub(first_us);
+        if elapsed_us < DELIVERY_MINIMUM_WINDOW_US {
+            return None;
+        }
+        let delivered = (last_sent.saturating_sub(first_sent) as i128)
+            - (last_queued as i128 - first_queued as i128);
+        let bits = delivered.max(0) as u128 * 8 * 1_000_000 / u128::from(elapsed_us);
+        Some(u32::try_from(bits).unwrap_or(u32::MAX))
+    }
+}
+
+/// The network rate a new range carries over: a rate the network held
+/// below the old ceiling stays, within the new range; None (the ceiling)
+/// stays the ceiling. Capture control starts encoders by this rule, so a
+/// capture restart (a display, codec or quality change, a desktop or helper
+/// restart) carries on at the adapted rate instead of bursting at the
+/// ceiling.
+pub(super) fn carried_network_rate(adapted: Option<u32>, range: RateRange) -> Option<u32> {
+    adapted
+        .map(|rate| rate.clamp(range.minimum, range.maximum))
+        .filter(|&rate| rate < range.maximum)
+}
+
+// A step up in frame rate waits for the network rate to give the higher
+// frame rate this much more than its minimum.
+const FRAME_RATE_HEADROOM_PERCENT: u64 = 125;
+// Steps down wait this long after any restart.
+const FRAME_RATE_RESTART_SPACING_US: u64 = 3_000_000;
+// And for the network rate to stay too low this long: a keyframe can queue
+// for a moment and cut the rate once, which the bitrate soon recovers from.
+const FRAME_RATE_STEP_DOWN_DWELL_US: u64 = 2_000_000;
+const FRAME_RATE_INITIAL_HOLD_US: u64 = 10_000_000;
+
+/// Chooses the frame rate within a [`RatePlan`] as the network rate moves.
+///
+/// A frame rate change restarts the encoder, which costs a keyframe, so a
+/// step down waits for the rate to stay too low for a while and for spacing
+/// after the last restart, and a step up waits
+/// for the higher rate to have headroom for a hold that grows, as the
+/// [`RestartLadder`]'s does, when a step up soon fails.
+#[derive(Debug)]
+pub(super) struct FrameRateControl {
+    candidate_since_us: u64,
+    /// Since when the network rate has been too low for the frame rate.
+    short_since_us: u64,
+    last_restart_us: u64,
+    last_step_up_us: u64,
+    hold_us: u64,
+}
+
+impl Default for FrameRateControl {
+    fn default() -> Self {
         Self {
-            ceiling: ceiling.max(1),
-            adapted: None,
+            candidate_since_us: 0,
+            short_since_us: 0,
+            last_restart_us: 0,
+            last_step_up_us: 0,
+            hold_us: FRAME_RATE_INITIAL_HOLD_US,
         }
     }
+}
 
-    /// The quality ceiling. An adapted rate stays, as it does in
-    /// [`AdaptiveBitrate::set_maximum`].
-    pub(super) fn set_ceiling(&mut self, ceiling: u32) {
-        self.ceiling = ceiling.max(1);
+impl FrameRateControl {
+    /// Forgets how long a higher frame rate has looked possible, after a
+    /// pause in which nothing was sent.
+    pub(super) fn restart_observation(&mut self) {
+        self.candidate_since_us = 0;
+        self.short_since_us = 0;
     }
 
-    /// The rate the network allows; None when it allows the ceiling.
-    pub(super) fn adapt(&mut self, bits_per_second: Option<u32>) {
-        self.adapted = bits_per_second.map(|value| value.max(1));
+    /// Another restart, such as a bitrate step, counts toward the spacing.
+    pub(super) fn note_restart(&mut self, now_us: u64) {
+        self.last_restart_us = now_us.max(1);
     }
 
-    pub(super) fn bits_per_second(&self) -> u32 {
-        self.adapted.map_or(self.ceiling, |adapted| {
-            adapted.clamp(bitrate_floor(self.ceiling), self.ceiling)
-        })
+    /// The frame rate to restart the encoder at, given the network rate and
+    /// the frame rate the encoder runs at.
+    pub(super) fn observe(
+        &mut self,
+        now_us: u64,
+        plan: &RatePlan,
+        bits_per_second: u32,
+        running: u32,
+        recording: bool,
+    ) -> Option<u32> {
+        let now_us = now_us.max(1);
+        let spaced = self.last_restart_us == 0
+            || now_us.saturating_sub(self.last_restart_us) >= FRAME_RATE_RESTART_SPACING_US;
+        let lower = plan.frame_rate(bits_per_second);
+        if lower < running {
+            self.candidate_since_us = 0;
+            if self.short_since_us == 0 {
+                self.short_since_us = now_us;
+            }
+            if !spaced || now_us - self.short_since_us < FRAME_RATE_STEP_DOWN_DWELL_US {
+                return None;
+            }
+            self.short_since_us = 0;
+            if self.last_step_up_us != 0 {
+                if now_us.saturating_sub(self.last_step_up_us) < LADDER_FAILED_STEP_UP_US {
+                    self.hold_us = (self.hold_us * 2).min(LADDER_MAXIMUM_HOLD_US);
+                }
+                self.last_step_up_us = 0;
+            }
+            self.last_restart_us = now_us;
+            return Some(lower);
+        }
+        self.short_since_us = 0;
+        if self.last_step_up_us != 0
+            && now_us.saturating_sub(self.last_step_up_us) >= LADDER_STABLE_STEP_UP_US
+        {
+            self.hold_us = FRAME_RATE_INITIAL_HOLD_US;
+            self.last_step_up_us = 0;
+        }
+        let headroom = u64::from(bits_per_second) * 100 / FRAME_RATE_HEADROOM_PERCENT;
+        let higher = plan.frame_rate(headroom as u32);
+        // Each restart starts a new recording part, so recordings only step down.
+        if higher <= running || recording {
+            self.candidate_since_us = 0;
+            return None;
+        }
+        if self.candidate_since_us == 0 {
+            self.candidate_since_us = now_us;
+            return None;
+        }
+        if now_us.saturating_sub(self.candidate_since_us) < self.hold_us || !spaced {
+            return None;
+        }
+        self.candidate_since_us = 0;
+        self.last_restart_us = now_us;
+        self.last_step_up_us = now_us;
+        Some(higher)
     }
 }
 
-/// The running encoder's configuration, published by capture control after
-/// every start and read by the video sender for each frame.
-#[derive(Debug, Default)]
+/// The running encoder's configuration and the stream's [`RatePlan`],
+/// published by capture control and read by the video sender for each frame.
+#[derive(Debug)]
 pub(super) struct EncoderStatus {
     bits_per_second: AtomicU32,
+    frames_per_second: AtomicU32,
     live_bitrate: AtomicBool,
     recording: AtomicBool,
+    plan: Mutex<Arc<RatePlan>>,
+}
+
+impl Default for EncoderStatus {
+    fn default() -> Self {
+        Self {
+            bits_per_second: AtomicU32::new(1),
+            frames_per_second: AtomicU32::new(1),
+            live_bitrate: AtomicBool::new(false),
+            recording: AtomicBool::new(false),
+            plan: Mutex::new(Arc::new(RatePlan::new(
+                VideoQuality::default(),
+                (1, 1),
+                1,
+                1,
+            ))),
+        }
+    }
 }
 
 impl EncoderStatus {
-    pub(super) fn publish(&self, bits_per_second: u32, live_bitrate: bool, recording: bool) {
+    pub(super) fn publish(&self, running: EncodeTarget, live_bitrate: bool, recording: bool) {
         self.bits_per_second
-            .store(bits_per_second.max(1), Ordering::Release);
+            .store(running.bits_per_second.max(1), Ordering::Release);
+        self.frames_per_second
+            .store(running.frames_per_second.max(1), Ordering::Release);
         self.live_bitrate.store(live_bitrate, Ordering::Release);
         self.recording.store(recording, Ordering::Release);
     }
 
+    pub(super) fn set_plan(&self, plan: RatePlan) {
+        if let Ok(mut current) = self.plan.lock()
+            && **current != plan
+        {
+            *current = Arc::new(plan);
+        }
+    }
+
+    pub(super) fn plan(&self) -> Arc<RatePlan> {
+        self.plan
+            .lock()
+            .map(|plan| Arc::clone(&plan))
+            .unwrap_or_else(|poisoned| Arc::clone(&poisoned.into_inner()))
+    }
+
     pub(super) fn bits_per_second(&self) -> u32 {
         self.bits_per_second.load(Ordering::Acquire).max(1)
+    }
+
+    pub(super) fn frames_per_second(&self) -> u32 {
+        self.frames_per_second.load(Ordering::Acquire).max(1)
     }
 
     /// Whether the encoder applies bitrate changes without a restart.
@@ -437,10 +805,16 @@ impl EncoderStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meshrmm_protocol::{MAX_QUALITY_BITRATE_BITS_PER_SECOND, QualityPreset};
+    use meshrmm_protocol::{QualityPreset, VideoQuality};
     use meshrmm_session_transport::SendQueue;
     use meshrmm_session_transport::simulated_link::SimulatedLink;
     use std::time::{Duration, Instant};
+
+    /// A range whose floor is an eighth of `maximum`, at least 500 kbit/s
+    /// and at most a quarter of it.
+    fn range(maximum: u32) -> RateRange {
+        RateRange::new((maximum / 8).max(500_000).min(maximum / 4), maximum)
+    }
 
     #[test]
     fn video_pacing_bounds_sustained_overshoot_and_idle_bursts() {
@@ -477,7 +851,7 @@ mod tests {
 
     #[test]
     fn a_pause_is_not_healthy_time_for_a_live_increase() {
-        let mut bitrate = AdaptiveBitrate::new(12_000_000);
+        let mut bitrate = AdaptiveBitrate::new(range(12_000_000));
         let congested_bytes = bitrate.congested_bytes();
         assert_eq!(
             bitrate.observe(1_000, congested_bytes, 0, false),
@@ -498,7 +872,7 @@ mod tests {
 
     #[test]
     fn a_pause_is_not_healthy_time_for_an_encoder_step_up() {
-        let mut ladder = RestartLadder::new(10_000_000);
+        let mut ladder = RestartLadder::new(range(10_000_000));
         // Congested long enough to step down to 70%.
         let mut now = 1_000_000;
         let stepped = (0..20).find_map(|_| {
@@ -524,7 +898,7 @@ mod tests {
 
     #[test]
     fn adaptive_bitrate_uses_aimd_without_oscillating() {
-        let mut bitrate = AdaptiveBitrate::new(12_000_000);
+        let mut bitrate = AdaptiveBitrate::new(range(12_000_000));
         let congested_bytes = bitrate.congested_bytes();
 
         assert_eq!(
@@ -567,15 +941,23 @@ mod tests {
         );
     }
 
-    const PRESETS: [QualityPreset; 4] = [
-        QualityPreset::UltraDataSaver,
-        QualityPreset::DataSaver,
-        QualityPreset::Balanced,
-        QualityPreset::BestQuality,
-    ];
-
-    fn ceiling(preset: QualityPreset) -> u32 {
-        preset.bitrate(MAX_QUALITY_BITRATE_BITS_PER_SECOND)
+    /// The ranges of every preset at the usual picture sizes, unlimited and
+    /// limited to 2 Mbit/s.
+    fn ranges() -> Vec<(String, RateRange)> {
+        let mut ranges = Vec::new();
+        for preset in QualityPreset::ALL {
+            for size in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+                for limit in [None, Some(2_000_000)] {
+                    let quality = VideoQuality {
+                        preset,
+                        bandwidth_limit_bits_per_second: limit,
+                    };
+                    let plan = RatePlan::new(quality, size, 60, MAX_VIDEO_BITRATE_BITS_PER_SECOND);
+                    ranges.push((format!("{preset:?} {size:?} {limit:?}"), plan.range()));
+                }
+            }
+        }
+        ranges
     }
 
     /// Congests the controller every 500 ms until it can cut no further.
@@ -587,22 +969,25 @@ mod tests {
     }
 
     #[test]
-    fn every_preset_has_one_floor_well_below_its_ceiling_from_start_or_mid_session() {
-        let floors = [250_000, 500_000, 750_000, 1_500_000];
-        for (preset, floor) in PRESETS.into_iter().zip(floors) {
-            let maximum = ceiling(preset);
-            let mut from_start = AdaptiveBitrate::new(maximum);
+    fn every_plan_has_one_floor_well_below_its_ceiling_from_start_or_mid_session() {
+        let ranges = ranges();
+        for (name, range) in &ranges {
+            let mut from_start = AdaptiveBitrate::new(*range);
             let mut now_us = 1;
             congest_to_floor(&mut from_start, &mut now_us);
-            assert_eq!(from_start.current, floor, "{preset:?}");
-            assert!(floor <= maximum / 4, "{preset:?}");
+            assert_eq!(from_start.current, range.minimum, "{name}");
+            assert!(range.minimum <= range.maximum / 2, "{name}");
+            assert!(
+                range.minimum >= LOWEST_VIDEO_BITRATE.min(range.maximum / 2),
+                "{name}"
+            );
 
-            for other in PRESETS.into_iter().filter(|&other| other != preset) {
-                let mut mid_session = AdaptiveBitrate::new(ceiling(other));
-                assert!(mid_session.set_maximum(maximum).is_some());
+            for (other, other_range) in ranges.iter().filter(|(other, _)| other != name) {
+                let mut mid_session = AdaptiveBitrate::new(*other_range);
+                let _ = mid_session.set_range(*range);
                 let mut now_us = 1;
                 congest_to_floor(&mut mid_session, &mut now_us);
-                assert_eq!(mid_session.current, floor, "{preset:?} after {other:?}");
+                assert_eq!(mid_session.current, range.minimum, "{name} after {other}");
             }
         }
     }
@@ -623,31 +1008,34 @@ mod tests {
     }
 
     #[test]
-    fn a_cleared_link_climbs_from_the_floor_to_the_ceiling_within_15_seconds() {
-        for preset in PRESETS {
-            let mut bitrate = AdaptiveBitrate::new(ceiling(preset));
+    fn a_cleared_link_climbs_from_the_floor_to_the_ceiling_within_25_seconds() {
+        for (name, range) in ranges() {
+            let mut bitrate = AdaptiveBitrate::new(range);
             let mut now_us = 1;
             congest_to_floor(&mut bitrate, &mut now_us);
             assert_eq!(bitrate.current, bitrate.minimum);
             let seconds = recovery_seconds(&mut bitrate);
-            assert!(seconds <= 15, "{preset:?} took {seconds} s");
+            assert!(seconds <= 25, "{name} took {seconds} s");
 
             // With no congestion to remember, the rate rises by a quarter a
             // second all the way.
-            let mut bitrate = AdaptiveBitrate::new(ceiling(preset));
+            let mut bitrate = AdaptiveBitrate::new(range);
             bitrate.rebase(bitrate.minimum);
             let seconds = recovery_seconds(&mut bitrate);
-            assert!(seconds <= 10, "{preset:?} took {seconds} s");
+            assert!(seconds <= 20, "{name} took {seconds} s");
         }
     }
 
     #[test]
     fn a_link_between_floor_and_ceiling_settles_near_its_capacity() {
-        for preset in PRESETS {
-            let maximum = ceiling(preset);
-            for capacity in [maximum * 3 / 10, maximum / 2, maximum * 7 / 10] {
-                let mut bitrate = AdaptiveBitrate::new(maximum);
-                assert!(bitrate.minimum < capacity);
+        for (name, range) in ranges() {
+            let maximum = range.maximum;
+            let capacities = [maximum * 3 / 10, maximum / 2, maximum * 7 / 10];
+            for capacity in capacities
+                .into_iter()
+                .filter(|&capacity| capacity > range.minimum)
+            {
+                let mut bitrate = AdaptiveBitrate::new(range);
                 let mut rates = Vec::new();
                 // Congested whenever the rate is above the link's capacity.
                 for tick in 0..3_000_u64 {
@@ -665,7 +1053,7 @@ mod tests {
                 let lowest = *settled.iter().min().unwrap();
                 let highest = *settled.iter().max().unwrap();
                 let mean = settled.iter().sum::<u64>() / settled.len() as u64;
-                let context = format!("{preset:?} at {capacity}: {lowest}..{highest}, {mean}");
+                let context = format!("{name} at {capacity}: {lowest}..{highest}, {mean}");
                 assert!(lowest * 100 >= capacity * 70, "{context}");
                 assert!(highest * 100 <= capacity * 106, "{context}");
                 assert!(mean * 100 >= capacity * 85, "{context}");
@@ -675,66 +1063,69 @@ mod tests {
 
     #[test]
     fn a_quality_change_keeps_a_rate_the_network_held_down() {
-        let mut bitrate = AdaptiveBitrate::new(12_000_000);
+        let mut bitrate = AdaptiveBitrate::new(range(12_000_000));
         let mut now_us = 1;
         congest_to_floor(&mut bitrate, &mut now_us);
         assert_eq!(bitrate.current, 1_500_000);
-        // Within the new ceiling and floor.
-        assert_eq!(bitrate.set_maximum(6_000_000), Some(1_500_000));
-        assert_eq!(bitrate.set_maximum(3_000_000), Some(1_500_000));
-        assert_eq!(bitrate.set_maximum(12_000_000), Some(1_500_000));
+        // Within the new ceiling and floor: the rate stays.
+        assert_eq!(bitrate.set_range(range(6_000_000)), None);
+        assert_eq!(bitrate.set_range(range(3_000_000)), None);
+        assert_eq!(bitrate.set_range(range(12_000_000)), None);
+        assert_eq!(bitrate.current, 1_500_000);
         // A ceiling below the adapted rate holds it at that ceiling, which a
         // later ceiling then replaces.
-        assert_eq!(bitrate.set_maximum(1_000_000), Some(1_000_000));
-        assert_eq!(bitrate.set_maximum(6_000_000), Some(6_000_000));
+        assert_eq!(bitrate.set_range(range(1_000_000)), Some(1_000_000));
+        assert_eq!(bitrate.set_range(range(6_000_000)), Some(6_000_000));
     }
 
     #[test]
     fn a_restarted_encoder_starts_at_the_rate_the_controller_adapted_to() {
-        // Capture control hands every live change to later starts as well.
-        fn apply(start: &mut StartBitrate, bits_per_second: u32, ceiling: u32) {
-            let value = bits_per_second.min(ceiling);
-            start.adapt((value < ceiling).then_some(value));
+        // Capture control keeps every live change for later starts, and
+        // carries it into each new range as the controller does.
+        fn apply(network: &mut Option<u32>, bits_per_second: u32, range: RateRange) {
+            let value = bits_per_second.clamp(range.minimum, range.maximum);
+            *network = (value < range.maximum).then_some(value);
         }
-        let mut bitrate = AdaptiveBitrate::new(12_000_000);
-        let mut start = StartBitrate::new(12_000_000);
-        assert_eq!(start.bits_per_second(), 12_000_000);
+        let start = |network: Option<u32>, range: RateRange| network.unwrap_or(range.maximum);
+        let mut current = range(12_000_000);
+        let mut bitrate = AdaptiveBitrate::new(current);
+        let mut network = None;
+        assert_eq!(start(network, current), 12_000_000);
         let mut now_us = 1;
         for _ in 0..5 {
             if let Some(value) = bitrate.observe(now_us, usize::MAX, 0, false) {
-                apply(&mut start, value, 12_000_000);
+                apply(&mut network, value, current);
             }
             now_us += BITRATE_DECREASE_INTERVAL_US;
         }
         assert!(bitrate.current < 4_000_000);
-        assert_eq!(start.bits_per_second(), bitrate.current);
+        assert_eq!(start(network, current), bitrate.current);
 
-        // A quality change starts the encoder where the controller goes.
+        // A plan change starts the encoder where the controller goes.
         for maximum in [6_000_000, 12_000_000, 3_000_000] {
-            start.set_ceiling(maximum);
-            if let Some(value) = bitrate.set_maximum(maximum) {
-                assert_eq!(start.bits_per_second(), value, "at {maximum}");
-                apply(&mut start, value, maximum);
-            }
-            assert_eq!(start.bits_per_second(), bitrate.current, "at {maximum}");
+            current = range(maximum);
+            network = carried_network_rate(network, current);
+            let _ = bitrate.set_range(current);
+            assert_eq!(start(network, current), bitrate.current, "at {maximum}");
         }
 
         // Once the rate is back at the ceiling, starts use the ceiling.
         while bitrate.current < 3_000_000 {
             if let Some(value) = bitrate.observe(now_us, 0, 0, false) {
-                apply(&mut start, value, 3_000_000);
+                apply(&mut network, value, current);
             }
             now_us += 100_000;
         }
-        assert_eq!(start.bits_per_second(), 3_000_000);
-        start.set_ceiling(12_000_000);
-        assert_eq!(start.bits_per_second(), 12_000_000);
-        assert_eq!(bitrate.set_maximum(12_000_000), Some(12_000_000));
+        assert_eq!(start(network, current), 3_000_000);
+        current = range(12_000_000);
+        network = carried_network_rate(network, current);
+        assert_eq!(start(network, current), 12_000_000);
+        assert_eq!(bitrate.set_range(current), Some(12_000_000));
     }
 
     #[test]
     fn adaptive_bitrate_never_drops_below_its_floor() {
-        let mut bitrate = AdaptiveBitrate::new(4_000_000);
+        let mut bitrate = AdaptiveBitrate::new(range(4_000_000));
         let mut now_us = 1;
         for _ in 0..20 {
             let _ = bitrate.observe(now_us, usize::MAX, usize::MAX, true);
@@ -745,20 +1136,20 @@ mod tests {
 
     #[test]
     fn quality_ceiling_change_takes_effect_immediately() {
-        let mut bitrate = AdaptiveBitrate::new(12_000_000);
-        assert_eq!(bitrate.set_maximum(3_000_000), Some(3_000_000));
+        let mut bitrate = AdaptiveBitrate::new(range(12_000_000));
+        assert_eq!(bitrate.set_range(range(3_000_000)), Some(3_000_000));
         assert_eq!(bitrate.current, 3_000_000);
         assert_eq!(bitrate.maximum, 3_000_000);
 
-        assert_eq!(bitrate.set_maximum(6_000_000), Some(6_000_000));
+        assert_eq!(bitrate.set_range(range(6_000_000)), Some(6_000_000));
         assert_eq!(bitrate.current, 6_000_000);
-        assert_eq!(bitrate.set_maximum(6_000_000), None);
+        assert_eq!(bitrate.set_range(range(6_000_000)), None);
     }
 
     #[test]
     fn transport_buffer_thresholds_represent_time_not_a_fixed_byte_count() {
-        let low = AdaptiveBitrate::new(3_000_000);
-        let high = AdaptiveBitrate::new(12_000_000);
+        let low = AdaptiveBitrate::new(range(3_000_000));
+        let high = AdaptiveBitrate::new(range(12_000_000));
 
         assert_eq!(low.drain_bytes(), 18_750);
         assert_eq!(low.congested_bytes(), 56_250);
@@ -802,7 +1193,7 @@ mod tests {
             let mut now = start;
             let mut link = SimulatedLink::new(now, roomy, round_trip);
             let mut queue = SendQueue::default();
-            let mut bitrate = AdaptiveBitrate::new(MAXIMUM);
+            let mut bitrate = AdaptiveBitrate::new(range(MAXIMUM));
             let changes = stream_over(&mut bitrate, &mut queue, &mut link, start, &mut now, 20);
             assert!(
                 changes.is_empty(),
@@ -864,7 +1255,7 @@ mod tests {
 
     #[test]
     fn restart_ladder_ignores_congestion_shorter_than_its_window() {
-        let mut ladder = RestartLadder::new(20_000_000);
+        let mut ladder = RestartLadder::new(range(20_000_000));
         let mut encoder = 20_000_000;
         assert!(drive(&mut ladder, &mut encoder, 1_000_000, 3_400_000, CONGESTED).is_empty());
         assert!(drive(&mut ladder, &mut encoder, 3_400_000, 4_600_000, HEALTHY).is_empty());
@@ -874,7 +1265,7 @@ mod tests {
 
     #[test]
     fn restart_ladder_bridges_short_recovery_gaps_in_one_episode() {
-        let mut ladder = RestartLadder::new(20_000_000);
+        let mut ladder = RestartLadder::new(range(20_000_000));
         let mut encoder = 20_000_000;
         assert!(drive(&mut ladder, &mut encoder, 1_000_000, 2_500_000, CONGESTED).is_empty());
         assert!(drive(&mut ladder, &mut encoder, 2_500_000, 3_000_000, HEALTHY).is_empty());
@@ -886,17 +1277,17 @@ mod tests {
 
     #[test]
     fn restart_ladder_steps_once_then_waits_for_restart_spacing() {
-        let mut ladder = RestartLadder::new(20_000_000);
+        let mut ladder = RestartLadder::new(range(20_000_000));
         let mut encoder = 20_000_000;
         assert_eq!(
             drive(&mut ladder, &mut encoder, 1_000_000, 10_000_000, CONGESTED),
-            vec![(3_500_000, 14_000_000), (8_500_000, 10_000_000)]
+            vec![(3_500_000, 14_000_000), (8_500_000, 9_800_000)]
         );
     }
 
     #[test]
     fn restart_ladder_stops_at_its_floor() {
-        let mut ladder = RestartLadder::new(1_000_000);
+        let mut ladder = RestartLadder::new(range(1_000_000));
         let mut encoder = 1_000_000;
         let restarts = drive(&mut ladder, &mut encoder, 1, 120_000_000, CONGESTED);
         assert_eq!(
@@ -904,18 +1295,18 @@ mod tests {
                 .into_iter()
                 .map(|(_, bits_per_second)| bits_per_second)
                 .collect::<Vec<_>>(),
-            vec![700_000, 500_000, 350_000, 250_000]
+            vec![700_000, 490_000, 343_000, 250_000]
         );
 
-        let mut ladder = RestartLadder::new(20_000_000);
+        let mut ladder = RestartLadder::new(range(20_000_000));
         let mut encoder = 20_000_000;
         drive(&mut ladder, &mut encoder, 1, 120_000_000, CONGESTED);
-        assert_eq!(encoder, 5_000_000);
+        assert_eq!(encoder, 2_500_000);
     }
 
     #[test]
     fn restart_ladder_steps_up_after_the_hold() {
-        let mut ladder = RestartLadder::new(20_000_000);
+        let mut ladder = RestartLadder::new(range(20_000_000));
         let mut encoder = 20_000_000;
         drive(&mut ladder, &mut encoder, 1_000_000, 3_600_000, CONGESTED);
         assert_eq!(encoder, 14_000_000);
@@ -928,7 +1319,7 @@ mod tests {
 
     #[test]
     fn restart_ladder_doubles_its_hold_after_a_failed_step_up_and_resets_when_stable() {
-        let mut ladder = RestartLadder::new(20_000_000);
+        let mut ladder = RestartLadder::new(range(20_000_000));
         let mut encoder = 20_000_000;
         drive(&mut ladder, &mut encoder, 1_000_000, 3_600_000, CONGESTED);
         drive(&mut ladder, &mut encoder, 3_600_000, 23_700_000, HEALTHY);
@@ -964,7 +1355,7 @@ mod tests {
 
     #[test]
     fn restart_ladder_hold_is_capped() {
-        let mut ladder = RestartLadder::new(20_000_000);
+        let mut ladder = RestartLadder::new(range(20_000_000));
         let mut encoder = 20_000_000;
         let mut now_us = 1_000_000;
         let mut holds = Vec::new();
@@ -995,27 +1386,27 @@ mod tests {
 
     #[test]
     fn restart_ladder_resets_when_the_quality_ceiling_changes() {
-        let mut ladder = RestartLadder::new(20_000_000);
+        let mut ladder = RestartLadder::new(range(20_000_000));
         let mut encoder = 20_000_000;
         drive(&mut ladder, &mut encoder, 1_000_000, 3_600_000, CONGESTED);
         assert_eq!(encoder, 14_000_000);
 
         // The quality change restarts the encoder at the new ceiling; the
         // ladder starts over instead of waiting out the previous spacing.
-        ladder.set_maximum(10_000_000);
+        ladder.set_range(range(10_000_000));
         encoder = 10_000_000;
         assert_eq!(
             drive(&mut ladder, &mut encoder, 3_600_000, 7_000_000, CONGESTED),
             vec![(6_100_000, 7_000_000)]
         );
 
-        ladder.set_maximum(10_000_000);
+        ladder.set_range(range(10_000_000));
         assert!(drive(&mut ladder, &mut encoder, 7_000_000, 8_000_000, CONGESTED).is_empty());
     }
 
     #[test]
     fn restart_ladder_only_steps_down_while_recording() {
-        let mut ladder = RestartLadder::new(20_000_000);
+        let mut ladder = RestartLadder::new(range(20_000_000));
         let mut encoder = 20_000_000;
         drive(&mut ladder, &mut encoder, 1_000_000, 3_600_000, CONGESTED);
         assert!(drive(&mut ladder, &mut encoder, 3_600_000, 200_000_000, RECORDING).is_empty());
@@ -1028,7 +1419,7 @@ mod tests {
                 203_000_000,
                 recording_congested
             ),
-            vec![(202_500_000, 10_000_000)]
+            vec![(202_500_000, 9_800_000)]
         );
         assert_eq!(
             drive(&mut ladder, &mut encoder, 203_000_000, 230_000_000, HEALTHY),
@@ -1038,13 +1429,17 @@ mod tests {
 
     #[test]
     fn rebase_keeps_transport_thresholds_proportional_to_the_encoder() {
-        let mut bitrate = AdaptiveBitrate::new(12_000_000);
+        let mut bitrate = AdaptiveBitrate::new(range(12_000_000));
         bitrate.rebase(3_000_000);
-        let low = AdaptiveBitrate::new(3_000_000);
+        let low = AdaptiveBitrate::new(range(3_000_000));
         assert_eq!(bitrate.drain_bytes(), low.drain_bytes());
         assert_eq!(bitrate.congested_bytes(), low.congested_bytes());
         assert!(bitrate.congested(low.congested_bytes(), 0, false));
-        assert!(!AdaptiveBitrate::new(12_000_000).congested(low.congested_bytes(), 0, false));
+        assert!(!AdaptiveBitrate::new(range(12_000_000)).congested(
+            low.congested_bytes(),
+            0,
+            false
+        ));
 
         bitrate.rebase(6_000_000);
         assert_eq!(bitrate.drain_bytes(), 2 * low.drain_bytes());
@@ -1056,23 +1451,311 @@ mod tests {
     #[test]
     fn encoder_status_reports_the_latest_start() {
         let status = EncoderStatus::default();
-        status.publish(20_000_000, false, false);
+        let running = |bits_per_second, frames_per_second| EncodeTarget {
+            bits_per_second,
+            frames_per_second,
+        };
+        status.publish(running(20_000_000, 60), false, false);
         assert_eq!(
             (
                 status.bits_per_second(),
+                status.frames_per_second(),
                 status.live_bitrate(),
                 status.recording()
             ),
-            (20_000_000, false, false)
+            (20_000_000, 60, false, false)
         );
-        status.publish(3_000_000, true, true);
+        status.publish(running(3_000_000, 30), true, true);
         assert_eq!(
             (
                 status.bits_per_second(),
+                status.frames_per_second(),
                 status.live_bitrate(),
                 status.recording()
             ),
-            (3_000_000, true, true)
+            (3_000_000, 30, true, true)
         );
+        let plan = RatePlan::fixed(8_000_000, 30);
+        status.set_plan(plan.clone());
+        assert_eq!(*status.plan(), plan);
+    }
+
+    fn plan(preset: QualityPreset, size: (u32, u32), limit: Option<u32>) -> RatePlan {
+        RatePlan::new(
+            VideoQuality {
+                preset,
+                bandwidth_limit_bits_per_second: limit,
+            },
+            size,
+            60,
+            MAX_VIDEO_BITRATE_BITS_PER_SECOND,
+        )
+    }
+
+    fn frame_rates(plan: &RatePlan) -> Vec<u32> {
+        plan.frame_rates.iter().map(|&(rate, _)| rate).collect()
+    }
+
+    #[test]
+    fn plans_scale_with_the_picture_and_keep_to_every_limit() {
+        let hd = (1920, 1080);
+        let auto = plan(QualityPreset::Auto, hd, None);
+        assert_eq!(auto.ceiling(), 12_441_600);
+        assert_eq!(frame_rates(&auto), [60, 30, 20, 15, 10]);
+        // 60 frames a second down to 0.04 bits a pixel a frame.
+        assert_eq!(auto.frame_rate(4_976_640), 60);
+        assert_eq!(auto.frame_rate(4_976_639), 30);
+        assert_eq!(auto.frame_rate(1), 10);
+        assert_eq!(auto.range().minimum, 207_360);
+        // Four times the pixels, four times the ceiling.
+        assert_eq!(
+            plan(QualityPreset::Auto, (3840, 2160), None).ceiling(),
+            MAX_VIDEO_BITRATE_BITS_PER_SECOND.min(4 * 12_441_600)
+        );
+
+        let sharp = plan(QualityPreset::Sharp, hd, None);
+        assert_eq!(frame_rates(&sharp), [30, 20, 15, 10, 5]);
+        assert_eq!(sharp.ceiling(), 12_441_600);
+        let smooth = plan(QualityPreset::Smooth, hd, None);
+        assert_eq!(frame_rates(&smooth), [60, 30]);
+        assert_eq!(smooth.frame_rate(1), 30);
+
+        // A limit or the Agent's configuration lowers the ceiling, never
+        // below twice the floor.
+        assert_eq!(
+            plan(QualityPreset::Auto, hd, Some(2_000_000)).ceiling(),
+            2_000_000
+        );
+        let configured = RatePlan::new(VideoQuality::default(), hd, 24, 3_000_000);
+        assert_eq!(configured.ceiling(), 3_000_000);
+        assert_eq!(frame_rates(&configured), [24, 20, 15, 10]);
+        let tiny = plan(QualityPreset::Auto, hd, Some(200_000));
+        assert_eq!(tiny.range(), RateRange::new(100_000, 200_000));
+    }
+
+    #[test]
+    fn every_frame_rate_below_the_ceiling_gets_at_least_its_minimum_bits_per_frame() {
+        for preset in QualityPreset::ALL {
+            let plan = plan(preset, (2560, 1440), None);
+            let policy = RatePolicy::of(preset);
+            let pixels = 2560 * 1440;
+            for &(rate, minimum) in &plan.frame_rates {
+                // The rate the frame rate starts at, or any above it below
+                // the next frame rate's minimum, gives each frame at least
+                // the minimum and no more than the ceiling's bits.
+                let bits_per_frame_pixel =
+                    |bits: u32| u64::from(bits) * 1_000 / u64::from(rate) / pixels;
+                if minimum > 0 {
+                    assert!(bits_per_frame_pixel(minimum) >= policy.minimum_millibits - 1);
+                }
+                let above = plan
+                    .frame_rates
+                    .iter()
+                    .rev()
+                    .find(|&&(higher, _)| higher > rate)
+                    .map_or(plan.ceiling(), |&(_, minimum)| minimum);
+                assert!(
+                    bits_per_frame_pixel(above) <= policy.ceiling_millibits,
+                    "{preset:?} at {rate}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_plan_targets_the_network_rate_within_its_range() {
+        let auto = plan(QualityPreset::Auto, (1920, 1080), None);
+        assert_eq!(
+            auto.target(None),
+            EncodeTarget {
+                bits_per_second: auto.ceiling(),
+                frames_per_second: 60
+            }
+        );
+        assert_eq!(
+            auto.target(Some(3_000_000)),
+            EncodeTarget {
+                bits_per_second: 3_000_000,
+                frames_per_second: 30
+            }
+        );
+        assert_eq!(auto.target(Some(1)).bits_per_second, auto.range().minimum);
+        assert_eq!(
+            carried_network_rate(Some(1), auto.range()),
+            Some(auto.range().minimum)
+        );
+        assert_eq!(carried_network_rate(Some(u32::MAX), auto.range()), None);
+        assert_eq!(carried_network_rate(None, auto.range()), None);
+    }
+
+    #[test]
+    fn the_frame_rate_drops_with_the_network_and_climbs_back_after_a_hold() {
+        let auto = plan(QualityPreset::Auto, (1920, 1080), None);
+        let mut control = FrameRateControl::default();
+        // Plenty of rate at 60 changes nothing.
+        assert_eq!(
+            control.observe(1_000_000, &auto, 10_000_000, 60, false),
+            None
+        );
+        // Too little for 60 drops, once it has lasted, to what the rate
+        // supports.
+        assert_eq!(
+            control.observe(1_100_000, &auto, 2_000_000, 60, false),
+            None
+        );
+        // A rate that recovers in time changes nothing.
+        assert_eq!(
+            control.observe(2_000_000, &auto, 10_000_000, 60, false),
+            None
+        );
+        assert_eq!(
+            control.observe(2_100_000, &auto, 2_000_000, 60, false),
+            None
+        );
+        assert_eq!(
+            control.observe(
+                2_100_000 + FRAME_RATE_STEP_DOWN_DWELL_US - 1,
+                &auto,
+                2_000_000,
+                60,
+                false
+            ),
+            None
+        );
+        let dropped = 2_100_000 + FRAME_RATE_STEP_DOWN_DWELL_US;
+        assert_eq!(
+            control.observe(dropped, &auto, 2_000_000, 60, false),
+            Some(20)
+        );
+        // Less still waits for the restart spacing.
+        let spaced = dropped + FRAME_RATE_RESTART_SPACING_US;
+        assert_eq!(
+            control.observe(
+                spaced - FRAME_RATE_STEP_DOWN_DWELL_US,
+                &auto,
+                1_000_000,
+                20,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            control.observe(spaced - 1, &auto, 1_000_000, 20, false),
+            None
+        );
+        assert_eq!(
+            control.observe(spaced, &auto, 1_000_000, 20, false),
+            Some(10)
+        );
+
+        // Back up only with headroom, held for the hold.
+        let healthy = spaced + 1_000_000;
+        assert_eq!(control.observe(healthy, &auto, 5_000_000, 10, false), None);
+        assert_eq!(
+            control.observe(
+                healthy + FRAME_RATE_INITIAL_HOLD_US - 1,
+                &auto,
+                5_000_000,
+                10,
+                false
+            ),
+            None
+        );
+        // 5 Mbit/s less a fifth for headroom is enough for 30, not 60.
+        assert_eq!(
+            control.observe(
+                healthy + FRAME_RATE_INITIAL_HOLD_US,
+                &auto,
+                5_000_000,
+                10,
+                false
+            ),
+            Some(30)
+        );
+    }
+
+    #[test]
+    fn a_failed_step_up_doubles_the_hold_and_recordings_only_step_down() {
+        let auto = plan(QualityPreset::Auto, (1920, 1080), None);
+        let mut control = FrameRateControl::default();
+        assert_eq!(control.observe(1, &auto, 1_000_000, 60, false), None);
+        assert_eq!(
+            control.observe(
+                1 + FRAME_RATE_STEP_DOWN_DWELL_US,
+                &auto,
+                1_000_000,
+                60,
+                false
+            ),
+            Some(10)
+        );
+        let mut now = 10_000_000;
+        assert_eq!(control.observe(now, &auto, 20_000_000, 10, false), None);
+        now += FRAME_RATE_INITIAL_HOLD_US;
+        assert_eq!(control.observe(now, &auto, 20_000_000, 10, false), Some(60));
+        // Congested again soon after the step up.
+        now += FRAME_RATE_RESTART_SPACING_US;
+        assert_eq!(control.observe(now, &auto, 1_000_000, 60, false), None);
+        now += FRAME_RATE_STEP_DOWN_DWELL_US;
+        assert_eq!(control.observe(now, &auto, 1_000_000, 60, false), Some(10));
+        assert_eq!(control.hold_us, 2 * FRAME_RATE_INITIAL_HOLD_US);
+
+        // A recording never steps up, but steps down.
+        now += 60_000_000;
+        for _ in 0..100 {
+            now += 1_000_000;
+            assert_eq!(control.observe(now, &auto, 20_000_000, 10, true), None);
+        }
+        assert_eq!(control.observe(now, &auto, 1_000_000, 30, true), None);
+        now += FRAME_RATE_STEP_DOWN_DWELL_US;
+        assert_eq!(control.observe(now, &auto, 1_000_000, 30, true), Some(10));
+    }
+
+    #[test]
+    fn the_delivery_meter_counts_what_left_the_queue() {
+        let mut meter = DeliveryMeter::default();
+        meter.record(0, 0, 0);
+        assert_eq!(meter.rate(), None);
+        // 250 kB sent in half a second, of which 125 kB still queued:
+        // 125 kB delivered, 2 Mbit/s.
+        meter.record(500_000, 250_000, 125_000);
+        assert_eq!(meter.rate(), Some(2_000_000));
+        // The window reaches back to the newest sample a second old or more:
+        // 250 kB delivered from 0.5 s to 2 s.
+        meter.record(1_500_000, 375_000, 125_000);
+        meter.record(2_000_000, 500_000, 125_000);
+        assert_eq!(meter.rate(), Some(1_333_333));
+        meter.reset();
+        assert_eq!(meter.rate(), None);
+
+        // A queue that empties ends the run: a still screen sends little,
+        // and a keyframe queued for a moment after it is no measure of the
+        // link.
+        meter.record(3_000_000, 500_000, 2_000);
+        meter.record(3_400_000, 500_100, 0);
+        meter.record(3_800_000, 500_200, 0);
+        meter.record(3_850_000, 522_700, 22_500);
+        assert_eq!(meter.rate(), None);
+        meter.record(4_300_000, 560_000, 30_000);
+        assert_eq!(meter.rate(), Some(476_800));
+    }
+
+    #[test]
+    fn a_congested_cut_goes_under_what_the_network_delivered() {
+        let mut bitrate = AdaptiveBitrate::new(RateRange::new(200_000, 20_000_000));
+        bitrate.observe_delivery(Some(2_000_000));
+        let congested = bitrate.congested_bytes();
+        assert_eq!(bitrate.observe(1, congested, 0, false), Some(1_800_000));
+        // A lost reference chain with no queue is no measure of the link.
+        let mut bitrate = AdaptiveBitrate::new(RateRange::new(200_000, 20_000_000));
+        bitrate.observe_delivery(Some(100_000));
+        assert_eq!(bitrate.observe(1, 0, 0, true), Some(15_000_000));
+
+        let mut ladder = RestartLadder::new(RateRange::new(200_000, 20_000_000));
+        ladder.observe_delivery(Some(2_000_000));
+        let mut encoder = 20_000_000;
+        let restarts = drive(&mut ladder, &mut encoder, 1_000_000, 4_000_000, CONGESTED);
+        // The highest step under 1.8 Mbit/s: 20 Mbit/s × 0.7^7.
+        assert_eq!(restarts, vec![(3_500_000, 1_647_086)]);
     }
 }

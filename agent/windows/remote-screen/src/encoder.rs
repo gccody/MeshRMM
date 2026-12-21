@@ -994,16 +994,9 @@ mod tests {
         }
         let texture = texture.unwrap();
         for codec in [VideoCodec::H264, VideoCodec::H265] {
-            let mut converter = BgraToYuvConverter::new(
-                &device,
-                &context,
-                256,
-                256,
-                60,
-                VideoPixelFormat::Yuv420,
-                false,
-            )
-            .unwrap();
+            let mut converter =
+                BgraToYuvConverter::new(&device, &context, 256, 256, 60, VideoPixelFormat::Yuv420)
+                    .unwrap();
             let input = converter.convert(&texture).unwrap();
             let mut encoder = MediaFoundationVideoEncoder::new(
                 &device,
@@ -1115,7 +1108,6 @@ mod tests {
             256,
             60,
             VideoPixelFormat::Yuv420,
-            false,
         )
         .unwrap();
         let input = converter.convert(&texture.unwrap()).unwrap().clone();

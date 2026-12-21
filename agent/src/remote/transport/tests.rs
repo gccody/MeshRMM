@@ -1,4 +1,4 @@
-use meshrmm_protocol::{Codec, QualityPreset};
+use meshrmm_protocol::{Codec, QualityPreset, VideoQuality};
 
 use super::capture_control::{ProfileSelection, profile_candidates};
 use super::*;
@@ -82,7 +82,7 @@ fn fallen_back_to_h264() -> ProfileSelection {
     let mut selection = ProfileSelection::new(H264_420);
     selection.negotiate(
         vec![H264_420, H265_420, H264_444],
-        QualityPreset::Balanced,
+        VideoQuality::default(),
         ChromaMode::Yuv420,
     );
     assert_eq!(selection.candidates(), vec![H265_420, H264_420]);
@@ -97,7 +97,7 @@ fn the_same_chroma_or_quality_sent_again_keeps_a_rejection_and_restarts_nothing(
     // A new viewer window used to send both again; each restarted the
     // stream on the rejected profile.
     assert!(!selection.choose_chroma(ChromaMode::Yuv420));
-    assert!(!selection.choose_quality(QualityPreset::Balanced));
+    assert!(!selection.choose_quality(VideoQuality::default()));
     assert_eq!(selection.candidates(), vec![H264_420]);
 }
 
@@ -114,6 +114,9 @@ fn a_different_chroma_lets_a_rejected_profile_be_tried_again() {
 fn a_different_quality_is_applied_and_keeps_a_rejection() {
     let mut selection = fallen_back_to_h264();
     // The viewer still cannot present the profile at another bitrate.
-    assert!(selection.choose_quality(QualityPreset::BestQuality));
+    assert!(selection.choose_quality(VideoQuality {
+        preset: QualityPreset::Sharp,
+        bandwidth_limit_bits_per_second: None,
+    }));
     assert_eq!(selection.candidates(), vec![H264_420]);
 }

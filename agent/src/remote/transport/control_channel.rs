@@ -167,7 +167,7 @@ impl ControlRouting {
                 );
                 None
             }
-            SessionMessage::SetQuality { preset } => Some(ControlCommand::Quality(preset)),
+            SessionMessage::SetQuality { quality } => Some(ControlCommand::Quality(quality)),
             SessionMessage::SetChroma { mode } => Some(ControlCommand::Chroma(mode)),
             SessionMessage::SetDisplayBorder { enabled } => {
                 Some(ControlCommand::DisplayBorder(enabled))

@@ -1,6 +1,6 @@
 use meshrmm_protocol::{ChromaMode, DevicePlatform};
 
-use super::{Action, Badge, Icon, Item, State, Tone, quality_label};
+use super::{Action, Badge, Icon, Item, State, Tone};
 
 /// The toolbar's items, from the left.
 pub fn items(state: &State) -> Vec<Item> {
@@ -66,7 +66,13 @@ fn push_view_items(items: &mut Vec<Item>, state: &State) {
     monitor.enabled = monitor.menu;
     items.push(monitor);
 
-    let mut quality_tip = format!("Quality: {}", quality_label(state.quality));
+    let mut quality_tip = format!("Quality: {}", state.quality.preset.label());
+    if let Some(limit) = state.quality.bandwidth_limit_bits_per_second {
+        quality_tip.push_str(&format!(
+            ", up to {}",
+            meshrmm_protocol::VideoQuality::bandwidth_limit_label(Some(limit))
+        ));
+    }
     if let Some((ChromaMode::Yuv444, _)) = state.chroma {
         quality_tip.push_str(", 4:4:4 color");
     }

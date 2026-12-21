@@ -32,7 +32,7 @@ impl RemoteView {
                 .agent_pointer_display
                 .get()
                 .and_then(|id| visible.iter().position(|display| display.id == id)),
-            quality: control.quality_preset(),
+            quality: control.video_quality(),
             chroma: None,
             credentials: control.credential_state(),
             stored_credentials_offered: stored_credentials.offers_credentials(),
@@ -179,7 +179,8 @@ impl RemoteView {
                     self.send(SessionMessage::SelectDisplay { display_id });
                 }
             }
-            Command::Quality(preset) => self.send(SessionMessage::SetQuality { preset }),
+            Command::Quality(preset) => self.ivars().control.set_quality_preset(preset),
+            Command::BandwidthLimit(limit) => self.ivars().control.set_bandwidth_limit(limit),
             // The macOS viewer decodes 4:2:0 only and does not offer the choice.
             Command::Chroma(_) => {}
             Command::PromptCredentials => {

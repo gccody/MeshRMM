@@ -424,7 +424,7 @@ fn cursor_ownership_and_visibility_round_trip_without_desynchronizing_ipc() {
 
 #[test]
 fn capture_flags_survive_helper_start_and_leave_next_command_aligned() {
-    for (cursor, monochrome) in [(false, false), (false, true), (true, false), (true, true)] {
+    for cursor in [false, true] {
         let mut bytes = Vec::new();
         write_command(
             &mut bytes,
@@ -436,7 +436,6 @@ fn capture_flags_survive_helper_start_and_leave_next_command_aligned() {
                 codec: VideoCodec::H264,
                 pixel_format: VideoPixelFormat::Yuv420,
                 capture_cursor: cursor,
-                grayscale: monochrome,
                 headless: None,
             },
         )
@@ -445,8 +444,8 @@ fn capture_flags_survive_helper_start_and_leave_next_command_aligned() {
         let mut reader = bytes.as_slice();
         assert!(
             matches!(read_command(&mut reader).unwrap(), ParentCommand::Start {
-                    capture_cursor, grayscale, frames_per_second: 24, bitrate_bits_per_second: 1_000_000, ..
-                } if capture_cursor == cursor && grayscale == monochrome)
+                    capture_cursor, frames_per_second: 24, bitrate_bits_per_second: 1_000_000, ..
+                } if capture_cursor == cursor)
         );
         assert!(matches!(
             read_command(&mut reader).unwrap(),
@@ -467,7 +466,6 @@ fn command_protocol_round_trips_desktop_input() {
             codec: VideoCodec::H265,
             pixel_format: VideoPixelFormat::Yuv444,
             capture_cursor: true,
-            grayscale: false,
             headless: Some(HEADLESS_TARGET),
         },
         ParentCommand::StartClipboard,
@@ -731,7 +729,6 @@ fn headless_targets_survive_negative_adapter_ids() {
                 codec: VideoCodec::H264,
                 pixel_format: VideoPixelFormat::Yuv420,
                 capture_cursor: false,
-                grayscale: false,
                 headless: target,
             },
         )
