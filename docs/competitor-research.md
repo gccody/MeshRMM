@@ -6,7 +6,9 @@ MeshRMM could add, ranked by value for the effort. Researched on 2026-12-18.
 Each gap was checked against this repository's docs and code before being
 listed; the file references say where MeshRMM stands today. Most competitor
 details come from vendor docs and changelogs, so treat vendor claims as
-claims. Strike an item through, or delete it, once it ships.
+claims. Strike an item through, or delete it, once it ships. On 2026-12-21
+the list was cut down to the items planned for MeshRMM; anything not here
+was deliberately left out.
 
 Products covered:
 
@@ -44,6 +46,26 @@ Products covered:
   restart, Safe Mode, Wake-on-LAN, blackout and input blocking, approval,
   annotations, chat, detect-and-fix script monitors, and an executive summary
   report.
+
+## Planned for 1.0
+
+From 1.0.0 on, each release must migrate the database of the one before it
+([upgrades](self-hosting.md#upgrades)). So 1.0 waits for what a real fleet
+needs to run safely, and for what reshapes permissions, schema or result
+semantics, which is cheaper before migrations are promised. Everything else
+in this document comes after 1.0.
+
+- [Q3](#q3-view-only-clipboard-and-file-direction-permissions): view-only,
+  clipboard and file direction permissions.
+- [Q4](#q4-latency-breakdown-in-the-diagnostics-overlay): latency
+  breakdown in the diagnostics overlay.
+- From [Q5](#q5-smaller-items): scheduled server backups; patch exclusions
+  and restart postponement; script check severity (the chart of values can
+  wait); the audit log to syslog or a JSON-lines file.
+- [B3](#b3-quick-support-without-enrollment): Quick Support without
+  enrollment.
+- [B4](#b4-request-help-and-self-service-in-the-tray-menu): "Request help"
+  and self-service in the tray menu.
 
 ## Quick wins
 
@@ -107,47 +129,7 @@ Small effort, high payoff.
   policies per direction (to the device, from it). The Agent enforces them,
   as it already enforces locked policy defaults.
 
-### Q4. Zoom and actual size in the viewer
-
-- **Others:** RustDesk has original/adaptive view styles, scrollbar or edge
-  scrolling, follow remote cursor and follow remote window
-  ([settings](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/)).
-  Guacamole zooms in 10% steps and with pinch.
-- **MeshRMM:** fit-to-window only.
-- **Do:** 1:1 with scrolling or edge-pan, zoom steps, and optionally follow
-  the remote cursor. A 4K remote screen is unreadable on a laptop today.
-
-### Q5. Ticket field and session webhooks
-
-- **Others:** Splashtop SOS starts sessions from Autotask, Freshservice,
-  Zendesk and other tickets
-  ([datasheet](https://www.splashtop.com/api/assets/7u4nZJ1hnWjeuIsx3fzMjA/Splashtop-SOS-Datasheet.pdf)).
-  BeyondTrust filters reports by external ticket reference
-  ([docs](https://docs.beyondtrust.com/rs/docs/cloud-reports)).
-- **MeshRMM:** webhooks are for alerts only (`docs/api.md:487-504`); the
-  connect dialog takes a reason (`docs/maintenance-controls.md`).
-- **Do:** an optional ticket reference beside the reason; signed
-  `session.started` and `session.ended` webhooks carrying technician,
-  device, duration, ticket and notes; documented stable deep links for
-  Connect buttons in PSA tools.
-
-### Q6. Session history, notes and ratings
-
-- **Others:** Zoho Assist asks for notes at the end and runs customer and
-  technician surveys
-  ([notes](https://help.zoho.com/portal/kb/articles/session-notes),
-  [surveys](https://www.zoho.com/assist/features/customer-technician-survey.html)).
-  BeyondTrust's session reports link transcript and recording. LogMeIn
-  Rescue reports technician performance.
-- **MeshRMM:** sessions are raw audit events only; chat is never stored
-  (`docs/remote-sessions.md:400-402`).
-- **Do:** a Sessions tab per device and a fleet report (technician, start,
-  duration, reason or ticket, direct or relayed, files moved, how it ended);
-  a note prompt when the viewer closes, optionally added to device notes; an
-  opt-in chat transcript upload; an optional 1–5 rating shown by the tray
-  helper, with a satisfaction section in Reports.
-
-### Q7. Latency breakdown in the diagnostics overlay
+### Q4. Latency breakdown in the diagnostics overlay
 
 - **Others:** Moonlight shows host latency, round trip and decode time;
   Parsec shows encode, decode and network
@@ -159,12 +141,8 @@ Small effort, high payoff.
   on the control channel. Do this before the video items below, to measure
   them.
 
-### Q8. Smaller items
+### Q5. Smaller items
 
-- **Command palette:** Ctrl+K search over devices (name, serial, IP, user),
-  companies, scripts, alerts and pages, with actions such as "Connect to X"
-  and "Terminal on X". Level added one in 2026
-  ([changelog](https://feedback.level.io/changelog)).
 - **Annotations:** a fading laser pointer, colours, undo, arrows. Quick
   Assist has a laser pointer. Today strokes are red and erased all at once
   (`docs/remote-sessions.md:440-450`).
@@ -181,9 +159,6 @@ Small effort, high payoff.
   instance key, encrypted with a passphrase, to a path or S3, with
   retention, a last-backup status and a `restore` command. MeshCentral has
   `autoBackup`. Today backups are manual (`docs/self-hosting.md:861-910`).
-- **More interpreters:** PowerShell 7, Python, and the shebang line on macOS
-  and Linux. Today scripts are PowerShell, Command Prompt or shell
-  (`docs/toolbox.md:19-20`).
 - **Patch exclusions:** a KB or package blocklist per company or tag,
   auto-approval after N days, and letting the user postpone a restart a set
   number of times. NinjaOne and Level have these.
@@ -273,22 +248,9 @@ High value, medium or large effort.
   screenshot, into a queue technicians claim, with approval already given
   because the user asked, and a webhook or email), approved toolbox scripts
   and apps the user can run or install with audit, links, and the device's
-  name and IP for phone support. Carry the request into the session history
-  (Q6).
+  name and IP for phone support.
 
-### B5. Tunnels through the Agent
-
-- **Others:** MeshCentral Router maps local ports through an agent and
-  relays RDP, SSH and VNC to machines without one
-  ([README](https://github.com/Ylianst/MeshCentral)). RustDesk has
-  `enable-tunnel`. NetLock offers jump-host access to network devices.
-- **MeshRMM:** the only tunnels are TURN transport (`docs/architecture.md:93`).
-- **Do:** forward a local port over a WebRTC data channel to any host and
-  port the Agent can reach: its own RDP or SSH, a printer's or switch's web
-  page. Gated by a permission, a per-company allow-list and an audit entry.
-  The website can offer HTTP pages and SSH directly.
-
-### B6. Smart tags and saved views
+### B5. Smart tags and saved views
 
 - **Others:** Fleet labels can be dynamic, and Fleet policies are yes/no
   queries with a pass rate and a remediation each
@@ -303,7 +265,7 @@ High value, medium or large effort.
   views with chosen columns. Later, compliance checks with a fleet pass
   percentage and a remediation.
 
-### B7. Remote resolution follows the viewer window
+### B6. Remote resolution follows the viewer window
 
 - **Others:** Parsec "Use Client Resolution"
   ([docs](https://support.parsec.app/hc/en-us/articles/32381199341716-Parsec-App-for-Windows)),
@@ -318,7 +280,7 @@ High value, medium or large effort.
   maximum size was set at creation (NVENC guide §8.4). Optionally do it for
   the console and restore the resolution at the end.
 
-### B8. Sharper text: automatic chroma and a lossless final pass
+### B7. Sharper text: automatic chroma and a lossless final pass
 
 - **Others:** Citrix Thinwire sends text losslessly and motion as 4:2:0
   ([docs](https://docs.citrix.com/en-us/citrix-virtual-apps-desktops/graphics/thinwire/thinwire-selective-encoder.html))
@@ -339,7 +301,7 @@ High value, medium or large effort.
   which can't decode 4:4:4, and makes RDP-style AVC444 (two 4:2:0 streams)
   unnecessary.
 
-### B9. Loss recovery without full keyframes
+### B8. Loss recovery without full keyframes
 
 - **Others:** Sunshine sends FEC packets per video frame
   ([config](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html))
@@ -361,7 +323,7 @@ High value, medium or large effort.
   reports the one-way delay trend from `send_timestamp_us`, since
   `bitrate.rs` sees only the sender's own buffer.
 
-### B10. Touch and phones in the browser viewer
+### B9. Touch and phones in the browser viewer
 
 - **Others:** Guacamole has touchscreen and touchpad modes, pinch zoom and an
   on-screen keyboard
@@ -374,7 +336,7 @@ High value, medium or large effort.
   PWA. With Web Push as an alert channel this also gives on-call technicians
   a mobile app.
 
-### B11. Viewer keyboard, monitors and cursors
+### B10. Viewer keyboard, monitors and cursors
 
 - **Typing by character.** RustDesk's translate mode is how its users fix
   non-US layouts ([issue](https://github.com/rustdesk/rustdesk/issues/7530));
@@ -408,7 +370,7 @@ High value, medium or large effort.
   ([docs](https://rmm.datto.com/help/en/Content/4WEBPORTAL/Audit/NetworkDiscovery.htm)).
   One Agent per site sweeps the subnet (ARP, ping, mDNS, NetBIOS, SNMP
   `sysDescr`), lists unmanaged devices with one-click deployment, and SNMP
-  v2c/v3 checks become a monitor type. Tunnels (B5) can then reach them.
+  v2c/v3 checks become a monitor type.
 - **Multi-step automations.** Level has triggers (webhook, field changed,
   group entered, enrollment) and steps with branches
   ([docs](https://docs.level.io/en/articles/9927209-automation-triggers)).
@@ -418,7 +380,7 @@ High value, medium or large effort.
   incoming webhook, user signed in.
 - **Onboarding baselines.** ImmyBot applies onboarding-only and enforced
   items in dependency order with a live checklist and a "ready" notice
-  ([how it works](https://www.immy.bot/how-it-works/)). Build on Q1, B6 and
+  ([how it works](https://www.immy.bot/how-it-works/)). Build on Q1, B5 and
   multi-step automations, with a primary-user field on devices.
 - **AI.** NinjaOne ships an MCP server scoped by roles
   ([press](https://www.ninjaone.com/press/katana-ai-and-mcp/)). Useful:
@@ -438,11 +400,6 @@ High value, medium or large effort.
   rebranding. A display name, logo and accent colour per instance and per
   company, used in the banner, approval prompt, tray, chat, installers, Quick
   Support downloads and the sign-in page.
-- **Configuration as code and a script library.** Fleet's `fleetctl gitops`;
-  Tactical RMM's community scripts; Datto's ComStore; Wazuh's CIS-based
-  checks. Export and import scripts, policies, alert rules, monitors and
-  custom fields as YAML with a CLI `apply`; ship a curated, signed script
-  and monitor set; CIS-style check packs with a compliance score.
 - **PSA and documentation connectors.** One ticket per alert, deduplicated,
   updated on repeats and closed on resolve, starting with HaloPSA, Zammad and
   Jira Service Management; asset sync to ITFlow and Snipe-IT by serial
@@ -452,23 +409,13 @@ High value, medium or large effort.
   noncompliant device. Allowed hours per role or company, a maximum session
   length, and a warning in the connect dialog when the device's security
   posture is failing.
-- **AV1** for 4:2:0 streams: hardware encoding on NVIDIA Ada and newer,
-  Intel Arc and AMD RDNA3, decodable by the browser viewer. Hardware AV1
-  4:4:4 encoding is effectively absent.
 - **Viewer decoding.** Hardware decoding (VA-API or Vulkan) and H.265 in the
   Linux viewer, and 4:4:4 in the macOS viewer
-  (`docs/remote-sessions.md:549-552`), are worth more than AV1.
-- **Microphone to the device** with push-to-talk and an indicator for the
-  user (RustDesk voice call, Selkies). Today audio is the system mix only
-  (`crates/audio/src/capture.rs`).
+  (`docs/remote-sessions.md:549-552`).
 - **Relative mouse** (pointer lock) for 3D, CAD and games (RustDesk 1.4.5,
   Moonlight, Parsec).
 - **Remote printing** to the technician's printer: a virtual printer on the
   device that makes a PDF and sends it over the file channel (TeamViewer).
-- **Lower priority for an RMM:** HDR and 10-bit, pen pressure and tilt, more
-  than 60 FPS, gamepads, USB and webcam redirection, a QUIC transport (Amazon
-  DCV uses QUIC by default; revisit only if B9 isn't enough), server high
-  availability, Intel AMT (Intel stopped contributing to Mesh in 2023).
 
 ## Not verified
 
@@ -476,7 +423,6 @@ High value, medium or large effort.
   technician opinions come from G2, Capterra and TrustRadius quotes.
 - Parsec's use of FEC, AnyDesk DeskRT internals, and Media Foundation
   long-term reference support per GPU vendor.
-- Apple AV1 encoding on M4 or M5, and which GPUs encode AV1 4:4:4.
 - KasmVNC's video-mode thresholds, which its docs give differently by
   version.
 - BeyondTrust cloud recording retention, Getscreen.me recording and
