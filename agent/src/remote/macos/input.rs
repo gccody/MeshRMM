@@ -55,6 +55,7 @@ pub(crate) struct InputController {
     tap: Option<InputTap>,
     tap_state: Arc<TapState>,
     viewer_cursor: std::cell::Cell<CursorShape>,
+    cursor_watch: super::cursor::CursorWatch,
 }
 
 // SAFETY: the event source is only used behind the controller's lock, and
@@ -97,6 +98,7 @@ impl InputController {
             tap,
             tap_state,
             viewer_cursor: std::cell::Cell::new(CursorShape::Default),
+            cursor_watch: super::cursor::CursorWatch::default(),
         })
     }
 
@@ -144,7 +146,7 @@ impl InputController {
     /// The cursor's shape while the viewer controls input; otherwise the
     /// viewer shows the video's cursor and keeps the last shape.
     pub(crate) fn cursor_shape(&self) -> CursorShape {
-        if self.viewer_controls_input() {
+        if self.viewer_controls_input() && self.cursor_watch.due(Instant::now()) {
             self.viewer_cursor.set(super::cursor::current());
         }
         self.viewer_cursor.get()
@@ -167,6 +169,7 @@ impl InputController {
                 .viewer_controls_input
                 .store(true, Ordering::SeqCst);
         }
+        self.cursor_watch.input(Instant::now());
         match input {
             RemoteInput::TypeText { text, .. } => {
                 anyhow::ensure!(
