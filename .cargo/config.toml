@@ -5,3 +5,14 @@
 # macOS already works this way, and Windows (MSVC) refuses this value.
 [target.'cfg(target_os = "linux")']
 rustflags = ["-Csplit-debuginfo=unpacked"]
+
+# DTLS encrypts every remote-session packet with AES-GCM. The `aes` and
+# `polyval` crates use the ARMv8 AES and PMULL instructions only with these
+# flags, and otherwise a constant-time software fallback: with them, a Mac
+# Agent spends about a fifth less user time per packet it streams. They
+# detect the instructions when the program starts on macOS and Linux; on
+# Windows, which they can't ask, they keep the fallback. Cargo joins these
+# with the Linux flags above, but a RUSTFLAGS environment variable replaces
+# both.
+[target.'cfg(target_arch = "aarch64")']
+rustflags = ["--cfg", "aes_armv8", "--cfg", "polyval_armv8"]
