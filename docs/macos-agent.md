@@ -160,7 +160,9 @@ shown together cover each other:
 macOS asks for each only once; a permission the user denied has to be
 switched on in System Settings. If the user chooses **Later** rather than
 **Quit & Reopen**, the helper can't see the screen and doesn't ask for
-control until it restarts, as it does at the next sign-in.
+control until it restarts, as it does at the next sign-in. A technician who
+connects before the screen permission is given is told that someone at the
+Mac has to allow it.
 
 macOS ties those permissions to the app's code signature. An Agent signed
 with a Developer ID keeps them across updates. An ad-hoc signed Agent does

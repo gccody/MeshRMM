@@ -46,7 +46,11 @@ pub fn disposition(
     };
     if matches!(
         code,
-        Some(SignalErrorCode::IdentityMismatch | SignalErrorCode::ConnectionDeclined)
+        Some(
+            SignalErrorCode::IdentityMismatch
+                | SignalErrorCode::ConnectionDeclined
+                | SignalErrorCode::ConnectionUnanswered
+        )
     ) {
         return Disposition::Terminal;
     }
@@ -69,10 +73,13 @@ pub fn disposition(
 /// [`Disposition::GiveUp`]: its root is the user-facing explanation of
 /// `error`, which the fatal-error dialogs show as is.
 pub fn stopped_error(error: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(crate::errors::UserFacing(crate::errors::user_message(
-        error,
-    )))
-    .context("remote viewer stopped retrying the session")
+    let message = crate::errors::user_message(error);
+    let root = if crate::errors::session_ended(error) {
+        anyhow::Error::new(crate::errors::SessionEnded(message))
+    } else {
+        anyhow::Error::new(crate::errors::UserFacing(message))
+    };
+    root.context("remote viewer stopped retrying the session")
 }
 
 /// Why the session window is reconnecting, as far as the viewer can tell.
@@ -368,6 +375,7 @@ mod tests {
         for code in [
             SignalErrorCode::CaptureUnavailable,
             SignalErrorCode::SignInRequired,
+            SignalErrorCode::ScreenRecordingDenied,
             SignalErrorCode::Unknown,
         ] {
             assert_eq!(
@@ -378,16 +386,18 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_connection_never_retries() {
-        let declined = || agent(SignalErrorCode::ConnectionDeclined);
-        assert_eq!(
-            disposition(&declined(), false, 1, SOON),
-            Disposition::Terminal
-        );
-        assert_eq!(
-            disposition(&declined(), true, 0, SOON),
-            Disposition::Terminal
-        );
+    fn a_refused_connection_never_retries() {
+        for code in [
+            SignalErrorCode::ConnectionDeclined,
+            SignalErrorCode::ConnectionUnanswered,
+        ] {
+            for (ever_presented, failures) in [(false, 1), (true, 0)] {
+                assert_eq!(
+                    disposition(&agent(code), ever_presented, failures, SOON),
+                    Disposition::Terminal
+                );
+            }
+        }
     }
 
     #[test]

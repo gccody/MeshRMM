@@ -167,6 +167,8 @@ enum ParentCommand {
         /// What the postpone button says when it asks about a restart; empty
         /// for a connection.
         postpone: String,
+        /// Whether a connection nobody answers is refused.
+        refuse_unanswered: bool,
         text: String,
         reason: String,
         timeout_seconds: u32,

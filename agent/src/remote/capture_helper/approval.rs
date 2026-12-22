@@ -37,9 +37,15 @@ impl ApprovalHelper {
             &helper.input,
             &ParentCommand::PromptConnectionApproval {
                 postpone: match &prompt.question {
-                    Question::Connection => String::new(),
+                    Question::Connection { .. } => String::new(),
                     Question::Restart { postpone } => postpone.clone(),
                 },
+                refuse_unanswered: matches!(
+                    prompt.question,
+                    Question::Connection {
+                        refuse_unanswered: true
+                    }
+                ),
                 text: prompt.text.clone(),
                 reason: prompt.reason.clone(),
                 timeout_seconds: prompt.timeout.as_secs().try_into().unwrap_or(u32::MAX),

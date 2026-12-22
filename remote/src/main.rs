@@ -192,7 +192,7 @@ async fn run_session(config: config::Config, notices: &mut Vec<Notice>) -> anyho
             tracing::info!(minutes, "the technician was idle; ending the remote session");
             shutdown::request("the session was idle");
             notices.push((
-                "Session ended",
+                errors::ENDED_TITLE,
                 format!(
                     "The session was disconnected after {} of inactivity.",
                     idle_disconnect::label(Some(minutes))
@@ -276,10 +276,17 @@ async fn run_resumable_session(
                 }
                 Err(error) => error,
             };
-        if shutdown::requested() {
-            end_session_after_disconnect(config, &bootstrap).await;
-            return Ok(());
-        }
+        let error = tokio::select! {
+            biased;
+            () = shutdown::wait() => {
+                end_session_after_disconnect(config, &bootstrap).await;
+                return Ok(());
+            }
+            error = signaling::with_ended_reason(
+                error,
+                signaling::resume_session(config, &bootstrap),
+            ) => error,
+        };
         let ever_presented = resume_state.ever_presented();
         if !ever_presented {
             startup_failures += 1;
@@ -293,8 +300,8 @@ async fn run_resumable_session(
                 .saturating_sub(resume_state.approval_wait()),
         );
         if disposition != Disposition::Retry {
-            tracing::error!(
-                error = ?error,
+            // Why is logged as the viewer closes.
+            tracing::info!(
                 ?disposition,
                 startup_failures,
                 session_id = %bootstrap.session_id,
@@ -488,17 +495,19 @@ fn main() -> std::process::ExitCode {
                 if let Some(removal) = removal
                     && let Err(error) = removal.start()
                 {
-                    platform::show_fatal_error(&format!(
-                        "MeshRMM Remote could not remove its program file:\n\n{error}"
-                    ));
+                    platform::show_fatal_error(
+                        "MeshRMM Remote",
+                        &format!("MeshRMM Remote could not remove its program file:\n\n{error}"),
+                    );
                     return ExitCode::FAILURE;
                 }
                 ExitCode::SUCCESS
             }
             Err(error) => {
-                platform::show_fatal_error(&format!(
-                    "MeshRMM Remote could not be uninstalled:\n\n{error:#}"
-                ));
+                platform::show_fatal_error(
+                    "MeshRMM Remote",
+                    &format!("MeshRMM Remote could not be uninstalled:\n\n{error:#}"),
+                );
                 ExitCode::FAILURE
             }
         };
@@ -508,9 +517,10 @@ fn main() -> std::process::ExitCode {
         Ok(true) => return ExitCode::SUCCESS,
         Ok(false) => {}
         Err(error) => {
-            platform::show_fatal_error(&format!(
-                "MeshRMM Remote could not be installed:\n\n{error:#}"
-            ));
+            platform::show_fatal_error(
+                "MeshRMM Remote",
+                &format!("MeshRMM Remote could not be installed:\n\n{error:#}"),
+            );
             return ExitCode::FAILURE;
         }
     }
@@ -529,8 +539,12 @@ fn main() -> std::process::ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            tracing::error!(error = ?error, "remote viewer stopped with an error");
-            platform::show_fatal_error(&errors::user_message(&error));
+            let closing = errors::Closing::after(&error);
+            if closing.ended {
+                platform::show_notice(closing.title(), &closing.message);
+                return ExitCode::SUCCESS;
+            }
+            platform::show_fatal_error(closing.title(), &closing.message);
             ExitCode::FAILURE
         }
     }

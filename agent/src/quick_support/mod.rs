@@ -41,6 +41,7 @@ use self::screen::Action;
 #[cfg(windows)]
 use self::windows as platform;
 use crate::remote::config::ExecutionMode;
+use crate::remote::connection_approval::Decision;
 
 /// Starts the program on macOS, where the server's script downloads it, with
 /// the directory it is in, the server and the code.
@@ -81,12 +82,12 @@ pub fn active() -> bool {
 pub struct Asked {
     /// The technician's own words, or empty.
     reason: String,
-    answer: oneshot::Sender<bool>,
+    answer: oneshot::Sender<Decision>,
 }
 
 /// Asks the person to let the technician connect. No answer, as without a
 /// window to ask in, refuses.
-pub fn ask(reason: String) -> oneshot::Receiver<bool> {
+pub fn ask(reason: String) -> oneshot::Receiver<Decision> {
     let (answer, answered) = oneshot::channel();
     if let Some(asks) = ASKS.get() {
         let _ = asks.send(Asked { reason, answer });

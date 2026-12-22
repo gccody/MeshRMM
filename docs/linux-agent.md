@@ -121,7 +121,8 @@ With a graphical session on the computer's screen, remote sessions too:
   A login screen usually runs no notification service, so it shows neither
   notification. logind tells the Agent
   whether the session is locked or at the login screen, and an X11 session's
-  X server how long it has had no input (otherwise logind's idle hint). The
+  X server or GNOME's Mutter how long it has had no input (otherwise logind's
+  idle hint). The
   lockers of wlroots compositors and Hyprland (swaylock, gtklock, hyprlock,
   waylock), and X11's i3lock and xsecurelock, tell logind nothing, so a
   session in which one of them runs counts as locked, and a Wayland
@@ -297,7 +298,11 @@ Run without installing it, the same build is the
   name none, and one end of a socket pair to talk to the coordinator on. The
   coordinator keeps the `/dev/uinput` descriptors, which only root can open,
   and injects the console's input itself. A helper that stops starts again
-  after five seconds, and every helper ends with the coordinator.
+  after five seconds, and every helper ends with the coordinator. A desktop
+  may listen on its Wayland socket seconds before any of its processes name
+  its Xwayland, as GNOME does at a sign-in. In the first two minutes of a
+  session, a helper that lacks such a variable starts again as soon as a
+  process of the session has it, so it doesn't stay without a clipboard.
 - A Wayland login screen's helper on `seat0` gets a second socket, on which
   it asks the coordinator for the screen's picture when its compositor
   won't be captured (`agent/src/remote/linux/kms.rs`). Reading the buffer a

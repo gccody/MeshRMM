@@ -28,11 +28,11 @@ pub enum LaunchStatus {
     },
     WaitingForRemoteComputer,
     /// The remote computer's user is asked to accept the connection, which
-    /// is accepted for them after `remaining_seconds`, or refused in a
-    /// Quick Support session.
+    /// is accepted for them after `remaining_seconds`, or refused if
+    /// `refuse_unanswered`.
     AwaitingApproval {
         remaining_seconds: u32,
-        refused_unanswered: bool,
+        refuse_unanswered: bool,
     },
     EstablishingConnection,
     StartingDisplay,
@@ -79,10 +79,10 @@ impl LaunchStatus {
             }
             Self::AwaitingApproval {
                 remaining_seconds,
-                refused_unanswered,
+                refuse_unanswered,
             } => format!(
                 "Waiting for the person at the remote computer to accept the connection… If nobody answers, it {} in {remaining_seconds} second{}.",
-                if *refused_unanswered {
+                if *refuse_unanswered {
                     "is refused"
                 } else {
                     "continues"
@@ -236,7 +236,7 @@ mod tests {
     fn awaiting_approval_counts_down_and_can_be_cancelled() {
         let waiting = LaunchStatus::AwaitingApproval {
             remaining_seconds: 25,
-            refused_unanswered: false,
+            refuse_unanswered: false,
         };
         assert_eq!(
             waiting.message(),
@@ -245,7 +245,7 @@ mod tests {
         assert!(
             LaunchStatus::AwaitingApproval {
                 remaining_seconds: 1,
-                refused_unanswered: true,
+                refuse_unanswered: true,
             }
             .message()
             .ends_with("If nobody answers, it is refused in 1 second.")

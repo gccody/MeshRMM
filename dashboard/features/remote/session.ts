@@ -124,7 +124,7 @@ const PASTE_DRAIN_MS = 2_000;
 
 export type SessionStatus =
   | { state: "starting" }
-  | { state: "approval"; remainingSeconds: number; receivedAt: number }
+  | { state: "approval"; remainingSeconds: number; refuseUnanswered: boolean; receivedAt: number }
   | { state: "connecting" }
   | { state: "streaming" }
   | { state: "reconnecting"; title: string; since: number; retryAt: number | null }
@@ -1159,7 +1159,7 @@ export class RemoteSession {
         attempt.approvalSince ??= performance.now();
         // The wait for video starts once the device's user answers.
         attempt.waitingSince = performance.now();
-        this.#update({ status: { state: "approval", remainingSeconds: signal.remaining_seconds, receivedAt: Date.now() } });
+        this.#update({ status: { state: "approval", remainingSeconds: signal.remaining_seconds, refuseUnanswered: signal.refuse_unanswered, receivedAt: Date.now() } });
         break;
       case "peer_left":
         this.#fail(attempt, { kind: "agent_left" });

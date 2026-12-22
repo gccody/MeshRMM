@@ -10,12 +10,12 @@ pub const MAX_CONNECTION_NOTIFICATION_MESSAGE_BYTES: usize = 512;
 /// placeholder and limit as the connection notification.
 pub const DEFAULT_CONNECTION_APPROVAL_MESSAGE: &str = "{user_name} would like to connect.";
 pub const MAX_CONNECTION_APPROVAL_MESSAGE_BYTES: usize = 512;
-/// How long the user has to answer before the connection is accepted for them.
+/// How long the user has to answer before the company's setting answers for them.
 pub const DEFAULT_CONNECTION_APPROVAL_TIMEOUT_SECONDS: u32 = 30;
 pub const MIN_CONNECTION_APPROVAL_TIMEOUT_SECONDS: u32 = 5;
 pub const MAX_CONNECTION_APPROVAL_TIMEOUT_SECONDS: u32 = 300;
-/// A computer at the lock screen with no input for this long accepts at once,
-/// since nobody is there to answer. Zero accepts whenever it is locked.
+/// A computer at the lock screen with no input for this long doesn't wait for
+/// an answer, since nobody is there. Zero never waits while it is locked.
 pub const DEFAULT_CONNECTION_APPROVAL_LOCK_IDLE_SECONDS: u32 = 60;
 pub const MAX_CONNECTION_APPROVAL_LOCK_IDLE_SECONDS: u32 = 3600;
 /// The technician's optional reason for connecting, shown in the approval prompt.

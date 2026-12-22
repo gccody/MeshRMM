@@ -14,6 +14,7 @@ async fn general_settings_validate_and_apply_partial_updates() {
         assert_eq!(current.body["instance_name"], "Acme IT");
         assert_eq!(current.body["dashboard_idle_timeout_minutes"], 240);
         assert_eq!(current.body["idle_disconnect_minutes"], json!(null));
+        assert_eq!(current.body["connection_approval_refuse_unanswered"], false);
 
         let updated = admin
             .patch(
@@ -24,6 +25,7 @@ async fn general_settings_validate_and_apply_partial_updates() {
                     "idle_disconnect_minutes": 30,
                     "connection_approval": true,
                     "connection_approval_timeout_seconds": 60,
+                    "connection_approval_refuse_unanswered": true,
                     "blackout_message": "Back soon, {user_name} is working.",
                 }),
             )
@@ -33,6 +35,7 @@ async fn general_settings_validate_and_apply_partial_updates() {
         assert_eq!(updated.body["display_border"], false);
         assert_eq!(updated.body["idle_disconnect_minutes"], 30);
         assert_eq!(updated.body["connection_approval_timeout_seconds"], 60);
+        assert_eq!(updated.body["connection_approval_refuse_unanswered"], true);
         // Untouched fields keep their values.
         assert_eq!(updated.body["session_banner"], true);
 
@@ -53,6 +56,7 @@ async fn general_settings_validate_and_apply_partial_updates() {
             json!({ "blackout_message": "   " }),
             json!({ "connection_approval_timeout_seconds": 301 }),
             json!({ "connection_approval_lock_idle_seconds": 3601 }),
+            json!({ "connection_approval_refuse_unanswered": "refuse" }),
             json!({ "unknown_setting": true }),
         ] {
             let response = admin.patch("/v1/settings", invalid.clone()).await;
@@ -110,6 +114,10 @@ async fn general_settings_validate_and_apply_partial_updates() {
         assert_eq!(events.len(), 4, "{name}: {events:?}");
         assert_eq!(events[0]["action"], "settings.authentication_update");
         assert_eq!(events[3]["metadata"]["instance_name"], "Acme Support");
+        assert_eq!(
+            events[3]["metadata"]["connection_approval_refuse_unanswered"],
+            true
+        );
         app.finish().await;
     }
 }

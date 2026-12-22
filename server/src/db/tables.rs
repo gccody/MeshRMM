@@ -34,6 +34,7 @@ pub enum Settings {
     ConnectionApprovalMessage,
     ConnectionApprovalTimeoutSeconds,
     ConnectionApprovalLockIdleSeconds,
+    ConnectionApprovalRefuseUnanswered,
     CredentialPassthrough,
     QuickSupport,
     RequireTwoFactor,

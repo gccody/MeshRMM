@@ -131,7 +131,11 @@ test("signals are read as the Agent and server send them", () => {
   });
   assert.deepEqual(parseSignal('{"type":"ice_complete"}'), { type: "ice_complete" });
   assert.deepEqual(parseSignal('{"type":"peer_left"}'), { type: "peer_left" });
-  assert.deepEqual(parseSignal('{"type":"awaiting_approval","remaining_seconds":25}'), { type: "awaiting_approval", remaining_seconds: 25 });
+  assert.deepEqual(parseSignal('{"type":"awaiting_approval","remaining_seconds":25,"refuse_unanswered":true}'), {
+    type: "awaiting_approval",
+    remaining_seconds: 25,
+    refuse_unanswered: true,
+  });
   assert.deepEqual(parseSignal('{"type":"error","message":"declined","code":"connection_declined"}'), {
     type: "error",
     message: "declined",
@@ -175,7 +179,7 @@ test("an ended, superseded, unsupported or idle session isn't retried", () => {
   for (const failure of [{ kind: "ended", reason: "" }, { kind: "superseded" }, { kind: "unsupported", message: "" }, { kind: "idle", minutes: 5 }]) {
     assert.equal(disposition(failure, true, 0, 0), "terminal", failure.kind);
   }
-  for (const code of ["identity_mismatch", "connection_declined"]) {
+  for (const code of ["identity_mismatch", "connection_declined", "connection_unanswered"]) {
     assert.equal(disposition({ kind: "agent", message: "", code }, true, 0, 0), "terminal", code);
   }
 });
@@ -230,7 +234,7 @@ test("failures explain themselves, with network advice where it can help", () =>
   assert.match(failureText({ kind: "no_video", offerReceived: false, connected: false }), /didn’t answer/);
   assert.equal(failureText({ kind: "no_video", offerReceived: true, connected: true }), "The device’s video didn’t start.");
   assert.equal(failureText({ kind: "ended", reason: " ended by an administrator " }), "The session ended: ended by an administrator.");
-  assert.equal(failureText({ kind: "ended", reason: "The technician ended the support session." }), "The session ended: The technician ended the support session.");
+  assert.equal(failureText({ kind: "ended", reason: "The technician ended the support session." }), "The technician ended the support session.");
   assert.equal(failureText({ kind: "ended", reason: "" }), "The session has ended.");
   assert.equal(failureText({ kind: "ended", reason: "the remote session has ended" }), "The session has ended.");
   assert.equal(failureText({ kind: "idle", minutes: 60 }), "The session was disconnected after 1 hour of inactivity.");
@@ -239,6 +243,7 @@ test("failures explain themselves, with network advice where it can help", () =>
 
 test("the Agent's errors read as sentences", () => {
   assert.equal(signalErrorText("whatever", "connection_declined"), "The person at the device declined the connection.");
+  assert.equal(signalErrorText("whatever", "connection_unanswered"), "Nobody at the device answered the request to connect, so it was refused.");
   assert.match(signalErrorText("", "no_mutual_profile"), /Remote app/);
   assert.equal(signalErrorText("the display went away", undefined), "The display went away.");
   assert.equal(signalErrorText("Stopped!", undefined), "Stopped!");
@@ -334,4 +339,9 @@ test("displays are listed by desktop session, numbered within each", () => {
 test("a device at its sign-in screen says so", () => {
   assert.match(signalErrorText("the device shows its sign-in screen", "sign_in_required"), /sign-in screen.*Someone has to sign in at the device/);
   assert.equal(disposition({ kind: "agent", message: "", code: "sign_in_required" }, true, 0, 0), "retry");
+});
+
+test("a Mac that doesn't let the Agent record its screen says so", () => {
+  assert.match(signalErrorText("not allowed", "screen_recording_denied"), /Someone at the Mac has to allow it in System Settings/);
+  assert.equal(disposition({ kind: "agent", message: "", code: "screen_recording_denied" }, true, 0, 0), "retry");
 });

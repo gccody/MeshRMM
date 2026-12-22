@@ -26,6 +26,7 @@ export type GeneralSettings = {
   connection_approval_message: string;
   connection_approval_timeout_seconds: number;
   connection_approval_lock_idle_seconds: number;
+  connection_approval_refuse_unanswered: boolean;
   // Devices look for operating system updates this often; 0 only when asked
   // or by policies.
   update_scan_interval_hours: number;
@@ -121,6 +122,7 @@ export type SettingsDraft = {
   connectionApprovalMessage: string;
   connectionApprovalTimeoutSeconds: number;
   connectionApprovalLockIdleSeconds: number;
+  connectionApprovalRefuseUnanswered: boolean;
   updateScanIntervalHours: number;
   terminalIdleTimeoutMinutes: number;
   fileTransferLimitMb: number;
@@ -149,6 +151,7 @@ export function draftFromSettings(settings: GeneralSettings | null | undefined):
     connectionApprovalMessage: settings?.connection_approval_message ?? DEFAULT_CONNECTION_APPROVAL_MESSAGE,
     connectionApprovalTimeoutSeconds: settings?.connection_approval_timeout_seconds ?? DEFAULT_CONNECTION_APPROVAL_TIMEOUT_SECONDS,
     connectionApprovalLockIdleSeconds: settings?.connection_approval_lock_idle_seconds ?? DEFAULT_CONNECTION_APPROVAL_LOCK_IDLE_SECONDS,
+    connectionApprovalRefuseUnanswered: settings?.connection_approval_refuse_unanswered ?? false,
     updateScanIntervalHours: settings?.update_scan_interval_hours ?? DEFAULT_UPDATE_SCAN_INTERVAL_HOURS,
     terminalIdleTimeoutMinutes: settings?.terminal_idle_timeout_minutes ?? DEFAULT_TERMINAL_IDLE_TIMEOUT_MINUTES,
     fileTransferLimitMb: settings?.file_transfer_limit_mb ?? DEFAULT_FILE_TRANSFER_LIMIT_MB,
@@ -178,6 +181,7 @@ export function draftMatchesSettings(draft: SettingsDraft, settings: GeneralSett
     draft.connectionApprovalMessage === saved.connectionApprovalMessage &&
     draft.connectionApprovalTimeoutSeconds === saved.connectionApprovalTimeoutSeconds &&
     draft.connectionApprovalLockIdleSeconds === saved.connectionApprovalLockIdleSeconds &&
+    draft.connectionApprovalRefuseUnanswered === saved.connectionApprovalRefuseUnanswered &&
     draft.updateScanIntervalHours === saved.updateScanIntervalHours &&
     draft.terminalIdleTimeoutMinutes === saved.terminalIdleTimeoutMinutes &&
     draft.fileTransferLimitMb === saved.fileTransferLimitMb &&
@@ -256,6 +260,7 @@ export function settingsBody(draft: SettingsDraft) {
     connection_approval_message: draft.connectionApprovalMessage,
     connection_approval_timeout_seconds: draft.connectionApprovalTimeoutSeconds,
     connection_approval_lock_idle_seconds: draft.connectionApprovalLockIdleSeconds,
+    connection_approval_refuse_unanswered: draft.connectionApprovalRefuseUnanswered,
     update_scan_interval_hours: draft.updateScanIntervalHours,
     terminal_idle_timeout_minutes: draft.terminalIdleTimeoutMinutes,
     file_transfer_limit_mb: draft.fileTransferLimitMb,

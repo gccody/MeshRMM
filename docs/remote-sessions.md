@@ -124,9 +124,21 @@ Some actions need more than one:
   `sessions.files_to_device` but not `sessions.control`, the installed
   viewers send dropped files to the transfer folder; in a browser, use
   **Send files…**.
-- A technician with `sessions.control` can still type any text key by key,
-  and read what the screen shows. The clipboard and file permissions stop
-  bulk transfer, not those.
+- With `sessions.control` but not `sessions.clipboard_to_device`, the Agent
+  refuses everything that carries clipboard content: synchronized copies,
+  **Type clipboard** and **Type text**, copied files, and pasting them. Paste
+  keys still reach the device and paste what is on *its* clipboard.
+
+The clipboard and file permissions stop bulk transfer, not everything a
+person can do at a keyboard and screen. MeshRMM can't prevent these:
+
+- Typing any text key by key with `sessions.control`. To the Agent, software
+  or a keyboard on the technician's computer that types its clipboard as
+  keystrokes looks the same as a person typing.
+- Reading, photographing or recording what the screen shows.
+- Writing text in [chat](#chat), which the device's user can copy.
+- With control, using the device's own apps, such as its browser or a
+  terminal, to move text and files. Restrict those on the device.
 
 Outside the session's channels, everything keeps its own permission, which
 the server checks: the [toolbox](toolbox.md) in the viewer (`scripts.run`,

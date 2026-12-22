@@ -821,13 +821,14 @@ pub fn show_notice(title: &str, message: &str) {
 
 /// Shows why the viewer stopped. Without a console, this is the only place
 /// a fatal error appears apart from the log.
-pub fn show_fatal_error(message: &str) {
+pub fn show_fatal_error(title: &str, message: &str) {
+    let title = HSTRING::from(title);
     let text = HSTRING::from(message);
     unsafe {
         MessageBoxW(
             None,
             PCWSTR(text.as_ptr()),
-            w!("MeshRMM Remote"),
+            PCWSTR(title.as_ptr()),
             MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
         )
     };

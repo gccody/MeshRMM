@@ -124,7 +124,9 @@ mod tests {
     #[test]
     fn a_cancelled_prompt_returns_without_an_answer() {
         let prompt = ApprovalPrompt {
-            question: Question::Connection,
+            question: Question::Connection {
+                refuse_unanswered: false,
+            },
             text: "Ada would like to connect.".into(),
             reason: String::new(),
             timeout: Duration::from_secs(60),
@@ -137,9 +139,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unanswered_prompt_times_out_as_accepted() {
+    fn an_unanswered_prompt_times_out() {
         let prompt = ApprovalPrompt {
-            question: Question::Connection,
+            question: Question::Connection {
+                refuse_unanswered: false,
+            },
             text: "Ada would like to connect.".into(),
             reason: "Timeout check".into(),
             timeout: Duration::from_millis(600),

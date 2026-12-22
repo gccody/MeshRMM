@@ -32,6 +32,7 @@ pub(super) fn write_command(mut writer: impl Write, command: &ParentCommand) -> 
         }
         ParentCommand::PromptConnectionApproval {
             postpone,
+            refuse_unanswered,
             text,
             reason,
             timeout_seconds,
@@ -42,6 +43,7 @@ pub(super) fn write_command(mut writer: impl Write, command: &ParentCommand) -> 
             checked_len(reason.len(), MAX_CONTROL_BYTES, "connection reason")?;
             writer.write_all(&[COMMAND_PROMPT_CONNECTION_APPROVAL])?;
             write_sized(&mut writer, postpone.as_bytes())?;
+            writer.write_all(&[u8::from(*refuse_unanswered)])?;
             write_sized(&mut writer, text.as_bytes())?;
             write_sized(&mut writer, reason.as_bytes())?;
             write_u32(&mut writer, *timeout_seconds)?;
@@ -147,6 +149,7 @@ pub(super) fn read_command(mut reader: impl Read) -> io::Result<ParentCommand> {
             let label = "connection approval text";
             Ok(ParentCommand::PromptConnectionApproval {
                 postpone: read_sized_string(&mut reader, MAX_CONTROL_BYTES, label)?,
+                refuse_unanswered: read_bool(&mut reader)?,
                 text: read_sized_string(&mut reader, MAX_CONTROL_BYTES, label)?,
                 reason: read_sized_string(&mut reader, MAX_CONTROL_BYTES, label)?,
                 timeout_seconds: read_u32(&mut reader)?,

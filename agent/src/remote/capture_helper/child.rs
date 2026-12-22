@@ -98,6 +98,7 @@ pub fn run_child() -> anyhow::Result<()> {
         }
         ParentCommand::PromptConnectionApproval {
             postpone,
+            refuse_unanswered,
             text,
             reason,
             timeout_seconds,
@@ -106,7 +107,7 @@ pub fn run_child() -> anyhow::Result<()> {
             command_rx,
             ApprovalPrompt {
                 question: if postpone.is_empty() {
-                    Question::Connection
+                    Question::Connection { refuse_unanswered }
                 } else {
                     Question::Restart { postpone }
                 },

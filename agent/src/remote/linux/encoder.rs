@@ -1416,6 +1416,10 @@ fn set_software_bitrate(encoder: &mut Encoder, bits_per_second: u32) {
 mod tests {
     use super::*;
 
+    /// When [`frame`]'s frames were captured, unlike the ones the encoder
+    /// repeats, which count as captured when they are.
+    const FRAME_TIMESTAMP_US: u64 = 7;
+
     fn frame(data: &[u8], width: u32, height: u32, layout: PixelLayout) -> RawFrame<'_> {
         RawFrame {
             data,
@@ -1423,7 +1427,7 @@ mod tests {
             height,
             stride: width as usize * 4,
             layout,
-            timestamp_us: 7,
+            timestamp_us: FRAME_TIMESTAMP_US,
         }
     }
 
@@ -1755,7 +1759,7 @@ mod tests {
         let first = receive(Duration::from_secs(5)).expect("a first frame");
         assert!(first.keyframe);
         assert_eq!(&first.data[..4], &[0, 0, 0, 1]);
-        assert_eq!(first.capture_timestamp_us, 7);
+        assert_eq!(first.capture_timestamp_us, FRAME_TIMESTAMP_US);
         units.push(first);
         // The unchanged frame is refined for a bounded time: 250 ms to 3 s,
         // by the picture's size and the bitrate; OpenH264 may skip a frame.
@@ -1890,22 +1894,33 @@ mod tests {
 
     #[test]
     fn without_hardware_only_h264_4_2_0_starts_in_software() {
-        if let Some(kind) = HARDWARE
-            .into_iter()
-            .find(|&kind| Hardware::open(kind, Codec::H264, ChromaMode::Yuv420).is_ok())
-        {
-            eprintln!("skipped: this computer has {kind:?}");
+        // Any of them starting in hardware shows that this computer has some.
+        // One failing to doesn't show that it has none: a GPU refuses a
+        // session while other tests and programs hold all it allows.
+        let in_hardware = |encoder: &VideoEncoder| {
+            let kind = encoder.profile().kind;
+            let hardware = kind != EncoderKind::OpenH264;
+            if hardware {
+                eprintln!("skipped: this computer has {kind:?}");
+            }
+            hardware
+        };
+        let encoder = start(settings(Codec::H264, ChromaMode::Yuv420, 60), None).unwrap();
+        if in_hardware(&encoder) {
             return;
         }
-        let encoder = start(settings(Codec::H264, ChromaMode::Yuv420, 60), None).unwrap();
         assert_eq!(encoder.profile(), StreamProfile::software(60, 100));
         for (codec, chroma) in [
             (Codec::H265, ChromaMode::Yuv420),
             (Codec::H265, ChromaMode::Yuv444),
             (Codec::H264, ChromaMode::Yuv444),
         ] {
-            let started = start(settings(codec, chroma, 60), None);
-            assert!(started.is_err(), "{codec:?} {chroma:?} started");
+            if let Ok(encoder) = start(settings(codec, chroma, 60), None) {
+                if in_hardware(&encoder) {
+                    return;
+                }
+                panic!("{codec:?} {chroma:?} started in software");
+            }
         }
     }
 
@@ -1975,13 +1990,19 @@ mod tests {
             let mut sizes = Vec::new();
             for data in frames {
                 encoder.submit(&frame(data, width as u32, height as u32, PixelLayout::Bgrx));
+                // A frame submitted late finds the one before it encoded again
+                // to refine it. Those aren't measured: taken for the frames
+                // submitted, they would leave some from before a bitrate
+                // change to be measured after it.
                 let unit = RECEIVER.with(|receiver| {
-                    receiver
-                        .borrow()
-                        .as_ref()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(5))
-                        .unwrap()
+                    let receiver = receiver.borrow();
+                    let receiver = receiver.as_ref().unwrap();
+                    loop {
+                        let unit = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+                        if unit.capture_timestamp_us == FRAME_TIMESTAMP_US {
+                            break unit;
+                        }
+                    }
                 });
                 if !unit.keyframe {
                     sizes.push(unit.data.len());
@@ -2003,7 +2024,9 @@ mod tests {
         drop(encoder);
         let mut low = high;
         low.bitrate_bits_per_second = 2_000_000;
-        let encoder = start_hardware(kind, low).unwrap();
+        let Some(encoder) = start_hardware(kind, low) else {
+            return;
+        };
         average(&encoder, &frames[..35]);
         let started_low = average(&encoder, &frames[35..]);
         eprintln!(
@@ -2213,19 +2236,27 @@ mod tests {
                 "{label}: modifier {modifier:#x} was refused"
             );
             encoder.request_keyframe();
+            let receive = |timeout| {
+                RECEIVER.with(|receiver| {
+                    let receiver = receiver.borrow();
+                    receiver.as_ref().unwrap().recv_timeout(timeout).ok()
+                })
+            };
+            // However long a busy computer takes to encode it.
             let mut units = Vec::new();
-            while let Some(unit) = RECEIVER.with(|receiver| {
-                receiver
-                    .borrow()
-                    .as_ref()
-                    .and_then(|receiver| receiver.recv_timeout(Duration::from_millis(700)).ok())
-            }) {
-                units.push(unit);
+            while units
+                .last()
+                .is_none_or(|unit: &EncodedAccessUnit| !unit.keyframe)
+            {
+                units.push(receive(Duration::from_secs(30)).unwrap_or_else(|| {
+                    panic!(
+                        "{label}: no keyframe for modifier {modifier:#x}, {} frames",
+                        units.len()
+                    )
+                }));
             }
-            let keyframe = units
-                .iter()
-                .position(|unit| unit.keyframe)
-                .unwrap_or_else(|| panic!("{label}: no keyframe for modifier {modifier:#x}"));
+            let keyframe = units.len() - 1;
+            units.extend(std::iter::from_fn(|| receive(Duration::from_millis(700))));
             let pictures = decode_like_the_linux_viewer(&units[keyframe..]);
             let (size, luma) = pictures.last().expect("the stream decodes");
             assert_eq!(*size, (width, height), "{label}");

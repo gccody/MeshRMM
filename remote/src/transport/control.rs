@@ -400,7 +400,7 @@ fn install_close_handler(
                 tracing::info!("viewer control data channel closed during viewer shutdown");
                 return;
             }
-            tracing::error!("viewer control data channel closed while video was active");
+            tracing::warn!("viewer control data channel closed while video was active");
             let _ = presentation_failure
                 .send("remote input/control channel closed while video was still active".into());
         })

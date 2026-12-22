@@ -1,5 +1,6 @@
 use super::connecting::show_connecting_window;
 use super::*;
+use crate::errors::Closing;
 use objc2_app_kit::NSMenu;
 
 struct AppDelegateIvars {
@@ -149,13 +150,12 @@ fn end_after(timeout: Duration, reason: &'static str) {
     }
 }
 
-fn show_connection_error(mtm: MainThreadMarker, error: &str) {
-    tracing::error!(%error, "showing macOS viewer connection error");
+fn show_closing(mtm: MainThreadMarker, closing: &Closing) {
     close_connecting_window();
     activate_application(mtm);
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str("Remote connection failed"));
-    alert.setInformativeText(&NSString::from_str(error));
+    alert.setMessageText(&NSString::from_str(closing.title()));
+    alert.setInformativeText(&NSString::from_str(&closing.message));
     alert.runModal();
 }
 
@@ -201,24 +201,23 @@ where
         .spawn(move || {
             let deep_link = receive_launch_link(deep_link_rx, has_command_line_session);
             let result = network(deep_link);
-            match &result {
-                Ok(()) => tracing::info!("macOS viewer network session finished cleanly"),
-                Err(error) => {
-                    tracing::error!(error = ?error, "macOS viewer network session failed")
-                }
+            if result.is_ok() {
+                tracing::info!("macOS viewer network session finished cleanly");
             }
-            let error = result.as_ref().err().map(crate::errors::user_message);
-            let _ = result_tx.send(result);
+            let closing = result.as_ref().err().map(Closing::after);
+            // An ended session is no failure of the viewer's.
+            let ended = closing.as_ref().is_some_and(|closing| closing.ended);
+            let _ = result_tx.send(if ended { Ok(()) } else { result });
             DispatchQueue::main().exec_async(move || {
                 SESSION_RUNNING.store(false, Ordering::Release);
                 if let Some(mtm) = MainThreadMarker::new() {
                     // A replaced session starts its successor instead of
                     // reporting how its own cleanup went.
                     let replaced = launch_replacement();
-                    match error.as_deref() {
-                        Some(error) if !replaced => {
-                            show_connection_error(mtm, error);
-                            // A link opened while the error was shown.
+                    match &closing {
+                        Some(closing) if !replaced => {
+                            show_closing(mtm, closing);
+                            // A link opened while it was shown.
                             launch_replacement();
                         }
                         _ => close_connecting_window(),

@@ -42,6 +42,7 @@ const company = {
   connection_approval_message: "{user_name} asks to connect.",
   connection_approval_timeout_seconds: 45,
   connection_approval_lock_idle_seconds: 0,
+  connection_approval_refuse_unanswered: true,
   update_scan_interval_hours: 12,
   terminal_idle_timeout_minutes: 60,
   file_transfer_limit_mb: 1024,
@@ -69,6 +70,7 @@ test("drafts start from the saved settings, or the defaults before they load", (
     connectionApprovalMessage: "{user_name} asks to connect.",
     connectionApprovalTimeoutSeconds: 45,
     connectionApprovalLockIdleSeconds: 0,
+    connectionApprovalRefuseUnanswered: true,
     updateScanIntervalHours: 12,
     terminalIdleTimeoutMinutes: 60,
     fileTransferLimitMb: 1024,
@@ -94,6 +96,7 @@ test("drafts start from the saved settings, or the defaults before they load", (
     connectionApprovalMessage: DEFAULT_CONNECTION_APPROVAL_MESSAGE,
     connectionApprovalTimeoutSeconds: 30,
     connectionApprovalLockIdleSeconds: 60,
+    connectionApprovalRefuseUnanswered: false,
     updateScanIntervalHours: 24,
     terminalIdleTimeoutMinutes: 30,
     fileTransferLimitMb: 4096,
@@ -129,6 +132,7 @@ test("saving is offered only when a draft differs from the saved settings", () =
     { connectionApprovalMessage: "Hello" },
     { connectionApprovalTimeoutSeconds: 30 },
     { connectionApprovalLockIdleSeconds: 60 },
+    { connectionApprovalRefuseUnanswered: false },
   ]) {
     assert.equal(draftMatchesSettings({ ...draft, ...change }, company), false, JSON.stringify(change));
   }
@@ -202,6 +206,7 @@ test("the saved body uses the server's field names", () => {
     connection_approval_message: "{user_name} asks to connect.",
     connection_approval_timeout_seconds: 45,
     connection_approval_lock_idle_seconds: 0,
+    connection_approval_refuse_unanswered: true,
     update_scan_interval_hours: 12,
     terminal_idle_timeout_minutes: 60,
     file_transfer_limit_mb: 1024,

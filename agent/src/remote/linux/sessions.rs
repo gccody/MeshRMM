@@ -85,6 +85,15 @@ const SESSION_VARIABLES: &[&str] = &[
     "LC_CTYPE",
 ];
 
+/// The session variables a helper that started before its desktop set them is
+/// started again for: without them it has no clipboard on GNOME, which is
+/// reached through Xwayland, or doesn't know which desktop it is in.
+const DESKTOP_VARIABLES: &[&str] = &["DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "SWAYSOCK"];
+/// How long a new session's helper is checked for variables it lacks. A
+/// desktop sets them while it starts; later ones are not worth interrupting a
+/// remote session for.
+const DESKTOP_STARTS_WITHIN: Duration = Duration::from_secs(120);
+
 /// The console session's ID, as the supervisor last saw it.
 static CONSOLE: Mutex<Option<String>> = Mutex::new(None);
 
@@ -606,6 +615,7 @@ pub(crate) fn supervise() -> anyhow::Result<()> {
                 registry,
                 executable,
                 helpers: HashMap::new(),
+                first_started: HashMap::new(),
                 failed: HashMap::new(),
             };
             loop {
@@ -624,6 +634,8 @@ struct Helper {
     /// The session it is offered as, for a session with a display server of
     /// its own.
     offered: Option<DesktopSession>,
+    /// The session's variables it was started with.
+    environment: HashMap<String, String>,
     child: Child,
     connection: Arc<Mutex<Option<Arc<Connection>>>>,
 }
@@ -633,6 +645,8 @@ struct Supervisor {
     registry: Arc<Registry>,
     executable: PathBuf,
     helpers: HashMap<String, Helper>,
+    /// When each session's first helper started.
+    first_started: HashMap<String, Instant>,
     /// When each session's helper last stopped or failed to start.
     failed: HashMap<String, Instant>,
 }
@@ -721,8 +735,14 @@ impl Supervisor {
         });
         self.failed
             .retain(|id, _| sessions.iter().any(|(session, _)| session.id == *id));
+        self.first_started
+            .retain(|id, _| sessions.iter().any(|(session, _)| session.id == *id));
 
         for (session, offered) in sessions {
+            let server = servers.iter().find(|server| {
+                session.kind == "x11" && same_display(&server.display, &session.display)
+            });
+            self.stop_if_started_too_early(&session, server);
             if self.helpers.contains_key(&session.id)
                 || self
                     .failed
@@ -731,12 +751,12 @@ impl Supervisor {
             {
                 continue;
             }
-            let server = servers.iter().find(|server| {
-                session.kind == "x11" && same_display(&server.display, &session.display)
-            });
             match self.start(&session, offered, server) {
                 Ok(Some(helper)) => {
                     self.failed.remove(&session.id);
+                    self.first_started
+                        .entry(session.id.clone())
+                        .or_insert_with(Instant::now);
                     self.helpers.insert(session.id.clone(), helper);
                 }
                 // The display server is not up yet.
@@ -748,6 +768,33 @@ impl Supervisor {
             }
         }
         Ok(())
+    }
+
+    /// Stops `session`'s helper if it started before the desktop had set the
+    /// variables it needs, now that it has: a Wayland session's socket is
+    /// there before the first process that names its Xwayland. The helper is
+    /// then started again with them.
+    fn stop_if_started_too_early(&mut self, session: &Session, server: Option<&XServer>) {
+        if self
+            .first_started
+            .get(&session.id)
+            .is_none_or(|started| started.elapsed() > DESKTOP_STARTS_WITHIN)
+        {
+            return;
+        }
+        let Some(helper) = self.helpers.get_mut(&session.id) else {
+            return;
+        };
+        let gained = session_environment(session, server)
+            .map(|now| gained_variables(&helper.environment, &now))
+            .unwrap_or_default();
+        if gained.is_empty() {
+            return;
+        }
+        tracing::info!(session = %session.id, user = %session.user, ?gained, "the desktop has started since its session helper; starting the helper again");
+        let _ = helper.child.kill();
+        let _ = helper.child.wait();
+        self.helpers.remove(&session.id);
     }
 
     /// Starts `session`'s helper, or returns `None` while the session's
@@ -833,6 +880,7 @@ impl Supervisor {
         Ok(Some(Helper {
             session: session.clone(),
             offered,
+            environment,
             child,
             connection,
         }))
@@ -1078,6 +1126,19 @@ fn session_environment(
     Some(chosen)
 }
 
+/// The desktop's variables that `now` has and a helper started with `given`
+/// lacks.
+fn gained_variables(
+    given: &HashMap<String, String>,
+    now: &HashMap<String, String>,
+) -> Vec<&'static str> {
+    DESKTOP_VARIABLES
+        .iter()
+        .copied()
+        .filter(|name| now.contains_key(*name) && !given.contains_key(*name))
+        .collect()
+}
+
 /// The best ranked of the session's `candidates`, each naming the display in
 /// `needed`, with the session variables it lacks taken from the others on
 /// the same display, best ranked first. A process started early in the
@@ -1298,6 +1359,24 @@ mod tests {
             "nothing comes from another display"
         );
         assert!(most_telling(Vec::new(), "WAYLAND_DISPLAY").is_none());
+    }
+
+    #[test]
+    fn a_helper_started_before_its_desktop_lacks_what_the_desktop_set_since() {
+        let socket_only = environment(&[("WAYLAND_DISPLAY", "wayland-0")]);
+        let desktop = environment(&[
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("DISPLAY", ":0"),
+            ("XAUTHORITY", "/run/user/1000/.mutter-Xwaylandauth.X"),
+            ("LANG", "en_US.UTF-8"),
+        ]);
+        assert_eq!(
+            gained_variables(&socket_only, &desktop),
+            ["DISPLAY", "XAUTHORITY"]
+        );
+        // A desktop without Xwayland, and one whose processes have gone.
+        assert!(gained_variables(&socket_only, &socket_only).is_empty());
+        assert!(gained_variables(&desktop, &socket_only).is_empty());
     }
 
     #[test]

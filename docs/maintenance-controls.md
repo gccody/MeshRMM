@@ -118,19 +118,32 @@ focus when it opens, so typing in another window cannot answer it. Once
 clicked, Tab moves between the buttons, Enter or Space presses the focused
 one, and Escape or closing the prompt denies the connection.
 
-Until the user answers, the technician's viewer shows that it is waiting and
-how long until the connection goes ahead; nothing is captured or streamed. A
-denial ends the session and the viewer says the user declined; it does not
-retry. The connection is accepted without an answer when:
+Until the user answers, the technician's viewer shows that it is waiting, how
+long for, and what happens then; nothing is captured or streamed. A denial
+ends the session and the viewer says the user declined; it does not retry.
+
+**When nobody answers** decides what happens without an answer:
+
+- **Connect anyway** (the default) accepts the connection. It suits computers
+  that often have nobody at them.
+- **Refuse the connection** ends the session, and the viewer says that nobody
+  answered. It does not retry. The prompt then says "Refuses automatically in
+  30 seconds." With this choice, a technician can connect only while someone is
+  there to accept: not to a server nobody sits at, a login screen, or a
+  computer left locked.
+
+It applies when:
 
 - **Nobody answers in time.** The administrator sets the time, from 5 to 300
   seconds (30 by default).
-- **The computer has been sitting at the lock screen.** The administrator sets
-  how long it must have had no keyboard or mouse input, from 0 to 3600 seconds
-  (60 by default). A console nobody is signed in to counts as locked. With 0,
-  a locked computer accepts at once. A computer locked more recently keeps
-  asking, on the user's desktop, until it has been idle that long, the user
-  unlocks it and answers, or the time runs out.
+- **The computer has been sitting at the lock screen**, so nobody is there to
+  ask. The administrator sets how long it must have had no keyboard or mouse
+  input, from 0 to 3600 seconds (60 by default). A console nobody is signed in
+  to counts as locked. With 0, a locked computer doesn't wait. A computer
+  locked more recently keeps asking, on the user's desktop, until it has been
+  idle that long, the user unlocks it and answers, or the time runs out. This
+  setting only shortens the wait: it never connects when **When nobody
+  answers** is **Refuse the connection**.
 
 A session that answers the user's own [request for
 help](request-help.md#connecting-from-a-request) doesn't ask at all.
@@ -142,8 +155,8 @@ control the screen. It has no per-session or viewer override: the server resolve
 and sends it only in the authenticated Agent session request.
 The reason is stored with the one-time handoff, recorded in the
 `remote.handoff_create` audit event, and kept in the session record. Viewer
-reconnects and resumes of the same session do not ask again; a session the user
-declined stays declined. As a service, the Agent shows the prompt from a
+reconnects and resumes of the same session do not ask again; a session that
+was declined or not answered stays refused. As a service, the Agent shows the prompt from a
 separate LocalSystem helper on the console's desktop, which also measures the
 session's input idle time.
 
