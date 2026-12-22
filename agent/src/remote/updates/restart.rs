@@ -992,7 +992,7 @@ mod tests {
         // Nobody comes back after signing out.
         lock(&desk.0).signed_in = false;
         until("handed over", || !lock(&desk.0).scheduled.is_empty());
-        assert!(!file.exists());
+        until("forgotten", || !file.exists());
     }
 
     #[test]

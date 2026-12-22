@@ -90,7 +90,15 @@ pub fn read_passphrase(path: &Path) -> anyhow::Result<SecretString> {
 /// however it does.
 #[derive(Debug)]
 pub struct Lock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for Lock {
+    /// Closing the file isn't enough: a program being started at that moment
+    /// has a copy of it for an instant, which would keep the lock.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// `None` if another process, or another part of this one, holds it. The
@@ -106,7 +114,7 @@ fn lock(path: &Path) -> anyhow::Result<Option<Lock>> {
             tracing::warn!(path = %path.display(), %error, "could not lock the data directory");
         }
     }
-    Ok(Some(Lock { _file: file }))
+    Ok(Some(Lock { file }))
 }
 
 /// Held by a running server, and by a restore, which needs it stopped.
