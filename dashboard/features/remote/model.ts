@@ -359,6 +359,8 @@ export function signalErrorText(message: string, code: string | undefined): stri
       return "The device couldn’t capture its screen.";
     case "sign_in_required":
       return "The device is at its sign-in screen, which its desktop doesn’t let MeshRMM show. Someone has to sign in at the device before you connect.";
+    case "screen_recording_denied":
+      return "The Mac doesn’t let MeshRMM Agent record its screen. Someone at the Mac has to allow it in System Settings, under Privacy & Security > Screen & System Audio Recording, and choose Quit & Reopen.";
     default: {
       const text = message.trim();
       if (!text) return "The device ended the session.";

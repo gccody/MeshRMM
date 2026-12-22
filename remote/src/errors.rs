@@ -234,6 +234,11 @@ pub fn user_message(error: &anyhow::Error) -> String {
         Cause::Session(FailureKind::AgentReported(Some(SignalErrorCode::SignInRequired))) => {
             "The remote computer is at its sign-in screen, which its desktop doesn't let MeshRMM show. Someone has to sign in at the computer before you connect."
         }
+        Cause::Session(FailureKind::AgentReported(Some(
+            SignalErrorCode::ScreenRecordingDenied,
+        ))) => {
+            "The remote Mac doesn't let MeshRMM Agent record its screen. Someone at the Mac has to allow it in System Settings, under Privacy & Security > Screen & System Audio Recording, and choose Quit & Reopen."
+        }
         Cause::Session(FailureKind::AgentReported(Some(SignalErrorCode::IdentityMismatch))) => {
             // The receiver turns this code into an identity error; kept for completeness.
             "The device's identity did not match the identity this viewer trusts, so the connection was stopped. If the device was reinstalled, trust its new identity first."
@@ -375,6 +380,7 @@ mod tests {
             FailureKind::AgentReported(Some(SignalErrorCode::ConnectionDeclined)),
             FailureKind::AgentReported(Some(SignalErrorCode::ConnectionUnanswered)),
             FailureKind::AgentReported(Some(SignalErrorCode::SignInRequired)),
+            FailureKind::AgentReported(Some(SignalErrorCode::ScreenRecordingDenied)),
             FailureKind::AgentReported(Some(SignalErrorCode::Unknown)),
         ];
         for kind in kinds {
@@ -409,6 +415,10 @@ mod tests {
             (
                 FailureKind::AgentReported(Some(SignalErrorCode::ConnectionUnanswered)),
                 "Nobody at the remote computer answered",
+            ),
+            (
+                FailureKind::AgentReported(Some(SignalErrorCode::ScreenRecordingDenied)),
+                "Screen & System Audio Recording",
             ),
         ] {
             let message = user_message(&SessionFailure::new(kind, "technical detail").into());

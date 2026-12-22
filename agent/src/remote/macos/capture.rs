@@ -707,7 +707,8 @@ pub(crate) fn content_filter(
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } != 0 && !CGPreflightScreenCaptureAccess() {
         bail!(
-            "the MeshRMM Agent is not allowed to record the screen; allow it under Screen & System Audio Recording in System Settings"
+            "the MeshRMM Agent {}; allow it under Screen & System Audio Recording in System Settings",
+            crate::remote::sender_failure::SCREEN_RECORDING_DENIED
         );
     }
     let excluded = excluded.to_vec();

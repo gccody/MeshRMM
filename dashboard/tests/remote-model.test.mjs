@@ -340,3 +340,8 @@ test("a device at its sign-in screen says so", () => {
   assert.match(signalErrorText("the device shows its sign-in screen", "sign_in_required"), /sign-in screen.*Someone has to sign in at the device/);
   assert.equal(disposition({ kind: "agent", message: "", code: "sign_in_required" }, true, 0, 0), "retry");
 });
+
+test("a Mac that doesn't let the Agent record its screen says so", () => {
+  assert.match(signalErrorText("not allowed", "screen_recording_denied"), /Someone at the Mac has to allow it in System Settings/);
+  assert.equal(disposition({ kind: "agent", message: "", code: "screen_recording_denied" }, true, 0, 0), "retry");
+});

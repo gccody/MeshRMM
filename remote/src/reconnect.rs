@@ -375,6 +375,7 @@ mod tests {
         for code in [
             SignalErrorCode::CaptureUnavailable,
             SignalErrorCode::SignInRequired,
+            SignalErrorCode::ScreenRecordingDenied,
             SignalErrorCode::Unknown,
         ] {
             assert_eq!(

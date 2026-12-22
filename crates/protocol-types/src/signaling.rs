@@ -456,6 +456,9 @@ pub enum SignalErrorCode {
     /// capture; someone has to sign in at the device. Retried, as someone
     /// may.
     SignInRequired,
+    /// The Mac's user hasn't allowed the Agent to record the screen. Retried,
+    /// as they may.
+    ScreenRecordingDenied,
     /// A code added by a newer peer.
     #[serde(other)]
     Unknown,
@@ -914,6 +917,7 @@ mod tests {
             SignalErrorCode::ConnectionDeclined,
             SignalErrorCode::ConnectionUnanswered,
             SignalErrorCode::SignInRequired,
+            SignalErrorCode::ScreenRecordingDenied,
         ] {
             let message = SignalMessage::Error {
                 message: String::new(),

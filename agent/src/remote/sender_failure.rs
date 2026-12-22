@@ -23,6 +23,10 @@ const ENCODER_UNAVAILABLE: [&str; 3] = [
     "no hardware encoder for",
 ];
 
+/// What macOS' refusal to let the Agent record the screen says, for the same
+/// reason.
+pub(crate) const SCREEN_RECORDING_DENIED: &str = "is not allowed to record the screen";
+
 /// A failure with a code the viewer acts on.
 #[derive(Debug)]
 pub struct CodedSenderError {
@@ -99,6 +103,8 @@ pub fn initial_start_error(error: anyhow::Error) -> anyhow::Error {
         SignalErrorCode::VideoEncoderUnavailable
     } else if error.downcast_ref::<SignInScreen>().is_some() {
         SignalErrorCode::SignInRequired
+    } else if format!("{error:#}").contains(SCREEN_RECORDING_DENIED) {
+        SignalErrorCode::ScreenRecordingDenied
     } else {
         SignalErrorCode::CaptureUnavailable
     };
@@ -249,6 +255,12 @@ mod tests {
         assert_eq!(
             code(&initial_start_error(at_sign_in)),
             Some(SignalErrorCode::SignInRequired)
+        );
+        let refused = anyhow::anyhow!("the MeshRMM Agent {SCREEN_RECORDING_DENIED}; allow it")
+            .context("could not start the screen capture");
+        assert_eq!(
+            code(&initial_start_error(refused)),
+            Some(SignalErrorCode::ScreenRecordingDenied)
         );
     }
 
