@@ -86,6 +86,54 @@ pub struct When {
 }
 
 impl When {
+    /// From what requests and the database hold: `HH:MM`, an ISO weekday or
+    /// a day of the month as `kind` needs, and an IANA time zone.
+    pub fn parse(
+        kind: FrequencyKind,
+        time: &str,
+        weekday: Option<u8>,
+        day_of_month: Option<u32>,
+        zone: &str,
+    ) -> Result<Self, String> {
+        let zone = schedule::parse_zone(zone).ok_or("choose a time zone such as Europe/London")?;
+        let time = schedule::parse_time_of_day(time)
+            .ok_or("the time must be HH:MM, from 00:00 to 23:59")?;
+        let frequency = match kind {
+            FrequencyKind::Daily => Frequency::Daily,
+            FrequencyKind::Weekly => match weekday {
+                Some(day @ 1..=7) => Frequency::Weekly(day),
+                _ => return Err("choose the day of the week it runs on".to_owned()),
+            },
+            FrequencyKind::Monthly => match day_of_month {
+                Some(day @ 1..=MAX_DAY_OF_MONTH) => Frequency::Monthly(day),
+                _ => {
+                    return Err(format!(
+                        "choose a day of the month from 1 to {MAX_DAY_OF_MONTH}"
+                    ));
+                }
+            },
+        };
+        Ok(Self {
+            frequency,
+            time,
+            zone,
+        })
+    }
+
+    pub fn weekday(&self) -> Option<u8> {
+        match self.frequency {
+            Frequency::Weekly(day) => Some(day),
+            _ => None,
+        }
+    }
+
+    pub fn day_of_month(&self) -> Option<u32> {
+        match self.frequency {
+            Frequency::Monthly(day) => Some(day),
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> FrequencyKind {
         match self.frequency {
             Frequency::Daily => FrequencyKind::Daily,
@@ -213,25 +261,14 @@ impl ScheduleInput {
                 "devices count as not seen after 1 to {MAX_STALE_DAYS} days"
             )));
         }
-        let zone = schedule::parse_zone(&self.time_zone)
-            .ok_or_else(|| invalid("choose a time zone such as Europe/London"))?;
-        let time = schedule::parse_time_of_day(&self.time)
-            .ok_or_else(|| invalid("the time must be HH:MM, from 00:00 to 23:59"))?;
-        let frequency = match self.frequency {
-            FrequencyKind::Daily => Frequency::Daily,
-            FrequencyKind::Weekly => match self.weekday {
-                Some(day @ 1..=7) => Frequency::Weekly(day),
-                _ => return Err(invalid("choose the day of the week it runs on")),
-            },
-            FrequencyKind::Monthly => match self.day_of_month {
-                Some(day @ 1..=MAX_DAY_OF_MONTH) => Frequency::Monthly(day),
-                _ => {
-                    return Err(invalid(format!(
-                        "choose a day of the month from 1 to {MAX_DAY_OF_MONTH}"
-                    )));
-                }
-            },
-        };
+        let when = When::parse(
+            self.frequency,
+            &self.time,
+            self.weekday,
+            self.day_of_month,
+            &self.time_zone,
+        )
+        .map_err(invalid)?;
         let scope = Scope::from_input(ScopeInput {
             target: self.target,
             company_ids: self.company_ids,
@@ -269,11 +306,7 @@ impl ScheduleInput {
             scope,
             period: self.period,
             stale_days: self.stale_days,
-            when: When {
-                frequency,
-                time,
-                zone,
-            },
+            when,
             user_ids,
             emails,
         })
@@ -344,8 +377,8 @@ impl Schedule {
             "stale_days": valid.stale_days,
             "frequency": valid.when.kind(),
             "time": schedule::format_time_of_day(valid.when.time),
-            "weekday": match valid.when.frequency { Frequency::Weekly(day) => Some(day), _ => None },
-            "day_of_month": match valid.when.frequency { Frequency::Monthly(day) => Some(day), _ => None },
+            "weekday": valid.when.weekday(),
+            "day_of_month": valid.when.day_of_month(),
             "time_zone": valid.when.zone.name(),
             "user_ids": valid.user_ids,
             "emails": valid.emails,

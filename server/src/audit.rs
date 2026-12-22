@@ -49,6 +49,16 @@ impl Actor {
         }
     }
 
+    /// The server acting on its own, such as its backup schedule.
+    pub fn server(label: &str) -> Self {
+        Self {
+            user_id: None,
+            label: label.to_owned(),
+            ip: None,
+            api_token: None,
+        }
+    }
+
     pub fn cli() -> Self {
         Self {
             user_id: None,
@@ -179,6 +189,14 @@ impl<'a> Target<'a> {
         Self {
             kind: "api_token",
             id,
+        }
+    }
+
+    /// A backup of the server, by its file name.
+    pub fn backup(name: &'a str) -> Self {
+        Self {
+            kind: "backup",
+            id: name,
         }
     }
 

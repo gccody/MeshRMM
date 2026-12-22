@@ -57,7 +57,8 @@ const READER_CACHE_KIB: i64 = 8 * 1024;
 /// address space rather than memory of each connection's own.
 const MMAP_BYTES: i64 = 256 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Backend {
     Sqlite,
     Postgres,
@@ -78,6 +79,14 @@ impl Backend {
             .map(|migration| migration.version)
             .max()
             .unwrap_or_default()
+    }
+
+    /// Whether this build ships a migration unchanged, going by its checksum
+    /// as hex.
+    pub fn ships(self, version: i64, checksum: &str) -> bool {
+        self.migrator().iter().any(|known| {
+            known.version == version && crate::secrets::hex(&known.checksum) == checksum
+        })
     }
 }
 
@@ -308,6 +317,19 @@ impl Database {
             Err(sqlx::Error::Database(error)) if is_missing_table(error.as_ref()) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// The migrations applied to the database, each with its checksum.
+    pub async fn applied_migrations(&self) -> Result<Vec<(i64, Vec<u8>)>> {
+        self.fetch_all(
+            &Query::select()
+                .columns([SqlxMigrations::Version, SqlxMigrations::Checksum])
+                .from(SqlxMigrations::Table)
+                .and_where(Expr::col(SqlxMigrations::Success).eq(true))
+                .order_by(SqlxMigrations::Version, sea_query::Order::Asc)
+                .to_owned(),
+        )
+        .await
     }
 
     /// Executes a statement and returns the number of rows it affected.

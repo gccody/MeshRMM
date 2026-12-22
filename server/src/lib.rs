@@ -12,6 +12,7 @@ pub mod audit;
 pub mod audit_export;
 pub mod auth;
 pub mod automation;
+pub mod backups;
 pub mod config;
 pub mod credentials;
 pub mod custom_fields;
@@ -81,6 +82,7 @@ pub fn install_crypto_provider() {
 /// Opens the data directory and database, then builds the application state.
 pub async fn prepare(config: Config) -> anyhow::Result<AppState> {
     secrets::ensure_data_dir(&config.data_dir)?;
+    backups::restore::ensure_complete(&config.data_dir)?;
     let instance_key = InstanceKey::load_or_create(&config.data_dir)?;
     let storage = Storage::open(&config.data_dir)?;
     let database = Database::connect_with(&config.database_url(), config.database_limits()).await?;
@@ -121,6 +123,7 @@ pub async fn prepare(config: Config) -> anyhow::Result<AppState> {
         updates: updates::Engine::default(),
         wake: wake::Engine::default(),
         reports: reports::Engine::default(),
+        backups: backups::Engine::default(),
         maintenance_windows,
         audit_exports,
         sessions: Sessions::new(Timeouts::new(idle)),
@@ -163,6 +166,13 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         "starting the MeshRMM server"
     );
     serve::warn_about_open_file_limit();
+    secrets::ensure_data_dir(&config.data_dir)?;
+    let _lock = backups::lock_data_dir(&config.data_dir)?.with_context(|| {
+        format!(
+            "another server is running on {}, or a backup is being restored into it",
+            config.data_dir.display()
+        )
+    })?;
     let state = prepare(config).await?;
     state.downloads.warn_about_problems();
     state.downloads.start_signing();
@@ -193,6 +203,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let reporting = reports::spawn(state.clone());
     let windows = maintenance_windows::spawn(state.clone());
     let exporting_audit = audit_export::spawn(state.clone());
+    let backing_up = backups::spawn(state.clone());
     let storing_metrics = state.metrics.spawn_writer();
     let handle = Handle::<serve::Endpoint>::new();
     tokio::spawn({
@@ -220,6 +231,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     reporting.abort();
     windows.abort();
     exporting_audit.abort();
+    backing_up.abort();
     // Before the database closes, so the finished minutes waiting are kept.
     storing_metrics.stop().await;
     state.turn.stop().await;
@@ -341,6 +353,7 @@ pub async fn check(config: Config) -> anyhow::Result<()> {
             .with_context(|| format!("audit_export.{name}"))?;
         println!("audit events will be exported to {destination} ({name})");
     }
+    backups::restore::check_config(&config).await?;
     let url = config.database_url();
     if let Some(path) = db::sqlite_path(&url)?
         && !path.exists()

@@ -354,7 +354,7 @@ fn partial_path(path: &Path) -> PathBuf {
 
 /// Creates a file only the server's user can read, and its folder if that is
 /// missing, as a thumbnail's is on its first write.
-fn create_private(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn create_private(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

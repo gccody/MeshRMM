@@ -49,6 +49,8 @@ export const AUDIT_CATEGORIES: readonly { prefix: string; label: string }[] = [
   { prefix: "invitation.", label: "Invitations" },
   { prefix: "role.", label: "Roles" },
   { prefix: "settings.", label: "Settings" },
+  { prefix: "backup.", label: "Backups" },
+  { prefix: "backup_settings.", label: "Backup settings" },
   { prefix: "scim.", label: "Directory sync" },
   { prefix: "agent.", label: "Devices" },
   { prefix: "agent_installer.", label: "Enrollment" },
@@ -195,6 +197,10 @@ const ACTION_LABELS: Record<string, string> = {
   "report_schedule.create": "Created a report schedule",
   "report_schedule.update": "Changed a report schedule",
   "report_schedule.delete": "Deleted a report schedule",
+  "backup.create": "Backed up the server",
+  "backup.fail": "Failed to back up the server",
+  "backup.restore": "Restored the server from a backup",
+  "backup_settings.update": "Changed the backup settings",
 };
 
 // "Signed in", or the action itself for one this website doesn't know.
@@ -277,6 +283,7 @@ const TARGET_LABELS: Record<string, string> = {
   notification_channel: "Notification channel",
   report: "Report",
   report_schedule: "Report schedule",
+  backup: "Backup",
 };
 
 // `deviceNames` names devices still in the inventory, rather than their IDs.

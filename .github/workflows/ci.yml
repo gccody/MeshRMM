@@ -181,6 +181,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # The backup tests need pg_dump, pg_restore and psql at least as new as
+      # the PostgreSQL above; the runner's own are older.
+      - name: Install PostgreSQL 17's client programs
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
       - run: cargo clippy --locked -p meshrmm-server -p meshrmm-turn-stream -p meshrmm-authenticode -p meshrmm-self-update --all-targets -- -D warnings
       # The tests' data directories and SQLite databases are in memory too:
       # the server syncs its key, its database and each checkpoint to the

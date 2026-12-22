@@ -8,6 +8,7 @@ mod api_tokens;
 mod applications;
 mod audit_export;
 mod automation;
+mod backups;
 mod companies;
 mod company_scope;
 mod credentials;

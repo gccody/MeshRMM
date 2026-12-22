@@ -146,7 +146,7 @@ Small effort, high payoff.
 - **Scheduled server backups:** `VACUUM INTO` or `pg_dump` bundled with the
   instance key, encrypted with a passphrase, to a path or S3, with
   retention, a last-backup status and a `restore` command. MeshCentral has
-  `autoBackup`. Today backups are manual (`docs/self-hosting.md:861-910`).
+  `autoBackup`. **Status:** done; see [backups](self-hosting.md#backups).
 - **Patch exclusions:** a KB or package blocklist per company or tag,
   auto-approval after N days, and letting the user postpone a restart a set
   number of times. NinjaOne and Level have these.

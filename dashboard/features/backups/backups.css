@@ -1,0 +1,15 @@
+/* The server's own backups: how they stand, their schedule, and the latest. */
+.backup-status { margin-bottom: 16px; padding: 16px; }
+.backup-status dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.backup-status dt { color: var(--text-muted); font-size: 12.5px; }
+.backup-status dd { margin: 4px 0 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.backup-status dd strong { font-size: 14px; font-weight: 600; }
+.backup-status dd span { color: var(--text-subtle); font-size: 12.5px; }
+.backup-settings { margin-bottom: 20px; padding: 16px; }
+.backup-settings h2, .backup-runs h2 { margin: 0 0 12px; font-size: 16px; }
+.backup-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
+.backup-fields > label { min-width: 0; }
+.backup-fields select { width: 100%; }
+.backup-settings .picker-list .field-help { margin-top: 8px; }
+.backup-actions { margin-top: 14px; display: flex; gap: 8px; }
+.backup-name { overflow-wrap: anywhere; }

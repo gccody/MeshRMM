@@ -30,6 +30,9 @@ if ! getent passwd meshrmm >/dev/null; then
     useradd --system --gid meshrmm --home-dir /var/lib/meshrmm --no-create-home \
         --shell /usr/sbin/nologin --comment "MeshRMM server" meshrmm
 fi
+# systemd would make it when the server first starts, but a backup can be
+# restored before that.
+install -d -m 0700 -o meshrmm -g meshrmm /var/lib/meshrmm
 
 install -D -m 0755 "$HERE/bin/meshrmm-server" /usr/bin/meshrmm-server.new
 mv -f /usr/bin/meshrmm-server.new /usr/bin/meshrmm-server

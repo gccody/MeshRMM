@@ -6,7 +6,7 @@
 // Imports carry the .ts extension so node:test can load this module directly.
 import { type Account, type Permission, canAny } from "../auth/types.ts";
 
-export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools" | "remote";
+export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "backups" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools" | "remote";
 
 // The sidebar's sections, top to bottom.
 export type NavSection = "main" | "manage" | "automate" | "configure" | "admin";
@@ -52,6 +52,7 @@ export const VIEWS: Record<View, ViewSpec> = {
   roles: { path: "/roles", title: "Roles", access: ["roles.manage"] },
   authentication: { path: "/authentication", title: "Authentication", access: ["authentication.manage", "api_tokens.manage"] },
   settings: { path: "/settings", title: "Settings", access: ["settings.manage"] },
+  backups: { path: "/backups", title: "Backups", access: ["backups.manage"] },
   audit: { path: "/audit", title: "Audit log", access: ["audit.view"] },
   // After the audit log, so its readers (who see jobs too) still land on it.
   jobs: { path: "/jobs", title: "Jobs", access: JOB_ACCESS },
@@ -76,7 +77,7 @@ export const NAV_SECTIONS: readonly { id: NavSection; label: string | null; view
   { id: "manage", label: "Manage", views: ["updates", "applications", "software", "security", "local-admin-passwords"] },
   { id: "automate", label: "Automation", views: ["toolbox", "jobs", "policies", "reports"] },
   { id: "configure", label: "Configure", views: ["tags", "maintenance", "custom-fields", "deployment"] },
-  { id: "admin", label: "Administration", views: ["users", "roles", "authentication", "settings", "audit"] },
+  { id: "admin", label: "Administration", views: ["users", "roles", "authentication", "settings", "backups", "audit"] },
 ];
 
 export function canView(account: Pick<Account, "permissions" | "is_administrator"> | null, view: View) {

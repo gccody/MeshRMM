@@ -122,6 +122,28 @@ EOF
     grep -q 127.0.0.1:8080 /etc/meshrmm/server.toml
     systemctl restart meshrmm-server
     wait_healthy http://127.0.0.1:8080
+    # A backup made as root while the server runs restores to files the
+    # server's own user can read.
+    (umask 077 && echo "a passphrase for the test" > /etc/meshrmm/backup-passphrase)
+    chown meshrmm /etc/meshrmm/backup-passphrase
+    cat >> /etc/meshrmm/server.toml <<'EOF'
+[backups]
+passphrase_file = "/etc/meshrmm/backup-passphrase"
+directory = "/var/lib/meshrmm/backups"
+EOF
+    install -d -m 0700 -o meshrmm -g meshrmm /var/lib/meshrmm/backups
+    meshrmm-server check-config
+    meshrmm-server backup create
+    meshrmm-server backup verify latest
+    systemctl stop meshrmm-server
+    if meshrmm-server restore latest; then
+        echo "A restore replaced the server's data without --replace." >&2
+        exit 1
+    fi
+    meshrmm-server restore latest --replace
+    test "$(stat -c %U /var/lib/meshrmm/instance.key)" = meshrmm
+    systemctl start meshrmm-server
+    wait_healthy http://127.0.0.1:8080
     systemctl stop meshrmm-server
 }
 
@@ -143,6 +165,9 @@ test_image() {
     docker buildx build --platform "linux/$IMAGE_ARCH" --load -t meshrmm-server:package-test \
         -f "$ROOT_DIR/packaging/Dockerfile" "$OUTPUT/image"
     docker run --rm --entrypoint /usr/libexec/meshrmm/rcodesign meshrmm-server:package-test --version
+    for program in pg_dump pg_restore psql; do
+        docker run --rm --entrypoint "$program" meshrmm-server:package-test --version
+    done
     run_container
     check_downloads "$SERVER" "$OUTPUT/image/linux-$IMAGE_ARCH/share/meshrmm/downloads/artifacts.json"
     # The volume keeps the database across a new container.

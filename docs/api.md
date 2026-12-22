@@ -445,6 +445,22 @@ curl -fsS -X PATCH -H "Authorization: Bearer $MESHRMM_TOKEN" -H "Content-Type: a
 | `PATCH /v1/settings/agent-rollout` | `settings.manage`. Any of `{mode, first_percent, percent, paused}`. Percentages are 1 to 100; `percent` and `paused` apply in staged mode only (`400` otherwise). Switching to `staged` starts the current release at `first_percent`, not paused, unless the request says otherwise. Answers like `GET`; recorded as `settings.agent_rollout_update`. |
 | `POST /v1/agents/{id}/update-check` | The Agent, with its own credential: `{version}`, its version. `200` with the update manifest: naming the release when the device is offered it or has it, `{"schema_version": 3, "releases": {}}` otherwise and for a deleted device. `401 agent_unauthenticated` for any other credential, `404` without downloads. |
 
+### Backups
+
+The server's own [backups](self-hosting.md#backups).
+
+```sh
+# Fail unless the server's backups are in order.
+curl -fsS -H "Authorization: Bearer $MESHRMM_TOKEN" "$MESHRMM/v1/backups" |
+  jq -e '.standing == "ok"'
+```
+
+| Route | |
+|---|---|
+| `GET /v1/backups` | `backups.manage`, as the rest. `standing` is `ok`, `waiting` (none made yet), `failed` (the last one), `overdue` or `not_configured`; `running` the backup being made (`{started_at, requested_by}`) or `null`; `runs` the latest 20 and `last_success` the last that worked (`{id, trigger, requested_by, status, name, size_bytes, error, started_at, finished_at}`); `destinations` where they go; `settings` as below, with `next_run_at` |
+| `PUT /v1/backups/settings` | `{enabled, frequency, time, weekday, day_of_month, time_zone, retention_days, channel_ids}`. `frequency` is `daily`, `weekly` (with `weekday`, 1 for Monday to 7) or `monthly` (with `day_of_month`, 1 to 28). `400 invalid_schedule` |
+| `POST /v1/backups/run` | Backs up now, in the background: `202`, then follow `running` and `runs`. `409 backup_running` while one is made, `409 backups_not_configured` without `[backups]` in server.toml |
+
 ### Applications
 
 ```sh

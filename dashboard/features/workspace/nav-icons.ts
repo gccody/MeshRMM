@@ -3,6 +3,7 @@ import {
   Bell,
   Building2,
   CalendarClock,
+  DatabaseBackup,
   FileChartColumn,
   Fingerprint,
   KeySquare,
@@ -56,6 +57,7 @@ export const VIEW_ICONS: Record<View, LucideIcon> = {
   roles: UserCog,
   authentication: Fingerprint,
   settings: Settings,
+  backups: DatabaseBackup,
   audit: ScrollText,
   account: UserRound,
 };

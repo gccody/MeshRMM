@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use meshrmm_server::config::{self, Config};
+use meshrmm_server::{
+    backups::restore,
+    config::{self, Config},
+};
 
 #[derive(Parser)]
 #[command(
@@ -26,6 +29,45 @@ enum Command {
     /// Repair accounts when nobody can sign in to fix them.
     #[command(subcommand)]
     Admin(Admin),
+    /// Make, list and check backups of the server.
+    #[command(subcommand)]
+    Backup(Backup),
+    /// Restore the server from a backup; the server must be stopped.
+    Restore {
+        /// The backup's file, its name at a configured destination, or
+        /// `latest` for this server's newest one there.
+        backup: String,
+        /// Replace the data and database the server has already.
+        #[arg(long)]
+        replace: bool,
+        /// The file with the backup's passphrase; defaults to
+        /// backups.passphrase_file.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Backup {
+    /// Back up now, whether or not the server is running.
+    Create {
+        /// Write the backup to this new file instead of the configured
+        /// destinations.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// List the backups at the configured destinations.
+    List,
+    /// Decrypt and check a whole backup without restoring it.
+    Verify {
+        /// The backup's file, its name at a configured destination, or
+        /// `latest` for this server's newest one there.
+        backup: String,
+        /// The file with the backup's passphrase; defaults to
+        /// backups.passphrase_file.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -63,6 +105,20 @@ fn main() -> anyhow::Result<()> {
             Command::Serve => meshrmm_server::run(config).await,
             Command::CheckConfig => meshrmm_server::check(config).await,
             Command::Admin(command) => admin(config, command).await,
+            Command::Backup(command) => interruptible(backup(&config, command)).await,
+            Command::Restore {
+                backup,
+                replace,
+                passphrase_file,
+            } => {
+                interruptible(restore::restore(
+                    &config,
+                    &backup,
+                    passphrase_file.as_deref(),
+                    replace,
+                ))
+                .await
+            }
         }
     });
     // Don't wait for macOS signing, which can take an hour; the next start
@@ -87,5 +143,32 @@ async fn admin(config: Config, command: Admin) -> anyhow::Result<()> {
     };
     state.database.close().await;
     println!("{}", result?);
+    Ok(())
+}
+
+async fn backup(config: &Config, command: Backup) -> anyhow::Result<String> {
+    match command {
+        Backup::Create { output } => restore::create(config, output.as_deref()).await,
+        Backup::List => restore::list(config).await,
+        Backup::Verify {
+            backup,
+            passphrase_file,
+        } => restore::verify(config, &backup, passphrase_file.as_deref()).await,
+    }
+}
+
+/// Runs a command and prints its result. Ctrl-C drops it instead, which
+/// removes the decrypted files it was working on.
+async fn interruptible(
+    command: impl Future<Output = anyhow::Result<String>>,
+) -> anyhow::Result<()> {
+    tokio::select! {
+        result = command => println!("{}", result?),
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!("Interrupted.");
+            // At once, so that work on other threads writes nothing more.
+            std::process::exit(130);
+        }
+    }
     Ok(())
 }

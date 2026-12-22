@@ -102,6 +102,7 @@ while "Only some companies" is chosen. If one is on a limited role anyway
 | `reports.manage` | Report schedules run on any company's devices and email anyone. |
 | `users.manage`, `roles.manage` | Change who may do what everywhere. |
 | `settings.manage`, `authentication.manage` | Instance settings and sign-in policy. |
+| `backups.manage` | Backs up the whole server, and sets how long backups are kept. |
 | `api_tokens.manage` | Sees and revokes every user's tokens. |
 | `audit.view` | The audit log records every company. |
 
