@@ -174,7 +174,7 @@ async fn email_bursts_become_one_digest_and_small_ones_keep_their_order() {
         let before = app.db().counts();
         dispatch(&app, &channel, 0..200);
         let mut digests = [smtp.next().await, smtp.next().await];
-        digests.sort();
+        digests.sort_by_key(|mail| !mail.contains("To: admin@example.com"));
         quiet(&mut smtp).await;
         let writes = (app.db().counts() - before).writes;
         assert!(

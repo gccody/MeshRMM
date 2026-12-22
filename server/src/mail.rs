@@ -3,16 +3,17 @@
 //! on instead.
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
-    message::{Mailbox, MultiPart, SinglePart, header::ContentType},
+    message::{Mailbox, MessageBuilder, MultiPart, SinglePart, header::ContentType},
     transport::smtp::{
         authentication::Credentials,
         client::{Tls, TlsParameters},
         extension::ClientId,
     },
 };
+use uuid::Uuid;
 
 use crate::{http::AppState, secrets::InstanceKey, settings::Settings};
 
@@ -122,22 +123,12 @@ impl Smtp {
 
     /// Sends a plain-text message.
     pub async fn send(&self, to: &str, subject: &str, body: String) -> anyhow::Result<()> {
-        let message = Message::builder()
-            .from(self.from.clone())
-            .to(to
-                .parse()
-                .with_context(|| format!("{to} is not a valid recipient"))?)
-            .subject(subject)
+        let message = self
+            .message(to, subject)?
             .header(ContentType::TEXT_PLAIN)
             .body(body)
             .context("could not build the message")?;
-        self.transport.send(message).await.with_context(|| {
-            format!(
-                "the SMTP server {}:{} refused or failed",
-                self.host, self.port
-            )
-        })?;
-        Ok(())
+        self.transmit(message).await
     }
 
     /// Sends `email`: its text, with its HTML as the alternative and its
@@ -164,18 +155,34 @@ impl Smtp {
             ),
             None => body,
         };
-        let message = Message::builder()
+        let message = self
+            .message(to, &email.subject)?
+            .multipart(body)
+            .context("could not build the message")?;
+        self.transmit(message).await
+    }
+
+    /// The headers every message has. Mail servers such as Gmail refuse a
+    /// message without a Message-ID.
+    fn message(&self, to: &str, subject: &str) -> anyhow::Result<MessageBuilder> {
+        let id = format!("<{}@{}>", Uuid::new_v4(), self.from.email.domain());
+        Ok(Message::builder()
+            .message_id(Some(id))
             .from(self.from.clone())
             .to(to
                 .parse()
                 .with_context(|| format!("{to} is not a valid recipient"))?)
-            .subject(&email.subject)
-            .multipart(body)
-            .context("could not build the message")?;
-        self.transport.send(message).await.with_context(|| {
-            format!(
-                "the SMTP server {}:{} refused or failed",
-                self.host, self.port
+            .subject(subject))
+    }
+
+    async fn transmit(&self, message: Message) -> anyhow::Result<()> {
+        // The error's own text already includes its source, so the source
+        // isn't kept: it would be shown twice.
+        self.transport.send(message).await.map_err(|error| {
+            anyhow!(
+                "the SMTP server {}:{} refused or failed: {error}",
+                self.host,
+                self.port
             )
         })?;
         Ok(())
@@ -295,6 +302,33 @@ mod tests {
         assert_eq!(Security::parse("ssl"), None);
         assert_eq!(Security::StartTls.default_port(), 587);
         assert_eq!(Security::Tls.default_port(), 465);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_quotes_the_server_once() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"554 go away\r\n").await.unwrap();
+        });
+        let smtp = Smtp {
+            host: "127.0.0.1".to_owned(),
+            port,
+            from: "rmm@example.com".parse().unwrap(),
+            transport: AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
+                .port(port)
+                .build(),
+        };
+        let error = smtp
+            .send("ada@example.com", "Hello", "Hi".to_owned())
+            .await
+            .unwrap_err();
+        let shown = format!("{error:#}");
+        assert_eq!(shown.matches("go away").count(), 1, "{shown}");
+        assert!(shown.contains("554"), "{shown}");
     }
 
     #[test]

@@ -167,5 +167,8 @@ meshrmm-session-transport = { path = "../crates/session-transport", features = [
 meshrmm-signaling-client = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", features = ["p2p"] }
+
 [target."cfg(windows)".dev-dependencies]
 meshrmm-authenticode = { workspace = true, features = ["testing"] }

@@ -1049,6 +1049,12 @@ impl FakeSmtp {
                 .await
                 .expect("no email arrived")
                 .unwrap();
+        // Mail servers refuse messages without exactly one.
+        let ids = message
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .filter(|line| line.starts_with("Message-ID: <") && line.ends_with("@example.com>"));
+        assert_eq!(ids.count(), 1, "{message}");
         message.replace("=\n", "").replace("=3D", "=")
     }
 }
