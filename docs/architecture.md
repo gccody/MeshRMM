@@ -211,6 +211,9 @@ input.
   page in the database, and any other filter is evaluated on the rows they
   select. `rbac`: the
   permission list and roles. `audit`, `mail`.
+- `audit_export`: sends the audit log to files and syslog collectors, from
+  the database with a saved position for each. See
+  [audit log export](audit-log-export.md).
 - `api`: the `/v1` handlers, one file per area.
 - `realtime`: see below.
 - `turn`: the built-in STUN/TURN server, its per-session credentials, the

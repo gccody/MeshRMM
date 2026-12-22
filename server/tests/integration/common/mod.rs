@@ -812,6 +812,25 @@ pub async fn audit_events(app: &App, action: &str) -> Vec<meshrmm_server::audit:
     .unwrap()
 }
 
+/// Gives the audit event about `target_id` an ID and time from long ago, as
+/// one whose transaction began then and commits only now has.
+pub async fn age_audit_event(app: &App, target_id: &str) {
+    use meshrmm_server::db::tables::AuditEvents;
+    use sea_query::{Expr, ExprTrait, Query};
+
+    app.db()
+        .execute(
+            &Query::update()
+                .table(AuditEvents::Table)
+                .value(AuditEvents::Id, "00000000-0000-7000-8000-000000000000")
+                .value(AuditEvents::CreatedAt, 1)
+                .and_where(Expr::col(AuditEvents::TargetId).eq(target_id))
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+}
+
 /// Makes the database refuse every `event` (`INSERT`, `UPDATE` or `DELETE`)
 /// on `table`, as a write failing under load would, or with `refuse` false
 /// accept them again. It runs over a connection of its own, so the app's

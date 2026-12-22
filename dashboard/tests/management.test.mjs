@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defaultPasskeyName, twoFactorSummary } from "../features/account/model.ts";
-import { actionLabel, eventLabel, targetLabel } from "../features/audit/model.ts";
+import { actionLabel, eventLabel, outputState, targetLabel } from "../features/audit/model.ts";
 import { ssoForm, ssoFormProblem, ssoUpdate } from "../features/authentication/model.ts";
 import { canEverywhere } from "../features/auth/types.ts";
 import { companyScopeLabel, grantableOnSomeCompanies, groupPermissions, savedPermissions } from "../features/roles/permissions.ts";
@@ -10,6 +10,12 @@ import { groupRoleLabel, matchesUser, sortRoles, sortUsers } from "../features/u
 import { describeUserAgent, formatRelative } from "../lib/format.ts";
 
 const holding = (...permissions) => (permission) => permissions.includes(permission);
+
+test("an audit log output is failing, sending or up to date", () => {
+  assert.equal(outputState({ pending: 0, error: null }).label, "Up to date");
+  assert.equal(outputState({ pending: 3, error: null }).label, "Sending");
+  assert.equal(outputState({ pending: 3, error: "connection refused" }).label, "Failing");
+});
 
 test("the toolbox follows the use and manage permissions of each kind", () => {
   const runner = toolboxAccess(holding("scripts.run"));

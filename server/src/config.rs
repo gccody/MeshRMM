@@ -4,6 +4,7 @@
 //! An environment variable names a key path with `__` between levels, e.g.
 //! `MESHRMM_TLS__MODE=proxy` or `MESHRMM_DATABASE__URL=postgres://...`.
 use std::{
+    collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     time::Duration,
@@ -18,7 +19,7 @@ use ipnet::IpNet;
 use serde::Deserialize;
 use url::{Host, Url};
 
-use crate::db;
+use crate::{audit_export, db};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/meshrmm/server.toml";
 const DEFAULT_DATA_DIR: &str = "/var/lib/meshrmm";
@@ -51,6 +52,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "remote",
     "turn",
     "log",
+    "audit_export",
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -77,6 +79,10 @@ pub struct Config {
     pub turn: TurnConfig,
     #[serde(default)]
     pub log: LogConfig,
+    /// Where audit events go besides the database, by names of the operator's
+    /// choosing, which each output's progress is saved under.
+    #[serde(default)]
+    pub audit_export: BTreeMap<String, AuditExportConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -445,6 +451,35 @@ pub enum LogFormat {
     Json,
 }
 
+/// An output of the audit log: exactly one of `file` and `syslog`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditExportConfig {
+    /// A file that gets a line of JSON for each event.
+    pub file: Option<PathBuf>,
+    /// A syslog collector, as `udp://host:514`, `tcp://host:514`,
+    /// `tls://host:6514`, or `unix:///dev/log` for the local one.
+    pub syslog: Option<Url>,
+    /// How messages are told apart over TCP and TLS.
+    pub framing: Option<SyslogFraming>,
+    /// A PEM file of the certificates that may vouch for a TLS collector's,
+    /// instead of the operating system's trusted roots.
+    pub ca_file: Option<PathBuf>,
+    /// The PEM client certificate and key a TLS collector asks for.
+    pub certificate: Option<PathBuf>,
+    pub private_key: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyslogFraming {
+    /// Each message after its length (RFC 5425, and RFC 6587's first way).
+    #[default]
+    OctetCounting,
+    /// Each message ends in a newline (RFC 6587's second way).
+    Newline,
+}
+
 fn default_data_dir() -> PathBuf {
     PathBuf::from(DEFAULT_DATA_DIR)
 }
@@ -578,7 +613,34 @@ impl Config {
         if let Some(signing) = &self.downloads.windows_signing {
             signing.validate()?;
         }
+        self.validate_audit_export()?;
         self.validate_turn()
+    }
+
+    fn validate_audit_export(&self) -> anyhow::Result<()> {
+        let mut destinations = Vec::new();
+        for (name, output) in &self.audit_export {
+            if name.is_empty()
+                || name.len() > 64
+                || !name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                })
+            {
+                bail!(
+                    "audit_export.{name}: an output's name is up to 64 lowercase letters, digits, '-' and '_'"
+                );
+            }
+            let destination = audit_export::Destination::new(output)
+                .with_context(|| format!("audit_export.{name}"))?
+                .to_string();
+            if destinations.contains(&destination) {
+                bail!("audit_export.{name}: another output goes to {destination} already");
+            }
+            destinations.push(destination);
+        }
+        Ok(())
     }
 
     fn validate_turn(&self) -> anyhow::Result<()> {
@@ -814,11 +876,13 @@ mod tests {
             jail.create_file("server.toml", ACME)?;
             jail.set_env("MESHRMM_TLS__MODE", "proxy");
             jail.set_env("MESHRMM_DATABASE__URL", "postgres://env@db/meshrmm");
+            jail.set_env("MESHRMM_AUDIT_EXPORT__SIEM__SYSLOG", "tcp://logs:601");
             jail.set_env("MESHRMM_SERVER", "https://agent-setting.example.com");
             let config =
                 Config::load(Path::new("server.toml"), true).map_err(|error| error.to_string())?;
             assert!(matches!(config.tls, TlsConfig::Proxy { .. }));
             assert_eq!(config.database_url(), "postgres://env@db/meshrmm");
+            assert!(config.audit_export["siem"].syslog.is_some());
             Ok(())
         });
     }
@@ -1023,6 +1087,61 @@ mod tests {
         }
         let text = "public_url = \"https://rmm.example.com\"\ntls.mode = \"proxy\"\nturn.host = \"198.51.100.7\"";
         assert_eq!(Config::from_toml(text).unwrap().turn_host(), "198.51.100.7");
+    }
+
+    #[test]
+    fn audit_exports_are_checked() {
+        let config = |outputs: &str| Config::from_toml(&format!("{ACME}\n{outputs}"));
+        let good = config(
+            r#"
+            [audit_export.archive]
+            file = "/var/log/meshrmm/audit.jsonl"
+            [audit_export.siem]
+            syslog = "tls://logs.example.com"
+            ca_file = "/etc/meshrmm/ca.pem"
+            [audit_export.udp]
+            syslog = "udp://[2001:db8::1]:5514"
+            [audit_export.tcp]
+            syslog = "tcp://192.0.2.1"
+            framing = "newline"
+            [audit_export.local]
+            syslog = "unix:///dev/log"
+        "#,
+        )
+        .unwrap();
+        let shown: Vec<String> = good
+            .audit_export
+            .values()
+            .map(|output| audit_export::Destination::new(output).unwrap().to_string())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "/var/log/meshrmm/audit.jsonl",
+                "unix:///dev/log",
+                "tls://logs.example.com:6514",
+                "tcp://192.0.2.1:514",
+                "udp://[2001:db8::1]:5514",
+            ]
+        );
+        for bad in [
+            "[audit_export.x]",
+            "[audit_export.X]\nfile = \"/a\"",
+            "[audit_export.x]\nfile = \"audit.jsonl\"",
+            "[audit_export.x]\nfile = \"/a\"\nsyslog = \"udp://h\"",
+            "[audit_export.x]\nfile = \"/a\"\nframing = \"newline\"",
+            "[audit_export.x]\nfile = \"/a\"\n[audit_export.y]\nfile = \"/a\"",
+            "[audit_export.x]\nsyslog = \"https://h\"",
+            "[audit_export.x]\nsyslog = \"udp://\"",
+            "[audit_export.x]\nsyslog = \"udp://user@h\"",
+            "[audit_export.x]\nsyslog = \"tcp://h/path\"",
+            "[audit_export.x]\nsyslog = \"unix://dev/log\"",
+            "[audit_export.x]\nsyslog = \"udp://h\"\nframing = \"newline\"",
+            "[audit_export.x]\nsyslog = \"tcp://h\"\nca_file = \"/ca.pem\"",
+            "[audit_export.x]\nsyslog = \"tls://h\"\ncertificate = \"/c.pem\"",
+        ] {
+            assert!(config(bad).is_err(), "{bad} was accepted");
+        }
     }
 
     #[test]

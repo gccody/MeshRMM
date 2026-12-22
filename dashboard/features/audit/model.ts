@@ -20,6 +20,24 @@ export type AuditEvent = {
 
 export type AuditPage = { events: AuditEvent[]; next?: string };
 
+// A file or syslog collector server.toml sends the audit log to.
+export type AuditOutput = {
+  name: string;
+  destination: string;
+  // Events it doesn't have yet.
+  pending: number;
+  last_delivered_at: number | null;
+  // Both null while deliveries succeed.
+  failing_since: number | null;
+  error: string | null;
+};
+
+export function outputState(output: Pick<AuditOutput, "pending" | "error">) {
+  if (output.error !== null) return { label: "Failing", badge: "severity-critical" };
+  if (output.pending > 0) return { label: "Sending", badge: "badge-muted" };
+  return { label: "Up to date", badge: "badge-good" };
+}
+
 // The filter's choices: action prefixes, which the server matches when they
 // end in a dot.
 export const AUDIT_CATEGORIES: readonly { prefix: string; label: string }[] = [

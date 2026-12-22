@@ -8,6 +8,7 @@ use meshrmm_protocol_types::DevicePlatform;
 use meshrmm_server::{
     access::CompanySet,
     applications::tables::{ApplicationRunItems, ApplicationRuns},
+    audit_export,
     db::tables::{AlertRemediations, Alerts, FileDeliveries, ScriptRuns, UpdateRuns},
     maintenance,
     system_info::search::{self, CompanyFilter, DeviceFilter, Scope},
@@ -313,6 +314,11 @@ fn statements() -> Vec<(&'static str, Statement, &'static [&'static str])> {
                     .to_owned(),
             ),
             &["idx_alerts_unresolved"],
+        ),
+        (
+            "the audit exporter's look for new events, each second",
+            Statement::Select(audit_export::unnumbered()),
+            &["idx_audit_events_sequence"],
         ),
         (
             "a wake's lookup of the devices on its subnets",

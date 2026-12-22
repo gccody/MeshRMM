@@ -6,6 +6,7 @@ mod agent_rollout;
 mod alerts;
 mod api_tokens;
 mod applications;
+mod audit_export;
 mod automation;
 mod companies;
 mod company_scope;

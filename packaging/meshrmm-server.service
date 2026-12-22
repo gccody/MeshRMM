@@ -1,9 +1,9 @@
 # The MeshRMM server, as installed from a release tarball by install.sh.
 #
 # It runs as the meshrmm user, reads /etc/meshrmm/server.toml and keeps its
-# data in /var/lib/meshrmm. The rest of the file system is read-only to it:
-# with data_dir elsewhere, allow writing there with `systemctl edit
-# meshrmm-server` and a ReadWritePaths= line.
+# data in /var/lib/meshrmm. It may also write to /var/log/meshrmm. The rest of
+# the file system is read-only to it: with data_dir elsewhere, allow writing
+# there with `systemctl edit meshrmm-server` and a ReadWritePaths= line.
 [Unit]
 Description=MeshRMM server
 Documentation=https://github.com/gccody/MeshRMM
@@ -21,6 +21,9 @@ RestartSec=5
 TimeoutStopSec=30
 StateDirectory=meshrmm
 StateDirectoryMode=0700
+# /var/log/meshrmm, for audit_export's files.
+LogsDirectory=meshrmm
+LogsDirectoryMode=0750
 UMask=0077
 # Each Agent holds a socket, as do browsers, terminals, file transfers, TURN
 # relays and database connections.

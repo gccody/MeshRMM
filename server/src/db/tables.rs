@@ -285,6 +285,15 @@ pub enum AuditEvents {
     ApiTokenId,
     ApiTokenName,
     CreatedAt,
+    Sequence,
+}
+
+#[derive(Iden)]
+pub enum AuditExports {
+    Table,
+    Name,
+    Sequence,
+    DeliveredAt,
 }
 
 #[derive(Iden)]

@@ -1,4 +1,5 @@
-//! `GET /v1/audit`: the audit log, newest first, a page at a time.
+//! `GET /v1/audit`: the audit log, newest first, a page at a time, and how
+//! its export is doing.
 use axum::{
     Json,
     extract::{Query, State},
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit::{self, Event, Filter},
+    audit_export::OutputStatus,
     auth::Authorized,
     http::{ApiError, AppState},
     rbac::Permission,
@@ -87,4 +89,20 @@ pub async fn list(
         })
         .flatten();
     Ok(Json(AuditPage { events, next }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct Exports {
+    outputs: Vec<OutputStatus>,
+}
+
+/// `GET /v1/audit/exports`: the outputs server.toml sends the audit log to.
+pub async fn exports(
+    State(state): State<AppState>,
+    actor: Authorized,
+) -> Result<Json<Exports>, ApiError> {
+    actor.require(Permission::AuditView)?;
+    Ok(Json(Exports {
+        outputs: state.audit_exports.status(&state.database).await?,
+    }))
 }
