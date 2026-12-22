@@ -363,7 +363,7 @@ function StatusOverlay({ session, status, agent, onConnectAgain }: { session: Re
           <div>
             <Hourglass size={22} aria-hidden="true" />
             <strong>Waiting for the person at {agent.name} to accept</strong>
-            <span>If no one answers, the {agent.support ? "request is refused" : "device accepts"} in {seconds(status.remainingSeconds * 1_000 - (now - status.receivedAt))} s.</span>
+            <span>If nobody answers, the connection is {status.refuseUnanswered ? "refused" : "accepted"} in {seconds(status.remainingSeconds * 1_000 - Math.max(0, now - status.receivedAt))} s.</span>
           </div>
         </div>
       );

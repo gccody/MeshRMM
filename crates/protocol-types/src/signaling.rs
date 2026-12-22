@@ -106,11 +106,14 @@ pub struct AgentSessionRequest {
 pub struct ConnectionApproval {
     /// The prompt's template; `{user_name}` is the technician.
     pub message: String,
-    /// The connection is accepted when the user has not answered by then.
+    /// How long the user has to answer.
     pub timeout_seconds: u32,
-    /// The connection is accepted at once while the computer is locked and
-    /// has had no input for this long.
+    /// Nobody can answer while the computer is locked and has had no input
+    /// for this long, so the Agent doesn't wait for one.
     pub lock_idle_seconds: u32,
+    /// Whether a connection nobody answers, in either case, is refused
+    /// rather than accepted.
+    pub refuse_unanswered: bool,
 }
 
 /// Commands sent over the authenticated Agent coordinator connection.
@@ -415,10 +418,11 @@ pub enum SignalMessage {
     IceComplete,
     PeerLeft,
     /// The Agent is asking its user to accept the connection, which it
-    /// accepts for them after `remaining_seconds`. Sent in answer to the
-    /// viewer's `Ready` until the prompt is answered.
+    /// accepts or refuses for them after `remaining_seconds`. Sent in answer
+    /// to the viewer's `Ready` until the prompt is answered.
     AwaitingApproval {
         remaining_seconds: u32,
+        refuse_unanswered: bool,
     },
     Error {
         message: String,
@@ -445,6 +449,9 @@ pub enum SignalErrorCode {
     CaptureUnavailable,
     /// The Agent's user declined the connection. Always terminal.
     ConnectionDeclined,
+    /// Nobody answered the Agent's request to accept the connection, and the
+    /// company refuses it then. Always terminal.
+    ConnectionUnanswered,
     /// The device shows its sign-in screen, which its desktop lets nothing
     /// capture; someone has to sign in at the device. Retried, as someone
     /// may.
@@ -510,6 +517,7 @@ mod tests {
             message: "{user_name} would like to connect.".into(),
             timeout_seconds: 30,
             lock_idle_seconds: 0,
+            refuse_unanswered: true,
         });
         request.connection_reason = "Printer queue\nticket 42".into();
         let decoded: AgentSessionRequest =
@@ -904,6 +912,7 @@ mod tests {
             SignalErrorCode::IdentityMismatch,
             SignalErrorCode::CaptureUnavailable,
             SignalErrorCode::ConnectionDeclined,
+            SignalErrorCode::ConnectionUnanswered,
             SignalErrorCode::SignInRequired,
         ] {
             let message = SignalMessage::Error {
@@ -951,11 +960,12 @@ mod tests {
     fn awaiting_approval_uses_tagged_json() {
         let waiting = SignalMessage::AwaitingApproval {
             remaining_seconds: 25,
+            refuse_unanswered: true,
         };
         let json = serde_json::to_string(&waiting).unwrap();
         assert_eq!(
             json,
-            r#"{"type":"awaiting_approval","remaining_seconds":25}"#
+            r#"{"type":"awaiting_approval","remaining_seconds":25,"refuse_unanswered":true}"#
         );
         assert_eq!(
             serde_json::from_str::<SignalMessage>(&json).unwrap(),

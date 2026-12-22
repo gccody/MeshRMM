@@ -48,7 +48,6 @@ struct DebugState {
     started: Instant,
     connection_state: String,
     connection_path: String,
-    selected_pair: String,
     local_candidate: String,
     remote_candidate: String,
     control_channel: String,
@@ -85,7 +84,6 @@ impl DebugInfo {
                 started: now,
                 connection_state: "signaling".into(),
                 connection_path: "selecting ICE route".into(),
-                selected_pair: "waiting for candidate pair".into(),
                 local_candidate: "unknown".into(),
                 remote_candidate: "unknown".into(),
                 control_channel: "waiting".into(),
@@ -127,10 +125,9 @@ impl DebugInfo {
         }
     }
 
-    pub fn set_selected_pair(&self, path: impl Into<String>, pair: impl Into<String>) {
+    pub fn set_connection_path(&self, path: impl Into<String>) {
         if let Ok(mut debug) = self.state.lock() {
             debug.connection_path = path.into();
-            debug.selected_pair = pair.into();
         }
     }
 
@@ -264,7 +261,6 @@ impl DebugInfo {
              Session peer SHA-256: {}\n\
              Local: {}\n\
              Remote: {}\n\
-             ICE pair: {}\n\
              Channels: control={} video={}\n\
              Bandwidth: receive={}\n\
              Network received: {}\n\
@@ -282,7 +278,6 @@ impl DebugInfo {
             debug.peer_fingerprint,
             debug.local_candidate,
             debug.remote_candidate,
-            debug.selected_pair,
             debug.control_channel,
             debug.video_channel,
             receive_bandwidth,
@@ -304,6 +299,27 @@ impl DebugInfo {
             debug.invalid_packets,
             latency,
         )
+    }
+}
+
+/// An ICE candidate, as the browser viewer writes it (`candidateLabel`):
+/// `host/udp 192.0.2.7:50000`, or `relay via TURN/udp 192.0.2.7:50000` when
+/// how it reaches the relay, `relay_via`, is known.
+pub fn candidate_label(
+    kind: &str,
+    protocol: &str,
+    address: &str,
+    port: u16,
+    relay_via: Option<&str>,
+) -> String {
+    let how = match relay_via.filter(|_| kind == "relay") {
+        Some(via) => format!("relay via {via}"),
+        None => format!("{kind}/{protocol}"),
+    };
+    if address.contains(':') {
+        format!("{how} [{address}]:{port}")
+    } else {
+        format!("{how} {address}:{port}")
     }
 }
 
@@ -336,17 +352,42 @@ mod tests {
     #[test]
     fn rendered_diagnostics_include_the_essential_sections() {
         let debug = DebugInfo::new("session-123");
-        debug.set_selected_pair("TURN relay", "relay -> host");
+        debug.set_connection_path("TURN relay");
+        assert!(debug.render().contains("Route: TURN relay\n"));
+        debug.update_network(
+            0,
+            "relay via TURN/udp 192.0.2.7:4000",
+            "host/udp 192.0.2.8:5000",
+            "TURN relay",
+        );
         debug.configure_stream("Display 1", 1920, 1080, 60, Codec::H264);
         let text = debug.render();
         assert!(text.contains("session-123"));
-        assert!(text.contains("TURN relay"));
+        assert!(text.contains("Route: TURN relay\n"));
+        assert!(text.contains("\nLocal: relay via TURN/udp 192.0.2.7:4000\n"));
+        assert!(text.contains("\nRemote: host/udp 192.0.2.8:5000\n"));
         assert!(text.contains("Stream: 1920x1080 @ 60 fps"));
         assert!(text.contains("Codec: H.264 / AVC"));
         assert!(text.contains("Bandwidth: receive=--\n"));
         assert!(text.contains("FPS:"));
         assert!(text.contains("Drops:"));
         assert!(text.contains("\nLatency in ms, typical / 95th percentile:\n"));
+    }
+
+    #[test]
+    fn candidates_read_as_in_the_browser_viewer() {
+        assert_eq!(
+            candidate_label("relay", "udp", "192.0.2.7", 21621, Some("TURN/udp")),
+            "relay via TURN/udp 192.0.2.7:21621"
+        );
+        assert_eq!(
+            candidate_label("prflx", "udp", "192.0.2.7", 60855, Some("TURN/udp")),
+            "prflx/udp 192.0.2.7:60855"
+        );
+        assert_eq!(
+            candidate_label("host", "udp", "2001:db8::7", 50000, None),
+            "host/udp [2001:db8::7]:50000"
+        );
     }
 
     #[test]

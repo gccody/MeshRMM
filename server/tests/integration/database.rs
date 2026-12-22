@@ -23,6 +23,7 @@ struct SettingsRow {
     dashboard_idle_timeout_minutes: i64,
     display_border: bool,
     connection_approval: bool,
+    connection_approval_refuse_unanswered: bool,
     idle_disconnect_minutes: Option<i64>,
     smtp_password_encrypted: Option<Vec<u8>>,
 }
@@ -84,6 +85,7 @@ async fn settings_start_with_one_row_of_defaults_that_decode_on_every_backend() 
                         "dashboard_idle_timeout_minutes",
                         "display_border",
                         "connection_approval",
+                        "connection_approval_refuse_unanswered",
                         "idle_disconnect_minutes",
                         "smtp_password_encrypted",
                     ])
@@ -96,6 +98,7 @@ async fn settings_start_with_one_row_of_defaults_that_decode_on_every_backend() 
         assert_eq!(settings.dashboard_idle_timeout_minutes, 240);
         assert!(settings.display_border);
         assert!(!settings.connection_approval);
+        assert!(!settings.connection_approval_refuse_unanswered);
         assert_eq!(settings.idle_disconnect_minutes, None);
         assert_eq!(settings.smtp_password_encrypted, None);
 

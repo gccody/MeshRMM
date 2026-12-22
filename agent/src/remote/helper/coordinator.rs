@@ -34,7 +34,7 @@ use super::protocol::{
     self, Call, Event, Frame, Hello, InputState, Reply, Request, SessionUi, StreamSettings,
 };
 use crate::remote::autofill::{Autofill, Saved};
-use crate::remote::connection_approval::{ApprovalPrompt, Decision, Question};
+use crate::remote::connection_approval::{ApprovalPrompt, Decision};
 use crate::remote::platform::ScreenInput;
 use crate::remote::restart_notice::RestartNotice;
 use crate::remote::support::menu::FromTray;
@@ -2264,7 +2264,7 @@ impl ApprovalRequest {
     pub(crate) fn start(prompt: &ApprovalPrompt) -> anyhow::Result<Self> {
         let helper = registry()?.console_helper()?;
         let (sender, answer) = tokio::sync::oneshot::channel();
-        let restart = prompt.question != Question::Connection;
+        let restart = !prompt.question.is_connection();
         *helper
             .prompt(restart)
             .lock()

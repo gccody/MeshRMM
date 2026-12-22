@@ -387,7 +387,9 @@ mod tests {
         let timeout = Duration::from_secs(30);
         assert_eq!(
             countdown(
-                &Question::Connection,
+                &Question::Connection {
+                    refuse_unanswered: false
+                },
                 timeout,
                 Instant::now() + Duration::from_millis(29_500)
             ),
@@ -395,11 +397,13 @@ mod tests {
         );
         assert_eq!(
             countdown(
-                &Question::Connection,
+                &Question::Connection {
+                    refuse_unanswered: true
+                },
                 timeout,
                 Instant::now() + Duration::from_millis(500)
             ),
-            "Accepts automatically in 1 second."
+            "Refuses automatically in 1 second."
         );
     }
 }

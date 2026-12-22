@@ -198,6 +198,7 @@ impl Record {
                         .unwrap_or(30),
                     lock_idle_seconds: u32::try_from(policy.connection_approval_lock_idle_seconds)
                         .unwrap_or(0),
+                    refuse_unanswered: policy.connection_approval_refuse_unanswered,
                 }),
                 connection_reason: reason.to_owned(),
                 help_request_id: new.help_request_id.map(str::to_owned),

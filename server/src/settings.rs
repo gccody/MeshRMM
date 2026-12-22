@@ -27,6 +27,8 @@ pub struct Settings {
     pub connection_approval_message: String,
     pub connection_approval_timeout_seconds: i64,
     pub connection_approval_lock_idle_seconds: i64,
+    /// A connection nobody answers is refused rather than accepted.
+    pub connection_approval_refuse_unanswered: bool,
     /// Technicians with `credentials.use` may fill stored credentials into
     /// Windows prompts in remote sessions; see [`crate::credentials`].
     pub credential_passthrough: bool,
@@ -72,7 +74,7 @@ impl Settings {
     }
 }
 
-const COLUMNS: [SettingsTable; 41] = [
+const COLUMNS: [SettingsTable; 42] = [
     SettingsTable::InstanceName,
     SettingsTable::DashboardIdleTimeoutMinutes,
     SettingsTable::BlackoutMessage,
@@ -91,6 +93,7 @@ const COLUMNS: [SettingsTable; 41] = [
     SettingsTable::ConnectionApprovalMessage,
     SettingsTable::ConnectionApprovalTimeoutSeconds,
     SettingsTable::ConnectionApprovalLockIdleSeconds,
+    SettingsTable::ConnectionApprovalRefuseUnanswered,
     SettingsTable::CredentialPassthrough,
     SettingsTable::QuickSupport,
     SettingsTable::RequireTwoFactor,

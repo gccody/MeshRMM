@@ -138,7 +138,7 @@ export type Signal =
   | { type: "offer"; sdp: string }
   | { type: "ice_candidate"; candidate: string; sdp_mid?: string; sdp_mline_index?: number; username_fragment?: string }
   | { type: "ice_complete" }
-  | { type: "awaiting_approval"; remaining_seconds: number }
+  | { type: "awaiting_approval"; remaining_seconds: number; refuse_unanswered: boolean }
   | { type: "peer_left" }
   | { type: "error"; message: string; code?: string };
 
@@ -167,7 +167,11 @@ export function parseSignal(text: string): Signal | null {
     case "peer_left":
       return { type: value.type };
     case "awaiting_approval":
-      return { type: "awaiting_approval", remaining_seconds: typeof value.remaining_seconds === "number" ? value.remaining_seconds : 0 };
+      return {
+        type: "awaiting_approval",
+        remaining_seconds: typeof value.remaining_seconds === "number" ? value.remaining_seconds : 0,
+        refuse_unanswered: value.refuse_unanswered === true,
+      };
     case "error":
       return {
         type: "error",
@@ -255,7 +259,7 @@ export function disposition(failure: Failure, everPresented: boolean, startupFai
     case "idle":
       return "terminal";
     case "agent":
-      if (failure.code === "identity_mismatch" || failure.code === "connection_declined") return "terminal";
+      if (failure.code === "identity_mismatch" || failure.code === "connection_declined" || failure.code === "connection_unanswered") return "terminal";
       if (!everPresented && (failure.code === "video_encoder_unavailable" || failure.code === "no_mutual_profile")) return "terminal";
       break;
     default:
@@ -313,8 +317,10 @@ export function failureText(failure: Failure): string {
     case "agent_left":
       return "The device left the session.";
     case "ended": {
-      const reason = failure.reason.trim().replace(/\.$/, "");
-      return reason && reason !== ENDED_WITHOUT_REASON ? `The session ended: ${reason}.` : "The session has ended.";
+      const reason = failure.reason.trim();
+      if (!reason || reason === ENDED_WITHOUT_REASON) return "The session has ended.";
+      // Quick Support's reasons are whole sentences.
+      return reason.endsWith(".") ? reason : `The session ended: ${reason}.`;
     }
     case "superseded":
       return "The session was opened somewhere else.";
@@ -341,6 +347,8 @@ export function signalErrorText(message: string, code: string | undefined): stri
   switch (code) {
     case "connection_declined":
       return "The person at the device declined the connection.";
+    case "connection_unanswered":
+      return "Nobody at the device answered the request to connect, so it was refused.";
     case "no_mutual_profile":
       return "The device can’t send video this browser can show. Use the MeshRMM Remote app instead.";
     case "video_encoder_unavailable":

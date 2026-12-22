@@ -1,5 +1,5 @@
 //! Holds the session at the approval prompt: tells the viewer it is waiting
-//! for the user, and tells it when the user denied the connection.
+//! for the user, and tells it when the connection is refused.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
-use super::{ApprovalPrompt, ConnectionApproval, Decision, remaining_seconds};
+use super::{Answer, ApprovalPrompt, ConnectionApproval, Decision, Question, remaining_seconds};
 use crate::remote::config::ExecutionMode;
 
 /// How long after its own deadline the service waits for a helper that has
@@ -28,27 +28,41 @@ const PROMPT_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const PROMPT_RETRIES: bool = cfg!(unix);
 
 /// Whether the connection may go ahead: asks the user unless this session
-/// was already answered. A denial is reported to the viewer.
+/// was already answered. A refusal is reported to the viewer.
 pub async fn obtain(
     approval: &ConnectionApproval,
     signal_url: &Url,
     token: &str,
     mode: ExecutionMode,
 ) -> anyhow::Result<bool> {
-    let (accepted, socket) = match approval.previous_answer() {
-        Some(accepted) => (accepted, None),
+    let (answer, socket) = match approval.previous_answer() {
+        Some(answer) => (answer, None),
         None => {
             let (decision, socket) =
                 ask_while_signaling(approval.prompt(), signal_url, token, mode).await?;
-            tracing::info!(?decision, "connection approval answered");
-            approval.record(decision.accepted());
-            (decision.accepted(), socket)
+            let answer = decision.answer(&approval.prompt().question);
+            tracing::info!(?decision, ?answer, "connection approval answered");
+            approval.record(answer);
+            (answer, socket)
         }
     };
-    if !accepted {
-        report_declined(socket, signal_url, token).await;
-    }
-    Ok(accepted)
+    let (code, message) = match answer {
+        Answer::Accepted => return Ok(true),
+        Answer::Declined => (
+            SignalErrorCode::ConnectionDeclined,
+            "the remote user declined the connection",
+        ),
+        Answer::Unanswered => (
+            SignalErrorCode::ConnectionUnanswered,
+            "nobody answered the connection request",
+        ),
+    };
+    let refused = SignalMessage::Error {
+        message: message.into(),
+        code: Some(code),
+    };
+    report_refused(socket, signal_url, token, &refused).await;
+    Ok(false)
 }
 
 /// Shows the prompt, and meanwhile answers the viewer's requests to start
@@ -74,6 +88,12 @@ async fn ask_while_signaling(
     loop {
         let waiting = SignalMessage::AwaitingApproval {
             remaining_seconds: remaining_seconds(prompt.timeout, started.elapsed()),
+            refuse_unanswered: matches!(
+                prompt.question,
+                Question::Connection {
+                    refuse_unanswered: true
+                }
+            ),
         };
         tokio::select! {
             answer = asking.answer() => match answer {
@@ -83,9 +103,6 @@ async fn ask_while_signaling(
                     // policy's timeout still applies; it is shown again once
                     // it can be.
                     tracing::warn!(error = ?error, "the connection approval prompt failed");
-                    if crate::quick_support::active() {
-                        return Ok((Decision::Declined, socket));
-                    }
                     asking = Prompt::Unavailable;
                 }
             },
@@ -112,9 +129,6 @@ async fn ask_while_signaling(
             }
             () = tokio::time::sleep_until(deadline) => {
                 tracing::warn!("the connection approval prompt did not answer in time");
-                if crate::quick_support::active() {
-                    return Ok((Decision::Declined, socket));
-                }
                 return Ok((Decision::TimedOut, socket));
             }
             _ = reconnect.tick(), if socket.is_none() => {
@@ -162,24 +176,25 @@ async fn send(socket: &SignalingConnection, message: &SignalMessage) -> anyhow::
         .await
 }
 
-/// Tells the viewer the user denied the connection. The server keeps the
-/// message for a viewer that has not connected yet.
-async fn report_declined(socket: Option<SignalingConnection>, signal_url: &Url, token: &str) {
+/// Tells the viewer the connection was refused. The server keeps the message
+/// for a viewer that has not connected yet.
+async fn report_refused(
+    socket: Option<SignalingConnection>,
+    signal_url: &Url,
+    token: &str,
+    refused: &SignalMessage,
+) {
     let socket = match socket {
         Some(socket) => Ok(socket),
         None => authenticated_websocket(signal_url.clone(), token)
             .await
             .map(|(socket, _)| SignalingConnection::new(socket)),
     };
-    let declined = SignalMessage::Error {
-        message: "the remote user declined the connection".into(),
-        code: Some(SignalErrorCode::ConnectionDeclined),
-    };
     if let Err(error) = match socket {
-        Ok(socket) => send(&socket, &declined).await,
+        Ok(socket) => send(&socket, refused).await,
         Err(error) => Err(error),
     } {
-        tracing::warn!(error = %error, "could not tell the viewer the connection was declined");
+        tracing::warn!(error = %error, "could not tell the viewer the connection was refused");
     }
 }
 
@@ -195,8 +210,8 @@ pub(crate) enum Prompt {
         cancelled: Arc<AtomicBool>,
     },
     /// The window of a support session, in which only the person at the
-    /// computer can accept: not answering declines.
-    Guest(tokio::sync::oneshot::Receiver<bool>),
+    /// computer can accept.
+    Guest(tokio::sync::oneshot::Receiver<Decision>),
     /// The prompt could not be shown.
     Unavailable,
     /// Nobody can be at the console to answer, as at a Windows login screen
@@ -251,10 +266,8 @@ impl Prompt {
             Self::InProcess { answer, .. } => (&mut *answer)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("the connection approval prompt was cancelled")),
-            Self::Guest(answer) => Ok(match answer.await {
-                Ok(true) => Decision::Accepted,
-                Ok(false) | Err(_) => Decision::Declined,
-            }),
+            // Without a window to ask in, nobody can answer.
+            Self::Guest(answer) => Ok(answer.await.unwrap_or(Decision::TimedOut)),
             Self::Unavailable => std::future::pending().await,
             #[cfg(target_os = "linux")]
             Self::Unattended => Ok(Decision::LockedAndIdle),

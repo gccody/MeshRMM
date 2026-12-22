@@ -99,6 +99,7 @@ pub struct GeneralSettings {
     connection_approval_message: String,
     connection_approval_timeout_seconds: i64,
     connection_approval_lock_idle_seconds: i64,
+    connection_approval_refuse_unanswered: bool,
     credential_passthrough: bool,
     quick_support: bool,
     update_scan_interval_hours: i64,
@@ -128,6 +129,7 @@ impl From<Settings> for GeneralSettings {
             connection_approval_message: settings.connection_approval_message,
             connection_approval_timeout_seconds: settings.connection_approval_timeout_seconds,
             connection_approval_lock_idle_seconds: settings.connection_approval_lock_idle_seconds,
+            connection_approval_refuse_unanswered: settings.connection_approval_refuse_unanswered,
             credential_passthrough: settings.credential_passthrough,
             quick_support: settings.quick_support,
             update_scan_interval_hours: settings.update_scan_interval_hours,
@@ -192,6 +194,8 @@ pub struct GeneralUpdate {
     connection_approval_timeout_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     connection_approval_lock_idle_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection_approval_refuse_unanswered: Option<bool>,
     /// Technicians may fill stored credentials into Windows prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credential_passthrough: Option<bool>,
@@ -347,6 +351,10 @@ impl GeneralUpdate {
                 self.allow_clear_clipboard_override,
             ),
             (SettingsTable::ConnectionApproval, self.connection_approval),
+            (
+                SettingsTable::ConnectionApprovalRefuseUnanswered,
+                self.connection_approval_refuse_unanswered,
+            ),
             (
                 SettingsTable::CredentialPassthrough,
                 self.credential_passthrough,

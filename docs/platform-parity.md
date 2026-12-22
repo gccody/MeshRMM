@@ -742,7 +742,8 @@ yet.
 | Session banner | Yes | Yes | Partly: a persistent notification |
 | Connection notification | Yes | Yes | Yes, as a notification |
 | Connection approval | Yes | Yes | Yes |
-| Approval accepts at once when locked and idle | Yes, the login screen counts as locked | Yes | Yes, the login screen and an empty console count as locked |
+| Connection approval: the administrator chooses what no answer does | Yes | Yes | Yes |
+| Approval doesn't wait for an answer when locked and idle | Yes, the login screen counts as locked | Yes | Yes, the login screen and an empty console count as locked |
 | Border on the viewed monitor | Yes | Yes | No |
 | Annotations | Yes | Yes | No |
 | Black out the screens | Yes, Windows 10 2004 or newer | Yes | No |
@@ -768,10 +769,12 @@ yet.
 - **Linux approval** is a window of the session helper's own, like its chat
   window, kept above other windows on X11; Wayland lets no program do that.
   With no helper on the console, or no X11 or Wayland display to show it
-  on, nothing asks, so it waits out the timeout and then accepts. A
+  on, nothing asks, so it waits out the timeout and then does what the
+  administrator chose for no answer. Escape and closing the window deny. A
   login screen counts as locked, and seat0 with no session at all counts as
   locked and idle. Greeters report no idle time to logind, so X11 sessions
-  use the X server's; a Wayland greeter that sets no idle hint keeps asking
+  use the X server's and GNOME's Wayland sessions Mutter's; another Wayland
+  greeter that sets no idle hint keeps asking
   until the timeout (`agent/src/remote/linux/approval.rs`). swaylock and
   the other `ext-session-lock` lockers (gtklock, hyprlock, waylock), and on
   X11 i3lock and xsecurelock, tell logind nothing, so the session also
@@ -783,7 +786,9 @@ yet.
   LightDM's greeter, which is a login screen. wlroots compositors
   and Hyprland set no idle hint either, so a Wayland session also counts
   the input idle time its compositor reports through `ext-idle-notify-v1`
-  (`agent/src/remote/linux/wayland_idle.rs`).
+  (`agent/src/remote/linux/wayland_idle.rs`). A compositor counts that from
+  the moment the prompt asks for it, so there an idle time longer than the
+  timeout doesn't shorten the wait.
 - **Prevent idle lock on Linux** asks GNOME's session manager or the
   freedesktop screensaver interface to inhibit idleness, and on X11 without
   either resets the X screen saver. sway offers neither, and Hyprland offers

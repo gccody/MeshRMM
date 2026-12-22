@@ -34,7 +34,7 @@ use super::services::{ServiceInbox, start_viewer_services};
 use super::video::install_video_handler;
 use super::{ActivePresenter, ReceiverLifecycle, ViewerResumeState};
 use crate::config::Config;
-use crate::debug::DebugInfo;
+use crate::debug::{DebugInfo, candidate_label};
 use crate::launch_status::{self, LaunchStatus};
 use crate::platform::monotonic_timestamp_us;
 use crate::signaling::{session_relay_url, session_signal_url};
@@ -351,10 +351,13 @@ impl SignalingLoop<'_> {
                 )
                 .into());
             }
-            SignalMessage::AwaitingApproval { remaining_seconds } if !self.offer_received => {
+            SignalMessage::AwaitingApproval {
+                remaining_seconds,
+                refuse_unanswered,
+            } if !self.offer_received => {
                 launch_status::report(LaunchStatus::AwaitingApproval {
                     remaining_seconds,
-                    refused_unanswered: self.resume_state.support_session.load(Ordering::SeqCst),
+                    refuse_unanswered,
                 });
                 // The video deadline starts once the user answers.
                 let now = tokio::time::Instant::now();
@@ -600,6 +603,9 @@ impl SignalingLoop<'_> {
         session_state = session_state.transition(SessionState::Idle)?;
         match &result {
             Ok(()) => tracing::info!(?session_state, "remote viewer session stopped cleanly"),
+            Err(error) if crate::errors::session_ended(error) => {
+                tracing::info!(reason = %format!("{error:#}"), ?session_state, "remote viewer session was ended")
+            }
             Err(error) => {
                 tracing::error!(error = ?error, ?session_state, "remote viewer session stopped with an error")
             }
@@ -670,23 +676,26 @@ async fn update_network_stats(
         let relay = candidate.candidate_type.to_string() == "relay";
         // WebRTC reaches a tunneled relay over UDP to the loopback bridge,
         // which carries it over the server's HTTPS port.
-        let relay_protocol = if relay && local && tunneled {
-            " via HTTPS".to_owned()
+        let relay_via = if local && tunneled {
+            Some("HTTPS".to_owned())
         } else if candidate.relay_protocol.is_empty() {
-            String::new()
+            None
         } else {
-            format!(" via {}", candidate.relay_protocol)
+            Some(format!("TURN/{}", candidate.relay_protocol))
         };
         candidates.insert(
             candidate.id.clone(),
             (
-                format!(
-                    "{} {} {}:{}{}",
-                    candidate.candidate_type,
-                    candidate.network_type,
-                    candidate.ip,
+                candidate_label(
+                    &candidate.candidate_type.to_string(),
+                    // `udp4` and `udp6`: the address says which.
+                    candidate
+                        .network_type
+                        .to_string()
+                        .trim_end_matches(['4', '6']),
+                    &candidate.ip,
                     candidate.port,
-                    relay_protocol,
+                    relay_via.as_deref(),
                 ),
                 relay,
             ),
@@ -714,10 +723,16 @@ async fn update_network_stats(
                 .cloned()
                 .unwrap_or_else(|| (pair.remote_candidate_id.clone(), false));
             let path = connection_path(local.1, remote.1, tunneled);
-            debug.update_network(bytes_received, local.0, remote.0, path);
             if log {
-                tracing::info!(bytes_received, path, "WebRTC network statistics");
+                tracing::info!(
+                    bytes_received,
+                    path,
+                    local = local.0,
+                    remote = remote.0,
+                    "WebRTC network statistics"
+                );
             }
+            debug.update_network(bytes_received, local.0, remote.0, path);
         }
     }
 }
@@ -754,12 +769,13 @@ async fn create_peer(
         .on_selected_candidate_pair_change(Box::new(move |pair| {
             let debug = debug.clone();
             Box::pin(async move {
-                let pair = pair.to_string();
+                // The pair tells only this text, which runs a relay's related
+                // address into its port. The statistics name both candidates.
                 // A tunneled viewer has no other relay of its own.
-                let relayed = pair.to_ascii_lowercase().contains("relay");
+                let relayed = pair.to_string().contains("relay");
                 let path = connection_path(relayed, relayed, tunneled);
-                debug.set_selected_pair(path, &pair);
-                tracing::info!(connection_path = path, candidate_pair = %pair, "ICE selected candidate pair");
+                debug.set_connection_path(path);
+                tracing::info!(connection_path = path, "ICE selected candidate pair");
             })
         }));
     peer.on_ice_candidate(Box::new(move |candidate| {

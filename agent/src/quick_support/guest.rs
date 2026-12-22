@@ -21,6 +21,7 @@ use url::Url;
 use super::screen::{self, Action, Elevation, Screen};
 use super::{Asked, QUESTION_OPEN};
 use crate::remote::config::{Config, ExecutionMode};
+use crate::remote::connection_approval::Decision;
 use crate::remote::running_session::RunningSession;
 
 /// How long the person has to let the technician in.
@@ -363,10 +364,10 @@ impl Guest<'_> {
                     Some(Action::End) | None => return Finished::Left,
                     Some(Action::Allow) => {
                         if self.question.as_ref().is_some_and(|question| question.since.elapsed() >= TOO_SOON) {
-                            self.answer(link, true);
+                            self.answer(link, Decision::Accepted);
                         }
                     }
-                    Some(Action::Refuse) => self.answer(link, false),
+                    Some(Action::Refuse) => self.answer(link, Decision::Declined),
                     Some(Action::Enroll) => {
                         if matches!(self.offer, Offer::Open(since) if since.elapsed() >= TOO_SOON) {
                             self.decide(link, true);
@@ -410,7 +411,7 @@ impl Guest<'_> {
                 _ = tick.tick() => {
                     self.session.reap().await;
                     if self.question.as_ref().is_some_and(|question| question.seconds_left() == 0) {
-                        self.answer(link, false);
+                        self.answer(link, Decision::TimedOut);
                     }
                 }
             }
@@ -459,11 +460,12 @@ impl Guest<'_> {
     }
 
     /// Takes the person's answer to the technician's request to connect.
-    fn answer(&mut self, link: &Link, accepted: bool) {
+    fn answer(&mut self, link: &Link, decision: Decision) {
         let (Some(question), Some(session_id)) = (self.question.take(), &self.requested) else {
             return;
         };
-        let _ = question.asked.answer.send(accepted);
+        let _ = question.asked.answer.send(decision);
+        let accepted = decision == Decision::Accepted;
         // Shown before the session records it.
         if accepted {
             crate::remote::connection_approval::remember(session_id);
@@ -539,6 +541,7 @@ impl Guest<'_> {
             message: String::new(),
             timeout_seconds: ANSWER_TIME_SECONDS,
             lock_idle_seconds: u32::MAX,
+            refuse_unanswered: true,
         });
         request.session_banner = true;
         // The window says the same, and this would cover its buttons.

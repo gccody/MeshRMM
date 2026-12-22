@@ -153,7 +153,7 @@ pub(super) fn install_video_handler(
                 closed.store(true, Ordering::Release);
                 debug.set_data_channel("meshrmm-video-v1", "closed");
                 if !lifecycle.shutting_down.load(Ordering::Acquire) {
-                    tracing::error!("viewer video data channel closed during an active session");
+                    tracing::warn!("viewer video data channel closed during an active session");
                     let _ = lifecycle
                         .presentation_failure
                         .send("remote video channel closed during an active session".into());

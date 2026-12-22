@@ -168,7 +168,7 @@ impl State {
 
     /// The user closed the prompt, or pressed Escape.
     fn close(&mut self, window: HWND) {
-        if self.question == Question::Connection {
+        if self.question.is_connection() {
             self.answer(window, Decision::Declined);
         }
     }
@@ -597,7 +597,9 @@ mod tests {
 
     fn prompt(reason: &str) -> ApprovalPrompt {
         ApprovalPrompt {
-            question: Question::Connection,
+            question: Question::Connection {
+                refuse_unanswered: false,
+            },
             text: "Ada Lovelace would like to connect.".into(),
             reason: reason.into(),
             timeout: Duration::from_secs(30),

@@ -247,6 +247,47 @@ mod tests {
     }
 
     #[test]
+    fn control_alone_types_keys_but_not_the_viewers_clipboard() {
+        let control = SessionGrant {
+            control: true,
+            ..SessionGrant::default()
+        };
+        let display_id = meshrmm_protocol::DisplayId(1);
+        let typed = SessionMessage::Input(RemoteInput::TypeText {
+            display_id,
+            text: "secret".into(),
+        });
+        let (errors, mut reports) = mpsc::unbounded_channel();
+        let gate = Gate::new(control, errors);
+        assert!(
+            gate.admits(&SessionMessage::Input(RemoteInput::PointerMove {
+                display_id,
+                x: 1,
+                y: 1,
+            }))
+        );
+        assert!(!gate.admits(&typed));
+        let copied = ClipboardContent {
+            text: Some("secret".into()),
+            ..Default::default()
+        };
+        for message in copied.messages().unwrap() {
+            assert!(!gate.admits(&message));
+        }
+        let Ok(ControlCommand::MaintenanceError(told)) = reports.try_recv() else {
+            panic!("the viewer was not told why");
+        };
+        assert_eq!(told, SessionCapability::ClipboardToDevice.denied());
+        assert!(
+            Gate::for_test(SessionGrant {
+                clipboard_to_device: true,
+                ..control
+            })
+            .admits(&typed)
+        );
+    }
+
+    #[test]
     fn only_the_displays_a_session_may_show_are_offered() {
         let rdp = DesktopSession::Rdp {
             id: 3,

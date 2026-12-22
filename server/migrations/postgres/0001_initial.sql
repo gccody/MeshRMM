@@ -33,6 +33,8 @@ CREATE TABLE settings (
     CHECK (connection_approval_timeout_seconds BETWEEN 5 AND 300),
   connection_approval_lock_idle_seconds BIGINT NOT NULL DEFAULT 60
     CHECK (connection_approval_lock_idle_seconds BETWEEN 0 AND 3600),
+  -- Whether a connection nobody answers is refused rather than accepted.
+  connection_approval_refuse_unanswered BOOLEAN NOT NULL DEFAULT FALSE,
   -- Technicians may fill stored credentials into Windows sign-in and UAC
   -- prompts in remote sessions (docs/credential-passthrough.md).
   credential_passthrough BOOLEAN NOT NULL DEFAULT FALSE,

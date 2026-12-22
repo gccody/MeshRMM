@@ -18,6 +18,7 @@ use super::dialog::{Dialog, Kind};
 use super::gpu::{Canvas, Gpu};
 use super::presenter::Shared;
 use super::session::{self, SessionWindow};
+use crate::errors::Closing;
 use crate::reconnect::ReconnectStatus;
 
 /// What desktops know the viewer by. It matches the name of the launcher
@@ -75,7 +76,7 @@ pub(super) enum UiEvent {
         closed: SyncSender<()>,
     },
     /// The session ended, with what went wrong if it failed.
-    NetworkFinished(Option<String>),
+    NetworkFinished(Option<Closing>),
 }
 
 static PROXY: OnceLock<EventLoopProxy<UiEvent>> = OnceLock::new();
@@ -234,20 +235,19 @@ impl App {
         }
     }
 
-    fn network_finished(&mut self, event_loop: &ActiveEventLoop, error: Option<String>) {
+    fn network_finished(&mut self, event_loop: &ActiveEventLoop, closing: Option<Closing>) {
         self.finished = true;
         self.session = None;
         self.connecting = None;
         // What is left to read is how the session ended.
         self.dialogs
             .retain(|dialog| matches!(dialog.kind(), Kind::Notice { .. }));
-        if let Some(error) = error {
-            tracing::error!(%error, "showing the viewer's connection error");
+        if let Some(closing) = closing {
             self.show(
                 event_loop,
                 Kind::Notice {
-                    title: "Remote connection failed".into(),
-                    message: error,
+                    title: closing.title().into(),
+                    message: closing.message,
                     closed: None,
                 },
             );
@@ -301,7 +301,7 @@ impl ApplicationHandler<UiEvent> for App {
                     },
                 );
             }
-            UiEvent::NetworkFinished(error) => self.network_finished(event_loop, error),
+            UiEvent::NetworkFinished(closing) => self.network_finished(event_loop, closing),
         }
     }
 
@@ -391,16 +391,15 @@ where
         .name("meshrmm-network".into())
         .spawn(move || {
             let result = network();
-            match &result {
-                Ok(()) => tracing::info!("the viewer's network session finished cleanly"),
-                Err(error) => {
-                    tracing::error!(error = ?error, "the viewer's network session failed")
-                }
+            if result.is_ok() {
+                tracing::info!("the viewer's network session finished cleanly");
             }
-            let error = result.as_ref().err().map(crate::errors::user_message);
-            let _ = result_tx.send(result);
+            let closing = result.as_ref().err().map(Closing::after);
+            // An ended session is no failure of the viewer's.
+            let ended = closing.as_ref().is_some_and(|closing| closing.ended);
+            let _ = result_tx.send(if ended { Ok(()) } else { result });
             RUNNING.store(false, Ordering::Release);
-            post(UiEvent::NetworkFinished(error));
+            post(UiEvent::NetworkFinished(closing));
         })
         .context("failed to start the viewer's network thread")?;
     let mut app = App {

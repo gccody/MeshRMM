@@ -236,6 +236,7 @@ function ConnectionApprovalSection({ draft, updateDraft, displayName, hidden }: 
   displayName: string;
   hidden: boolean;
 }) {
+  const refuse = draft.connectionApprovalRefuseUnanswered;
   return (
     <section className="settings-section" id="settings-connection-approval" role="tabpanel" aria-labelledby="settings-tab-connection-approval" hidden={hidden} tabIndex={0}>
       <h2>Connection approval</h2>
@@ -251,16 +252,24 @@ function ConnectionApprovalSection({ draft, updateDraft, displayName, hidden }: 
         <strong>Remote connection request</strong>
         <span>{draft.connectionApprovalMessage.replaceAll("{user_name}", displayName)}</span>
         <span className="connection-approval-reason">Reason: Checking the printer queue</span>
-        <small>Accepts automatically in {numberInputValue(draft.connectionApprovalTimeoutSeconds)} seconds.</small>
+        <small>{refuse ? "Refuses" : "Accepts"} automatically in {numberInputValue(draft.connectionApprovalTimeoutSeconds)} seconds.</small>
         <span className="connection-approval-buttons" aria-hidden="true"><span>Deny</span><span>Accept</span></span>
       </div>
       <button type="button" className="secondary-button" onClick={() => updateDraft({ connectionApprovalMessage: DEFAULT_CONNECTION_APPROVAL_MESSAGE })}>Restore default message</button>
-      <label htmlFor="connection-approval-timeout">Accept automatically after (seconds)<input id="connection-approval-timeout" type="number" inputMode="numeric" required min={MIN_CONNECTION_APPROVAL_TIMEOUT_SECONDS} max={MAX_CONNECTION_APPROVAL_TIMEOUT_SECONDS} step={1} value={numberInputValue(draft.connectionApprovalTimeoutSeconds)} onChange={(event) => updateDraft({ connectionApprovalTimeoutSeconds: event.target.valueAsNumber })} aria-describedby="connection-approval-timeout-help" aria-invalid={!isConnectionApprovalTimeoutValid(draft.connectionApprovalTimeoutSeconds)} />
+      <label htmlFor="connection-approval-unanswered">When nobody answers<select id="connection-approval-unanswered" value={refuse ? "refuse" : "connect"} onChange={(event) => updateDraft({ connectionApprovalRefuseUnanswered: event.target.value === "refuse" })} aria-describedby="connection-approval-unanswered-help">
+        <option value="connect">Connect anyway</option>
+        <option value="refuse">Refuse the connection</option>
+      </select>
       </label>
-      <p id="connection-approval-timeout-help">{MIN_CONNECTION_APPROVAL_TIMEOUT_SECONDS} to {MAX_CONNECTION_APPROVAL_TIMEOUT_SECONDS} seconds without an answer.</p>
-      <label htmlFor="connection-approval-lock-idle">Accept at once when locked and idle for (seconds)<input id="connection-approval-lock-idle" type="number" inputMode="numeric" required min={0} max={MAX_CONNECTION_APPROVAL_LOCK_IDLE_SECONDS} step={1} value={numberInputValue(draft.connectionApprovalLockIdleSeconds)} onChange={(event) => updateDraft({ connectionApprovalLockIdleSeconds: event.target.valueAsNumber })} aria-describedby="connection-approval-lock-idle-help" aria-invalid={!isConnectionApprovalLockIdleValid(draft.connectionApprovalLockIdleSeconds)} />
+      <p id="connection-approval-unanswered-help">{refuse
+        ? "Only a person at the device can let a technician in, so unattended devices can’t be reached with a remote session."
+        : "Unattended devices stay reachable."}</p>
+      <label htmlFor="connection-approval-timeout">Wait for an answer (seconds)<input id="connection-approval-timeout" type="number" inputMode="numeric" required min={MIN_CONNECTION_APPROVAL_TIMEOUT_SECONDS} max={MAX_CONNECTION_APPROVAL_TIMEOUT_SECONDS} step={1} value={numberInputValue(draft.connectionApprovalTimeoutSeconds)} onChange={(event) => updateDraft({ connectionApprovalTimeoutSeconds: event.target.valueAsNumber })} aria-describedby="connection-approval-timeout-help" aria-invalid={!isConnectionApprovalTimeoutValid(draft.connectionApprovalTimeoutSeconds)} />
       </label>
-      <p id="connection-approval-lock-idle-help">0 to {MAX_CONNECTION_APPROVAL_LOCK_IDLE_SECONDS} seconds. 0 accepts whenever the device is locked or nobody is signed in.</p>
+      <p id="connection-approval-timeout-help">{MIN_CONNECTION_APPROVAL_TIMEOUT_SECONDS} to {MAX_CONNECTION_APPROVAL_TIMEOUT_SECONDS} seconds. Then the device {refuse ? "refuses" : "accepts"} the connection.</p>
+      <label htmlFor="connection-approval-lock-idle">Don’t wait when locked and idle for (seconds)<input id="connection-approval-lock-idle" type="number" inputMode="numeric" required min={0} max={MAX_CONNECTION_APPROVAL_LOCK_IDLE_SECONDS} step={1} value={numberInputValue(draft.connectionApprovalLockIdleSeconds)} onChange={(event) => updateDraft({ connectionApprovalLockIdleSeconds: event.target.valueAsNumber })} aria-describedby="connection-approval-lock-idle-help" aria-invalid={!isConnectionApprovalLockIdleValid(draft.connectionApprovalLockIdleSeconds)} />
+      </label>
+      <p id="connection-approval-lock-idle-help">0 to {MAX_CONNECTION_APPROVAL_LOCK_IDLE_SECONDS} seconds. Nobody is there to answer, so the device {refuse ? "refuses" : "accepts"} at once. 0 never waits while it is locked or nobody is signed in.</p>
     </section>
   );
 }

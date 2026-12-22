@@ -47,7 +47,7 @@ pub async fn run(
         )
         .await?
         {
-            tracing::info!(session_id = %session_id, "the user declined the remote session");
+            tracing::info!(session_id = %session_id, "the remote session was refused");
             return Ok(());
         }
     }

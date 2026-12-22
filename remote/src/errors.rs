@@ -59,6 +59,18 @@ impl fmt::Display for UserFacing {
 
 impl std::error::Error for UserFacing {}
 
+/// The session was ended on purpose, as this text for the user says.
+#[derive(Debug)]
+pub struct SessionEnded(pub String);
+
+impl fmt::Display for SessionEnded {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SessionEnded {}
+
 enum Cause<'a> {
     Status(u16),
     Unreachable,
@@ -79,6 +91,9 @@ fn cause(error: &anyhow::Error) -> Cause<'_> {
     for cause in error.chain() {
         if let Some(explained) = cause.downcast_ref::<UserFacing>() {
             return Cause::Explained(&explained.0);
+        }
+        if let Some(ended) = cause.downcast_ref::<SessionEnded>() {
+            return Cause::Explained(&ended.0);
         }
         if let Some(failure) = cause.downcast_ref::<SessionFailure>() {
             return Cause::Session(&failure.kind);
@@ -114,6 +129,51 @@ fn cause(error: &anyhow::Error) -> Cause<'_> {
     Cause::Other
 }
 
+/// Whether `error` says that the session was ended, such as by a technician or
+/// the server, rather than that something failed.
+pub fn session_ended(error: &anyhow::Error) -> bool {
+    matches!(cause(error), Cause::Ended(_) | Cause::Status(410))
+        || error.chain().any(|cause| cause.is::<SessionEnded>())
+}
+
+/// What the server says of a session that ended when it no longer knows why.
+const ENDED_WITHOUT_REASON: &str = "the remote session has ended";
+
+/// The title of what the technician is told when a session ended on purpose.
+pub const ENDED_TITLE: &str = "Remote session ended";
+
+/// What the viewer tells the user as it closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closing {
+    /// The session was ended on purpose; nothing failed.
+    pub ended: bool,
+    pub message: String,
+}
+
+impl Closing {
+    /// Logs `error`, which ended the viewer, and says what to tell the user.
+    pub fn after(error: &anyhow::Error) -> Self {
+        let ended = session_ended(error);
+        if ended {
+            tracing::info!(reason = %format!("{error:#}"), "the remote session was ended");
+        } else {
+            tracing::error!(error = ?error, "remote viewer stopped with an error");
+        }
+        Self {
+            ended,
+            message: user_message(error),
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        if self.ended {
+            ENDED_TITLE
+        } else {
+            "Remote connection failed"
+        }
+    }
+}
+
 /// Explains why the viewer stopped, in terms a technician can act on.
 pub fn user_message(error: &anyhow::Error) -> String {
     let message = match cause(error) {
@@ -128,13 +188,12 @@ pub fn user_message(error: &anyhow::Error) -> String {
         Cause::Status(409) => {
             "The device is offline or already has an active remote session. If you just closed a session to it, wait a moment and try again."
         }
-        Cause::Ended(reason) if !reason.is_empty() => {
-            return format!(
-                "This remote session was ended: {}.",
-                reason.trim_end_matches('.')
-            );
+        Cause::Status(410) | Cause::Ended("" | ENDED_WITHOUT_REASON) => {
+            "This remote session was ended."
         }
-        Cause::Status(410) | Cause::Ended(_) => "This remote session was ended.",
+        // Quick Support's reasons are whole sentences.
+        Cause::Ended(reason) if reason.ends_with('.') => return reason.to_owned(),
+        Cause::Ended(reason) => return format!("This remote session was ended: {reason}."),
         Cause::Status(429) => "Too many connection attempts. Wait a minute and try again.",
         Cause::Status(status) if status >= 500 => {
             "The MeshRMM service is temporarily unavailable. Try again in a moment."
@@ -168,6 +227,9 @@ pub fn user_message(error: &anyhow::Error) -> String {
         }
         Cause::Session(FailureKind::AgentReported(Some(SignalErrorCode::ConnectionDeclined))) => {
             "The person at the remote computer declined the connection."
+        }
+        Cause::Session(FailureKind::AgentReported(Some(SignalErrorCode::ConnectionUnanswered))) => {
+            "Nobody at the remote computer answered the request to connect, so it was refused."
         }
         Cause::Session(FailureKind::AgentReported(Some(SignalErrorCode::SignInRequired))) => {
             "The remote computer is at its sign-in screen, which its desktop doesn't let MeshRMM show. Someone has to sign in at the computer before you connect."
@@ -241,13 +303,32 @@ mod tests {
             ),
             (
                 "The technician ended the support session.",
-                "This remote session was ended: The technician ended the support session.",
+                "The technician ended the support session.",
             ),
             ("", "This remote session was ended."),
+            (
+                "the remote session has ended",
+                "This remote session was ended.",
+            ),
         ] {
             let error = anyhow::Error::new(meshrmm_signaling_client::TerminalClose(reason.into()))
                 .context("remote viewer session can no longer be resumed");
             assert_eq!(user_message(&error), expected);
+            // Also once the viewer gave up on the session because of it.
+            let stopped = crate::reconnect::stopped_error(&error);
+            for error in [error, stopped] {
+                let closing = Closing::after(&error);
+                assert_eq!(closing.message, expected);
+                assert_eq!(closing.title(), "Remote session ended");
+            }
+        }
+        for failed in [
+            api(403),
+            SessionFailure::new(FailureKind::PeerConnectionLost, "lost").into(),
+        ] {
+            let stopped = crate::reconnect::stopped_error(&failed);
+            assert_eq!(Closing::after(&failed).title(), "Remote connection failed");
+            assert_eq!(Closing::after(&stopped).title(), "Remote connection failed");
         }
     }
 
@@ -292,6 +373,7 @@ mod tests {
             FailureKind::AgentReported(Some(SignalErrorCode::IdentityMismatch)),
             FailureKind::AgentReported(Some(SignalErrorCode::CaptureUnavailable)),
             FailureKind::AgentReported(Some(SignalErrorCode::ConnectionDeclined)),
+            FailureKind::AgentReported(Some(SignalErrorCode::ConnectionUnanswered)),
             FailureKind::AgentReported(Some(SignalErrorCode::SignInRequired)),
             FailureKind::AgentReported(Some(SignalErrorCode::Unknown)),
         ];
@@ -323,6 +405,10 @@ mod tests {
             (
                 FailureKind::AgentReported(Some(SignalErrorCode::ConnectionDeclined)),
                 "declined the connection",
+            ),
+            (
+                FailureKind::AgentReported(Some(SignalErrorCode::ConnectionUnanswered)),
+                "Nobody at the remote computer answered",
             ),
         ] {
             let message = user_message(&SessionFailure::new(kind, "technical detail").into());

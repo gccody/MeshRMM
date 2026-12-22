@@ -1,9 +1,9 @@
 //! Asks the Agent's user to accept a technician's connection before the
 //! session streams anything. Company policy turns it on, and the viewer
 //! cannot skip it. The user accepts or denies in a prompt on the console's
-//! desktop. Nobody answering accepts the connection when the policy's time is
-//! up, and a computer that has been sitting idle at the lock screen accepts at
-//! once, since nobody is there to answer.
+//! desktop. When nobody answers before the policy's time is up, the policy
+//! accepts or refuses the connection, and a computer that has been sitting
+//! idle at the lock screen does so at once, since nobody is there to answer.
 //!
 //! The same prompt asks whether to restart now or later after updates (see
 //! [`Question`]), for `updates::restart`.
@@ -29,39 +29,55 @@ pub(crate) use signaling::Prompt;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use signaling::obtain;
 
-/// The last session whose connection was answered, and whether it was
-/// accepted. A viewer resume restarts the session with a new streamer, which
-/// must not ask the user again, and a declined session stays declined.
-static ANSWERED: Mutex<Option<(RemoteSessionId, bool)>> = Mutex::new(None);
+/// The last session whose connection was answered, and how. A viewer resume
+/// restarts the session with a new streamer, which must not ask the user
+/// again, and a refused session stays refused.
+static ANSWERED: Mutex<Option<(RemoteSessionId, Answer)>> = Mutex::new(None);
+
+/// What the answer to a prompt means for its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Accepted,
+    /// The user refused it.
+    Declined,
+    /// Nobody answered, and the policy refuses it then.
+    Unanswered,
+}
 
 /// What a prompt asks the user. [`Decision::Accepted`] is the first button's
 /// answer and [`Decision::Declined`] the second's.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Question {
-    /// Accept or deny a connection.
-    Connection,
+    /// Accept or deny a connection, which is refused rather than accepted
+    /// when nobody answers if `refuse_unanswered`.
+    Connection { refuse_unanswered: bool },
     /// Restart now, or postpone it, as the second button says.
     Restart { postpone: String },
 }
 
 impl Question {
+    /// Whether it asks about a connection rather than a restart.
+    pub fn is_connection(&self) -> bool {
+        matches!(self, Self::Connection { .. })
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
-            Self::Connection => "Remote connection request",
+            Self::Connection { .. } => "Remote connection request",
             Self::Restart { .. } => "Restart to finish updates",
         }
     }
 
     pub fn accept(&self) -> &'static str {
         match self {
-            Self::Connection => "Accept",
+            Self::Connection { .. } => "Accept",
             Self::Restart { .. } => "Restart now",
         }
     }
 
     pub fn decline(&self) -> &str {
         match self {
-            Self::Connection => "Deny",
+            Self::Connection { .. } => "Deny",
             Self::Restart { postpone } => postpone,
         }
     }
@@ -70,7 +86,7 @@ impl Question {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn button_width(&self) -> u16 {
         match self {
-            Self::Connection => 92,
+            Self::Connection { .. } => 92,
             Self::Restart { .. } => 150,
         }
     }
@@ -80,22 +96,27 @@ impl Question {
     /// doesn't answer it.
     #[cfg_attr(windows, allow(dead_code))]
     pub fn takes_focus(&self) -> bool {
-        *self == Self::Connection
+        self.is_connection()
     }
 
     /// The answer when the prompt can't be shown: none about a connection,
     /// which the policy answers in time, but a restart's countdown is then
     /// the operating system's to show, at once.
     pub fn unshown(&self) -> Option<Decision> {
-        (*self != Self::Connection).then_some(Decision::TimedOut)
+        (!self.is_connection()).then_some(Decision::TimedOut)
     }
 
     /// What happens on its own when the time is up, in words.
     pub fn countdown(&self, timeout: Duration, elapsed: Duration) -> String {
         let seconds = remaining_seconds(timeout, elapsed);
         match self {
-            Self::Connection => format!(
-                "Accepts automatically in {seconds} second{}.",
+            Self::Connection { refuse_unanswered } => format!(
+                "{} automatically in {seconds} second{}.",
+                if *refuse_unanswered {
+                    "Refuses"
+                } else {
+                    "Accepts"
+                },
                 if seconds == 1 { "" } else { "s" }
             ),
             Self::Restart { .. } if seconds > 60 => {
@@ -145,7 +166,9 @@ impl ConnectionApproval {
         Some(Self {
             session_id: request.session_id.clone(),
             prompt: ApprovalPrompt {
-                question: Question::Connection,
+                question: Question::Connection {
+                    refuse_unanswered: policy.refuse_unanswered,
+                },
                 text: meshrmm_protocol::render_connection_approval_message(
                     &policy.message,
                     &request.viewer_name,
@@ -165,28 +188,27 @@ impl ConnectionApproval {
         &self.prompt
     }
 
-    /// Whether this session's connection was already accepted, if it was
-    /// answered.
+    /// How this session's connection was already answered, if it was.
     #[cfg_attr(
         not(any(windows, target_os = "macos", target_os = "linux")),
         allow(dead_code)
     )]
-    pub fn previous_answer(&self) -> Option<bool> {
+    pub fn previous_answer(&self) -> Option<Answer> {
         ANSWERED
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .as_ref()
             .filter(|(session_id, _)| *session_id == self.session_id)
-            .map(|(_, accepted)| *accepted)
+            .map(|(_, answer)| *answer)
     }
 
     #[cfg_attr(
         not(any(windows, target_os = "macos", target_os = "linux")),
         allow(dead_code)
     )]
-    pub fn record(&self, accepted: bool) {
+    pub fn record(&self, answer: Answer) {
         *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) =
-            Some((self.session_id.clone(), accepted));
+            Some((self.session_id.clone(), answer));
     }
 }
 
@@ -194,7 +216,8 @@ impl ConnectionApproval {
 /// in the support session's window.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn remember(session_id: &RemoteSessionId) {
-    *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) = Some((session_id.clone(), true));
+    *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) =
+        Some((session_id.clone(), Answer::Accepted));
 }
 
 /// Asks again when the session accepted last connects.
@@ -222,7 +245,7 @@ fn answer_to_remember(session_id: &RemoteSessionId) -> Option<RemoteSessionId> {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .as_ref()
-        .filter(|(answered, accepted)| answered == session_id && *accepted)
+        .filter(|(answered, answer)| answered == session_id && *answer == Answer::Accepted)
         .map(|(answered, _)| answered.clone())
 }
 
@@ -233,7 +256,7 @@ fn restore_answer(session_id: &str, age: Duration) -> bool {
         return false;
     }
     *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) =
-        Some((RemoteSessionId::new(session_id), true));
+        Some((RemoteSessionId::new(session_id), Answer::Accepted));
     true
 }
 
@@ -272,7 +295,7 @@ pub fn restore_after_restart() {
     }
 }
 
-/// How a connection was answered.
+/// How a prompt was answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Accepted,
@@ -288,8 +311,17 @@ impl Decision {
         not(any(windows, target_os = "macos", target_os = "linux")),
         allow(dead_code)
     )]
-    pub fn accepted(self) -> bool {
-        self != Self::Declined
+    pub fn answer(self, question: &Question) -> Answer {
+        match self {
+            Self::Accepted => Answer::Accepted,
+            Self::Declined => Answer::Declined,
+            Self::TimedOut | Self::LockedAndIdle => match question {
+                Question::Connection {
+                    refuse_unanswered: true,
+                } => Answer::Unanswered,
+                _ => Answer::Accepted,
+            },
+        }
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -336,7 +368,7 @@ pub fn automatic_decision(
     }
 }
 
-/// Whole seconds until the connection is accepted for the user, rounded up
+/// Whole seconds until the prompt is answered for the user, rounded up
 /// so the countdown reaches zero only when it is.
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
@@ -366,6 +398,7 @@ mod tests {
                 message: "{user_name} asks\nOK?".into(),
                 timeout_seconds: 30,
                 lock_idle_seconds: 60,
+                refuse_unanswered: false,
             }),
             connection_reason: "  Printer queue\nticket 42 ".into(),
             help_request_id: None,
@@ -387,9 +420,11 @@ mod tests {
             .unwrap_or_else(|error| error.into_inner());
         let approval = ConnectionApproval::for_request(&request("restarting")).unwrap();
         let other = RemoteSessionId::new("other");
-        approval.record(false);
+        approval.record(Answer::Unanswered);
         assert_eq!(answer_to_remember(&approval.session_id), None);
-        approval.record(true);
+        approval.record(Answer::Declined);
+        assert_eq!(answer_to_remember(&approval.session_id), None);
+        approval.record(Answer::Accepted);
         assert_eq!(answer_to_remember(&other), None);
         let remembered = answer_to_remember(&approval.session_id).unwrap();
 
@@ -400,13 +435,15 @@ mod tests {
         ));
         assert_eq!(approval.previous_answer(), None);
         assert!(restore_answer(remembered.as_str(), Duration::from_secs(90)));
-        assert_eq!(approval.previous_answer(), Some(true));
+        assert_eq!(approval.previous_answer(), Some(Answer::Accepted));
         *ANSWERED.lock().unwrap() = None;
     }
 
     fn prompt(timeout: u64, lock_idle: u64) -> ApprovalPrompt {
         ApprovalPrompt {
-            question: Question::Connection,
+            question: Question::Connection {
+                refuse_unanswered: false,
+            },
             text: String::new(),
             reason: String::new(),
             timeout: Duration::from_secs(timeout),
@@ -423,7 +460,9 @@ mod tests {
         assert_eq!(
             approval.prompt(),
             &ApprovalPrompt {
-                question: Question::Connection,
+                question: Question::Connection {
+                    refuse_unanswered: false,
+                },
                 text: "Zoë 王 asks\nOK?".into(),
                 reason: "Printer queue\nticket 42".into(),
                 timeout: Duration::from_secs(30),
@@ -456,6 +495,23 @@ mod tests {
     }
 
     #[test]
+    fn the_policy_for_no_answer_reaches_the_prompt() {
+        let mut refusing = request("approval-refuse");
+        refusing
+            .connection_approval
+            .as_mut()
+            .unwrap()
+            .refuse_unanswered = true;
+        let approval = ConnectionApproval::for_request(&refusing).unwrap();
+        assert_eq!(
+            approval.prompt().question,
+            Question::Connection {
+                refuse_unanswered: true
+            }
+        );
+    }
+
+    #[test]
     fn a_resumed_session_keeps_its_answer_and_the_next_session_asks_again() {
         let _answer = ANSWER_LOCK
             .lock()
@@ -463,20 +519,17 @@ mod tests {
         let first = ConnectionApproval::for_request(&request("approval-first")).unwrap();
         let resumed = ConnectionApproval::for_request(&request("approval-first")).unwrap();
         assert_eq!(first.previous_answer(), None);
-        first.record(false);
-        assert_eq!(
-            resumed.previous_answer(),
-            Some(false),
-            "declined stays declined"
-        );
-        first.record(true);
-        assert_eq!(resumed.previous_answer(), Some(true));
+        // A refused session stays refused, for the reason it was.
+        for answer in [Answer::Declined, Answer::Unanswered, Answer::Accepted] {
+            first.record(answer);
+            assert_eq!(resumed.previous_answer(), Some(answer));
+        }
         let next = ConnectionApproval::for_request(&request("approval-next")).unwrap();
         assert_eq!(next.previous_answer(), None);
     }
 
     #[test]
-    fn nobody_answering_accepts_when_the_time_is_up() {
+    fn the_policy_answers_when_the_time_is_up() {
         let prompt = prompt(30, 60);
         let idle = Duration::from_secs(600);
         assert_eq!(
@@ -490,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_computer_accepts_at_once_only_after_sitting_idle() {
+    fn a_locked_computer_does_not_wait_only_after_sitting_idle() {
         let prompt = prompt(30, 60);
         assert_eq!(
             automatic_decision(&prompt, Duration::ZERO, true, Duration::from_secs(59)),
@@ -514,7 +567,7 @@ mod tests {
         assert_eq!(
             automatic_decision(&self::prompt(30, 0), Duration::ZERO, true, Duration::ZERO),
             Some(Decision::LockedAndIdle),
-            "zero accepts whenever it is locked"
+            "zero never waits while it is locked"
         );
     }
 
@@ -529,7 +582,12 @@ mod tests {
 
     #[test]
     fn each_question_has_its_own_words() {
-        let connection = Question::Connection;
+        let connection = Question::Connection {
+            refuse_unanswered: false,
+        };
+        let refusing = Question::Connection {
+            refuse_unanswered: true,
+        };
         let restart = Question::Restart {
             postpone: "Postpone 1 hour".into(),
         };
@@ -550,6 +608,10 @@ mod tests {
             connection.countdown(hour, left(1)),
             "Accepts automatically in 1 second."
         );
+        assert_eq!(
+            refusing.countdown(hour, left(2)),
+            "Refuses automatically in 2 seconds."
+        );
         for (seconds, expected) in [
             (3600, "Restarts automatically in 60 minutes."),
             (601, "Restarts automatically in 11 minutes."),
@@ -562,14 +624,27 @@ mod tests {
     }
 
     #[test]
-    fn only_a_denial_declines_and_decisions_survive_the_helper_pipe() {
+    fn no_answer_follows_the_policy_and_decisions_survive_the_helper_pipe() {
         for decision in [
             Decision::Accepted,
             Decision::Declined,
             Decision::TimedOut,
             Decision::LockedAndIdle,
         ] {
-            assert_eq!(decision.accepted(), decision != Decision::Declined);
+            for refuse_unanswered in [false, true] {
+                let expected = match decision {
+                    Decision::Accepted => Answer::Accepted,
+                    Decision::Declined => Answer::Declined,
+                    // Sitting locked is no answer either, so it can't let a
+                    // connection in that the policy refuses unanswered.
+                    Decision::TimedOut | Decision::LockedAndIdle if refuse_unanswered => {
+                        Answer::Unanswered
+                    }
+                    Decision::TimedOut | Decision::LockedAndIdle => Answer::Accepted,
+                };
+                let question = Question::Connection { refuse_unanswered };
+                assert_eq!(decision.answer(&question), expected, "{decision:?}");
+            }
             assert_eq!(Decision::from_byte(decision.to_byte()), Some(decision));
         }
         assert_eq!(Decision::from_byte(4), None);

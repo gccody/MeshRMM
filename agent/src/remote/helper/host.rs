@@ -16,7 +16,6 @@ use meshrmm_protocol::DisplayId;
 
 use super::platform::local::{LocalInput, LocalScreen};
 use super::protocol::{self, Call, Event, Frame, Hello, Reply, Request, StreamSettings};
-use crate::remote::connection_approval::Question;
 use crate::remote::platform::ScreenInput;
 use crate::remote::support::client::Client;
 use crate::remote::video::with_codec_config;
@@ -282,7 +281,7 @@ impl Served {
         &self,
         prompt: crate::remote::connection_approval::ApprovalPrompt,
     ) -> anyhow::Result<()> {
-        let restart = prompt.question != Question::Connection;
+        let restart = !prompt.question.is_connection();
         let cancelled = Arc::new(AtomicBool::new(false));
         let previous = std::mem::replace(
             &mut *self

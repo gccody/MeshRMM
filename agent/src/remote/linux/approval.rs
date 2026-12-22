@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::remote::connection_approval::{ApprovalPrompt, Decision, Question, automatic_decision};
+use crate::remote::connection_approval::{ApprovalPrompt, Decision, automatic_decision};
 
 const POLL: Duration = Duration::from_millis(250);
 
@@ -22,7 +22,6 @@ pub(crate) fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Opti
         return Some(decision);
     }
     let answer = Arc::new(Mutex::new(None));
-    // Closing the window is not an answer; the policy decides then.
     let window = super::window::show(
         super::window::Spec {
             title: prompt.question.title().to_owned(),
@@ -96,10 +95,15 @@ struct ApprovalView {
 }
 
 impl super::window::View for ApprovalView {
-    /// A restart is coming whether or not the user looks at it, so its
-    /// prompt stays until it's answered or the time is up.
-    fn may_close(&self) -> bool {
-        self.prompt.question == Question::Connection
+    /// Closing the prompt denies the connection. A restart is coming whether
+    /// or not the user looks at it, so its prompt stays until it's answered
+    /// or the time is up.
+    fn close_requested(&mut self) -> bool {
+        let connection = self.prompt.question.is_connection();
+        if connection {
+            *self.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(Decision::Declined);
+        }
+        connection
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) -> bool {
@@ -146,6 +150,9 @@ impl super::window::View for ApprovalView {
                     }
                 });
         });
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) && self.close_requested() {
+            return false;
+        }
         // The countdown changes each second.
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         if let Some(decision) = chosen {
@@ -169,6 +176,10 @@ struct LockState {
     session: Option<zbus::blocking::Proxy<'static>>,
     x11: Option<(x11rb::rust_connection::RustConnection, u32)>,
     wayland: Option<super::wayland_idle::IdleWatch>,
+    /// GNOME's own idle time. Its Wayland session has no
+    /// `ext-idle-notify-v1`, and gives logind a hint only once the user's
+    /// screen-blanking time is up, the login screen never.
+    mutter: Option<zbus::blocking::Proxy<'static>>,
 }
 
 impl LockState {
@@ -194,10 +205,22 @@ impl LockState {
                     .inspect_err(|error| tracing::debug!(error = ?error, "could not watch the compositor's idle time"))
                     .ok()
             });
+        let mutter = idle_threshold
+            .filter(|_| wayland.is_none() && super::capture::wayland_session())
+            .and_then(|_| {
+                zbus::blocking::Proxy::new_owned(
+                    zbus::blocking::Connection::session().ok()?,
+                    "org.gnome.Mutter.IdleMonitor",
+                    "/org/gnome/Mutter/IdleMonitor/Core",
+                    "org.gnome.Mutter.IdleMonitor",
+                )
+                .ok()
+            });
         Self {
             session,
             x11,
             wayland,
+            mutter,
         }
     }
 
@@ -211,9 +234,14 @@ impl LockState {
         let idle = match (self.x11_idle(), self.wayland.as_mut()) {
             (Some(idle), _) => idle,
             (None, Some(wayland)) => wayland.idle().max(logind_idle),
-            (None, None) => logind_idle,
+            (None, None) => self.mutter_idle().unwrap_or(logind_idle),
         };
         (locked, idle)
+    }
+
+    fn mutter_idle(&self) -> Option<Duration> {
+        let idle: u64 = self.mutter.as_ref()?.call("GetIdletime", &()).ok()?;
+        Some(Duration::from_millis(idle))
     }
 
     fn x11_idle(&self) -> Option<Duration> {
@@ -263,11 +291,14 @@ fn read_logind(session: &zbus::blocking::Proxy<'_>) -> anyhow::Result<(bool, Dur
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::connection_approval::Question;
     use crate::remote::linux::window::View;
 
     fn prompt(timeout: Duration) -> ApprovalPrompt {
         ApprovalPrompt {
-            question: Question::Connection,
+            question: Question::Connection {
+                refuse_unanswered: false,
+            },
             text: "Ada Lovelace wants to connect to this computer.".into(),
             reason: "The printer does not print.".into(),
             timeout,
@@ -320,6 +351,44 @@ mod tests {
             }
             assert!(!frame(&context, &mut view, vec![key(egui::Key::Enter)]));
             assert_eq!(*answer.lock().unwrap(), Some(decision));
+        }
+    }
+
+    #[test]
+    fn escape_or_closing_denies_a_connection_but_not_a_restart() {
+        let restart = Question::Restart {
+            postpone: "Postpone 1 hour".into(),
+        };
+        for (question, decision) in [
+            (
+                Question::Connection {
+                    refuse_unanswered: false,
+                },
+                Some(Decision::Declined),
+            ),
+            (restart, None),
+        ] {
+            let view = || {
+                let answer = Arc::new(Mutex::new(None));
+                let view = ApprovalView {
+                    prompt: ApprovalPrompt {
+                        question: question.clone(),
+                        ..prompt(Duration::from_secs(30))
+                    },
+                    started: Instant::now(),
+                    answer: Arc::clone(&answer),
+                };
+                (view, answer)
+            };
+            let (mut closed, answer) = view();
+            assert_eq!(closed.close_requested(), decision.is_some());
+            assert_eq!(*answer.lock().unwrap(), decision);
+            let (mut escaped, answer) = view();
+            let context = egui::Context::default();
+            assert!(frame(&context, &mut escaped, Vec::new()));
+            let open = frame(&context, &mut escaped, vec![key(egui::Key::Escape)]);
+            assert_eq!(open, decision.is_none());
+            assert_eq!(*answer.lock().unwrap(), decision);
         }
     }
 

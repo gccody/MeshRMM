@@ -73,7 +73,7 @@ pub async fn resume_session(
         &[],
         false,
     )?;
-    crate::http::client_builder()
+    let response = crate::http::client_builder()
         .https_only(true)
         .timeout(std::time::Duration::from_secs(10))
         .build()
@@ -82,12 +82,42 @@ pub async fn resume_session(
         .bearer_auth(&bootstrap.signaling_token)
         .send()
         .await
-        .context("session resume API request failed")?
-        .error_for_status()
+        .context("session resume API request failed")?;
+    accepted_resume(response)
+        .await
         .context("session resume API rejected the session")?
         .json()
         .await
         .context("session resume API returned an invalid bootstrap response")
+}
+
+/// `response` unless it refuses to resume the session. For a session that has
+/// ended the server says why, as it does when it closes signaling.
+async fn accepted_resume(response: reqwest::Response) -> anyhow::Result<reqwest::Response> {
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    let refused = crate::errors::ApiError::from_response(response).await;
+    if refused.status == 410 {
+        return Err(meshrmm_signaling_client::TerminalClose(refused.message).into());
+    }
+    Err(refused.into())
+}
+
+/// `error`, or why the session ended when `error` is a signaling handshake the
+/// server refused because it had: that refusal doesn't say why, and a refused
+/// `resume` does.
+pub async fn with_ended_reason(
+    error: anyhow::Error,
+    resume: impl Future<Output = anyhow::Result<SessionBootstrap>>,
+) -> anyhow::Error {
+    if meshrmm_signaling_client::handshake_status(&error) != Some(410) {
+        return error;
+    }
+    match resume.await {
+        Err(refused) if is_terminal_session_error(&refused) => refused,
+        _ => error,
+    }
 }
 
 pub fn is_terminal_session_error(error: &anyhow::Error) -> bool {
@@ -181,4 +211,74 @@ pub async fn end_session(config: &Config, bootstrap: &SessionBootstrap) -> anyho
     }
     Err(last_error.expect("at least one close attempt"))
         .context("server did not acknowledge session cleanup")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::errors::{Closing, user_message};
+
+    #[tokio::test]
+    async fn a_refused_resume_says_why_the_session_ended() {
+        let refused = async |status: u16, reason: &str| {
+            let body = format!(r#"{{"error":"{reason}","code":"session_ended"}}"#);
+            let response = tokio_tungstenite::tungstenite::http::Response::builder()
+                .status(status)
+                .body(body)
+                .unwrap();
+            accepted_resume(response.into())
+                .await
+                .unwrap_err()
+                .context("session resume API rejected the session")
+        };
+        for (reason, expected) in [
+            (
+                "the technician may no longer connect",
+                "This remote session was ended: the technician may no longer connect.",
+            ),
+            (
+                "The person at the computer ended the support session.",
+                "The person at the computer ended the support session.",
+            ),
+            (
+                "the remote session has ended",
+                "This remote session was ended.",
+            ),
+        ] {
+            let error = refused(410, reason).await;
+            assert!(is_terminal_session_error(&error));
+            let closing = Closing::after(&error);
+            assert!(closing.ended);
+            assert_eq!(closing.message, expected);
+        }
+        // Other refusals are explained by their status.
+        let error = refused(403, "raw server text").await;
+        assert!(is_terminal_session_error(&error));
+        assert!(user_message(&error).contains("permission"));
+        assert!(!is_terminal_session_error(&refused(503, "busy").await));
+    }
+
+    #[tokio::test]
+    async fn a_refused_handshake_takes_its_reason_from_the_resume() {
+        use tokio_tungstenite::tungstenite::{Error, http::Response};
+
+        let handshake = |status: u16| {
+            let response = Response::builder().status(status).body(None).unwrap();
+            anyhow::Error::new(Error::Http(Box::new(response)))
+        };
+        let reason = "The person at the computer ended the support session.";
+        let ended = async || {
+            Err(anyhow::Error::new(meshrmm_signaling_client::TerminalClose(
+                reason.into(),
+            )))
+        };
+        let error = with_ended_reason(handshake(410), ended()).await;
+        assert_eq!(user_message(&error), reason);
+        // Without an answer, the refusal itself says that the session ended.
+        let error = with_ended_reason(handshake(410), async { anyhow::bail!("offline") }).await;
+        assert_eq!(user_message(&error), "This remote session was ended.");
+        // Any other failure isn't about an ended session.
+        let error = with_ended_reason(handshake(503), ended()).await;
+        assert_ne!(user_message(&error), reason);
+    }
 }

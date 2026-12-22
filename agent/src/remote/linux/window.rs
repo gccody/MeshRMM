@@ -31,8 +31,8 @@ const IDLE: Duration = Duration::from_secs(1);
 pub(crate) trait View: Send + 'static {
     /// Draws the window's contents. Returns `false` to close the window.
     fn ui(&mut self, ui: &mut egui::Ui) -> bool;
-    /// Whether the user can close the window.
-    fn may_close(&self) -> bool {
+    /// The user asks to close the window. Returns whether it closes.
+    fn close_requested(&mut self) -> bool {
         true
     }
     /// The window closed, by the user or by its owner.
@@ -432,7 +432,7 @@ impl ApplicationHandler<Command> for Windows {
         };
         match event {
             WindowEvent::CloseRequested => {
-                if window.view.may_close() {
+                if window.view.close_requested() {
                     self.remove(id);
                 }
             }
