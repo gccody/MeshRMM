@@ -376,6 +376,7 @@ pub use connection::SignalingConnection;
 pub use progress::Tracked;
 pub use session::SessionSignaling;
 
+pub mod local_network;
 pub mod relay;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

@@ -57,6 +57,7 @@ rm -rf -- "$APP_DIR"
 mkdir -p -- "$MACOS_DIR" "$CONTENTS_DIR/Resources"
 cp -- "$SOURCE_EXECUTABLE" "$MACOS_DIR/meshrmm-remote"
 cp -- "$ROOT_DIR/THIRD_PARTY_NOTICES.txt" "$CONTENTS_DIR/Resources/THIRD_PARTY_NOTICES.txt"
+cp -- "$ROOT_DIR/packaging/macos/meshrmm.icns" "$CONTENTS_DIR/Resources/meshrmm.icns"
 if [ -n "$CONFIG_PATH" ]; then
     cp -- "$CONFIG_PATH" "$MACOS_DIR/remote.json"
 fi
@@ -81,6 +82,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <string>MeshRMM Remote</string>
     <key>CFBundleExecutable</key>
     <string>meshrmm-remote</string>
+    <key>CFBundleIconFile</key>
+    <string>meshrmm</string>
     <key>CFBundleIdentifier</key>
     <string>com.meshrmm.remote</string>
     <key>CFBundleInfoDictionaryVersion</key>

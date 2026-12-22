@@ -10,9 +10,9 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSButton, NSColor, NSFont, NSFontWeightRegular,
-    NSFontWeightSemibold, NSPanel, NSScreen, NSStatusWindowLevel, NSTextField, NSView,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSButton, NSColor, NSFont, NSFontWeightRegular, NSFontWeightSemibold,
+    NSPanel, NSScreen, NSStatusWindowLevel, NSTextField, NSView, NSWindowCollectionBehavior,
+    NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString};
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
@@ -242,11 +242,9 @@ fn show(
             true,
         )
     };
+    panel.orderFrontRegardless();
     if prompt.question.takes_focus() {
-        NSApplication::sharedApplication(mtm).activate();
-        panel.makeKeyAndOrderFront(None);
-    } else {
-        panel.orderFrontRegardless();
+        panel.makeKeyWindow();
     }
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     SHOWN.with(|shown| {
@@ -316,7 +314,10 @@ fn create_panel(mtm: MainThreadMarker, height: f64, title: &str) -> Retained<NSP
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         NSPanel::alloc(mtm),
         frame,
-        NSWindowStyleMask::Titled,
+        // Takes the keyboard without making the Agent the active app, which
+        // macOS refuses a program the user isn't in: what the user types
+        // would then go to the app behind the panel.
+        NSWindowStyleMask::Titled | NSWindowStyleMask::NonactivatingPanel,
         NSBackingStoreType::Buffered,
         false,
     );
@@ -363,10 +364,8 @@ fn add_buttons(
             ),
         )
     };
-    // Return answers only the prompt that has the focus from the start.
-    if question.takes_focus() {
-        accept.setKeyEquivalent(&NSString::from_str("\r"));
-    }
+    // Neither answers to Return, which the user may be about to press in
+    // what they were typing.
     accept.setFrame(NSRect::new(
         NSPoint::new(WIDTH - PADDING - width, PADDING),
         NSSize::new(width, height),

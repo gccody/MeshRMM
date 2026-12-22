@@ -4,6 +4,7 @@
 //! texts are in one place.
 use meshrmm_protocol::{
     QuickSupportInvitation, SessionGrant, connection_reason, grouped_quick_support_code,
+    quick_support_code,
 };
 use serde::{Deserialize, Serialize};
 
@@ -81,11 +82,12 @@ fn facts(server: &str, invitation: &QuickSupportInvitation) -> Vec<(String, Stri
     .to_vec()
 }
 
-/// Asks to allow `permission` in System Settings first.
+/// Asks to allow `permission` in System Settings first, which the program
+/// needs to `purpose`.
 #[cfg(target_os = "macos")]
-pub fn permission(permission: &str) -> Screen {
+pub fn permission(purpose: &str, permission: &str) -> Screen {
     Screen {
-        heading: "Let this program show your screen".to_owned(),
+        heading: format!("Let this program {purpose}"),
         paragraphs: vec![
             format!(
                 "macOS asks whether MeshRMM Agent may use {permission}. Turn it on in System \
@@ -123,7 +125,11 @@ pub fn code(server: &str, code: &str, error: Option<&str>) -> Screen {
         .map(str::to_owned)
         .collect(),
         warning: Some(WARNING.to_owned()),
-        code: Some(grouped_quick_support_code(code)),
+        code: Some(match quick_support_code(code) {
+            Some(code) => grouped_quick_support_code(&code),
+            // As typed, to correct it.
+            None => code.to_owned(),
+        }),
         buttons: vec![
             button("Cancel", Action::End),
             button("Connect", Action::Join(String::new())),
@@ -138,6 +144,20 @@ pub fn joining(server: &str) -> Screen {
         facts: vec![("Server".to_owned(), server.to_owned())],
         buttons: vec![button("Cancel", Action::End)],
         ..Screen::default()
+    }
+}
+
+/// While macOS keeps the program from a server on the local network, which
+/// it does until the person answers its question.
+pub fn waiting_for_local_network(server: &str) -> Screen {
+    Screen {
+        paragraphs: vec![
+            "The server is on your local network. When macOS asks whether MeshRMM Agent may find \
+             devices there, choose Allow. If it doesn't ask, turn on MeshRMM Agent in System \
+             Settings > Privacy & Security > Local Network."
+                .to_owned(),
+        ],
+        ..joining(server)
     }
 }
 
@@ -382,6 +402,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_code_that_did_not_work_stays_as_it_was_typed() {
+        let shown = |typed| code("h", typed, Some("No.")).code.unwrap();
+        assert_eq!(shown("216 196 654"), "216 196 654");
+        assert_eq!(shown("216-196-654"), "216 196 654");
+        assert_eq!(shown("216 19"), "216 19");
+        assert_eq!(shown("letters"), "letters");
     }
 
     #[test]

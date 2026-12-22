@@ -10,9 +10,9 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSButton, NSColor, NSFont, NSFontWeightRegular,
-    NSFontWeightSemibold, NSPanel, NSScreen, NSSecureTextField, NSStatusWindowLevel, NSTextField,
-    NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSButton, NSColor, NSFont, NSFontWeightRegular, NSFontWeightSemibold,
+    NSPanel, NSScreen, NSSecureTextField, NSStatusWindowLevel, NSTextField, NSView,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 use zeroize::Zeroizing;
@@ -213,8 +213,8 @@ fn show(
     // SAFETY: NSObject's init is always valid.
     let target: Retained<DialogTarget> = unsafe { msg_send![super(target), init] };
     add_buttons(mtm, &content, &target);
-    NSApplication::sharedApplication(mtm).activate();
-    panel.makeKeyAndOrderFront(None);
+    panel.orderFrontRegardless();
+    panel.makeKeyWindow();
     if username.is_empty() {
         panel.makeFirstResponder(Some(&username_field));
     } else {
@@ -250,7 +250,10 @@ fn create_panel(mtm: MainThreadMarker, height: f64) -> Retained<NSPanel> {
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         NSPanel::alloc(mtm),
         frame,
-        NSWindowStyleMask::Titled,
+        // Takes the keyboard without making the Agent the active app, which
+        // macOS refuses a program the user isn't in: what the user types
+        // would then go to the app behind the panel.
+        NSWindowStyleMask::Titled | NSWindowStyleMask::NonactivatingPanel,
         NSBackingStoreType::Buffered,
         false,
     );

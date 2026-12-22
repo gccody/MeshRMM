@@ -28,6 +28,7 @@ lipo -create -output "$CONTENTS_DIR/MacOS/meshrmm-agent" \
     "$ROOT_DIR/target/aarch64-apple-darwin/dist/meshrmm-agent" \
     "$ROOT_DIR/target/x86_64-apple-darwin/dist/meshrmm-agent"
 cp -- "$ROOT_DIR/THIRD_PARTY_NOTICES.txt" "$CONTENTS_DIR/Resources/THIRD_PARTY_NOTICES.txt"
+cp -- "$ROOT_DIR/packaging/macos/meshrmm.icns" "$CONTENTS_DIR/Resources/meshrmm.icns"
 
 cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -40,6 +41,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <string>MeshRMM Agent</string>
     <key>CFBundleExecutable</key>
     <string>meshrmm-agent</string>
+    <key>CFBundleIconFile</key>
+    <string>meshrmm</string>
     <key>CFBundleIdentifier</key>
     <string>com.meshrmm.agent</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -56,6 +59,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <string>12.3</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>MeshRMM Agent connects to its MeshRMM server and to technicians' computers on your local network.</string>
 </dict>
 </plist>
 PLIST

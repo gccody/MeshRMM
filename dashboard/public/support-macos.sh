@@ -26,7 +26,13 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 IDENTIFIER=com.meshrmm.agent
-BASE=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+# Not the temporary folder: macOS doesn't look up apps there, so its prompts
+# would name the program's file, and tccutil below wouldn't find it.
+BASE="$HOME/Library/Caches"
+mkdir -p "$BASE"
+BASE=$(cd "$BASE" && pwd -P)
+# What a Mac that lost power in the middle of a support session still has.
+find "$BASE" -maxdepth 1 -name 'meshrmm-support-????????' -mtime +1 -exec rm -rf -- {} + || true
 WORK=$(mktemp -d "$BASE/meshrmm-support-XXXXXXXX")
 APP="$WORK/MeshRMM Agent.app"
 
@@ -41,14 +47,15 @@ clean_up() {
         done
         pkill -KILL -f "^$APP/" || true
     fi
-    rm -rf -- "$WORK" "$HOME/Library/Caches/$(basename "$WORK")"
     # What macOS kept for the program, unless an installed Agent uses it.
+    # tccutil knows the program only while its files are there.
     if [ ! -e "/Library/Application Support/MeshRMM/MeshRMM Agent.app" ]; then
         tccutil reset All "$IDENTIFIER" >/dev/null 2>&1 || true
         defaults delete "$IDENTIFIER" >/dev/null 2>&1 || true
         rm -rf -- "$HOME/Library/Caches/$IDENTIFIER" \
             "$HOME/Library/Saved Application State/$IDENTIFIER.savedState"
     fi
+    rm -rf -- "$WORK"
     echo "The support program was removed."
 }
 trap clean_up EXIT

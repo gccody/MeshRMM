@@ -168,7 +168,8 @@ pub fn uninstall() -> anyhow::Result<()> {
 /// Removes what session helpers leave in the users' homes under `homes`:
 /// the helper's log, the preferences macOS keeps for the helper (where its
 /// file panels remember a folder), and then, if nothing else is in them, the
-/// folders holding the log and received files on their way to Documents.
+/// folders holding the log, received files on their way to Documents, and the
+/// helper's state.
 /// Received files and the viewer's files stay. The removals run as each
 /// home's owner, so a link in a home can't lead them anywhere its owner
 /// couldn't go.
@@ -194,6 +195,7 @@ fn forget_user_files(homes: &Path) {
         let logs = library.join("Logs/MeshRMM");
         let log = logs.join(crate::logging::HELPER_LOG_FILE);
         let caches = library.join("Caches/MeshRMM");
+        let support = library.join("Application Support/MeshRMM");
         let mut files: Vec<OsString> = vec!["-f".into(), "--".into()];
         files.push(
             library
@@ -211,6 +213,8 @@ fn forget_user_files(homes: &Path) {
             logs.into(),
             caches.join(meshrmm_file_transfer::TRANSFER_FOLDER).into(),
             caches.into(),
+            support.join("Agent").into(),
+            support.into(),
         ];
         for (program, arguments) in [("/bin/rm", files), ("/bin/rmdir", folders)] {
             let mut command = std::process::Command::new(program);
@@ -607,6 +611,9 @@ mod tests {
         write(&alice.join("Preferences/com.meshrmm.agent.plist"));
         write(&alice.join("Preferences/com.meshrmm.remote.plist"));
         std::fs::create_dir_all(alice.join("Caches/MeshRMM").join(TRANSFER_FOLDER)).unwrap();
+        let viewer = alice.join("Application Support/MeshRMM/viewer-identity/identity.json");
+        write(&viewer);
+        std::fs::create_dir_all(alice.join("Application Support/MeshRMM/Agent")).unwrap();
         let received = homes
             .join("alice/Documents")
             .join(TRANSFER_FOLDER)
@@ -623,6 +630,7 @@ mod tests {
             .join(TRANSFER_FOLDER)
             .join("batch/report.pdf");
         write(&arriving);
+        std::fs::create_dir_all(bob.join("Application Support/MeshRMM/Agent")).unwrap();
         // A home that is a link isn't followed.
         let elsewhere = root
             .join("elsewhere/Library/Logs/MeshRMM")
@@ -638,6 +646,11 @@ mod tests {
             ["com.meshrmm.remote.plist"]
         );
         assert!(names(&alice.join("Caches")).is_empty());
+        assert_eq!(
+            names(&alice.join("Application Support/MeshRMM")),
+            ["viewer-identity"]
+        );
+        assert!(names(&bob.join("Application Support")).is_empty());
         assert!(received.exists());
         assert!(names(&bob.join("Logs")).is_empty());
         assert!(arriving.exists());

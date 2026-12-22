@@ -6,6 +6,9 @@ use meshrmm_protocol::SignalErrorCode;
 
 use crate::transport::{FailureKind, SessionFailure};
 
+/// What to tell a user whose Mac refuses the viewer the local network.
+pub const LOCAL_NETWORK_REFUSED: &str = "macOS isn't letting MeshRMM Remote reach your local network. Turn on MeshRMM Remote in System Settings → Privacy & Security → Local Network, then connect again.";
+
 /// An error response from the MeshRMM API.
 #[derive(Debug)]
 pub struct ApiError {
@@ -70,7 +73,7 @@ enum Cause<'a> {
 
 fn cause(error: &anyhow::Error) -> Cause<'_> {
     use tokio_tungstenite::tungstenite::Error as WebSocketError;
-    if crate::local_network::refused(error) {
+    if meshrmm_signaling_client::local_network::refused(error) {
         return Cause::LocalNetworkRefused;
     }
     for cause in error.chain() {
@@ -139,7 +142,7 @@ pub fn user_message(error: &anyhow::Error) -> String {
         Cause::Unreachable => {
             "Could not reach the MeshRMM service. Check your internet connection and try again."
         }
-        Cause::LocalNetworkRefused => crate::local_network::REFUSED,
+        Cause::LocalNetworkRefused => LOCAL_NETWORK_REFUSED,
         Cause::Identity => {
             "The device's identity did not match the identity this viewer trusts, so the connection was stopped. If the device was reinstalled, trust its new identity first."
         }

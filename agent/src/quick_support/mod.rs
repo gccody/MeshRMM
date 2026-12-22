@@ -32,6 +32,7 @@ use meshrmm_protocol::{
     BACKGROUND_DISPLAY_ID, JoinQuickSupport, JoinedQuickSupport, RemoteInput, SessionMessage,
     quick_support_code,
 };
+use meshrmm_signaling_client::local_network;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -362,11 +363,13 @@ async fn program(
     mut asked: mpsc::UnboundedReceiver<Asked>,
 ) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
-    if let Some(permission) = platform::missing_permission() {
-        window.screen.send_replace(screen::permission(permission));
+    if let Some((purpose, permission)) = platform::missing_permission() {
+        window
+            .screen
+            .send_replace(screen::permission(purpose, permission));
         return match window.actions.recv().await {
             // macOS tells only a new program what was allowed since.
-            Some(Action::Continue) => Err(platform::start_over()),
+            Some(Action::Continue) => platform::start_over(),
             _ => Ok(()),
         };
     }
@@ -440,22 +443,57 @@ async fn enter_code(invitation: &Invitation, window: &mut Window) -> Option<Join
             continue;
         };
         window.screen.send_replace(screen::joining(&host));
-        let server = invitation.server.clone();
-        let joining = tokio::task::spawn_blocking(move || join(&server, &code));
         tokio::select! {
-            joined = joining => match joined {
-                Ok(Ok(joined)) => return Some(joined),
-                Ok(Err(failed)) => {
+            joined = join_when_allowed(&invitation.server, &code, || {
+                window.screen.send_replace(screen::waiting_for_local_network(&host));
+            }) => match joined {
+                Ok(joined) => return Some(joined),
+                Err(failed) => {
                     tracing::warn!(error = format!("{failed:#}"), "could not join");
                     error = Some(format!("{failed:#}."));
                 }
-                Err(_) => error = Some("Something went wrong. Try again.".to_owned()),
             },
             action = window.actions.recv() => {
                 if matches!(action, Some(Action::End) | None) {
                     return None;
                 }
             }
+        }
+    }
+}
+
+/// Trades the code for the support session. On a Mac that keeps the program
+/// from the local network until the person allows it, calls `waiting` once and
+/// tries again for a while.
+async fn join_when_allowed(
+    server: &str,
+    code: &str,
+    waiting: impl Fn(),
+) -> anyhow::Result<JoinedQuickSupport> {
+    let started = std::time::Instant::now();
+    let mut told = false;
+    loop {
+        let (server, code) = (server.to_owned(), code.to_owned());
+        let joined = tokio::task::spawn_blocking(move || join(&server, &code))
+            .await
+            .context("Something went wrong")?;
+        match joined {
+            Err(error) if local_network::refused(&error) => {
+                if started.elapsed() >= local_network::WAIT {
+                    tracing::warn!(error = format!("{error:#}"), "no local network");
+                    return Err(anyhow::anyhow!(
+                        "macOS isn't letting MeshRMM Agent reach your local network. Turn it on \
+                         in System Settings > Privacy & Security > Local Network, then connect \
+                         again",
+                    ));
+                }
+                if !told {
+                    waiting();
+                    told = true;
+                }
+                tokio::time::sleep(local_network::RETRY).await;
+            }
+            joined => return joined,
         }
     }
 }
@@ -489,6 +527,7 @@ fn join(server: &str, code: &str) -> anyhow::Result<JoinedQuickSupport> {
                 .unwrap_or_default(),
             system: crate::remote::system_info::system_name(),
         })
+        .map_err(ureq::Error::into_io)
         .context("The server can't be reached")?;
     if !response.status().is_success() {
         let refusal = response

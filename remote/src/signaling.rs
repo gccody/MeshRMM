@@ -1,6 +1,6 @@
 use anyhow::Context;
 use meshrmm_protocol::SessionBootstrap;
-use meshrmm_signaling_client::endpoint_url;
+use meshrmm_signaling_client::{endpoint_url, local_network};
 use url::Url;
 
 use crate::config::Config;
@@ -11,18 +11,18 @@ pub async fn create_session(config: &Config) -> anyhow::Result<SessionBootstrap>
     let started = std::time::Instant::now();
     loop {
         match request_session(config).await {
-            Err(error) if crate::local_network::refused(&error) => {
-                if started.elapsed() >= crate::local_network::WAIT {
+            Err(error) if local_network::refused(&error) => {
+                if started.elapsed() >= local_network::WAIT {
                     tracing::warn!(error = ?error, "macOS refused the viewer the local network");
                     return Err(crate::errors::UserFacing(
-                        crate::local_network::REFUSED.to_owned(),
+                        crate::errors::LOCAL_NETWORK_REFUSED.to_owned(),
                     )
                     .into());
                 }
                 crate::launch_status::report(
                     crate::launch_status::LaunchStatus::WaitingForLocalNetwork,
                 );
-                tokio::time::sleep(crate::local_network::RETRY).await;
+                tokio::time::sleep(local_network::RETRY).await;
             }
             result => return result,
         }

@@ -42,7 +42,7 @@ whether MeshRMM Remote may find devices there; the bundle's
 connections fail with "No route to host", so the viewer waits up to two
 minutes, saying it is waiting for permission, and connects once Allow is
 clicked. Refused, it says to turn MeshRMM Remote on in System Settings →
-Privacy & Security → Local Network (`remote/src/local_network.rs`).
+Privacy & Security → Local Network (`crates/signaling-client/src/local_network.rs`).
 
 On Linux, the download is one executable for x64 or arm64, which runs on X11
 and Wayland desktops with glibc 2.28 or newer and a Vulkan or OpenGL ES 3

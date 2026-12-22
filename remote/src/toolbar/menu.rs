@@ -411,7 +411,7 @@ pub fn toolbox_menu(snapshot: &crate::toolbox::Snapshot) -> Vec<MenuEntry> {
             entries.push(status("Run a script"));
             if listing.scripts.is_empty() {
                 entries.push(status(
-                    "No scripts yet. Add them in the dashboard's Toolbox.",
+                    "No scripts you can run on this device.",
                 ));
             }
             let mut scripts = FolderTree::default();
@@ -448,7 +448,7 @@ pub fn toolbox_menu(snapshot: &crate::toolbox::Snapshot) -> Vec<MenuEntry> {
             entries.push(status("Send a file to Documents"));
             if listing.files.is_empty() {
                 entries.push(status(
-                    "No files yet. Upload them in the dashboard's Toolbox.",
+                    "No library files you can send.",
                 ));
             }
             let mut files = FolderTree::default();

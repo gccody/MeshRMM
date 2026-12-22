@@ -73,30 +73,34 @@ pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
 }
 
 /// Asks macOS for the permissions a session needs, one at a time, and names
-/// the one the person still has to give.
-pub fn missing_permission() -> Option<&'static str> {
+/// the one the person still has to give, after what the program needs it for.
+pub fn missing_permission() -> Option<(&'static str, &'static str)> {
     use crate::remote::macos::{ACCESSIBILITY_SETTING, control_allowed, request_control};
 
     if !(CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()) {
-        Some("Screen & System Audio Recording")
+        Some(("show your screen", "Screen & System Audio Recording"))
     } else if !(control_allowed() || request_control()) {
-        Some(ACCESSIBILITY_SETTING)
+        Some(("use your mouse and keyboard", ACCESSIBILITY_SETTING))
     } else {
         None
     }
 }
 
-/// Becomes a new program with the same arguments. Returns only why it couldn't.
-pub fn start_over() -> anyhow::Error {
-    use std::os::unix::process::CommandExt;
-
-    match std::env::current_exe() {
-        Ok(program) => Command::new(program)
-            .args(std::env::args_os().skip(1))
-            .exec()
-            .into(),
-        Err(error) => error.into(),
-    }
+/// Starts a new program with the same arguments, for this one to end. macOS
+/// starts it, as it did this one: a program that this one became or started
+/// itself would never get the keyboard.
+pub fn start_over() -> anyhow::Result<()> {
+    let program = std::env::current_exe()?;
+    // MeshRMM Agent.app/Contents/MacOS/meshrmm-agent
+    let app = program.ancestors().nth(3).context("not in an app")?;
+    let status = Command::new("/usr/bin/open")
+        .arg("-n")
+        .arg(app)
+        .arg("--args")
+        .args(std::env::args_os().skip(1))
+        .status()?;
+    anyhow::ensure!(status.success(), "open ended with {status}");
+    Ok(())
 }
 
 /// Shows the window until `screen`'s sender is gone.
@@ -183,7 +187,13 @@ fn show(
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         NSPanel::alloc(mtm),
         NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, 200.0)),
-        NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable,
+        // Takes the keyboard without making the program the active app, which
+        // macOS refuses while the person is in another, such as System
+        // Settings.
+        NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::NonactivatingPanel,
         NSBackingStoreType::Buffered,
         false,
     );
@@ -209,8 +219,8 @@ fn show(
     let application = NSApplication::sharedApplication(mtm);
     application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     target.show(first);
-    application.activate();
-    panel.makeKeyAndOrderFront(None);
+    panel.orderFrontRegardless();
+    panel.makeKeyWindow();
     // The timer keeps the target, and with it the panel. The process exits
     // when the support session is over.
     // SAFETY: the target and selector are valid for the timer's life.
@@ -360,6 +370,11 @@ impl Target {
         let before = panel.frame();
         panel.setContentSize(NSSize::new(WIDTH, height));
         panel.setContentView(Some(&view));
+        if screen.code.is_some()
+            && let Some(code) = &content.code
+        {
+            panel.makeFirstResponder(Some(code));
+        }
         let size = panel.frame().size;
         let corner = if panel.isVisible() {
             NSPoint::new(before.origin.x + before.size.width, before.origin.y)
@@ -381,8 +396,8 @@ impl Target {
             });
             if screen.question {
                 panel.deminiaturize(None);
-                NSApplication::sharedApplication(mtm).activate();
-                panel.makeKeyAndOrderFront(None);
+                panel.orderFrontRegardless();
+                panel.makeKeyWindow();
             }
         }
         content.shown = screen;
