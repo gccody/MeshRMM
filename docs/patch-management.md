@@ -216,7 +216,8 @@ settled by what the Agent says a minute later.
 - **Restarts** use the platform's scheduled shutdown (`InitiateShutdownW`
   with a grace period on Windows, `shutdown -r +N` on macOS and Linux), so
   the countdown survives the Agent restarting. The message tells the user
-  their IT administrator installed updates and to save their work. On macOS
+  that the computer will restart to finish installing updates from their IT
+  administrator, and to save their work. On macOS
   and Linux the coordinator also asks the session helper of every user
   signed in to a desktop (not the login screen's) to show it, with the time
   left and the time of the restart ("Restart in 5 minutes … It restarts at
@@ -241,9 +242,9 @@ settled by what the Agent says a minute later.
 ### Postponing a restart
 
 When the install allows it, whoever is signed in at the screen gets a window
-instead of the plain warning: that updates were installed, how long until
-the restart, **Restart now**, and **Postpone 1 hour** (or whatever the
-install says) with how many times are left. It doesn't take the keyboard
+instead of the plain warning: that updates need a restart, how long until it,
+**Restart now**, and **Postpone 1 hour** (or whatever the install says) with
+how many times are left. It doesn't take the keyboard
 focus, and it stays until it is answered or the time is up. The warning is at
 least 5 minutes, so there is time to answer.
 

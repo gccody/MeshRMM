@@ -25,6 +25,10 @@ removes the program, the link and the entry, and keeps the viewer's
 settings and logs. The installed viewer updates itself in place (see
 [releases](releases.md#release-signatures)).
 
+Windows Firewall may ask about the viewer the first time it connects. Sessions
+work without allowing it, so a technician without administrator rights can
+choose **Cancel**.
+
 On macOS, a viewer opened from anywhere but `/Applications` or
 `~/Applications` installs itself in `~/Applications/MeshRMM Remote.app`,
 which needs no administrator rights, so it can update itself there. It

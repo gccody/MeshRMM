@@ -102,8 +102,11 @@ Remote Desktop and xrdp sessions of others. The user always sees
 the session's banner and the notice that someone connected, even where the
 company turned them off.
 
-Users in Remote Desktop and xrdp sessions can ask for help, but aren't at the
-console, so they are asked as usual when a technician connects.
+Users in Remote Desktop and xrdp sessions can ask for help too, but aren't at
+the console, so their request approves nothing: with prompts on, the user at
+the console is asked, if there is one. The technician then chooses the
+session of the user who asked in the viewer's session menu. That user isn't
+asked again, and sees the session's banner.
 
 ## Self-service
 

@@ -5,7 +5,7 @@
 //! button; the technician's messages open the chat window.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -16,12 +16,15 @@ use super::chat_window::ChatWindow;
 const DESTINATION: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 const APPLICATION: &str = "MeshRMM";
-/// How long the notification service may take to answer. Where KDE Plasma
+/// How long showing a notification may hold up its caller. Where KDE Plasma
 /// is installed but plasmashell doesn't run, as at the login screen or in a
 /// sway session, the bus starts Plasma's stand-in for the service, which
 /// waits for a plasmashell that never comes and holds each call until the
-/// bus gives up, far longer than a session's start may take.
-const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// bus gives up, far longer than a session's start may take. A busy desktop
+/// may take longer than this too, and still shows the notification.
+const PATIENCE: Duration = Duration::from_secs(3);
+/// How long a call waits for the service's answer in the background.
+const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 type ActionHandler = Box<dyn Fn(&str) + Send>;
 
@@ -30,29 +33,27 @@ type ActionHandler = Box<dyn Fn(&str) + Send>;
 struct Notifications {
     bus: zbus::blocking::Connection,
     handlers: Arc<Mutex<HashMap<u32, ActionHandler>>>,
-    /// Set once the service failed to answer in time: later notifications
-    /// fail at once rather than hold up the session again.
-    unresponsive: AtomicBool,
+    /// Set while the service takes longer than `PATIENCE` to answer: other
+    /// notifications don't wait for it then, so it holds up a session once.
+    slow: AtomicBool,
 }
 
-fn notifications() -> Option<&'static Notifications> {
-    static NOTIFICATIONS: OnceLock<Option<Notifications>> = OnceLock::new();
-    NOTIFICATIONS
-        .get_or_init(|| {
-            Notifications::connect()
-                .inspect_err(
-                    |error| tracing::warn!(error = ?error, "desktop notifications are unavailable"),
-                )
-                .ok()
-        })
-        .as_ref()
+fn notifications() -> anyhow::Result<Arc<Notifications>> {
+    static NOTIFICATIONS: Mutex<Option<Arc<Notifications>>> = Mutex::new(None);
+    let mut notifications = NOTIFICATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(notifications) = &*notifications {
+        return Ok(Arc::clone(notifications));
+    }
+    let bus = zbus::blocking::connection::Builder::session()
+        .and_then(|builder| builder.method_timeout(CALL_TIMEOUT).build())
+        .context("could not connect to the session's D-Bus")?;
+    Ok(Arc::clone(
+        notifications.insert(Arc::new(Notifications::over(bus)?)),
+    ))
 }
 
 impl Notifications {
-    fn connect() -> anyhow::Result<Self> {
-        let bus = zbus::blocking::connection::Builder::session()
-            .and_then(|builder| builder.method_timeout(CALL_TIMEOUT).build())
-            .context("could not connect to the session's D-Bus")?;
+    fn over(bus: zbus::blocking::Connection) -> anyhow::Result<Self> {
         let handlers: Arc<Mutex<HashMap<u32, ActionHandler>>> = Arc::default();
         let proxy = zbus::blocking::Proxy::new(&bus, DESTINATION, PATH, DESTINATION)?;
         let mut actions = proxy.receive_signal("ActionInvoked")?;
@@ -88,19 +89,19 @@ impl Notifications {
         Ok(Self {
             bus,
             handlers,
-            unresponsive: AtomicBool::new(false),
+            slow: AtomicBool::new(false),
         })
     }
 
-    /// Shows a notification and returns its ID. A persistent one stays until
-    /// it is closed; `actions` are its buttons, by key and label.
-    fn show(
+    /// Asks the service to show a notification and returns its ID. A
+    /// persistent one stays until it is closed; `actions` are its buttons,
+    /// by key and label.
+    fn notify(
         &self,
         summary: &str,
         body: &str,
         persistent: bool,
         actions: &[(&str, &str)],
-        handler: Option<ActionHandler>,
     ) -> anyhow::Result<u32> {
         let actions: Vec<&str> = actions
             .iter()
@@ -113,11 +114,7 @@ impl Notifications {
             // Critical notifications stay on screen until they are closed.
             hints.insert("urgency", Value::from(2_u8));
         }
-        anyhow::ensure!(
-            !self.unresponsive.load(Ordering::Relaxed),
-            "the notification service did not answer before"
-        );
-        let id: u32 = self
+        let id = self
             .bus
             .call_method(
                 Some(DESTINATION),
@@ -135,36 +132,23 @@ impl Notifications {
                     if persistent { 0_i32 } else { -1_i32 },
                 ),
             )
-            .inspect_err(|error| {
-                if matches!(error, zbus::Error::InputOutput(io) if io.kind() == std::io::ErrorKind::TimedOut)
-                {
-                    self.unresponsive.store(true, Ordering::Relaxed);
-                }
-            })
             .context("the notification service refused the notification")?
             .body()
             .deserialize()?;
-        if let Some(handler) = handler {
-            self.handlers
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(id, handler);
-        }
         Ok(id)
     }
 
+    /// Closes a notification, without waiting for the service.
     fn close(&self, id: u32) {
         self.handlers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
-        let _ = self.bus.call_method(
-            Some(DESTINATION),
-            PATH,
-            Some(DESTINATION),
-            "CloseNotification",
-            &(id,),
-        );
+        let closed = zbus::blocking::Proxy::new(&self.bus, DESTINATION, PATH, DESTINATION)
+            .and_then(|service| service.call_noreply("CloseNotification", &(id,)));
+        if let Err(error) = closed {
+            tracing::warn!(%error, "could not close a notification");
+        }
     }
 }
 
@@ -175,28 +159,100 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// A notification that is closed when dropped.
-pub(crate) struct Notice(u32);
+/// Where a notification is.
+enum Shown {
+    /// The service hasn't said yet which ID it has.
+    Asked,
+    As(u32),
+    /// The notice was dropped before the service answered.
+    Unwanted,
+}
+
+/// A notification that is closed when dropped, also when the service only
+/// shows it after that.
+pub(crate) struct Notice {
+    notifications: Arc<Notifications>,
+    shown: Arc<Mutex<Shown>>,
+}
 
 impl Notice {
     fn show(
         summary: &str,
         body: &str,
         persistent: bool,
-        actions: &[(&str, &str)],
+        actions: &'static [(&'static str, &'static str)],
         handler: Option<ActionHandler>,
     ) -> anyhow::Result<Self> {
-        notifications()
-            .context("this desktop has no notification service")?
-            .show(summary, body, persistent, actions, handler)
-            .map(Self)
+        let notifications = notifications().context("desktop notifications are unavailable")?;
+        Self::show_with(notifications, summary, body, persistent, actions, handler)
+    }
+
+    /// Fails if the service refuses the notification within `PATIENCE`. One
+    /// that takes longer to answer may still show it.
+    fn show_with(
+        notifications: Arc<Notifications>,
+        summary: &str,
+        body: &str,
+        persistent: bool,
+        actions: &'static [(&'static str, &'static str)],
+        handler: Option<ActionHandler>,
+    ) -> anyhow::Result<Self> {
+        let notice = Self {
+            notifications: Arc::clone(&notifications),
+            shown: Arc::new(Mutex::new(Shown::Asked)),
+        };
+        let shown = Arc::clone(&notice.shown);
+        let (summary, body) = (summary.to_owned(), body.to_owned());
+        let (answered, answer) = std::sync::mpsc::channel();
+        let patience = if notifications.slow.load(Ordering::Relaxed) {
+            Duration::ZERO
+        } else {
+            PATIENCE
+        };
+        let service = Arc::clone(&notifications);
+        std::thread::Builder::new()
+            .name("meshrmm-notification".into())
+            .spawn(move || {
+                let result = service
+                    .notify(&summary, &body, persistent, actions)
+                    .map(|id| {
+                        service.slow.store(false, Ordering::Relaxed);
+                        let mut shown = shown.lock().unwrap_or_else(|e| e.into_inner());
+                        if matches!(*shown, Shown::Unwanted) {
+                            service.close(id);
+                            return;
+                        }
+                        *shown = Shown::As(id);
+                        if let Some(handler) = handler {
+                            service
+                                .handlers
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(id, handler);
+                        }
+                    });
+                if let Err(std::sync::mpsc::SendError(Err(error))) = answered.send(result) {
+                    tracing::warn!(error = ?error, "could not show a notification");
+                }
+            })
+            .context("could not start showing a notification")?;
+        match answer.recv_timeout(patience) {
+            Ok(result) => result?,
+            Err(_) => {
+                if !notifications.slow.swap(true, Ordering::Relaxed) {
+                    tracing::warn!("the notification service is slow to answer");
+                }
+            }
+        }
+        Ok(notice)
     }
 }
 
 impl Drop for Notice {
     fn drop(&mut self) {
-        if let Some(notifications) = notifications() {
-            notifications.close(self.0);
+        let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        if let Shown::As(id) = std::mem::replace(&mut *shown, Shown::Unwanted) {
+            self.notifications.close(id);
         }
     }
 }
@@ -315,5 +371,106 @@ mod tests {
     #[test]
     fn notification_bodies_are_escaped() {
         assert_eq!(escape("<b>Ada & co</b>"), "&lt;b&gt;Ada &amp; co&lt;/b&gt;");
+    }
+
+    /// A notification service that answers `Notify` only once `ready` is
+    /// set, and tells what it shows.
+    struct FakeService {
+        ready: Arc<AtomicBool>,
+        shown: Arc<Mutex<Vec<(u32, String)>>>,
+        last: u32,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl FakeService {
+        #[allow(clippy::too_many_arguments)]
+        fn notify(
+            &mut self,
+            _application: String,
+            _replaces: u32,
+            _icon: String,
+            _summary: String,
+            body: String,
+            _actions: Vec<String>,
+            _hints: HashMap<String, zbus::zvariant::OwnedValue>,
+            _expires: i32,
+        ) -> u32 {
+            while !self.ready.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            self.last += 1;
+            self.shown.lock().unwrap().push((self.last, body));
+            self.last
+        }
+
+        fn close_notification(&mut self, id: u32) {
+            self.shown.lock().unwrap().retain(|(shown, _)| *shown != id);
+        }
+    }
+
+    #[test]
+    fn a_slow_service_neither_keeps_nor_loses_notifications() {
+        let ready = Arc::new(AtomicBool::new(false));
+        let shown: Arc<Mutex<Vec<(u32, String)>>> = Arc::default();
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let service = FakeService {
+            ready: Arc::clone(&ready),
+            shown: Arc::clone(&shown),
+            last: 0,
+        };
+        let serving = std::thread::spawn(move || {
+            zbus::blocking::connection::Builder::async_io_unix_stream(theirs)
+                .server("0123456789abcdef0123456789abcdef")
+                .unwrap()
+                .p2p()
+                .serve_at(PATH, service)
+                .unwrap()
+                .build()
+                .unwrap()
+        });
+        let bus = zbus::blocking::connection::Builder::async_io_unix_stream(ours)
+            .p2p()
+            .method_timeout(CALL_TIMEOUT)
+            .build()
+            .unwrap();
+        let _serving = serving.join().unwrap();
+        let notifications = Arc::new(Notifications::over(bus).unwrap());
+        let show = |body: &str| {
+            Notice::show_with(Arc::clone(&notifications), "", body, true, &[], None).unwrap()
+        };
+        let bodies = || -> Vec<String> {
+            let shown = shown.lock().unwrap();
+            shown.iter().map(|(_, body)| body.clone()).collect()
+        };
+        let wait_for = |expected: &[&str]| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while bodies() != expected {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "shown: {:?}, expected: {expected:?}",
+                    bodies()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // The first session ends before the desktop shows its banner.
+        let first = show("first");
+        assert!(notifications.slow.load(Ordering::Relaxed));
+        drop(first);
+        // The next one doesn't wait for the desktop again.
+        let started = std::time::Instant::now();
+        let second = show("second");
+        assert!(started.elapsed() < PATIENCE);
+
+        ready.store(true, Ordering::SeqCst);
+        wait_for(&["second"]);
+        let third = show("third");
+        wait_for(&["second", "third"]);
+        assert!(!notifications.slow.load(Ordering::Relaxed));
+        drop(second);
+        wait_for(&["third"]);
+        drop(third);
+        wait_for(&[]);
     }
 }

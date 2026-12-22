@@ -838,7 +838,7 @@ async fn channels_email_users_and_roles_and_test_webhooks() {
             "{name}"
         );
         let mut recipients = [smtp.next().await, smtp.next().await];
-        recipients.sort();
+        recipients.sort_by_key(|mail| !mail.contains("To: admin@example.com"));
         assert!(
             recipients[0].contains("To: admin@example.com"),
             "{}",
