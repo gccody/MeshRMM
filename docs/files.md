@@ -221,6 +221,12 @@ Technician role has all three, because it already has `scripts.run` and
 taking `files.system` from it alone wouldn't narrow what it can do. Make a
 custom role for read-only or user-limited file access.
 
+A transfer under way ends when its user could no longer start it: they sign
+out or are disabled, their role or API token goes, or the device moves to a
+company they don't reach. The server checks after every such change and every
+30 seconds. A download breaks off, and an upload is refused with 401 or 403.
+Going on with one later is checked the same way, whatever was prepared before.
+
 API tokens may use every file route, within their permissions and their
 user's, so scripts can fetch logs or push files; their actions are recorded
 with the token's name.

@@ -528,11 +528,13 @@ nobody can create the first administrator.
 
 #### Access changes
 
-Open event sockets, terminals and remote sessions keep checking that their
-user may still use them, and close when the user is signed out, disabled or
-loses the permission they need. Each checks when presence's access
-generation is bumped (`Presence::recheck_access`), and event sockets and
-terminals also every 30 seconds (`auth::accounts::ACCESS_RECHECK`). The
+Open event sockets, terminals, file transfers and remote sessions keep
+checking that their user may still use them, and close when the user is
+signed out, disabled or loses the permission they need. Each checks when
+presence's access generation is bumped (`Presence::recheck_access`), and all
+but remote sessions also every 30 seconds (`auth::accounts::ACCESS_RECHECK`).
+Terminals and transfers share that loop (`auth::session::Credential::lost`).
+The
 same generation is what keeps the accounts authentication holds valid, so
 the bump that wakes a socket has already made its check read the user
 afresh.

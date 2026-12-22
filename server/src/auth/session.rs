@@ -12,7 +12,10 @@ use crate::{
     access::Access,
     api_tokens,
     audit::{Actor, TokenRef},
-    auth::oidc,
+    auth::{
+        accounts::{ACCESS_RECHECK, DueCheck, Lost},
+        oidc,
+    },
     db::{
         Executor,
         tables::{UserSessions, Users},
@@ -447,13 +450,124 @@ impl FromRequestParts<AppState> for Authorized {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        if let Some(secret) = api_tokens::bearer(&parts.headers).map(str::to_owned) {
-            let ClientIp(ip) = ClientIp::from_request_parts(parts, state)
-                .await
-                .unwrap_or_else(|never| match never {});
-            return api_tokens::authenticate(state, &secret, ip).await;
+        Credential::from_request_parts(parts, state)
+            .await?
+            .authorize(state, true)
+            .await
+    }
+}
+
+/// What a request authenticates with, for what goes on after it was
+/// authorized and has to end when it no longer would be.
+pub struct Credential {
+    secret: Secret,
+    ip: IpAddr,
+}
+
+enum Secret {
+    Session(String),
+    ApiToken(String),
+}
+
+impl Credential {
+    /// The website session `token`, used from `ip`.
+    pub fn session(token: String, ip: IpAddr) -> Self {
+        Self {
+            secret: Secret::Session(token),
+            ip,
         }
-        Self::new(SignedIn::from_request_parts(parts, state).await?)
+    }
+
+    /// The caller, if they may use the server now. `touch` counts as a
+    /// session's activity; see [`load`].
+    async fn authorize(&self, state: &AppState, touch: bool) -> Result<Authorized, ApiError> {
+        match &self.secret {
+            Secret::Session(token) => Authorized::new(load(state, token, self.ip, touch).await?),
+            Secret::ApiToken(secret) => api_tokens::authenticate(state, secret, self.ip).await,
+        }
+    }
+
+    /// Returns why the caller may no longer do what takes all of `needed` on
+    /// the device, once that is so. Checks it now, after every change that
+    /// can take access away, and every [`ACCESS_RECHECK`]; `active` says
+    /// whether the caller did anything since the last check. An outage takes
+    /// nothing away by itself, only when a change just before it may have.
+    pub async fn lost(
+        &self,
+        state: &AppState,
+        needed: &[Permission],
+        device_id: &str,
+        active: impl Fn() -> bool,
+    ) -> Lost {
+        let mut changes = state.presence.access_changes();
+        let mut recheck = tokio::time::interval(ACCESS_RECHECK);
+        recheck.tick().await;
+        let mut due = DueCheck::default();
+        // For a change since the request was authorized.
+        due.begin();
+        loop {
+            tokio::select! {
+                // The sender lives in the state, so this never fails.
+                Ok(()) = changes.changed() => due.begin(),
+                () = due.wait() => {}
+                _ = recheck.tick() => {}
+            }
+            let check = self.still_reaches(state, active(), needed, device_id);
+            match due.within(check).await {
+                Some(Ok(())) => {
+                    due.answered();
+                }
+                Some(Err(Lost::Unknown)) | None if due.overdue() => return Lost::Unknown,
+                Some(Err(Lost::Unknown)) | None => due.failed(),
+                Some(Err(lost)) => return lost,
+            }
+        }
+    }
+
+    /// Whether the caller holds all of `needed` on the device now.
+    async fn still_reaches(
+        &self,
+        state: &AppState,
+        touch: bool,
+        needed: &[Permission],
+        device_id: &str,
+    ) -> Result<(), Lost> {
+        let unless_down = |lost| {
+            move |error: ApiError| {
+                if error.status().is_server_error() {
+                    Lost::Unknown
+                } else {
+                    lost
+                }
+            }
+        };
+        let caller = self
+            .authorize(state, touch)
+            .await
+            .map_err(unless_down(Lost::SignedOut))?;
+        for permission in needed {
+            // The device may have moved out of the caller's companies.
+            caller
+                .require_device(&mut &state.database, *permission, device_id)
+                .await
+                .map_err(unless_down(Lost::PermissionRemoved))?;
+        }
+        Ok(())
+    }
+}
+
+impl FromRequestParts<AppState> for Credential {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let secret = match api_tokens::bearer(&parts.headers) {
+            Some(secret) => Secret::ApiToken(secret.to_owned()),
+            None => Secret::Session(token(&parts.headers).ok_or_else(unauthenticated)?),
+        };
+        let ClientIp(ip) = ClientIp::from_request_parts(parts, state)
+            .await
+            .unwrap_or_else(|never| match never {});
+        Ok(Self { secret, ip })
     }
 }
 

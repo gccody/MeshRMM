@@ -34,11 +34,11 @@ use crate::{
 };
 
 /// How long a change made outside the server, which can't signal, may take
-/// to apply: open event sockets and terminals check their user's access this
-/// often, and a kept account lasts this long.
+/// to apply: open event sockets, terminals and file transfers check their
+/// user's access this often, and a kept account lasts this long.
 pub const ACCESS_RECHECK: Duration = Duration::from_secs(30);
-/// How long a session, terminal or event socket goes on after a change that
-/// may have taken its user's access away while the database can't say
+/// How long a session, terminal, file transfer or event socket goes on after
+/// a change that may have taken its user's access away while the database can't say
 /// whether it did. Then it ends: nobody keeps more than they are known to
 /// have. Long enough for a database that restarts.
 const UNCONFIRMED_LIMIT: Duration = Duration::from_secs(10);
@@ -135,6 +135,15 @@ impl DueCheck {
             None => Some(check.await),
         }
     }
+}
+
+/// Why what goes on for a user has to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    SignedOut,
+    PermissionRemoved,
+    /// The database couldn't say whether the user still may.
+    Unknown,
 }
 
 /// The accounts that authenticated requests recently.

@@ -21,7 +21,7 @@ use serde_json::json;
 
 use crate::{
     agents::{self, parse_id},
-    auth::Authorized,
+    auth::{Authorized, session::Credential},
     files::{self, Download, Progress, Upload, relay},
     http::{ApiError, AppState, JsonBody},
     rbac::Permission,
@@ -490,8 +490,9 @@ pub async fn create_download(
     ))
 }
 
-/// The download `id` of `actor`, with access to it checked again.
-fn own_download(
+/// The download `id` of `actor`, with access to it checked again: they may
+/// have lost the permission since, or the device may be in another company.
+async fn own_download(
     state: &AppState,
     actor: &Authorized,
     id: &str,
@@ -501,7 +502,14 @@ fn own_download(
         ApiError::not_found("the download has expired; start it again")
             .with_code("download_not_found")
     })?;
-    files::require(actor, Permission::FilesBrowse, download.run_as)?;
+    device(
+        state,
+        actor,
+        Permission::FilesBrowse,
+        download.run_as,
+        &download.device_id,
+    )
+    .await?;
     Ok((download, progress))
 }
 
@@ -510,14 +518,15 @@ fn own_download(
 pub async fn fetch_download(
     State(state): State<AppState>,
     actor: Authorized,
+    credential: Credential,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let (download, _) = own_download(&state, &actor, &id)?;
+    let (download, _) = own_download(&state, &actor, &id).await?;
     if !state.agents.is_connected(&download.device_id) {
         return Err(files::device_offline());
     }
-    relay::download(&state, download, &headers).await
+    relay::download(&state, credential, download, &headers).await
 }
 
 /// `GET /v1/file-downloads/{id}/progress`: how its latest attempt is
@@ -527,7 +536,7 @@ pub async fn download_progress(
     actor: Authorized,
     Path(id): Path<String>,
 ) -> Result<Json<DownloadView>, ApiError> {
-    let (download, progress) = own_download(&state, &actor, &id)?;
+    let (download, progress) = own_download(&state, &actor, &id).await?;
     Ok(Json(download_view(&download, progress)))
 }
 
@@ -616,13 +625,21 @@ pub async fn create_upload(
     Ok((StatusCode::CREATED, Json(upload_view(&upload, received))))
 }
 
-/// The upload `id` of `actor`, with access to it checked again.
-fn own_upload(state: &AppState, actor: &Authorized, id: &str) -> Result<Upload, ApiError> {
+/// The upload `id` of `actor`, with access to it checked again, as for
+/// [`own_download`].
+async fn own_upload(state: &AppState, actor: &Authorized, id: &str) -> Result<Upload, ApiError> {
     let id = parse_id(id, "upload")?;
     let upload = state.files.upload(&id, &actor.user.id).ok_or_else(|| {
         ApiError::not_found("the upload has expired; start it again").with_code("upload_not_found")
     })?;
-    files::require(actor, Permission::FilesManage, upload.run_as)?;
+    device(
+        state,
+        actor,
+        Permission::FilesManage,
+        upload.run_as,
+        &upload.device_id,
+    )
+    .await?;
     Ok(upload)
 }
 
@@ -633,7 +650,7 @@ pub async fn upload_status(
     actor: Authorized,
     Path(id): Path<String>,
 ) -> Result<Json<UploadView>, ApiError> {
-    let upload = own_upload(&state, &actor, &id)?;
+    let upload = own_upload(&state, &actor, &id).await?;
     let operation = FileOperation::UploadStatus {
         upload_id: upload.id.clone(),
         path: upload.path.clone(),
@@ -659,16 +676,17 @@ pub struct OffsetQuery {
 pub async fn send_upload(
     State(state): State<AppState>,
     actor: Authorized,
+    credential: Credential,
     Path(id): Path<String>,
     query: Result<Query<OffsetQuery>, QueryRejection>,
     body: Body,
 ) -> Result<Json<UploadView>, ApiError> {
     let OffsetQuery { offset } = parameters(query)?;
-    let upload = own_upload(&state, &actor, &id)?;
+    let upload = own_upload(&state, &actor, &id).await?;
     if !state.agents.is_connected(&upload.device_id) {
         return Err(files::device_offline());
     }
-    let received = relay::upload(&state, &upload, offset, body).await?;
+    let received = relay::upload(&state, &credential, &upload, offset, body).await?;
     Ok(Json(upload_view(&upload, received)))
 }
 
@@ -692,7 +710,7 @@ pub async fn finish_upload(
     Path(id): Path<String>,
     JsonBody(request): JsonBody<Finish>,
 ) -> Result<Json<EntryView>, ApiError> {
-    let upload = own_upload(&state, &actor, &id)?;
+    let upload = own_upload(&state, &actor, &id).await?;
     let sha256 = request.sha256.to_ascii_lowercase();
     if !valid_sha256_hex(&sha256) {
         return Err(ApiError::bad_request("the SHA-256 must be 64 hex digits"));
@@ -753,7 +771,7 @@ pub async fn cancel_upload(
     actor: Authorized,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let upload = own_upload(&state, &actor, &id)?;
+    let upload = own_upload(&state, &actor, &id).await?;
     state.files.remove_upload(&upload.id);
     if state.agents.is_connected(&upload.device_id) {
         let operation = FileOperation::CancelUpload {
