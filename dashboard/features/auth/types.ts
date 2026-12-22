@@ -17,6 +17,8 @@ export type Instance = {
     sso: { name: string } | null;
   };
   password_min_length: number;
+  // Whether the public /support page gives out the support program.
+  quick_support: boolean;
 };
 
 export type Permission =
@@ -43,6 +45,7 @@ export type Permission =
   | "sessions.files_to_device"
   | "sessions.files_from_device"
   | "sessions.connect_background"
+  | "sessions.quick_support"
   | "sessions.close_any"
   | "terminal.connect"
   | "terminal.connect_system"

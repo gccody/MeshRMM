@@ -211,14 +211,13 @@ High value, medium or large effort.
   [docs](https://support.google.com/chrome/answer/1649523)), RealVNC Connect
   8 (two-minute codes), Quick Assist, MeshCentral Assistant
   ([docs](https://docs.meshcentral.com/meshcentral/assistant/)).
-- **MeshRMM:** enrollment with a single-use installer only
-  (`docs/devices.md:8-40`).
-- **Do:** a portable, signed build that runs as the user with no service and
-  the same WebRTC path, joins with a short code or a per-technician or
-  per-company link, always asks the user's approval, and deletes itself on
-  exit. A "Run elevated" button installs a temporary service through UAC for
-  Ctrl+Alt+Del and the secure desktop. "Keep this computer managed" turns it
-  into a normal enrollment.
+- **MeshRMM:** done, see [Quick Support](quick-support.md): the server's
+  signed Agent build runs portably as the user, joins with a nine-digit
+  single-use code or its link, always asks the user's approval, and deletes
+  itself on exit. On Windows the user can allow administrator access, a
+  temporary service through UAC for Ctrl+Alt+Del and the secure desktop.
+  "Keep this computer managed" turns it into a normal enrollment. There is no
+  standing link per technician or company, which a scammer could pass on.
 
 ### B4. "Request help" and self-service in the tray menu
 

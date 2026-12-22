@@ -21,7 +21,7 @@ pub(crate) mod capture_helper;
 mod clipboard;
 pub mod config;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
-mod connection_approval;
+pub(crate) mod connection_approval;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod connection_notification;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -68,6 +68,8 @@ mod platform;
 mod process;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod restart_notice;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod running_session;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 mod secure_attention;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -121,7 +123,7 @@ use std::time::{Duration, Instant};
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use anyhow::Context;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-use meshrmm_protocol::{AgentCommand, AgentSessionRequest, AgentStatusMessage, RemoteSessionId};
+use meshrmm_protocol::{AgentCommand, AgentSessionRequest, AgentStatusMessage};
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use meshrmm_signaling_client::{SignalingConnection, jittered};
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -168,32 +170,6 @@ async fn written(writing: &mut Option<Writing>) -> anyhow::Result<()> {
         Some(writing) => (&mut writing.written).await,
         None => std::future::pending().await,
     }
-}
-
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-struct ActiveSession {
-    session_id: RemoteSessionId,
-    request: AgentSessionRequest,
-    /// The session's input controller, once it has one, for credential
-    /// passthrough.
-    input: credential_fills::SessionInput,
-    task: tokio::task::JoinHandle<()>,
-}
-
-/// Whether `request` repeats the session the Agent is running, as the coordinator does when the
-/// Agent reconnects. Servers that renew the session's lease rewrite the expiry of the request they
-/// replay, so the expiry is ignored. A resume carries new TURN credentials, so it still restarts
-/// the session.
-#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
-fn replays_session(
-    active: &meshrmm_protocol::AgentSessionRequest,
-    request: &meshrmm_protocol::AgentSessionRequest,
-) -> bool {
-    *active
-        == meshrmm_protocol::AgentSessionRequest {
-            expires_at_unix_ms: active.expires_at_unix_ms,
-            ..request.clone()
-        }
 }
 
 /// Tells the server the Agent is going offline to install `version`, so the dashboard shows
@@ -459,8 +435,7 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
             config,
             mode,
             link,
-            active_session: None,
-            session_close: None,
+            session: running_session::RunningSession::default(),
             connection_recorded: false,
         }
         .run()
@@ -499,10 +474,7 @@ struct Coordinator {
     results_credential: std::sync::Arc<std::sync::Mutex<String>>,
     /// Where running scripts set custom fields, if it could be opened.
     script_fields: Option<std::sync::Arc<crate::script_fields::Channel>>,
-    active_session: Option<ActiveSession>,
-    // Outlives session tasks, which end whenever the viewer drops its
-    // connection, so the close action runs only once the session ends.
-    session_close: Option<(RemoteSessionId, std::sync::Arc<session_close::SessionClose>)>,
+    session: running_session::RunningSession,
     /// Whether this process has recorded that the server accepted it, which commits an update
     /// that installed it (see [`crate::update_policy::CONFIRM_TIMEOUT`]).
     connection_recorded: bool,
@@ -522,7 +494,7 @@ impl Coordinator {
                     tracing::info!(device_id = %self.config.device_id, "Agent signaling connected");
                     let ended = self.serve(&mut socket).await;
                     if matches!(ended, Ok(true)) {
-                        self.end_sessions().await;
+                        self.session.finish().await;
                         return Ok(());
                     }
                     let lasted = connected_at.elapsed();
@@ -559,7 +531,7 @@ impl Coordinator {
             tokio::select! {
                 _ = sleep(delay) => {},
                 () = self.link.stopped() => {
-                    self.end_sessions().await;
+                    self.session.finish().await;
                     return Ok(());
                 },
             }
@@ -656,14 +628,7 @@ impl Coordinator {
         // connection.
         self.security.connected();
         loop {
-            if self
-                .active_session
-                .as_ref()
-                .is_some_and(|session| session.task.is_finished())
-                && let Some(session) = self.active_session.take()
-            {
-                let _ = session.task.await;
-            }
+            self.session.reap().await;
             tokio::select! {
                 message = socket.next() => {
                     let Some(message) = message else { break Ok(false); };
@@ -760,7 +725,7 @@ impl Coordinator {
                 AgentCommand::RotateToken { token } => return self.rotate_token(token),
                 AgentCommand::Uninstall => return uninstall(socket).await,
                 AgentCommand::EndSession { session_id } => {
-                    self.end_session(session_id).await;
+                    self.session.end(&session_id).await;
                     return Ok(ControlFlow::Continue(()));
                 }
                 AgentCommand::StartBackgroundSession { request } => Some(request),
@@ -878,12 +843,8 @@ impl Coordinator {
                         },
                 } => {
                     // The active session's prompt, not a tool thread.
-                    let active = self
-                        .active_session
-                        .as_ref()
-                        .filter(|active| !active.task.is_finished())
-                        .map(|active| (&active.session_id, active.request.grant, &active.input));
-                    self.credential_fills.fill(request_id, fill, active);
+                    self.credential_fills
+                        .fill(request_id, fill, self.session.active());
                     return Ok(ControlFlow::Continue(()));
                 }
                 AgentCommand::ToolRequest { request } => {
@@ -964,7 +925,9 @@ impl Coordinator {
                 return Ok(ControlFlow::Continue(()));
             }
         };
-        self.start_session(request).await;
+        self.session
+            .start(&self.config, self.mode, self.link.activity(), request)
+            .await;
         Ok(ControlFlow::Continue(()))
     }
 
@@ -988,177 +951,5 @@ impl Coordinator {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = token.clone();
         self.config.agent_token = token;
         Ok(ControlFlow::Break(false))
-    }
-
-    async fn end_session(&mut self, session_id: RemoteSessionId) {
-        if self
-            .active_session
-            .as_ref()
-            .is_some_and(|active| active.session_id == session_id)
-            && let Some(active) = self.active_session.take()
-        {
-            active.task.abort();
-            let _ = active.task.await;
-            tracing::info!(%session_id, "stopped expired remote session");
-        }
-        if self
-            .session_close
-            .as_ref()
-            .is_some_and(|(id, _)| *id == session_id)
-            && let Some((id, close)) = self.session_close.take()
-        {
-            close.run(&id);
-        }
-    }
-
-    async fn start_session(&mut self, request: AgentSessionRequest) {
-        if self.active_session.as_ref().is_some_and(|active| {
-            replays_session(&active.request, &request) && !active.task.is_finished()
-        }) {
-            tracing::info!(
-                session_id = %request.session_id,
-                "active remote session request replayed after coordinator reconnect"
-            );
-            return;
-        }
-        if let Some(active) = self.active_session.take() {
-            tracing::info!(
-                previous_session_id = %active.session_id,
-                session_id = %request.session_id,
-                "replacing active remote session"
-            );
-            active.task.abort();
-            let _ = active.task.await;
-        }
-        let session_id = request.session_id.clone();
-        let close = self.session_close_for(&request);
-        let active_request = request.clone();
-        let session_config = self.config.clone();
-        let task_session_id = session_id.clone();
-        let activity = self.link.activity();
-        let mode = self.mode;
-        let input = credential_fills::SessionInput::default();
-        let session_input = std::sync::Arc::clone(&input);
-        let task = tokio::spawn(async move {
-            let _activity = activity;
-            if let Err(error) =
-                session::run(&session_config, request, mode, close, session_input).await
-            {
-                tracing::error!(
-                    error = ?error,
-                    session_id = %task_session_id,
-                    "remote session ended with an error"
-                );
-            }
-        });
-        self.active_session = Some(ActiveSession {
-            session_id,
-            request: active_request,
-            input,
-            task,
-        });
-    }
-
-    /// Runs the close action of any other session, and returns the close state `request` shares
-    /// with earlier connections of its session.
-    fn session_close_for(
-        &mut self,
-        request: &AgentSessionRequest,
-    ) -> std::sync::Arc<session_close::SessionClose> {
-        if self
-            .session_close
-            .as_ref()
-            .is_some_and(|(id, _)| *id != request.session_id)
-            && let Some((id, close)) = self.session_close.take()
-        {
-            close.run(&id);
-        }
-        let close = std::sync::Arc::clone(
-            &self
-                .session_close
-                .get_or_insert_with(|| {
-                    (
-                        request.session_id.clone(),
-                        std::sync::Arc::new(session_close::SessionClose::new(
-                            request.clear_clipboard_policy,
-                        )),
-                    )
-                })
-                .1,
-        );
-        if !request.grant.control {
-            close.forget_choices();
-        }
-        close
-    }
-
-    /// Ends the remote session and runs its close actions before the coordinator exits, since the
-    /// session cannot outlive it and nothing else would run them.
-    async fn end_sessions(&mut self) {
-        if let Some(active) = self.active_session.take() {
-            active.task.abort();
-            let _ = active.task.await;
-            tracing::info!(session_id = %active.session_id, "stopped remote session because the Agent is stopping");
-        }
-        if let Some((id, close)) = self.session_close.take() {
-            close.finish(&id).await;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use meshrmm_protocol::{AgentSessionRequest, IceServer, RemoteSessionId};
-
-    use super::replays_session;
-
-    fn request() -> AgentSessionRequest {
-        AgentSessionRequest {
-            start_in_background: false,
-            grant: Default::default(),
-            idle_policy: Default::default(),
-            clear_clipboard_policy: Default::default(),
-            blackout_message: String::new(),
-            session_banner: true,
-            connection_notification: true,
-            background_connection_notification: false,
-            connection_notification_message: String::new(),
-            connection_approval: None,
-            connection_reason: String::new(),
-            viewer_name: "Ada Lovelace".into(),
-            session_id: RemoteSessionId::new("session"),
-            signaling_token: "token".into(),
-            expires_at_unix_ms: 1_000,
-            ice_servers: vec![IceServer {
-                urls: vec!["turn:rmm.example.com:3478?transport=udp".into()],
-                username: Some("first".into()),
-                credential: Some("secret".into()),
-            }],
-        }
-    }
-
-    #[test]
-    fn renewed_lease_replay_keeps_the_running_session() {
-        let active = request();
-        let mut replayed = active.clone();
-        replayed.expires_at_unix_ms = 31_000;
-        assert!(replays_session(&active, &active));
-        assert!(replays_session(&active, &replayed));
-    }
-
-    #[test]
-    fn other_or_resumed_sessions_restart() {
-        let active = request();
-        let mut other = active.clone();
-        other.session_id = RemoteSessionId::new("other");
-        let mut token = active.clone();
-        token.signaling_token = "other".into();
-        let mut resumed = active.clone();
-        resumed.ice_servers[0].username = Some("second".into());
-        let mut background = active.clone();
-        background.start_in_background = true;
-        for request in [other, token, resumed, background] {
-            assert!(!replays_session(&active, &request));
-        }
     }
 }

@@ -508,6 +508,17 @@ Online Agents on the sleeping device's network send the magic packet; see
 [Wake-on-LAN](wake-on-lan.md) for what `status` means and what the device
 needs.
 
+### Quick Support
+
+```sh
+curl -fsS -H "Authorization: Bearer $MESHRMM_TOKEN" -H "Content-Type: application/json" \
+  -d '{}' "$MESHRMM/v1/quick-support" | jq '{code, link, expires_at}'
+```
+
+A code for someone at a computer that isn't enrolled; see
+[Quick Support](quick-support.md#api) for the other routes. `403
+quick_support_disabled` means the feature is off.
+
 ## Webhooks and the API together
 
 The API answers questions; [notification channels](alerts.md#notification-channels)

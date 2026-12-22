@@ -100,6 +100,7 @@ pub struct GeneralSettings {
     connection_approval_timeout_seconds: i64,
     connection_approval_lock_idle_seconds: i64,
     credential_passthrough: bool,
+    quick_support: bool,
     update_scan_interval_hours: i64,
     terminal_idle_timeout_minutes: i64,
     file_transfer_limit_mb: i64,
@@ -128,6 +129,7 @@ impl From<Settings> for GeneralSettings {
             connection_approval_timeout_seconds: settings.connection_approval_timeout_seconds,
             connection_approval_lock_idle_seconds: settings.connection_approval_lock_idle_seconds,
             credential_passthrough: settings.credential_passthrough,
+            quick_support: settings.quick_support,
             update_scan_interval_hours: settings.update_scan_interval_hours,
             terminal_idle_timeout_minutes: settings.terminal_idle_timeout_minutes,
             file_transfer_limit_mb: settings.file_transfer_limit_mb,
@@ -193,6 +195,9 @@ pub struct GeneralUpdate {
     /// Technicians may fill stored credentials into Windows prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credential_passthrough: Option<bool>,
+    /// Technicians may help computers that aren't enrolled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quick_support: Option<bool>,
     /// 0 leaves scans to users and policies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_scan_interval_hours: Option<u32>,
@@ -346,6 +351,7 @@ impl GeneralUpdate {
                 SettingsTable::CredentialPassthrough,
                 self.credential_passthrough,
             ),
+            (SettingsTable::QuickSupport, self.quick_support),
         ] {
             if let Some(value) = value {
                 values.push((column, value.into()));

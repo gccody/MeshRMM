@@ -35,6 +35,7 @@ pub enum Settings {
     ConnectionApprovalTimeoutSeconds,
     ConnectionApprovalLockIdleSeconds,
     CredentialPassthrough,
+    QuickSupport,
     RequireTwoFactor,
     PasswordMinLength,
     SessionLifetimeHours,
@@ -489,10 +490,32 @@ pub enum DeploymentTokenEnrollments {
 }
 
 #[derive(Iden)]
+pub enum QuickSupportSessions {
+    Table,
+    Id,
+    CodeHash,
+    CreatedByUserId,
+    CompanyId,
+    CreatedAt,
+    ExpiresAt,
+    JoinedAt,
+    GuestTokenHash,
+    CheckNumber,
+    Platform,
+    ComputerName,
+    UserName,
+    System,
+    Ip,
+    Elevated,
+    Enrollment,
+}
+
+#[derive(Iden)]
 pub enum RemoteHandoffs {
     Table,
     TokenHash,
     DeviceId,
+    QuickSupportId,
     UserId,
     StartInBackground,
     Reason,
@@ -506,6 +529,7 @@ pub enum RemoteSessions {
     Table,
     Id,
     DeviceId,
+    QuickSupportId,
     UserId,
     RecordEncrypted,
     CreatedAt,

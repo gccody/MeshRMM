@@ -77,6 +77,8 @@ pub struct ViewerResumeState {
     idle_disconnect: Arc<Mutex<crate::idle_disconnect::IdleDisconnect>>,
     clear_clipboard: Arc<Mutex<crate::platform::PolicyChoice>>,
     display_border: Arc<Mutex<Option<bool>>>,
+    /// Whether this is a Quick Support session, set by the server.
+    support_session: Arc<AtomicBool>,
     technician_blocked: Arc<AtomicBool>,
     remote_cursor_hidden: Arc<AtomicBool>,
     wallpaper_hidden: Arc<AtomicBool>,
@@ -126,6 +128,7 @@ impl Default for ViewerResumeState {
             idle_disconnect: Default::default(),
             clear_clipboard: Default::default(),
             display_border: Default::default(),
+            support_session: Default::default(),
             technician_blocked: Default::default(),
             remote_cursor_hidden: Default::default(),
             wallpaper_hidden: Arc::new(AtomicBool::new(true)),

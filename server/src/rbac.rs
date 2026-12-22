@@ -139,6 +139,7 @@ permissions! {
     SessionsFilesToDevice = "sessions.files_to_device", Company: "Send files to devices in remote sessions.",
     SessionsFilesFromDevice = "sessions.files_from_device", Company: "Receive files from devices in remote sessions.",
     SessionsConnectBackground = "sessions.connect_background", Company: "Use devices' background desktops in remote sessions, without the user seeing it. Needs sessions.control.",
+    SessionsQuickSupport = "sessions.quick_support", Company: "Help people at computers that aren't enrolled: create Quick Support codes and view the computers they were used on. Your other session permissions decide what else you can do there.",
     SessionsCloseAny = "sessions.close_any", Company: "End other users' remote sessions.",
     CredentialsManage = "credentials.manage", Company: "Add, change and delete the stored credentials of devices and companies for credential passthrough. Passwords are never shown.",
     CredentialsUse = "credentials.use", Company: "Fill stored credentials into Windows sign-in and UAC prompts in remote sessions, without seeing the passwords. Each fill is recorded in the audit log.",

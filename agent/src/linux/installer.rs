@@ -55,6 +55,9 @@ fn running_as_root() -> bool {
 }
 
 pub(crate) fn config_directory() -> anyhow::Result<PathBuf> {
+    if let Some(directory) = crate::quick_support::directory() {
+        return Ok(directory.to_owned());
+    }
     let directory = if running_as_root() {
         PathBuf::from(SYSTEM_CONFIG_DIRECTORY)
     } else {
@@ -314,7 +317,7 @@ pub(crate) fn systemctl(arguments: &[&str]) -> anyhow::Result<String> {
 
 /// The computer's name: the pretty host name when it has one, else the
 /// host name.
-fn computer_name() -> anyhow::Result<String> {
+pub(crate) fn computer_name() -> anyhow::Result<String> {
     let pretty = std::fs::read_to_string("/etc/machine-info")
         .ok()
         .and_then(|info| {

@@ -15,6 +15,8 @@ pub struct Instance {
     setup_required: bool,
     sign_in: SignInMethods,
     password_min_length: i64,
+    /// The public Quick Support page offers its program.
+    quick_support: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -50,6 +52,7 @@ pub async fn get(State(state): State<AppState>) -> Result<Json<Instance>, ApiErr
                 }),
         },
         password_min_length: settings.password_min_length,
+        quick_support: settings.quick_support,
         name: settings.instance_name,
     }))
 }

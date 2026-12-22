@@ -65,7 +65,7 @@ pub fn run_started(stream: UnixStream, login_window: bool) -> anyhow::Result<()>
     let input = Arc::new(LocalInput::new()?);
     // A session with a display server of its own is driven through that
     // server; the coordinator's uinput devices reach only seat0's.
-    if super::platform::display::offered_session().is_some() {
+    if super::platform::display::takes_input() {
         input.inject_into_display_server();
     }
     // The login screen has no tray, and nobody to chat with there.

@@ -110,6 +110,9 @@ account's or a device's access on the server; do that in the website.
   hash. It lives in the Agent's protected configuration and can be
   [rotated](devices.md#credential-rotation).
 - An enrollment authorization works once, for 30 minutes.
+- A [Quick Support](quick-support.md#threat-model) code works once, for 15
+  minutes. The program exchanges it for a credential that opens only that
+  support session's connection.
 - A handoff from the browser to the viewer works once, for 60 seconds. The
   viewer exchanges it for a session token, which only that session accepts.
   An Agent's token cannot end a session.

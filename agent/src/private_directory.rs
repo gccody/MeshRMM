@@ -596,11 +596,7 @@ fn create(path: &Path) -> windows::core::Result<()> {
 
 fn create_with(path: &Path, sddl: &str) -> windows::core::Result<()> {
     let descriptor = LocalDescriptor::parse(sddl)?;
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.0.0,
-        bInheritHandle: false.into(),
-    };
+    let attributes = descriptor.attributes();
     let path = wide(path.as_os_str());
     unsafe { CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&attributes)) }
 }
@@ -924,7 +920,7 @@ impl Drop for Privileges {
 }
 
 /// A descriptor allocated by the security APIs with LocalAlloc.
-struct LocalDescriptor(PSECURITY_DESCRIPTOR);
+pub(crate) struct LocalDescriptor(PSECURITY_DESCRIPTOR);
 
 impl Drop for LocalDescriptor {
     fn drop(&mut self) {
@@ -937,7 +933,7 @@ impl Drop for LocalDescriptor {
 }
 
 impl LocalDescriptor {
-    fn parse(sddl: &str) -> windows::core::Result<Self> {
+    pub(crate) fn parse(sddl: &str) -> windows::core::Result<Self> {
         let sddl = wide(OsStr::new(sddl));
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         unsafe {
@@ -949,6 +945,15 @@ impl LocalDescriptor {
             )
         }?;
         Ok(Self(descriptor))
+    }
+
+    /// To create something with this descriptor, which must outlive them.
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0.0,
+            bInheritHandle: false.into(),
+        }
     }
 }
 

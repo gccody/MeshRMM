@@ -61,6 +61,7 @@ export const AUDIT_CATEGORIES: readonly { prefix: string; label: string }[] = [
   { prefix: "local_admin_policy.", label: "Local admin password policies" },
   { prefix: "update_rule.", label: "Update rules" },
   { prefix: "remote.", label: "Remote sessions" },
+  { prefix: "quick_support.", label: "Quick Support" },
   { prefix: "terminal.", label: "Terminals" },
   { prefix: "script.", label: "Script runs" },
   { prefix: "file.", label: "File deliveries" },
@@ -166,6 +167,13 @@ const ACTION_LABELS: Record<string, string> = {
   "remote.handoff_create": "Started connecting to a device",
   "remote.session_create": "Started a remote session",
   "remote.session_close": "Closed a remote session",
+  "quick_support.create": "Gave a support code",
+  "quick_support.join": "Joined a support session with its code",
+  "quick_support.session_answer": "Answered a technician's request to connect",
+  "quick_support.elevate": "Allowed administrator access",
+  "quick_support.enrollment_offer": "Offered to keep a computer managed",
+  "quick_support.enrollment_answer": "Answered the offer to keep the computer managed",
+  "quick_support.end": "Ended a support session",
   "terminal.open": "Opened a terminal",
   "terminal.close": "Closed a terminal",
   "script.run": "Ran a script",
@@ -253,6 +261,10 @@ export function eventLabel(event: Pick<AuditEvent, "action" | "metadata">) {
   if (event.action === "local_admin_password.reveal" && event.metadata.in_doubt === true) return `${label}, and its unconfirmed new one`;
   if (event.action === "local_admin_policy.update" && event.metadata.rotates_devices === true) return `${label}, giving its devices new passwords`;
   if (event.action === "update.install" && event.metadata.include_blocked === true) return `${label}, blocked ones too`;
+  if ((event.action === "quick_support.session_answer" || event.action === "quick_support.enrollment_answer") && typeof event.metadata.accepted === "boolean") {
+    return `${label}: ${event.metadata.accepted ? "accepted" : "refused"}`;
+  }
+  if (event.action === "quick_support.end" && typeof event.metadata.reason === "string") return `${label}: ${event.metadata.reason}`;
   if (event.action === "agent.tag") {
     const names = (value: unknown) => (Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : []);
     const parts = [
@@ -275,6 +287,7 @@ const TARGET_LABELS: Record<string, string> = {
   agent: "Device",
   agent_installer: "Installer",
   deployment_token: "Deployment token",
+  quick_support: "Support session",
   company: "Company",
   tag: "Tag",
   custom_field: "Custom field",

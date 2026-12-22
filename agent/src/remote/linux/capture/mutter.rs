@@ -4,9 +4,10 @@
 //! as a PipeWire stream, only when the screen changes.
 //!
 //! A GNOME session offered as one of its own, such as a remote login or
-//! headless session, reads no uinput device, so its capture runs inside a
-//! Mutter remote desktop session, which also takes the viewer's input
-//! ([`MutterInput`]), as GNOME's own remote desktop server does.
+//! headless session, reads no uinput device, and the support program can open
+//! none, so there the capture runs inside a Mutter remote desktop session,
+//! which also takes the viewer's input ([`MutterInput`]), as GNOME's own
+//! remote desktop server does.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -332,9 +333,9 @@ impl Mutter {
         settings: CaptureSettings,
         sinks: Vec<FrameSink>,
     ) -> anyhow::Result<Box<dyn Stream>> {
-        // A session offered as one of its own takes input through a remote
-        // desktop session, which the screencast joins.
-        let remote_desktop = if crate::remote::linux::display::offered_session().is_some() {
+        // Without uinput, Mutter takes input through a remote desktop
+        // session, which the screencast joins.
+        let remote_desktop = if crate::remote::linux::display::takes_input() {
             Some(self.remote_desktop_session()?)
         } else {
             None
@@ -529,8 +530,8 @@ impl Mutter {
     }
 }
 
-/// Input through the remote desktop session of the running capture, for a
-/// GNOME session offered as one of its own. Mutter takes evdev codes, and
+/// Input through the remote desktop session of the running capture, where
+/// uinput doesn't serve ([`crate::remote::linux::display::takes_input`]). Mutter takes evdev codes, and
 /// pointer positions on the stream the viewer sees.
 pub(crate) struct MutterInput;
 

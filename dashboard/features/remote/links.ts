@@ -4,6 +4,9 @@
 export const remotePagePath = (deviceId: string, background = false) =>
   `/remote?id=${encodeURIComponent(deviceId)}${background ? "&mode=background" : ""}`;
 
+// The page for the computer of a Quick Support session.
+export const supportRemotePath = (supportId: string) => `/support-remote?id=${encodeURIComponent(supportId)}`;
+
 // Why this browser can't be a viewer, or null when it can.
 export function unsupportedReason(environment: { RTCPeerConnection?: unknown; VideoDecoder?: unknown; isSecureContext?: boolean }): string | null {
   if (environment.isSecureContext === false) return "The browser viewer needs the website over HTTPS.";

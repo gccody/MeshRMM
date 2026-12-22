@@ -278,6 +278,9 @@ Every computer that runs it joins the token's company until the token
 expires, is revoked or reaches its limit. The script exits non-zero with the
 reason when enrollment fails.
 
+Run without installing it, the same build is the
+[Quick Support](quick-support.md) program when it carries a code.
+
 ## Processes
 
 - systemd runs the **root coordinator**, which keeps the signaling

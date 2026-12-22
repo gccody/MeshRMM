@@ -18,7 +18,7 @@ use crate::{
     db::tables::Agents,
     http::{ApiError, AppState},
     rbac::Permission,
-    realtime::Unsent,
+    realtime::{Unsent, sessions::Remote},
     secrets::{new_token, token_hash},
     storage,
     time::now_ms,
@@ -96,7 +96,7 @@ pub async fn delete(
     }
     if let Err(error) = state
         .sessions
-        .end_for_device(&state, &id, "the device was removed")
+        .end_with(&state, &Remote::device(&id), "the device was removed")
         .await
     {
         tracing::warn!(device_id = id, status = %error.status(), "could not end a deleted device's remote session");

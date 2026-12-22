@@ -38,6 +38,9 @@ pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
 }
 
 pub(crate) fn config_directory() -> anyhow::Result<PathBuf> {
+    if let Some(directory) = crate::quick_support::directory() {
+        return Ok(directory.to_owned());
+    }
     // SAFETY: geteuid has no preconditions.
     let directory = if unsafe { libc::geteuid() } == 0 {
         PathBuf::from(SYSTEM_CONFIG_DIRECTORY)
@@ -419,7 +422,7 @@ pub(crate) fn graphical_users() -> Vec<u32> {
     users
 }
 
-fn computer_name() -> anyhow::Result<String> {
+pub(crate) fn computer_name() -> anyhow::Result<String> {
     let output = std::process::Command::new("/usr/sbin/scutil")
         .args(["--get", "ComputerName"])
         .output()

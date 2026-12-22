@@ -26,6 +26,8 @@ import { AuthCard, PublicLayout } from "../features/auth/public-layout";
 import { ResetPage } from "../features/auth/reset-page";
 import { SessionProvider, useDocumentTitle } from "../features/auth/session";
 import { SetupPage } from "../features/auth/setup-page";
+import { QuickSupportPage } from "../features/quick-support/quick-support-page";
+import { SupportPage } from "../features/quick-support/support-page";
 import { ReportsPage } from "../features/reports/reports-page";
 import { RolesPanel } from "../features/roles/roles-panel";
 import { SettingsPanel } from "../features/settings/settings-page";
@@ -34,7 +36,7 @@ import { SoftwarePage } from "../features/system-info/software-page";
 import { TerminalPage } from "../features/terminal/terminal-page";
 import { FilesPage } from "../features/files/files-page";
 import { ToolsPage } from "../features/tools/tools-page";
-import { RemotePage } from "../features/remote/remote-page";
+import { RemotePage, SupportRemotePage } from "../features/remote/remote-page";
 import { ToolboxPanel } from "../features/toolbox/toolbox-panel";
 import { UpdateRulesPage } from "../features/updates/update-rules-page";
 import { UpdatesPage } from "../features/updates/updates-page";
@@ -52,6 +54,8 @@ const PAGE_CONTENT: Record<View, ReactNode> = {
   files: <FilesPage />,
   tools: <ToolsPage />,
   remote: <RemotePage />,
+  "support-remote": <SupportRemotePage />,
+  "quick-support": <QuickSupportPage />,
   companies: <CompaniesPanel />,
   company: <CompanyPage />,
   "custom-fields": <CustomFieldsPage />,
@@ -98,6 +102,7 @@ export function App() {
             <Route path="setup" element={<SetupPage />} />
             <Route path="invite" element={<InvitePage />} />
             <Route path="reset" element={<ResetPage />} />
+            <Route path="support" element={<SupportPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>

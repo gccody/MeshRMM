@@ -151,6 +151,7 @@ impl WindowContext {
         let stored_credentials = self.control.stored_credentials().snapshot();
         toolbar::State {
             grant: self.control.grant(),
+            support_session: self.control.support_session(),
             sessions: sessions.iter().map(|session| session.label()).collect(),
             session: sessions
                 .iter()

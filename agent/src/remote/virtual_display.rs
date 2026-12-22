@@ -361,6 +361,10 @@ fn install_record_path() -> anyhow::Result<PathBuf> {
 /// SudoVDA device would already provide the interface, so this runs only when
 /// none is running.
 fn install_driver() -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !crate::quick_support::active(),
+        "a support session installs no virtual display driver; connect a monitor"
+    );
     // Windows runs only drivers built for its own architecture, and the
     // bundled SudoVDA is x64.
     anyhow::ensure!(

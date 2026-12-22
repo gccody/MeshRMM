@@ -123,7 +123,9 @@ fn push_remote_control_items(items: &mut Vec<Item>, state: &State) {
     let fillable =
         credentials.can_autofill || (credentials.prompt_ready && state.stored_credentials_offered);
     key.badge = fillable.then_some(Badge::Attention);
-    items.push(key);
+    if !state.support_session {
+        items.push(key);
+    }
     if state.windows_device() {
         let mut secure_attention = Item::new(
             Action::SecureAttention,
@@ -149,7 +151,9 @@ fn push_remote_control_items(items: &mut Vec<Item>, state: &State) {
     .with_menu();
     power.enabled = state.power.is_some();
     power.label = (state.power == Some(true)).then(|| "Safe Mode".to_owned());
-    items.push(power);
+    if !state.support_session {
+        items.push(power);
+    }
     // While the agent types, the same item stops it.
     let mut type_clipboard = Item::new(
         Action::TypeClipboard,
@@ -219,7 +223,9 @@ fn push_tool_items(items: &mut Vec<Item>, state: &State) {
     .with_menu();
     toolbox.enabled = state.toolbox_available;
     toolbox.active = state.toolbox_busy;
-    items.push(toolbox);
+    if !state.support_session {
+        items.push(toolbox);
+    }
     let mut chat = Item::new(
         Action::Chat,
         Icon::Chat,

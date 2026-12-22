@@ -35,6 +35,32 @@ struct ApiError {
     error: String,
 }
 
+/// Ends an unsigned build that carries what the website appended to it: that,
+/// its length and this.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) const APPENDED_MAGIC: &[u8] = b"MESHRMM-BOOTSTRAP-V1";
+#[cfg(any(windows, target_os = "linux"))]
+const APPENDED_LENGTH_BYTES: usize = 8;
+
+/// The unsigned build `bytes` without what the website appended to it, and
+/// that; `None` for a plain build.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn split_appended(bytes: &[u8]) -> anyhow::Result<Option<(&[u8], &[u8])>> {
+    let Some(rest) = bytes.strip_suffix(APPENDED_MAGIC) else {
+        return Ok(None);
+    };
+    let Some((rest, length)) = rest.split_last_chunk::<APPENDED_LENGTH_BYTES>() else {
+        return Ok(None);
+    };
+    let length =
+        usize::try_from(u64::from_le_bytes(*length)).context("embedded enrollment is too large")?;
+    let start = rest
+        .len()
+        .checked_sub(length)
+        .context("embedded Agent enrollment length is invalid")?;
+    Ok(Some(rest.split_at(start)))
+}
+
 /// The key that lets a retried installation recover its enrollment, kept
 /// until enrollment finishes.
 pub(crate) fn recovery_key(config_directory: &Path) -> anyhow::Result<String> {

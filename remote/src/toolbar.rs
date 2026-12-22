@@ -64,6 +64,9 @@ const WHITE: Color = Color(0xff, 0xff, 0xff);
 pub struct State {
     /// What the session may do; the toolbar offers nothing else.
     pub grant: SessionGrant,
+    /// A Quick Support session, which has no restart, stored credentials or
+    /// toolbox.
+    pub support_session: bool,
     /// The desktop sessions' labels, and the one shown.
     pub sessions: Vec<String>,
     pub session: usize,

@@ -231,7 +231,10 @@ async fn greet(
     connected_at: i64,
     socket: &mut WebSocket,
 ) -> Result<Option<AgentSessionRequest>, ()> {
-    let replayed = state.sessions.replay(state, device_id).await;
+    let replayed = state
+        .sessions
+        .replay(state, &super::sessions::Remote::device(device_id))
+        .await;
     if let Some(request) = &replayed {
         let message = ToAgent::Session(request.clone()).to_json();
         socket

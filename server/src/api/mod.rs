@@ -13,7 +13,7 @@ mod credentials;
 mod custom_fields;
 mod deployment_tokens;
 mod devices;
-mod enrollment;
+pub(crate) mod enrollment;
 mod events;
 mod files;
 mod handoffs;
@@ -28,6 +28,7 @@ mod notes;
 mod notification_channels;
 mod passkeys;
 mod password_resets;
+mod quick_support;
 mod registry;
 mod remote;
 mod reports;
@@ -89,6 +90,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(device_routes())
         .merge(toolbox_routes())
         .merge(remote_routes())
+        .merge(quick_support_routes())
         .merge(alert_routes())
         .merge(monitor_routes())
         .merge(automation_routes())
@@ -586,6 +588,25 @@ fn local_admin_routes() -> Router<AppState> {
             "/agents/{id}/local-admin-rotations/{rotation_id}/result",
             post(local_admin::report_result),
         )
+}
+
+/// Quick Support: the technician's support sessions, and what the program on
+/// the other person's computer calls (`join` with a code, by anyone, and
+/// `connect` with the credential it got for it).
+fn quick_support_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/quick-support",
+            get(quick_support::list).post(quick_support::create),
+        )
+        .route("/quick-support/join", post(quick_support::join))
+        .route("/quick-support/{id}", delete(quick_support::end))
+        .route("/quick-support/{id}/handoff", post(quick_support::handoff))
+        .route(
+            "/quick-support/{id}/enrollment",
+            post(quick_support::offer_enrollment),
+        )
+        .route("/quick-support/{id}/connect", get(quick_support::connect))
 }
 
 fn toolbox_routes() -> Router<AppState> {

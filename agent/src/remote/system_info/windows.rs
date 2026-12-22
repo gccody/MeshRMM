@@ -10,6 +10,7 @@ mod disks;
 mod hardware;
 mod network;
 mod os;
+pub(super) use os::collect as operating_system;
 pub(crate) mod registry;
 mod smbios;
 pub(crate) mod store_apps;

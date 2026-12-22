@@ -19,6 +19,10 @@ export type AgentInstallerBootstrap = {
   expires_at_unix_ms: number;
 };
 
+// What makes the Agent a Quick Support program
+// (agent/src/quick_support/mod.rs). The program asks for a code it lacks.
+export type QuickSupportPayload = { quick_support: { server: string; code: string } };
+
 // The server's update manifest lists each build it ships with its SHA-256.
 export const UPDATE_MANIFEST = "/downloads/update-manifest.json";
 
@@ -153,13 +157,13 @@ export function installerBuild(binary: ArrayBuffer): InstallerBuild {
   return { bytes, slot };
 }
 
-// `build` enrolled with `bootstrap`. When the server signed it, the
-// enrollment goes into its enrollment slot: its length as a big-endian u32,
-// the config, then zeros; the signature doesn't cover the slot, so it stays
-// valid. Otherwise:
+// `build` carrying `payload`: an enrollment, or a Quick Support code. When
+// the server signed it, the payload goes into its enrollment slot: its length
+// as a big-endian u32, the config, then zeros; the signature doesn't cover
+// the slot, so it stays valid. Otherwise:
 // binary || config JSON || u64 little-endian config length || magic
-export function enrolledInstaller(build: InstallerBuild, bootstrap: AgentInstallerBootstrap): Blob {
-  const config = new TextEncoder().encode(JSON.stringify(bootstrap));
+export function enrolledInstaller(build: InstallerBuild, payload: AgentInstallerBootstrap | QuickSupportPayload): Blob {
+  const config = new TextEncoder().encode(JSON.stringify(payload));
   const type = "application/vnd.microsoft.portable-executable";
   if (build.slot !== null) {
     if (config.length > ENROLLMENT_SLOT_BYTES - 4) {
@@ -178,12 +182,16 @@ export function enrolledInstaller(build: InstallerBuild, bootstrap: AgentInstall
 }
 
 // Fetches the Windows build the server publishes for `platform`, and checks
-// it against the update manifest's SHA-256 and that it can carry an
-// enrollment, before the server authorizes one for it. While the server is
-// signing its Windows builds with its company's certificate, or when it could
-// not, it says so instead, and that is the error.
+// that it can carry an enrollment, before the server authorizes one for it.
 export async function fetchInstallerBuild(platform: WindowsPlatform): Promise<InstallerBuild> {
-  const asset = INSTALLER_ASSETS[platform];
+  return installerBuild(await fetchPublishedBuild(INSTALLER_ASSETS[platform]));
+}
+
+// Fetches a build the server publishes, and checks it against the update
+// manifest's SHA-256. While the server is signing its Windows builds with its
+// company's certificate, or when it could not, it says so instead, and that
+// is the error.
+export async function fetchPublishedBuild(asset: { binary: string; target: string }): Promise<ArrayBuffer> {
   const [binaryResponse, manifestResponse] = await Promise.all([
     fetch(asset.binary, { cache: "no-store" }),
     fetch(UPDATE_MANIFEST, { cache: "no-store" }),
@@ -203,7 +211,7 @@ export async function fetchInstallerBuild(platform: WindowsPlatform): Promise<In
   if ((await sha256Hex(binary)) !== expectedChecksum) {
     throw new Error("The Agent installer failed its SHA-256 integrity check.");
   }
-  return installerBuild(binary);
+  return binary;
 }
 
 // Fetches the build for `platform` and saves it enrolled with `bootstrap`.
@@ -213,11 +221,14 @@ export async function downloadEnrolledInstaller(platform: WindowsPlatform, boots
 
 // Saves `build`, from fetchInstallerBuild, enrolled with `bootstrap`.
 export function saveEnrolledInstaller(platform: WindowsPlatform, build: InstallerBuild, bootstrap: AgentInstallerBootstrap) {
-  const asset = INSTALLER_ASSETS[platform];
-  const downloadUrl = URL.createObjectURL(enrolledInstaller(build, bootstrap));
+  saveBuild(enrolledInstaller(build, bootstrap), INSTALLER_ASSETS[platform].fileName);
+}
+
+export function saveBuild(build: Blob, fileName: string) {
+  const downloadUrl = URL.createObjectURL(build);
   const link = document.createElement("a");
   link.href = downloadUrl;
-  link.download = asset.fileName;
+  link.download = fileName;
   document.body.appendChild(link);
   link.click();
   link.remove();

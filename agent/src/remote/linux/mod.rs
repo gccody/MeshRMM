@@ -11,7 +11,7 @@
 //! injects input through a uinput device the coordinator opens for it,
 //! which every display server reads like a real keyboard and mouse.
 pub(crate) mod approval;
-mod capture;
+pub(crate) mod capture;
 mod chat_window;
 mod compositors;
 pub(crate) mod credential_dialog;
@@ -41,7 +41,7 @@ pub(crate) mod ui;
 mod wallpaper;
 mod wayland_idle;
 mod wayland_input;
-mod window;
+pub(crate) mod window;
 mod xkb;
 pub(crate) mod xtest;
 
@@ -120,6 +120,9 @@ impl PlatformScreenStreamer {
             )?)
         } else {
             let input = Arc::new(local::LocalInput::new()?);
+            if display::takes_input() {
+                input.inject_into_display_server();
+            }
             input.begin_session(&ui);
             Backend::Direct {
                 screen: Box::new(local::LocalScreen::new(Arc::clone(&input))),

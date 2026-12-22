@@ -894,6 +894,19 @@ yet.
   helper keeps a menu bar item, which opens the chat during a session
   (`agent/src/remote/macos/ui.rs`); the login window shows none.
 
+## Quick Support
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Download from the public page | One program, signed when the server signs its builds | Terminal command that downloads, checks, runs and removes the app | One program, run with a command |
+| Sees and controls the user's desktop, as the user | Yes | Yes, once the user allows Screen Recording and Accessibility | Yes, as the Linux Agent does |
+| Administrator access: elevation prompts, lock and sign-in screens | Yes, a temporary service through UAC, with Ctrl+Alt+Del | No | No |
+| Keep the computer managed | Yes | Yes | Yes, with `pkexec` |
+| Removes itself after a crash | Yes | Yes | Yes |
+
+See [Quick Support](quick-support.md#what-it-leaves-behind) for what is left
+when both of its processes are killed, or the computer restarts.
+
 ## Features only some platforms have
 
 - **Linux:** a locked GNOME session is unlocked for the session and locked

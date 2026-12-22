@@ -871,6 +871,7 @@ fn test_sink(
         idle_disconnect: Default::default(),
         clear_clipboard: Default::default(),
         display_border: Default::default(),
+        support_session: false,
         files: meshrmm_file_transfer::TransferSession::viewer(Arc::new(|_| false)),
         chat,
         audio: Default::default(),

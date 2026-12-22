@@ -74,7 +74,7 @@ pub(super) fn collect(problems: &mut Problems) -> SystemInfo {
     }
 }
 
-fn operating_system(problems: &mut Problems) -> OperatingSystem {
+pub(super) fn operating_system(problems: &mut Problems) -> OperatingSystem {
     let release = problems
         .take(
             "operating system",

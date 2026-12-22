@@ -29,6 +29,7 @@ mod monitors;
 mod notifications;
 mod passkeys;
 mod query_plans;
+mod quick_support;
 mod realtime;
 mod registry;
 mod remote_sessions;

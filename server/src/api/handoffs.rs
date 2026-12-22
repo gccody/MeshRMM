@@ -10,9 +10,9 @@ use crate::{
     agents::{self, parse_id},
     audit::{self, Target},
     auth::Authorized,
-    db::tables::RemoteHandoffs,
+    db::{Executor, tables::RemoteHandoffs},
     http::{ApiError, AppState, JsonBody},
-    realtime::sessions::required_permissions,
+    realtime::sessions::Remote,
     secrets::{new_token, token_hash},
     time::{MINUTE_MS, now_ms},
 };
@@ -47,20 +47,18 @@ pub async fn create(
     actor: Authorized,
     JsonBody(request): JsonBody<HandoffRequest>,
 ) -> Result<Json<Handoff>, ApiError> {
-    let required = required_permissions(request.start_in_background);
+    let device_id = parse_id(&request.device_id, "device")?;
+    let remote = Remote::Device(device_id.clone());
+    let required = remote.required_permissions(request.start_in_background);
     for permission in required {
         actor.require(*permission)?;
     }
-    let device_id = parse_id(&request.device_id, "device")?;
     if !valid_connection_reason(&request.reason) {
         return Err(ApiError::bad_request(
             "the connection reason must be at most 500 bytes, without control characters except line breaks",
         ));
     }
     let reason = request.reason.trim();
-    let token = new_token();
-    let now = now_ms();
-    let expires_at = now + HANDOFF_TTL_MS;
     let mut transaction = state.database.begin().await?;
     for permission in required {
         actor
@@ -77,31 +75,15 @@ pub async fn create(
         ))
         .with_code("background_unsupported"));
     }
-    transaction
-        .execute(
-            &Query::insert()
-                .into_table(RemoteHandoffs::Table)
-                .columns([
-                    RemoteHandoffs::TokenHash,
-                    RemoteHandoffs::DeviceId,
-                    RemoteHandoffs::UserId,
-                    RemoteHandoffs::StartInBackground,
-                    RemoteHandoffs::Reason,
-                    RemoteHandoffs::CreatedAt,
-                    RemoteHandoffs::ExpiresAt,
-                ])
-                .values_panic([
-                    token_hash(&token).into(),
-                    device_id.as_str().into(),
-                    actor.user.id.as_str().into(),
-                    request.start_in_background.into(),
-                    reason.into(),
-                    now.into(),
-                    expires_at.into(),
-                ])
-                .to_owned(),
-        )
-        .await?;
+    let handoff = issue(
+        &state,
+        &mut transaction,
+        &remote,
+        &actor.user.id,
+        request.start_in_background,
+        reason,
+    )
+    .await?;
     audit::record(
         &mut transaction,
         &actor.actor(),
@@ -111,10 +93,55 @@ pub async fn create(
     )
     .await?;
     transaction.commit().await?;
-    Ok(Json(Handoff {
+    Ok(Json(handoff))
+}
+
+/// Makes the token that starts a session with `remote` for a user the caller
+/// checked.
+pub(super) async fn issue(
+    state: &AppState,
+    executor: &mut impl Executor,
+    remote: &Remote,
+    user_id: &str,
+    start_in_background: bool,
+    reason: &str,
+) -> Result<Handoff, ApiError> {
+    let token = new_token();
+    let now = now_ms();
+    let expires_at = now + HANDOFF_TTL_MS;
+    let (column, id) = match remote {
+        Remote::Device(id) => (RemoteHandoffs::DeviceId, id),
+        Remote::Guest(id) => (RemoteHandoffs::QuickSupportId, id),
+    };
+    executor
+        .execute(
+            &Query::insert()
+                .into_table(RemoteHandoffs::Table)
+                .columns([
+                    RemoteHandoffs::TokenHash,
+                    column,
+                    RemoteHandoffs::UserId,
+                    RemoteHandoffs::StartInBackground,
+                    RemoteHandoffs::Reason,
+                    RemoteHandoffs::CreatedAt,
+                    RemoteHandoffs::ExpiresAt,
+                ])
+                .values_panic([
+                    token_hash(&token).into(),
+                    id.as_str().into(),
+                    user_id.into(),
+                    start_in_background.into(),
+                    reason.into(),
+                    now.into(),
+                    expires_at.into(),
+                ])
+                .to_owned(),
+        )
+        .await?;
+    Ok(Handoff {
         handoff_token: token,
         api_url: state.config.public_origin(),
         expires_at_unix_ms: expires_at,
-        start_in_background: request.start_in_background,
-    }))
+        start_in_background,
+    })
 }

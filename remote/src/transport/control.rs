@@ -293,6 +293,7 @@ impl ViewerControlQueue {
             idle_disconnect: Arc::clone(&resume_state.idle_disconnect),
             clear_clipboard: Arc::clone(&resume_state.clear_clipboard),
             display_border: Arc::clone(&resume_state.display_border),
+            support_session: resume_state.support_session.load(Ordering::SeqCst),
             files: self.files.clone(),
             chat: self.chat.clone(),
             audio: resume_state.audio.clone(),

@@ -34,6 +34,14 @@ pub(crate) fn offered_session() -> Option<&'static DesktopSession> {
     OFFERED_SESSION.get()
 }
 
+/// Whether the viewer's input goes through this process's display server
+/// rather than uinput: in an offered session, whose display server reads no
+/// uinput device, and in the support program, which runs as a user who can't
+/// open one.
+pub(crate) fn takes_input() -> bool {
+    offered_session().is_some() || crate::quick_support::active()
+}
+
 /// A display a capture backend found, with the output name it captures by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Output {
