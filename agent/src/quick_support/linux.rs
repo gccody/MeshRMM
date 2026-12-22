@@ -6,7 +6,7 @@
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -14,19 +14,38 @@ use tokio::sync::{mpsc, watch};
 
 use super::guest::Enrollment;
 use super::screen::{Action, Screen, TITLE};
-use super::{Invitation, installer_payload, new_directory_name, parse_invitation};
+use super::{Invitation, authorization, new_directory_name, parse_invitation};
 use crate::remote::linux::window::{Shown, Spec, View, show};
+use crate::running_program;
 
 /// This process's executable, also once its file is deleted.
 const RUNNING: &str = "/proc/self/exe";
+/// What the administrator approves: takes the Agent from standard input into a
+/// directory only root can enter, and runs it from there if its SHA-256 is $1.
+/// The person's own programs could change any file they own, and what this
+/// program sends, between the approval and the start.
+const INSTALL: &str = r#"# Installs the MeshRMM Agent
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+work=$(mktemp -d /var/tmp/meshrmm-agent-install.XXXXXX) || exit 1
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+agent="$work/meshrmm-agent"
+cat >"$agent" && chmod 700 "$agent" && sum=$(sha256sum <"$agent") || exit 1
+if [ "${sum%% *}" != "$1" ]; then
+    echo "The program was changed on its way to the installer" >&2
+    exit 1
+fi
+"$agent" --install "$2" || exit 1"#;
 /// How often the window looks for something new to show.
 const POLL: Duration = Duration::from_millis(100);
 
 /// What the website put in this program, if it is a support program.
 pub fn invitation() -> anyhow::Result<Option<Invitation>> {
-    let bytes = std::fs::read(RUNNING).context("could not read this program")?;
-    Ok(crate::enrollment::split_appended(&bytes)?
-        .and_then(|(_, payload)| parse_invitation(payload)))
+    Ok(
+        crate::enrollment::split_appended(&running_program::read()?)?
+            .and_then(|(_, payload)| parse_invitation(payload)),
+    )
 }
 
 pub fn complain(text: &str) {
@@ -66,7 +85,7 @@ pub fn prepare() -> anyhow::Result<PathBuf> {
     let downloaded = std::env::current_exe()?;
     if kwin_wayland() {
         let program = directory.join("meshrmm-support");
-        write_program(&program, &std::fs::read(RUNNING)?)?;
+        write_program(&program, &running_program::read()?)?;
         if let Some(entry) = desktop_entry(&directory) {
             let written = entry
                 .parent()
@@ -159,25 +178,14 @@ pub fn clean_up(directory: &Path) {
 /// Installs the Agent with the enrollment the person agreed to. The system
 /// asks for an administrator's password.
 pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
-    let bytes = std::fs::read(RUNNING)?;
+    let bytes = running_program::read()?;
     let agent = crate::enrollment::split_appended(&bytes)?.map_or(&bytes[..], |(agent, _)| agent);
-    let program = super::directory()
-        .context("no directory for the support session")?
-        .join("meshrmm-agent");
-    write_program(&program, agent)?;
-    let authorization: String = installer_payload(enrollment)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let output = Command::new("pkexec")
-        .arg(&program)
-        .args(["--install", &authorization])
-        .stdin(Stdio::null())
-        .output();
-    let _ = std::fs::remove_file(&program);
-    let output = output.context(
-        "This computer can't ask for an administrator's password, because pkexec isn't installed",
-    )?;
+    let mut command = Command::new("pkexec");
+    command.arg("/bin/sh");
+    let output = run_installer(command, agent, &sha256(agent), &authorization(enrollment))
+        .context(
+            "This computer can't ask for an administrator's password, because pkexec isn't installed",
+        )?;
     if output.status.success() {
         return Ok(());
     }
@@ -196,6 +204,34 @@ pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
                 .unwrap_or("The installation failed")
         ),
     }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Runs [`INSTALL`] with `shell`, and gives it `agent`.
+fn run_installer(
+    mut shell: Command,
+    agent: &[u8],
+    sha256: &str,
+    authorization: &str,
+) -> std::io::Result<Output> {
+    let mut installer = shell
+        .args(["-c", INSTALL, "sh", sha256, authorization])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut input) = installer.stdin.take() {
+        // Fails when nothing was approved, which the exit code says.
+        let _ = input.write_all(agent);
+    }
+    installer.wait_with_output()
 }
 
 /// Shows the window until `screen`'s sender is gone.
@@ -340,6 +376,28 @@ impl View for SupportView {
 mod tests {
     use super::super::screen;
     use super::*;
+
+    #[test]
+    fn root_runs_only_the_program_that_was_approved() {
+        // Stands in for the Agent.
+        let agent = b"#!/bin/sh\necho \"$0 $*\" >&2\n";
+        let run = |sent: &[u8]| {
+            run_installer(Command::new("/bin/sh"), sent, &sha256(agent), "7b7d").unwrap()
+        };
+        let installed = run(agent);
+        let said = String::from_utf8(installed.stderr).unwrap();
+        assert!(installed.status.success(), "{said}");
+        let program = said.strip_suffix(" --install 7b7d\n").unwrap();
+        assert!(program.starts_with("/var/tmp/meshrmm-agent-install."));
+        assert!(!Path::new(program).parent().unwrap().exists());
+
+        let refused = run(b"#!/bin/sh\necho something else >&2\n");
+        assert_eq!(refused.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            "The program was changed on its way to the installer\n"
+        );
+    }
 
     fn key(key: egui::Key) -> egui::Event {
         egui::Event::Key {

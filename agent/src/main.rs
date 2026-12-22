@@ -26,6 +26,8 @@ mod private_directory;
 mod quick_support;
 mod remote;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod running_program;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod script_fields;
 #[cfg(windows)]
 mod service;
@@ -49,6 +51,22 @@ use remote::config::{Config, ExecutionMode};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> anyhow::Result<()> {
+    // An administrator approved this program, not what else is in its folder.
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|argument| {
+        [
+            "--install",
+            "--quiet",
+            "--uninstall",
+            quick_support::ELEVATE,
+            quick_support::INSTALL,
+        ]
+        .iter()
+        .any(|elevated| argument == *elevated)
+    }) {
+        win32::load_only_system_libraries()?;
+    }
+
     // A toolbox script reading or setting a custom field; see
     // docs/custom-fields.md.
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

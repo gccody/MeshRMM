@@ -3984,6 +3984,7 @@ dependencies = [
  "meshrmm-self-update",
  "meshrmm-session-transport",
  "meshrmm-signaling-client",
+ "meshrmm-windows-resources",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -4162,6 +4163,7 @@ dependencies = [
  "meshrmm-self-update",
  "meshrmm-session-transport",
  "meshrmm-signaling-client",
+ "meshrmm-windows-resources",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",
@@ -4333,6 +4335,14 @@ dependencies = [
  "bytes",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "meshrmm-windows-resources"
+version = "0.2.0"
+dependencies = [
+ "semver",
+ "serde_json",
 ]
 
 [[package]]

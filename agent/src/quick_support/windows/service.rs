@@ -36,8 +36,9 @@ use windows_service::{define_windows_service, service_dispatcher};
 use super::super::DIRECTORY_PREFIX;
 use super::super::guest::{self, Finished, Window};
 use super::super::screen::{Action, Screen};
-use super::{SERVICE, ToService, ToWindow, invitation, line, pipe_name, running};
+use super::{SERVICE, ToService, ToWindow, invitation, line, pipe_name};
 use crate::remote::config::ExecutionMode;
+use crate::running_program;
 
 const NAME_PREFIX: &str = "MeshRMMSupport-";
 const PROGRAM: &str = "meshrmm-support.exe";
@@ -112,6 +113,8 @@ pub fn own_directory() -> Option<PathBuf> {
 }
 
 /// Sets the service up and starts it, as the administrator the person asked.
+/// It runs a copy of this program, which is the one they approved, whatever is
+/// at its path by now.
 pub fn install(id: &str) -> anyhow::Result<()> {
     anyhow::ensure!(is_id(id), "invalid support session");
     invitation()?.context("this program carries no invitation")?;
@@ -128,7 +131,7 @@ pub fn install(id: &str) -> anyhow::Result<()> {
 
 fn register(id: &str, directory: &Path) -> anyhow::Result<()> {
     let program = directory.join(PROGRAM);
-    std::fs::write(&program, running()?.1).context("could not copy the program")?;
+    std::fs::write(&program, running_program::read()?).context("could not copy the program")?;
     let manager = ServiceManager::local_computer(
         None::<&str>,
         ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,

@@ -15,6 +15,7 @@ members = [
     "crates/signaling-client",
     "crates/session-transport",
     "crates/turn-stream",
+    "crates/windows-resources",
     "remote",
     "server",
 ]

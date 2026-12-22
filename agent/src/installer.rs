@@ -28,6 +28,7 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use crate::enrollment;
 use crate::private_directory;
+use crate::running_program;
 use crate::service::{LEGACY_SERVICE_NAME, SERVICE_NAME};
 use crate::win32::wide;
 
@@ -63,8 +64,7 @@ impl Invocation {
 }
 
 pub fn launch_if_embedded() -> anyhow::Result<bool> {
-    let executable = std::env::current_exe().context("could not locate the Agent installer")?;
-    let bytes = std::fs::read(&executable).context("could not read the Agent installer")?;
+    let bytes = running_program::read()?;
     // An installer that can't be used is refused before Windows asks for approval.
     let usable = parse_embedded(&bytes).and_then(|embedded| {
         embedded
@@ -83,6 +83,8 @@ pub fn launch_if_embedded() -> anyhow::Result<bool> {
         }
     }
 
+    // Nobody can put another program at the path until it was approved.
+    let (executable, _held) = running_program::hold()?;
     let operation = wide(OsStr::new("runas"));
     let executable_wide = wide(executable.as_os_str());
     let parameters = wide(OsStr::new("--install"));
@@ -108,7 +110,7 @@ pub fn launch_if_embedded() -> anyhow::Result<bool> {
 /// [`Invocation::Quiet`]: the outcome goes to standard output, or the
 /// error to standard error with exit code 1.
 pub fn install_quietly() -> anyhow::Result<()> {
-    match install(true)? {
+    match install(true, None)? {
         Installed::Already => println!("The MeshRMM Agent is already installed; nothing changed."),
         Installed::Now(notice) => {
             println!("MeshRMM Agent installed. The {SERVICE_NAME} service is running.");
@@ -120,8 +122,17 @@ pub fn install_quietly() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Installs the Agent from a program that carries something other than an enrollment, a support
+/// program, with the hex-encoded `authorization` instead. It leaves an Agent already installed
+/// alone.
+pub fn install_with(authorization: &str) -> anyhow::Result<()> {
+    let enrollment = enrollment::decode_hex(authorization)
+        .context("the installer authorization is not valid hexadecimal")?;
+    install(true, Some(&enrollment)).map(drop)
+}
+
 pub fn install_and_notify() -> anyhow::Result<()> {
-    match install(false).map(|installed| match installed {
+    match install(false, None).map(|installed| match installed {
         Installed::Now(notice) => notice,
         Installed::Already => None,
     }) {
@@ -149,14 +160,13 @@ pub fn install_and_notify() -> anyhow::Result<()> {
 /// Starts an independent LocalSystem helper before the service worker exits. The helper can then
 /// stop and remove the service without trying to delete the executable that is currently running.
 pub fn schedule_uninstall() -> anyhow::Result<()> {
-    let source = std::env::current_exe().context("could not locate the Agent executable")?;
     // The desktop worker normally runs from the install directory. Do not let the helper
     // inherit that working directory or Windows will keep the otherwise-empty directory
     // in use while the helper tries to remove it; nor run it from its own directory, which its
     // cleanup removes.
     let system = meshrmm_self_update::windows::system_directory()
         .context("could not find the Windows system directory")?;
-    let helper = stage_uninstall_helper(&uninstall_helpers_parent()?, &source)?;
+    let helper = stage_uninstall_helper(&uninstall_helpers_parent()?, &running_program::read()?)?;
     let helper_directory = helper
         .parent()
         .context("the uninstall helper has no parent directory")?;
@@ -185,14 +195,14 @@ const UNINSTALL_HELPER: &str = "meshrmm-agent-uninstall.exe";
 /// fails if anything is already there. A shared temporary folder can be pre-created by a standard
 /// user, who could then replace the executable or plant DLLs beside it. The helper removes the
 /// directory through `schedule_helper_cleanup`.
-fn stage_uninstall_helper(parent: &Path, source: &Path) -> anyhow::Result<PathBuf> {
+fn stage_uninstall_helper(parent: &Path, program: &[u8]) -> anyhow::Result<PathBuf> {
     let helper_directory = parent.join(format!(
         "{UNINSTALL_HELPER_DIRECTORY_PREFIX}{}",
         uuid::Uuid::new_v4().simple()
     ));
     private_directory::create_new(&helper_directory)?;
     let helper = helper_directory.join(UNINSTALL_HELPER);
-    std::fs::copy(source, &helper)
+    std::fs::write(&helper, program)
         .with_context(|| format!("failed to create uninstall helper {}", helper.display()))?;
     Ok(helper)
 }
@@ -250,7 +260,7 @@ pub fn uninstall(staged: bool) -> anyhow::Result<()> {
     let current = std::env::current_exe().context("could not locate the Agent executable")?;
     let helpers_parent = uninstall_helpers_parent()?;
     if !staged {
-        return uninstall_with_helper(&helpers_parent, &current);
+        return uninstall_with_helper(&helpers_parent);
     }
     // It deletes the directory it runs from, so only from one it was staged in.
     if !is_uninstall_helper(&helpers_parent, &current) {
@@ -280,7 +290,7 @@ pub fn uninstall(staged: bool) -> anyhow::Result<()> {
 /// Runs the uninstall helper for a person or a script that ran `--uninstall`. Unlike the helper
 /// the service starts, it shares this console and runs as whoever ran this, so it reports there
 /// and needs an administrator.
-fn uninstall_with_helper(helpers_parent: &Path, current: &Path) -> anyhow::Result<()> {
+fn uninstall_with_helper(helpers_parent: &Path) -> anyhow::Result<()> {
     // Only an elevated administrator or LocalSystem may change services.
     ServiceManager::local_computer(
         None::<&str>,
@@ -297,7 +307,7 @@ fn uninstall_with_helper(helpers_parent: &Path, current: &Path) -> anyhow::Resul
     let system = meshrmm_self_update::windows::system_directory()
         .context("could not find the Windows system directory")?;
     std::env::set_current_dir(&system).context("could not leave the Agent's install directory")?;
-    let helper = stage_uninstall_helper(helpers_parent, current)?;
+    let helper = stage_uninstall_helper(helpers_parent, &running_program::read()?)?;
     let helper_directory = helper
         .parent()
         .context("the uninstall helper has no parent directory")?;
@@ -417,12 +427,17 @@ enum Installed {
 /// Installs or repairs the Agent. With `keep_installed`, an Agent that is installed and
 /// enrolled is left as it is, so a deployment that runs the installer again on every startup
 /// neither replaces a newer Agent the updater installed with its own nor needs its enrollment
-/// to still be valid.
-fn install(keep_installed: bool) -> anyhow::Result<Installed> {
-    let source_path = std::env::current_exe().context("could not locate the Agent installer")?;
-    let source_bytes = std::fs::read(&source_path).context("could not read the Agent installer")?;
-    let embedded = parse_embedded(&source_bytes)?
+/// to still be valid. An `enrollment` replaces what the program carries.
+///
+/// It installs the program that runs, which is the one the administrator approved, whatever is
+/// at its path by now.
+fn install(keep_installed: bool, enrollment: Option<&[u8]>) -> anyhow::Result<Installed> {
+    let source_bytes = running_program::read()?;
+    let mut embedded = parse_embedded(&source_bytes)?
         .context("this executable does not contain a MeshRMM Agent enrollment")?;
+    if let Some(enrollment) = enrollment {
+        embedded.bootstrap = enrollment;
+    }
 
     let manager = ServiceManager::local_computer(
         None::<&str>,
@@ -989,32 +1004,6 @@ pub(crate) fn payload(bytes: &[u8]) -> anyhow::Result<Option<(Vec<u8>, Option<St
     Ok(parse_embedded(bytes)?.map(|embedded| (embedded.bootstrap.to_vec(), embedded.signed_for)))
 }
 
-/// The program `bytes` with `payload` in place of what the website put in it, as an installer
-/// carries its enrollment.
-pub(crate) fn with_payload(bytes: &[u8], payload: &[u8]) -> anyhow::Result<Vec<u8>> {
-    let signature = meshrmm_authenticode::verify(bytes).context("this program is damaged")?;
-    let Some(signature) = signature else {
-        let program = enrollment::split_appended(bytes)?.map_or(bytes, |(program, _)| program);
-        return Ok([
-            program,
-            payload,
-            &(payload.len() as u64).to_le_bytes(),
-            enrollment::APPENDED_MAGIC,
-        ]
-        .concat());
-    };
-    let slot = signature
-        .enrollment_slot
-        .context("this program's signature has no room for an enrollment")?;
-    let mut program = bytes.to_vec();
-    meshrmm_authenticode::enrollment::write(
-        &mut program[slot.start as usize..slot.end as usize],
-        payload,
-    )
-    .context("could not write the enrollment into the installer")?;
-    Ok(program)
-}
-
 /// An unsigned build's enrollment, appended to it.
 fn parse_appended(bytes: &[u8]) -> anyhow::Result<Option<EmbeddedInstaller<'_>>> {
     Ok(
@@ -1101,16 +1090,24 @@ mod tests {
     }
 
     #[test]
-    fn an_installer_can_be_made_from_a_program_that_carries_something_else() {
-        let signer = TestSigner::new("Contoso Ltd");
-        let appended = with_payload(&testing::pe(b"agent"), b"an invitation").unwrap();
-        let signed = with_payload(&signed_build(&signer), b"an invitation").unwrap();
-        let enrollment = bootstrap_for(ORIGIN);
-        for program in [appended, signed] {
+    fn a_support_program_installs_the_agent_without_its_invitation() {
+        let build = testing::pe(b"agent");
+        let appended = [
+            &build[..],
+            b"an invitation",
+            &13_u64.to_le_bytes(),
+            crate::enrollment::APPENDED_MAGIC,
+        ]
+        .concat();
+        let signed_build = signed_build(&TestSigner::new("Contoso Ltd"));
+        let signed = enrolled(&signed_build, b"an invitation");
+        for (program, build) in [(appended, build), (signed, signed_build)] {
             assert_eq!(payload(&program).unwrap().unwrap().0, b"an invitation");
-            let installer = with_payload(&program, &enrollment).unwrap();
-            let parsed = parse_embedded(&installer).unwrap().unwrap();
-            assert_eq!(parsed.bootstrap().unwrap().server, ORIGIN);
+            let mut embedded = parse_embedded(&program).unwrap().unwrap();
+            let enrollment = bootstrap_for(ORIGIN);
+            embedded.bootstrap = &enrollment;
+            assert_eq!(embedded.bootstrap().unwrap().server, ORIGIN);
+            assert_eq!(embedded.executable, build);
         }
     }
 
@@ -1292,11 +1289,9 @@ mod tests {
             return;
         }
         let parent = scratch("uninstall");
-        let source = parent.join("meshrmm-agent.exe");
-        std::fs::write(&source, b"MZ helper").unwrap();
 
-        let first = stage_uninstall_helper(&parent, &source).unwrap();
-        let second = stage_uninstall_helper(&parent, &source).unwrap();
+        let first = stage_uninstall_helper(&parent, b"MZ helper").unwrap();
+        let second = stage_uninstall_helper(&parent, b"MZ helper").unwrap();
         assert_eq!(std::fs::read(&first).unwrap(), b"MZ helper");
         let directory = first.parent().unwrap();
         assert_ne!(directory, second.parent().unwrap());
@@ -1309,7 +1304,10 @@ mod tests {
                 .starts_with("MeshRMM-uninstall-")
         );
         assert!(is_uninstall_helper(&parent, &first));
-        assert!(!is_uninstall_helper(&parent, &source));
+        assert!(!is_uninstall_helper(
+            &parent,
+            &parent.join("meshrmm-agent.exe")
+        ));
         assert_eq!(sddl_of(directory), PRIVATE);
         remove(&parent);
     }

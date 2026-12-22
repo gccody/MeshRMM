@@ -16,3 +16,14 @@ rustflags = ["-Csplit-debuginfo=unpacked"]
 # both.
 [target.'cfg(target_arch = "aarch64")']
 rustflags = ["--cfg", "aes_armv8", "--cfg", "polyval_armv8"]
+
+# The Windows programs carry the C runtime themselves. Windows doesn't come
+# with vcruntime140.dll: without this they would run only on computers where
+# another program had installed it, and would load one that lies beside them
+# in the Downloads folder.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-Ctarget-feature=+crt-static"]
+
+[env]
+CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_msvc = { value = ".cargo/static-runtime.cmake", relative = true }
+CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc = { value = ".cargo/static-runtime.cmake", relative = true }

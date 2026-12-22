@@ -9,6 +9,9 @@
 # Developer ID when it's set up to, checks its code signature, and enrolls
 # this Mac with the one-time authorization.
 set -eu
+# Not the caller's, whose folders their other programs may write to.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 
 if [ "$#" -ne 2 ]; then
     echo "Usage: install-agent-macos.sh <server URL> <authorization>" >&2
@@ -28,7 +31,8 @@ fi
 WORK=$(mktemp -d /tmp/meshrmm-agent-install.XXXXXX)
 trap 'rm -rf -- "$WORK"' EXIT
 echo "Downloading the MeshRMM Agent..."
-STATUS=$(curl -sSL --proto '=https' -o "$WORK/agent.zip" -w '%{http_code}' \
+# -q: nor a configuration from their home folder, which sudo keeps.
+STATUS=$(curl -q -sSL --proto '=https' -o "$WORK/agent.zip" -w '%{http_code}' \
     "$ORIGIN/downloads/meshrmm-agent-macos.zip")
 if [ "$STATUS" != 200 ]; then
     # The server explains itself in {"error": "..."}.

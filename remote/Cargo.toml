@@ -70,6 +70,9 @@ wgpu = { version = "30.0.1", default-features = false, features = ["std", "parki
 # winit draws them there.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
 
+[build-dependencies]
+meshrmm-windows-resources = { path = "../crates/windows-resources" }
+
 [dev-dependencies]
 meshrmm-session-transport = { path = "../crates/session-transport", features = ["test-support"] }
 meshrmm-signaling-client = { workspace = true, features = ["test-support"] }

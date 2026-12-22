@@ -9,6 +9,9 @@
 # this computer with the one-time authorization. It's plain POSIX sh, so it
 # runs under dash and BusyBox too.
 set -eu
+# Not the caller's, whose folders their other programs may write to.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 if [ "$#" -ne 2 ]; then
     echo "Usage: install-agent-linux.sh <server URL> <authorization>" >&2
@@ -42,7 +45,8 @@ trap 'rm -rf -- "$WORK"' EXIT
 URL="$ORIGIN/downloads/meshrmm-agent-linux-$ARCH"
 echo "Downloading the MeshRMM Agent..."
 if command -v curl >/dev/null 2>&1; then
-    STATUS=$(curl -sSL --proto '=https' -o "$WORK/meshrmm-agent" -w '%{http_code}' "$URL")
+    # -q: nor a configuration from their home folder, which sudo keeps.
+    STATUS=$(curl -q -sSL --proto '=https' -o "$WORK/meshrmm-agent" -w '%{http_code}' "$URL")
     if [ "$STATUS" != 200 ]; then
         # The server explains itself in {"error": "..."}.
         REASON=$(sed -n 's/.*"error" *: *"\([^"]*\)".*/\1/p' "$WORK/meshrmm-agent" 2>/dev/null || true)
@@ -50,7 +54,7 @@ if command -v curl >/dev/null 2>&1; then
         exit 1
     fi
 elif command -v wget >/dev/null 2>&1; then
-    if ! wget -q -O "$WORK/meshrmm-agent" "$URL"; then
+    if ! WGETRC=/dev/null wget -q -O "$WORK/meshrmm-agent" "$URL"; then
         echo "The server didn't provide the Agent." >&2
         exit 1
     fi

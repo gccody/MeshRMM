@@ -77,7 +77,7 @@ pub(crate) const BUNDLE_IDENTIFIER: &str = "com.meshrmm.agent";
 pub fn install(authorization: &str) -> anyhow::Result<()> {
     require_root()?;
     let bootstrap = crate::enrollment::validate_bootstrap(
-        &decode_hex(authorization.trim())
+        &crate::enrollment::decode_hex(authorization.trim())
             .context("the installer authorization is not valid hexadecimal")?,
     )?;
     create_directory(Path::new(SUPPORT_DIRECTORY), 0o755)?;
@@ -288,7 +288,8 @@ fn write_root_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
 }
 
 /// Copies the running app bundle into place, or wraps a bare development
-/// binary in a minimal one.
+/// binary in a minimal one. The bundle is copied from its path, so the copy is
+/// checked to be the one that runs.
 fn install_app() -> anyhow::Result<()> {
     let executable = std::fs::canonicalize(std::env::current_exe()?)?;
     let staged = Path::new(SUPPORT_DIRECTORY).join("MeshRMM Agent.app.new");
@@ -300,12 +301,8 @@ fn install_app() -> anyhow::Result<()> {
     });
     match bundle {
         Some(bundle) if bundle != Path::new(APP) => {
-            let status = std::process::Command::new("/usr/bin/ditto")
-                .arg(bundle)
-                .arg(&staged)
-                .status()
-                .context("could not run ditto")?;
-            anyhow::ensure!(status.success(), "could not copy {}", bundle.display());
+            copy_bundle(bundle, &staged)?;
+            verify_unchanged(&staged, bundle)?;
         }
         // Reinstalling from the installed copy keeps it.
         Some(_) => return secure_bundle(Path::new(APP)),
@@ -314,6 +311,7 @@ fn install_app() -> anyhow::Result<()> {
             create_directory(&contents.join("MacOS"), 0o755)?;
             std::fs::copy(&executable, staged.join(EXECUTABLE))?;
             std::fs::write(contents.join("Info.plist"), info_plist())?;
+            verify_unchanged(&staged.join(EXECUTABLE), &executable)?;
         }
     }
     secure_bundle(&staged)?;
@@ -322,6 +320,54 @@ fn install_app() -> anyhow::Result<()> {
     }
     let _ = std::fs::remove_dir_all(APP);
     std::fs::rename(&staged, APP).with_context(|| format!("could not install {APP}"))
+}
+
+/// Checks that `copy` is the program that runs, so nothing the user's other
+/// programs changed took its place.
+fn verify_unchanged(copy: &Path, original: &Path) -> anyhow::Result<()> {
+    let unchanged = std::process::Command::new("/usr/bin/codesign")
+        .args(crate::running_program::codesign_arguments(
+            &crate::running_program::code_hash()?,
+        ))
+        .arg(copy)
+        .status()
+        .context("could not run codesign")?;
+    anyhow::ensure!(
+        unchanged.success(),
+        "{} was changed after this program was started",
+        original.display()
+    );
+    Ok(())
+}
+
+/// Copies an app bundle, for root alone to change from the start. `ditto`
+/// would keep its owner, who could still write to the copy, as they could to
+/// what a link leads to.
+fn copy_bundle(bundle: &Path, copy: &Path) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = std::process::Command::new("/bin/cp");
+    command.arg("-R").arg(bundle).arg(copy);
+    // SAFETY: umask is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o022);
+            Ok(())
+        });
+    }
+    let status = command.status().context("could not run cp")?;
+    anyhow::ensure!(status.success(), "could not copy {}", bundle.display());
+    let links = std::process::Command::new("/usr/bin/find")
+        .arg(copy)
+        .args(["-type", "l"])
+        .output()
+        .context("could not run find")?;
+    anyhow::ensure!(
+        links.status.success() && links.stdout.is_empty(),
+        "{} contains links, which the MeshRMM Agent's app doesn't",
+        bundle.display()
+    );
+    Ok(())
 }
 
 /// Makes macOS forget the privacy permissions granted to the `previous`
@@ -439,16 +485,6 @@ pub(crate) fn computer_name() -> anyhow::Result<String> {
     Ok(name)
 }
 
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
-        .collect()
-}
-
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -549,13 +585,6 @@ pub(crate) fn info_plist() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decodes_the_hex_authorization() {
-        assert_eq!(decode_hex("7b7d").unwrap(), b"{}");
-        assert!(decode_hex("7b7").is_none());
-        assert!(decode_hex("zz").is_none());
-    }
 
     #[test]
     fn launchd_jobs_run_the_installed_agent() {
