@@ -6,7 +6,7 @@ import { ModalDialog } from "../../lib/modal-dialog";
 import { DEFAULT_WAIT_HOURS, MAX_WAIT_HOURS, type OfflineChoice, waitHoursProblem } from "../automation/model";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useDeviceLookup } from "../agents/use-devices";
-import { CATEGORIES, CATEGORY_LABELS, DEFAULT_REBOOT_DELAY_MINUTES, type DeviceUpdateSummary, type RebootBehavior, type UpdateCategory, describeSelection, rebootDelayProblem } from "./model";
+import { CATEGORIES, CATEGORY_LABELS, DEFAULT_REBOOT_DELAY_MINUTES, NO_POSTPONE, type DeviceUpdateSummary, type RebootBehavior, type UpdateCategory, describeSelection, rebootDelayProblem } from "./model";
 import { RebootFields } from "./reboot-fields";
 import { startUpdateJob } from "./updates-api";
 
@@ -26,6 +26,7 @@ export function BulkInstallDialog({ devices, returnFocus, onClose }: {
   const [categories, setCategories] = useState<UpdateCategory[]>(["security", "critical"]);
   const [reboot, setReboot] = useState<RebootBehavior>("if_required");
   const [delay, setDelay] = useState(DEFAULT_REBOOT_DELAY_MINUTES);
+  const [postpone, setPostpone] = useState(NO_POSTPONE);
   const [offline, setOffline] = useState<OfflineChoice>("wait");
   const [waitHours, setWaitHours] = useState(String(DEFAULT_WAIT_HOURS));
   const [busy, setBusy] = useState(false);
@@ -33,6 +34,7 @@ export function BulkInstallDialog({ devices, returnFocus, onClose }: {
   const fleet = useDeviceLookup(inventory.devices);
   const offlineCount = devices.filter((device) => !fleet.get(device.device_id)?.connected).length;
   const unsupported = devices.filter((device) => !device.supported).length;
+  const blocked = devices.filter((device) => device.blocked > 0).length;
   const pacman = devices.filter((device) => device.manager === "pacman").length;
   const problem = (reboot !== "never" ? rebootDelayProblem(delay) : null) ?? (offline === "wait" ? waitHoursProblem(waitHours) : null);
 
@@ -48,7 +50,7 @@ export function BulkInstallDialog({ devices, returnFocus, onClose }: {
       const job = await startUpdateJob(
         authorizedFetch,
         devices.map((device) => device.device_id),
-        { action: "install", categories: CATEGORIES.filter((category) => categories.includes(category)), reboot, reboot_delay_minutes: delay },
+        { action: "install", categories: CATEGORIES.filter((category) => categories.includes(category)), reboot, reboot_delay_minutes: delay, reboot_postpones: postpone.times, reboot_postpone_minutes: postpone.minutes },
         { offline, wait_hours: offline === "wait" ? Number(waitHours) : DEFAULT_WAIT_HOURS },
       );
       onClose();
@@ -65,6 +67,7 @@ export function BulkInstallDialog({ devices, returnFocus, onClose }: {
       ? `${offlineCount} ${offlineCount === 1 ? "is" : "are"} offline and will install if ${offlineCount === 1 ? "it connects" : "they connect"} within ${Number(waitHours) || DEFAULT_WAIT_HOURS} hours.`
       : `${offlineCount} ${offlineCount === 1 ? "is" : "are"} offline and will be skipped.`) : null,
     unsupported ? `${unsupported} ${unsupported === 1 ? "has" : "have"} no supported update manager and will be skipped.` : null,
+    blocked ? `Blocked updates stay out on ${blocked} of them.` : null,
     pacman && categories.length ? `On Arch Linux every pending package is “Other”, and pacman installs all of them at once.` : null,
   ].filter(Boolean);
 
@@ -76,7 +79,7 @@ export function BulkInstallDialog({ devices, returnFocus, onClose }: {
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={busy}>
           <CategoryChoice categories={categories} onToggle={toggle} />
-          <RebootFields name="bulk-reboot" reboot={reboot} delay={delay} onReboot={setReboot} onDelay={setDelay} />
+          <RebootFields name="bulk-reboot" reboot={reboot} delay={delay} postpone={postpone} onReboot={setReboot} onDelay={setDelay} onPostpone={setPostpone} />
           <fieldset className="choice-list">
             <legend>Offline devices</legend>
             <label><input type="radio" name="bulk-offline" checked={offline === "wait"} onChange={() => setOffline("wait")} /><span><strong>Install when they come online</strong>If they connect within the time below.</span></label>

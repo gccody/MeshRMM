@@ -2,13 +2,15 @@
 //! user or as a device's part of a job, and how they went. Installs, with
 //! each update's outcome, are a device's update history.
 use meshrmm_protocol_types::{
-    AgentCommand, RebootBehavior, UpdateCategory, UpdateInstallRequest, UpdateInstallResult,
-    UpdateInstallStatus, UpdateItemOutcome, UpdateSelection,
+    AgentCommand, MAX_RESTART_POSTPONE_MINUTES, MAX_RESTART_POSTPONES,
+    MIN_RESTART_POSTPONE_MINUTES, RebootBehavior, RestartPostpone, UpdateCategory, UpdateHolds,
+    UpdateInstallRequest, UpdateInstallResult, UpdateInstallStatus, UpdateItemOutcome,
+    UpdateSelection,
 };
 use sea_query::{Expr, ExprTrait, Order, Query};
 use serde::{Deserialize, Serialize};
 
-use super::store;
+use super::{rules::Wait, store};
 use crate::{
     access::CompanySet,
     automation::jobs::{self, Changed, RunTable},
@@ -70,6 +72,49 @@ pub struct Install {
     pub categories: Vec<UpdateCategory>,
     pub reboot: RebootBehavior,
     pub reboot_delay_minutes: u32,
+    /// How often a signed-in user may put the restart off.
+    pub postpone: RestartPostpone,
+    /// What it leaves alone.
+    pub holds: UpdateHolds,
+}
+
+/// How long a restart is put off when a request doesn't say.
+pub const DEFAULT_RESTART_POSTPONE_MINUTES: u32 = 60;
+
+/// How often a signed-in user may postpone a restart, as a request asks for
+/// it, or what is wrong with it.
+pub fn postpone(
+    reboot: RebootBehavior,
+    times: u32,
+    minutes: Option<u32>,
+) -> Result<RestartPostpone, String> {
+    let minutes = minutes.unwrap_or(DEFAULT_RESTART_POSTPONE_MINUTES);
+    if times > MAX_RESTART_POSTPONES
+        || !(MIN_RESTART_POSTPONE_MINUTES..=MAX_RESTART_POSTPONE_MINUTES).contains(&minutes)
+    {
+        return Err(format!(
+            "a restart can be postponed at most {MAX_RESTART_POSTPONES} times, for {MIN_RESTART_POSTPONE_MINUTES} minutes to {} hours each",
+            MAX_RESTART_POSTPONE_MINUTES / 60
+        ));
+    }
+    if times == 0 || reboot == RebootBehavior::Never {
+        return Ok(RestartPostpone::default());
+    }
+    Ok(RestartPostpone { times, minutes })
+}
+
+pub fn stored_postpone(times: i64, minutes: i64) -> RestartPostpone {
+    RestartPostpone {
+        times: u32::try_from(times).unwrap_or(0),
+        minutes: u32::try_from(minutes).unwrap_or(0),
+    }
+}
+
+pub fn stored_wait(days: i64, security_days: i64) -> Wait {
+    Wait {
+        days: u32::try_from(days).unwrap_or(0),
+        security_days: u32::try_from(security_days).unwrap_or(0),
+    }
 }
 
 impl Install {
@@ -153,6 +198,9 @@ pub async fn insert(executor: &mut impl Executor, run: &NewRun<'_>) -> db::Resul
                     UpdateRuns::UpdateCategories,
                     UpdateRuns::Reboot,
                     UpdateRuns::RebootDelayMinutes,
+                    UpdateRuns::RebootPostpones,
+                    UpdateRuns::RebootPostponeMinutes,
+                    UpdateRuns::IncludeBlocked,
                     UpdateRuns::CreatedAt,
                 ])
                 .values_panic([
@@ -174,6 +222,15 @@ pub async fn insert(executor: &mut impl Executor, run: &NewRun<'_>) -> db::Resul
                     install.map(|install| install.reboot.as_str()).into(),
                     install
                         .map(|install| i64::from(install.reboot_delay_minutes))
+                        .into(),
+                    install
+                        .map_or(0, |install| i64::from(install.postpone.times))
+                        .into(),
+                    install
+                        .map_or(0, |install| i64::from(install.postpone.minutes))
+                        .into(),
+                    install
+                        .is_some_and(|install| install.holds.include_blocked)
                         .into(),
                     run.created_at.into(),
                 ])
@@ -198,6 +255,8 @@ pub fn command(id: &str, kind: Kind, install: Option<&Install>) -> AgentCommand 
                 },
                 reboot: install.reboot,
                 reboot_delay_minutes: install.reboot_delay_minutes,
+                postpone: install.postpone,
+                holds: install.holds.clone(),
             },
         },
         _ => AgentCommand::ScanUpdates {
@@ -264,6 +323,13 @@ pub struct Run {
     pub categories: Vec<UpdateCategory>,
     pub reboot: Option<RebootBehavior>,
     pub reboot_delay_minutes: Option<i64>,
+    /// How often a signed-in user may postpone the restart, for how long
+    /// each time, and how often they have.
+    pub reboot_postpones: i64,
+    pub reboot_postpone_minutes: i64,
+    pub reboot_postponed: i64,
+    /// Blocked updates were installed too.
+    pub include_blocked: bool,
     /// Who asked for it, or whose access the policy ran with.
     pub requested_by: String,
     #[serde(skip)]
@@ -273,6 +339,8 @@ pub struct Run {
     pub error: Option<String>,
     pub installed: i64,
     pub failed: i64,
+    /// Updates it left out: blocked, or not out for long enough.
+    pub held: i64,
     pub reboot_required: bool,
     pub reboot_scheduled_at: Option<i64>,
     pub reboot_error: Option<String>,
@@ -296,6 +364,10 @@ struct RunRow {
     update_categories: Option<String>,
     reboot: Option<String>,
     reboot_delay_minutes: Option<i64>,
+    reboot_postpones: i64,
+    reboot_postpone_minutes: i64,
+    reboot_postponed: i64,
+    include_blocked: bool,
     requested_by: Option<String>,
     requested_by_user_id: String,
     policy_name: Option<String>,
@@ -303,6 +375,7 @@ struct RunRow {
     error: Option<String>,
     installed: i64,
     failed: i64,
+    held: i64,
     reboot_required: bool,
     reboot_scheduled_at: Option<i64>,
     reboot_error: Option<String>,
@@ -335,12 +408,17 @@ impl RunRow {
             progress: self.progress,
             progress_percent: self.progress_percent,
             reboot_delay_minutes: self.reboot_delay_minutes,
+            reboot_postpones: self.reboot_postpones,
+            reboot_postpone_minutes: self.reboot_postpone_minutes,
+            reboot_postponed: self.reboot_postponed,
+            include_blocked: self.include_blocked,
             requested_by_user_id: self.requested_by_user_id,
             policy_name: self.policy_name,
             job_id: self.job_id,
             error: self.error,
             installed: self.installed,
             failed: self.failed,
+            held: self.held,
             reboot_required: self.reboot_required,
             reboot_scheduled_at: self.reboot_scheduled_at,
             reboot_error: self.reboot_error,
@@ -367,6 +445,10 @@ fn select() -> sea_query::SelectStatement {
             (UpdateRuns::Table, UpdateRuns::UpdateCategories),
             (UpdateRuns::Table, UpdateRuns::Reboot),
             (UpdateRuns::Table, UpdateRuns::RebootDelayMinutes),
+            (UpdateRuns::Table, UpdateRuns::RebootPostpones),
+            (UpdateRuns::Table, UpdateRuns::RebootPostponeMinutes),
+            (UpdateRuns::Table, UpdateRuns::RebootPostponed),
+            (UpdateRuns::Table, UpdateRuns::IncludeBlocked),
         ])
         .expr_as(
             Expr::cust("COALESCE(NULLIF(users.display_name, ''), users.email)"),
@@ -379,6 +461,7 @@ fn select() -> sea_query::SelectStatement {
             (UpdateRuns::Table, UpdateRuns::Error),
             (UpdateRuns::Table, UpdateRuns::Installed),
             (UpdateRuns::Table, UpdateRuns::Failed),
+            (UpdateRuns::Table, UpdateRuns::Held),
             (UpdateRuns::Table, UpdateRuns::RebootRequired),
             (UpdateRuns::Table, UpdateRuns::RebootScheduledAt),
             (UpdateRuns::Table, UpdateRuns::RebootError),
@@ -434,10 +517,11 @@ async fn items_of(executor: &mut impl Executor, run_id: &str) -> db::Result<Vec<
                 .to_owned(),
         )
         .await?;
-    // Failures first, then by title.
+    // Failures first and what it left out last, then by title.
     items.sort_by_cached_key(|item| {
         (
             item.outcome != UpdateItemOutcome::Failed.as_str(),
+            item.outcome == UpdateItemOutcome::Held.as_str(),
             item.title.to_lowercase(),
         )
     });
@@ -625,6 +709,7 @@ pub async fn finish_install(
                 .value(UpdateRuns::Error, result.error.clone())
                 .value(UpdateRuns::Installed, count(UpdateItemOutcome::Installed))
                 .value(UpdateRuns::Failed, count(UpdateItemOutcome::Failed))
+                .value(UpdateRuns::Held, count(UpdateItemOutcome::Held))
                 .value(UpdateRuns::RebootRequired, result.reboot_required)
                 .value(
                     UpdateRuns::RebootScheduledAt,
@@ -687,6 +772,33 @@ pub async fn finish_install(
         executor.execute(&insert).await?;
     }
     Ok(true)
+}
+
+/// Notes that the restart after the device's install `run_id` is now due at
+/// `restart_at`, having been put off `postponed` times. Returns whether the
+/// device has such an install whose restart may be put off.
+pub async fn restart_moved(
+    executor: &mut impl Executor,
+    device_id: &str,
+    run_id: &str,
+    restart_at: i64,
+    postponed: i64,
+) -> db::Result<bool> {
+    let updated = executor
+        .execute(
+            &Query::update()
+                .table(UpdateRuns::Table)
+                .value(UpdateRuns::RebootScheduledAt, restart_at)
+                .value(UpdateRuns::RebootPostponed, postponed)
+                .and_where(Expr::col(UpdateRuns::Id).eq(run_id))
+                .and_where(Expr::col(UpdateRuns::DeviceId).eq(device_id))
+                .and_where(Expr::col(UpdateRuns::Kind).eq(Kind::Install.as_str()))
+                .and_where(Expr::col(UpdateRuns::RebootPostpones).gte(postponed))
+                .and_where(Expr::col(UpdateRuns::RebootPostpones).gt(0))
+                .to_owned(),
+        )
+        .await?;
+    Ok(updated == 1)
 }
 
 /// Whether the device has the install `run_id`, in any state.

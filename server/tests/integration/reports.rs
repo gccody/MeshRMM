@@ -108,6 +108,8 @@ async fn install(app: &App, device_id: &str, created_at: i64, status: &str, fail
                 categories: Vec::new(),
                 reboot: meshrmm_protocol_types::RebootBehavior::Never,
                 reboot_delay_minutes: 5,
+                postpone: Default::default(),
+                holds: Default::default(),
             }),
             created_at,
         },
@@ -659,6 +661,7 @@ async fn the_executive_summary_counts_the_fleet() {
                 &["Fully patched", "1"],
                 &["Security or critical updates pending", "1"],
                 &["Only other updates pending", "1"],
+                &["Updates blocked by a rule", "0"],
                 &["Restart pending", "1"],
                 &["An install failed in the period", "1"],
                 &["Not scanned yet", "1"],
@@ -810,14 +813,14 @@ async fn patch_compliance_judges_each_device() {
         assert_eq!(row[2], "Updates pending");
         assert_eq!(row[4], "Windows Update");
         assert_eq!(
-            row[5..14],
-            ["4", "2", "1", "1", "1", "1", "1", "0", "2"],
+            row[5..15],
+            ["4", "2", "1", "1", "1", "1", "1", "0", "0", "2"],
             "{name}"
         );
-        assert_eq!(row[14], "No");
+        assert_eq!(row[15], "No");
         assert_eq!(by_name["A compliant"][2], "Compliant");
         assert!(
-            by_name["A compliant"][14].starts_with("Since "),
+            by_name["A compliant"][15].starts_with("Since "),
             "{:?}",
             by_name["A compliant"]
         );
@@ -825,6 +828,41 @@ async fn patch_compliance_judges_each_device() {
         assert_eq!(by_name["D never"][2], "Not scanned");
         assert_eq!(by_name["D never"][3], "");
         assert_eq!(by_name["E unsupported"][2], "Unsupported");
+        assert_eq!(
+            rows(&report, "blocked"),
+            Vec::<Vec<String>>::new(),
+            "{name}"
+        );
+
+        // Blocked updates aren't missing, and are listed on their own.
+        for id in ["s1", "s2", "c1"] {
+            let created = admin
+                .post(
+                    "/v1/update-rules",
+                    json!({ "action": "block", "match": "update", "pattern": id, "target": "all" }),
+                )
+                .await;
+            assert_eq!(created.status, 201, "{:?}", created.body);
+        }
+        let id = run(
+            &app,
+            &mut admin,
+            request("patch_compliance", &days_ago(3), &days_ago(0)),
+        )
+        .await;
+        let report = document(&app, &id).await;
+        let summary = figures(&report, "compliance");
+        assert_eq!(summary["Compliance"], "50%", "{name}");
+        assert_eq!(summary["Blocked updates"], "3");
+        assert_eq!(
+            rows(&report, "pending-by-category"),
+            strings(&[&["Drivers", "1", "1"], &["Feature packs", "1", "1"]]),
+            "{name}"
+        );
+        assert_eq!(rows(&report, "blocked").len(), 3, "{name}");
+        let devices = rows(&report, "devices");
+        let row = devices.iter().find(|row| row[0] == "B pending").unwrap();
+        assert_eq!((row[2].as_str(), row[13].as_str()), ("Compliant", "3"));
         app.finish().await;
     }
 }

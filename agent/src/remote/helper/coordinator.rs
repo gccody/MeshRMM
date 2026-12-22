@@ -34,7 +34,7 @@ use super::protocol::{
     self, Call, Event, Frame, Hello, InputState, Reply, Request, SessionUi, StreamSettings,
 };
 use crate::remote::autofill::{Autofill, Saved};
-use crate::remote::connection_approval::{ApprovalPrompt, Decision};
+use crate::remote::connection_approval::{ApprovalPrompt, Decision, Question};
 use crate::remote::platform::ScreenInput;
 use crate::remote::restart_notice::RestartNotice;
 use crate::remote::thumbnail::{Capture, Signature};
@@ -341,6 +341,7 @@ impl Registry {
             reader: OnceLock::new(),
             session: Mutex::default(),
             approval: Mutex::default(),
+            restart_prompt: Mutex::default(),
             credentials: Mutex::default(),
             #[cfg(target_os = "linux")]
             server: OnceLock::new(),
@@ -593,6 +594,8 @@ pub(crate) struct Connection {
     session: Mutex<Option<Arc<SessionEvents>>>,
     /// Where an approval prompt's answer goes.
     approval: Mutex<Option<tokio::sync::oneshot::Sender<Decision>>>,
+    /// Where the answer to a prompt about a restart goes.
+    restart_prompt: Mutex<Option<tokio::sync::oneshot::Sender<Decision>>>,
     /// Where what the user typed into the credential dialog goes. Only the
     /// dialog the coordinator asked for is answered: a helper can't save a
     /// credential nobody requested.
@@ -621,6 +624,16 @@ impl Connection {
         }
     }
 
+    /// Where the answer goes to the prompt about a restart, or about a
+    /// connection.
+    fn prompt(&self, restart: bool) -> &Mutex<Option<tokio::sync::oneshot::Sender<Decision>>> {
+        if restart {
+            &self.restart_prompt
+        } else {
+            &self.approval
+        }
+    }
+
     fn read_events(self: &Arc<Self>, mut reader: BufReader<UnixStream>) {
         let _ = self.reader.set(std::thread::current().id());
         loop {
@@ -643,13 +656,13 @@ impl Connection {
                         let _ = reply.send(result);
                     }
                 }
-                Event::ApprovalDecision(byte) => {
+                Event::ApprovalDecision { restart, decision } => {
                     if let (Some(answer), Some(decision)) = (
-                        self.approval
+                        self.prompt(restart)
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .take(),
-                        Decision::from_byte(byte),
+                        Decision::from_byte(decision),
                     ) {
                         let _ = answer.send(decision);
                     }
@@ -679,10 +692,9 @@ impl Connection {
         }
         self.closed.store(true, Ordering::SeqCst);
         // A prompt nobody can answer any more falls back to the policy.
-        self.approval
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        for prompt in [&self.approval, &self.restart_prompt] {
+            prompt.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
         // A credential dialog that went away was cancelled.
         self.credentials
             .lock()
@@ -974,7 +986,7 @@ impl SessionEvents {
             }
             // Handled on the reader thread, never reaching the session.
             Event::Reply { .. }
-            | Event::ApprovalDecision(_)
+            | Event::ApprovalDecision { .. }
             | Event::RequestPaste(_)
             | Event::CredentialsEntered(_) => {}
         }
@@ -2186,9 +2198,11 @@ impl Remote {
 /// The session's input, routed to whichever helper it uses.
 pub(crate) struct HelperInput(pub(crate) Arc<Remote>);
 
-/// A connection approval prompt shown by the console's helper.
+/// A connection approval prompt, or one about a restart, shown by the
+/// console's helper.
 pub(crate) struct ApprovalRequest {
     helper: Arc<Connection>,
+    restart: bool,
     answer: tokio::sync::oneshot::Receiver<Decision>,
 }
 
@@ -2196,14 +2210,23 @@ impl ApprovalRequest {
     pub(crate) fn start(prompt: &ApprovalPrompt) -> anyhow::Result<Self> {
         let helper = registry()?.console_helper()?;
         let (sender, answer) = tokio::sync::oneshot::channel();
-        *helper.approval.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
+        let restart = prompt.question != Question::Connection;
+        *helper
+            .prompt(restart)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(sender);
         helper.call(Request::PromptApproval {
+            question: prompt.question.clone(),
             text: prompt.text.clone(),
             reason: prompt.reason.clone(),
-            timeout_seconds: prompt.timeout.as_secs() as u32,
-            lock_idle_seconds: prompt.lock_idle.as_secs() as u32,
+            timeout_seconds: prompt.timeout.as_secs().try_into().unwrap_or(u32::MAX),
+            lock_idle_seconds: prompt.lock_idle.as_secs().try_into().unwrap_or(u32::MAX),
         })?;
-        Ok(Self { helper, answer })
+        Ok(Self {
+            helper,
+            restart,
+            answer,
+        })
     }
 
     pub(crate) async fn answer(&mut self) -> anyhow::Result<Decision> {
@@ -2216,7 +2239,9 @@ impl ApprovalRequest {
 impl Drop for ApprovalRequest {
     fn drop(&mut self) {
         if !self.helper.closed.load(Ordering::SeqCst) {
-            self.helper.notify(Request::CancelApproval);
+            self.helper.notify(Request::CancelApproval {
+                restart: self.restart,
+            });
         }
     }
 }

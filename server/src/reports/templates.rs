@@ -420,7 +420,7 @@ async fn executive_summary(
             format_count(posture.reboot),
             Tone::warn_if(posture.reboot),
         )
-        .note("Failed installs are the installs started in the period that failed on some or all of their updates, on any number of devices.")
+        .note("Failed installs are the installs started in the period that failed on some or all of their updates, on any number of devices. Updates that an update rule blocks aren't counted as pending.")
         .table(
             Table::new(
                 "patch-posture",
@@ -438,6 +438,7 @@ async fn executive_summary(
                     Cell::from("Only other updates pending"),
                     Cell::Int(posture.other_only),
                 ],
+                vec![Cell::from("Updates blocked by a rule"), Cell::Int(posture.blocked)],
                 vec![Cell::from("Restart pending"), Cell::Int(posture.reboot)],
                 vec![
                     Cell::from("An install failed in the period"),
@@ -642,6 +643,9 @@ struct PatchPosture {
     /// With security or critical updates pending.
     security: i64,
     other_only: i64,
+    /// With updates pending that a rule blocks, which count in none of the
+    /// states above.
+    blocked: i64,
     reboot: i64,
     never_scanned: i64,
     unsupported: i64,
@@ -670,6 +674,9 @@ impl PatchPosture {
                 continue;
             }
             posture.scanned += 1;
+            if status.blocked_count > 0 {
+                posture.blocked += 1;
+            }
             if status.pending_count == 0 {
                 posture.fully_patched += 1;
             } else if status.security_count + status.critical_count > 0 {
@@ -767,6 +774,7 @@ async fn patch_compliance(
     let statuses = queries::update_statuses(database, scope).await?;
     let failed = queries::failed_installs(database, scope, range).await?;
     let pending = queries::pending_updates(database, scope).await?;
+    let blocked = queries::blocked_updates(database, scope).await?;
     let posture = PatchPosture::of(&devices, &statuses, request.now);
 
     // Pending updates per device, and across the devices.
@@ -820,6 +828,12 @@ async fn patch_compliance(
             Tone::warn_if(posture.reboot),
         )
         .figure_with(
+            "Blocked updates",
+            format_count(blocked.iter().map(|(_, _, devices)| devices).sum()),
+            format!("on {}", plural(posture.blocked, "device")),
+            Tone::Neutral,
+        )
+        .figure_with(
             "Failed installs",
             format_count(failed_runs),
             format!(
@@ -830,7 +844,7 @@ async fn patch_compliance(
             Tone::bad_if(failed_runs),
         )
         .note(format!(
-            "A device is compliant when its last update scan worked, was in the last {} and found no security or critical updates pending. Devices without an update manager MeshRMM supports ({}) aren't counted; devices that never scanned count as not compliant.",
+            "A device is compliant when its last update scan worked, was in the last {} and found no security or critical updates pending. Updates that an update rule blocks aren't counted as pending; they are listed on their own. Devices without an update manager MeshRMM supports ({}) aren't counted; devices that never scanned count as not compliant.",
             plural(SCAN_FRESH_DAYS, "day"),
             format_count(posture.unsupported)
         ))
@@ -902,6 +916,25 @@ async fn patch_compliance(
                     }),
             ),
         )
+        .table(
+            Table::new(
+                "blocked",
+                "Blocked updates",
+                vec![
+                    Column::text("Update"),
+                    Column::text("Category"),
+                    Column::count("Devices"),
+                ],
+                "No pending update is blocked.",
+            )
+            .with_rows(blocked.iter().map(|(title, category, devices)| {
+                vec![
+                    Cell::from(title.as_str()),
+                    Cell::from(category_label(category)),
+                    Cell::Int(*devices),
+                ]
+            })),
+        )
         .note("Windows Update rates updates by severity; other managers mostly don't, so their updates are unrated.");
 
     let empty = Pending::default();
@@ -938,6 +971,7 @@ async fn patch_compliance(
             severity("important"),
             severity("moderate"),
             severity("low"),
+            Cell::Int(status.map_or(0, |status| status.blocked_count)),
             Cell::Int(failed_runs),
             match status {
                 Some(status) if status.reboot_pending => match status.reboot_pending_since {
@@ -970,6 +1004,7 @@ async fn patch_compliance(
                 Column::count("Important"),
                 Column::count("Moderate"),
                 Column::count("Low"),
+                Column::count("Blocked"),
                 Column::count("Failed installs"),
                 Column::text("Restart pending"),
             ],

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  NO_POSTPONE,
   applyFleetAnswer,
   applyRunUpdate,
   categoryCounts,
@@ -27,9 +28,11 @@ import {
   sortPendingUpdates,
   updateDetail,
 } from "../features/updates/model.ts";
-import { describePolicyAction, policyDraft, policyDraftProblem, policyInput } from "../features/automation/model.ts";
+import { describeApproval, describePolicyAction, policyDraft, policyDraftProblem, policyInput } from "../features/automation/model.ts";
 import { clearsItself, ruleForm, ruleFormProblem, ruleInput, withCondition } from "../features/alerts/model.ts";
-import { canView, viewForPath } from "../features/workspace/views.ts";
+import { eventLabel, targetLabel } from "../features/audit/model.ts";
+import { draftFor, newRuleDraft, ruleCoverage, ruleInput as updateRuleInput, ruleSubject } from "../features/updates/rules.ts";
+import { canView, groupViews, viewForPath } from "../features/workspace/views.ts";
 
 const DAY = 24 * 60 * 60_000;
 const NOW = 1_800_000_000_000;
@@ -47,6 +50,9 @@ const update = (id, category, change = {}) => ({
   released_at: null,
   source: null,
   first_seen_at: NOW - DAY,
+  available_at: NOW - DAY,
+  blocked: null,
+  approved: false,
   ...change,
 });
 
@@ -67,6 +73,7 @@ const summary = (id, change = {}) => ({
   pending: 0,
   security: 0,
   critical: 0,
+  blocked: 0,
   oldest_pending_at: null,
   scanning: false,
   installing: false,
@@ -86,12 +93,17 @@ const run = (id, change = {}) => ({
   categories: [],
   reboot: "if_required",
   reboot_delay_minutes: 5,
+  reboot_postpones: 0,
+  reboot_postpone_minutes: 0,
+  reboot_postponed: 0,
+  include_blocked: false,
   requested_by: "Ada",
   policy_name: null,
   job_id: null,
   error: null,
   installed: 0,
   failed: 0,
+  held: 0,
   reboot_required: false,
   reboot_scheduled_at: null,
   reboot_error: null,
@@ -106,8 +118,9 @@ test("pending updates list the most urgent first, and count by category", () => 
     update("kernel", "security", { severity: "moderate" }),
     update("openssl", "security", { severity: "critical" }),
     update("defender", "definition"),
+    update("blocked", "security", { severity: "critical", blocked: { rule_id: "r", what: "blocked", note: "" } }),
   ];
-  assert.deepEqual(sortPendingUpdates(updates).map((entry) => entry.id), ["openssl", "kernel", "defender", "zlib"]);
+  assert.deepEqual(sortPendingUpdates(updates).map((entry) => entry.id), ["openssl", "kernel", "defender", "zlib", "blocked"]);
   assert.deepEqual(categoryCounts(updates), [
     { category: "security", count: 2 },
     { category: "definition", count: 1 },
@@ -135,6 +148,8 @@ test("ages, delays, selections and restarts read in words", () => {
   assert.equal(describeReboot("if_required", 5), "Restarts if needed, 5 minutes after warning the user");
   assert.equal(describeReboot("always", 60), "Restarts, 1 hour after warning the user");
   assert.equal(describeReboot(null, null), "Doesn’t restart");
+  assert.equal(describeReboot("always", 5, 1, 60), "Restarts, 5 minutes after warning the user, who can postpone it once for 1 hour");
+  assert.equal(describeReboot("if_required", 5, 3, 30), "Restarts if needed, 5 minutes after warning the user, who can postpone it 3 times for 30 minutes");
 });
 
 test("runs summarize their result", () => {
@@ -144,21 +159,24 @@ test("runs summarize their result", () => {
   assert.equal(runSummary(run("a", { status: "failed", error: "dpkg is locked" })), "dpkg is locked");
   assert.equal(runSummary(run("a")), "Nothing was pending");
   assert.equal(runSummary(run("a", { kind: "scan", status: "succeeded" })), "Scanned");
+  assert.equal(runSummary(run("a", { installed: 3, held: 2 })), "3 installed · 2 held back");
+  assert.equal(runSummary(run("a", { held: 1 })), "1 held back");
   assert.equal(runTone("partial"), "problem");
   assert.equal(runTone("lost"), "muted");
   const time = (value) => `t${value}`;
   assert.equal(runRebootText(run("a", { reboot_scheduled_at: 9 }), time), "Restart set for t9");
+  assert.equal(runRebootText(run("a", { reboot_scheduled_at: 9, reboot_postponed: 2 }), time), "Restart set for t9, postponed 2 times");
   assert.equal(runRebootText(run("a", { reboot_error: "denied" }), time), "Couldn’t restart: denied");
   assert.equal(runRebootText(run("a", { reboot_required: true }), time), "Needs a restart to finish");
   assert.equal(runRebootText(run("a", { status: "pending", reboot_required: true }), time), null);
 });
 
 test("installs take the chosen updates, or categories, and a valid delay", () => {
-  assert.deepEqual(installBody({ updateIds: ["a"], categories: ["security"], reboot: "never", rebootDelayMinutes: 5 }), {
-    update_ids: ["a"], categories: [], reboot: "never", reboot_delay_minutes: 5,
+  assert.deepEqual(installBody({ updateIds: ["a"], categories: ["security"], reboot: "never", rebootDelayMinutes: 5, postpone: NO_POSTPONE, includeBlocked: true }), {
+    update_ids: ["a"], categories: [], reboot: "never", reboot_delay_minutes: 5, reboot_postpones: 0, reboot_postpone_minutes: 60, include_blocked: true,
   });
-  assert.deepEqual(installBody({ updateIds: [], categories: ["security"], reboot: "always", rebootDelayMinutes: 15 }), {
-    update_ids: [], categories: ["security"], reboot: "always", reboot_delay_minutes: 15,
+  assert.deepEqual(installBody({ updateIds: [], categories: ["security"], reboot: "always", rebootDelayMinutes: 15, postpone: { times: 2, minutes: 30 }, includeBlocked: false }), {
+    update_ids: [], categories: ["security"], reboot: "always", reboot_delay_minutes: 15, reboot_postpones: 2, reboot_postpone_minutes: 30, include_blocked: false,
   });
   assert.equal(rebootDelayProblem(5), null);
   assert.equal(rebootDelayProblem(1440), null);
@@ -301,6 +319,8 @@ test("update policies save their action, categories and restart", () => {
   assert.deepEqual(body.update_categories, ["security", "critical"]);
   assert.equal(body.reboot, "if_required");
   assert.equal(body.reboot_delay_minutes, 5);
+  assert.deepEqual([body.reboot_postpones, body.reboot_postpone_minutes], [3, 60], "users may postpone a new policy's restart");
+  assert.deepEqual([body.approval_days, body.security_approval_days], [0, 0]);
   assert.equal(body.script_id, undefined);
   assert.ok(policyDraftProblem({ ...draft, rebootDelayMinutes: 0 }));
   assert.equal(policyDraftProblem({ ...draft, reboot: "never", rebootDelayMinutes: 0 }), null);
@@ -319,9 +339,63 @@ test("update policies save their action, categories and restart", () => {
   const edited = policyDraft({ ...saved, name: "All", enabled: true, target: "all", device_ids: [], company_ids: [], trigger: "daily", time: "03:00", time_zone: "UTC", offline: "wait", catch_up_hours: 24, channel_ids: [] }, "UTC");
   assert.deepEqual(edited.updateCategories, [], "a saved policy for every update stays that way");
   assert.equal(edited.reboot, "always");
+  assert.equal(edited.postpone.times, 0, "nor does it start to let users postpone");
   assert.equal(describePolicyAction({ action: "update_install", update_categories: [], script_name: null }), "Install all updates");
   assert.equal(describePolicyAction({ action: "update_scan", script_name: null }), "Scan for updates");
   assert.equal(describePolicyAction({ action: "script", script_name: null }), "Deleted script");
+});
+
+test("update policies can wait for updates to have been out", () => {
+  const draft = { ...policyDraft(null, "UTC", "update_install"), name: "Careful", approvalDays: "7", securityApprovalDays: "2" };
+  const body = policyInput(draft);
+  assert.deepEqual([body.approval_days, body.security_approval_days], [7, 2]);
+  assert.equal(policyDraftProblem(draft), null);
+  for (const days of ["", "-1", "1.5", "366"]) assert.match(policyDraftProblem({ ...draft, approvalDays: days }), /0 to 365 days/, days);
+  assert.equal(describeApproval(0, 0), null);
+  assert.equal(describeApproval(7, 7), "once out for 7 days");
+  assert.equal(describeApproval(7, 1), "once out for 7 days, security and critical ones once out for 1 day");
+  assert.equal(describeApproval(7, 0), "once out for 7 days, security and critical ones at once");
+  assert.equal(describePolicyAction({ action: "update_install", update_categories: [], script_name: null, approval_days: 7, security_approval_days: 7 }), "Install all updates once out for 7 days");
+});
+
+test("a rule starts from a device's update", () => {
+  const start = (entry, manager) => {
+    const { match, pattern, version } = draftFor({ id: "x", title: "X", kb: null, version: null, ...entry }, manager);
+    return [match, pattern, version];
+  };
+  assert.deepEqual(start({ kb: "KB5034441, KB5034442" }, "windows_update"), ["kb", "KB5034441", ""]);
+  assert.deepEqual(start({ title: "Intel - Display 31.0" }, "windows_update"), ["update", "Intel - Display 31.0", ""]);
+  assert.deepEqual(start({ title: "macOS Tahoe 26.2" }, "softwareupdate"), ["update", "macOS Tahoe 26.2", ""]);
+  assert.deepEqual(start({ id: "libc6:i386", version: "2.39-1" }, "apt"), ["package", "libc6", "2.39-1"]);
+  assert.deepEqual(start({ id: "openssl-libs.x86_64", version: "1:3.2-1" }, "dnf"), ["package", "openssl-libs", "1:3.2-1"]);
+  assert.deepEqual(start({ id: "python3.11.noarch", version: "3" }, "yum"), ["package", "python3.11", "3"]);
+  assert.deepEqual(start({ id: "patch:openSUSE-1", title: "Security update for curl" }, "zypper"), ["update", "Security update for curl", ""]);
+});
+
+test("rules need an update and devices to cover", () => {
+  const draft = { ...newRuleDraft(), pattern: " kb5034441 ", version: "ignored", note: " why ", companyIds: ["c"], tagIds: ["t"] };
+  const { input } = updateRuleInput(draft);
+  assert.deepEqual([input.pattern, input.version, input.note, input.company_ids, input.tag_ids], ["kb5034441", null, "why", [], []]);
+  assert.deepEqual(updateRuleInput({ ...draft, match: "package", pattern: "openssl", version: " 3.0* ", target: "tags" }).input.tag_ids, ["t"]);
+  assert.equal(updateRuleInput({ ...draft, match: "package", pattern: "openssl", version: " 3.0* " }).input.version, "3.0*");
+  const problem = (change) => updateRuleInput({ ...draft, ...change }).problem;
+  assert.match(problem({ pattern: "" }), /KB number/);
+  assert.match(problem({ pattern: "openssl" }), /KB5034441/);
+  assert.match(problem({ match: "package", pattern: "*" }), /every one/);
+  assert.match(problem({ note: "n".repeat(501) }), /500/);
+  assert.match(problem({ target: "companies", companyIds: [] }), /company/);
+  assert.match(problem({ target: "tags", tagIds: [] }), /tag/);
+  assert.equal(ruleSubject({ pattern: "openssl", version: "3" }), "openssl 3");
+  assert.equal(ruleCoverage({ target: "all", target_names: null, tag_ids: [], tag_match: "any" }), "Every device");
+  assert.equal(ruleCoverage({ target: "tags", target_names: "A and B", tag_ids: ["a", "b"], tag_match: "all" }), "Devices tagged A and B (all of them)");
+});
+
+test("the audit log words rules and blocked updates installed anyway", () => {
+  const event = (action, metadata) => ({ action, metadata, actor_user_id: "u", target_type: action.startsWith("update_rule") ? "update_rule" : "agent", target_id: "x" });
+  assert.equal(eventLabel(event("update_rule.create", { name: "openssl 3" })), "Added an update rule");
+  assert.equal(targetLabel(event("update_rule.create", { name: "openssl 3" })), "Update rule: openssl 3");
+  assert.equal(eventLabel(event("update.install", { include_blocked: true })), "Installed updates on a device, blocked ones too");
+  assert.equal(eventLabel(event("update.install", {})), "Installed updates on a device");
 });
 
 test("update alert rules take a category and days", () => {
@@ -351,5 +425,8 @@ test("the Updates page opens to who may see updates", () => {
   assert.equal(viewForPath("/updates"), "updates");
   assert.equal(canView(account(["devices.view", "updates.view"]), "updates"), true);
   assert.equal(canView(account(["devices.view"]), "updates"), false);
+  assert.equal(canView(account(["updates.view", "updates.install"]), "update-rules"), false);
+  assert.equal(canView(account(["updates.block"]), "update-rules"), true);
+  assert.deepEqual(groupViews("updates"), ["updates", "update-rules"]);
   assert.equal(canView(account(["updates.install"]), "jobs"), true, "who installs on many devices sees those jobs");
 });

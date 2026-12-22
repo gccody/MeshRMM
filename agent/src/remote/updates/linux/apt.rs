@@ -4,16 +4,24 @@
 //! update from a `-security` archive is a security update. Ubuntu's phased
 //! updates that this computer isn't due for yet are left out, as an upgrade
 //! would leave them out.
-use std::collections::HashMap;
+//!
+//! Packages an install must keep out are pinned to the version they have, in
+//! a preferences file for that one run. It then uses `apt-get upgrade
+//! --with-new-pkgs`, which keeps back whatever needs them and, unlike
+//! `dist-upgrade`, never removes a package to go around them. What APT would
+//! install is simulated first, and anything in it that must stay out, such as
+//! a blocked package that isn't installed yet, is pinned too.
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{PendingUpdate, UpdateCategory, UpdateInstallItem};
 
-use super::super::Progress;
 use super::super::process::{Output, find, run};
-use super::{needs_reboot, outcomes, packages};
+use super::super::{KeptOut, Progress};
+use super::{Planned, needs_reboot, outcomes, packages};
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const SIMULATE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -21,6 +29,8 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 /// How long APT waits for another program, such as unattended-upgrades, to
 /// let go of the package database.
 const LOCK_WAIT_SECONDS: &str = "600";
+/// How many times a simulation may show another package to keep out.
+const ROUNDS: usize = 25;
 
 /// Keeps package scripts from asking questions nobody can answer, and keeps
 /// needrestart from restarting services, among them the Agent running this.
@@ -94,26 +104,40 @@ pub(super) fn scan() -> anyhow::Result<Vec<PendingUpdate>> {
 pub(super) fn install(
     chosen: &[&PendingUpdate],
     everything: bool,
+    kept_out: &KeptOut,
     progress: &Progress,
 ) -> anyhow::Result<Vec<UpdateInstallItem>> {
-    progress.report(
-        format!("Downloading and installing {}", packages(chosen.len())),
-        None,
-    );
-    let mut args = vec![
-        "-y",
-        "-o",
-        "Dpkg::Options::=--force-confdef",
-        "-o",
-        "Dpkg::Options::=--force-confold",
-    ];
-    if everything {
-        args.push("dist-upgrade");
+    let (pins, command) = if kept_out.is_empty() {
+        (None, unheld(chosen, everything))
     } else {
-        args.extend(["install", "--only-upgrade"]);
-        args.extend(chosen.iter().map(|update| update.id.as_str()));
-    }
-    let output = apt(&args, INSTALL_TIMEOUT)?;
+        progress.report("Working out what to keep back", None);
+        plan(chosen, everything, kept_out)?
+    };
+    let output = if command.is_empty() {
+        // Every chosen update needs one that is kept out.
+        Output {
+            code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    } else {
+        progress.report(
+            format!("Downloading and installing {}", packages(chosen.len())),
+            None,
+        );
+        let mut args = vec![
+            "-y",
+            "-o",
+            "Dpkg::Options::=--force-confdef",
+            "-o",
+            "Dpkg::Options::=--force-confold",
+        ];
+        if let Some(pins) = &pins {
+            args.extend(["-o", &pins.option]);
+        }
+        args.extend(command);
+        apt(&args, INSTALL_TIMEOUT)?
+    };
     if !output.success() {
         let complaint = output.complaint();
         if complaint.contains("Could not get lock") || complaint.contains("Unable to acquire") {
@@ -129,7 +153,144 @@ pub(super) fn install(
             (update.id.clone(), versions)
         })
         .collect();
-    Ok(outcomes(chosen, &by_id, &output))
+    Ok(outcomes(chosen, &by_id, &output, pins.is_some()))
+}
+
+/// The command that installs `chosen` when nothing has to be kept back.
+fn unheld<'a>(chosen: &[&'a PendingUpdate], everything: bool) -> Vec<&'a str> {
+    if everything {
+        vec!["dist-upgrade"]
+    } else {
+        only(chosen.iter().map(|update| update.id.as_str()))
+    }
+}
+
+/// The command that upgrades only the packages `ids`.
+fn only<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    ["install", "--only-upgrade"]
+        .into_iter()
+        .chain(ids)
+        .collect()
+}
+
+/// The pins that keep `kept_out` out, if it takes any, and the command that
+/// then installs what it can of `chosen`: an empty one when every update
+/// needs one that is kept out.
+fn plan<'a>(
+    chosen: &[&'a PendingUpdate],
+    everything: bool,
+    kept_out: &KeptOut,
+) -> anyhow::Result<(Option<Pins>, Vec<&'a str>)> {
+    let mut pinned = kept_out.packages();
+    for _ in 0..ROUNDS {
+        let pins = if pinned.is_empty() {
+            None
+        } else {
+            Some(Pins::new(&pinned)?)
+        };
+        let mut command = if pins.is_none() {
+            unheld(chosen, everything)
+        } else {
+            vec!["upgrade", "--with-new-pkgs"]
+        };
+        let mut planned = simulate(pins.as_ref(), &command)?;
+        if pins.is_some() && !everything {
+            // APT refuses the whole command if one package can't be
+            // upgraded, so only those that can are named.
+            let possible = chosen
+                .iter()
+                .map(|update| update.id.as_str())
+                .filter(|id| planned.iter().any(|planned| planned.id == *id))
+                .collect::<Vec<_>>();
+            if possible.is_empty() {
+                return Ok((pins, Vec::new()));
+            }
+            command = only(possible.into_iter());
+            command.push("--no-remove");
+            planned = simulate(pins.as_ref(), &command)?;
+        }
+        let unwanted = planned
+            .into_iter()
+            .filter(|planned| kept_out.keeps(planned, split_qualifier(&planned.id).0))
+            .collect::<Vec<_>>();
+        if unwanted.is_empty() {
+            return Ok((pins, command));
+        }
+        for planned in unwanted {
+            if pinned.contains_key(&planned.id) {
+                bail!(
+                    "APT would install {} {}, which is blocked or waiting, so nothing was installed",
+                    planned.id,
+                    planned.version
+                );
+            }
+            pinned.insert(planned.id, planned.current);
+        }
+    }
+    bail!("Could not work out an upgrade without the updates that are blocked or waiting")
+}
+
+/// What APT would install by `command` with `pins`.
+fn simulate(pins: Option<&Pins>, command: &[&str]) -> anyhow::Result<Vec<Planned>> {
+    let mut args = vec!["-s", "-o", "Debug::NoLocking=1"];
+    if let Some(pins) = pins {
+        args.extend(["-o", &pins.option]);
+    }
+    args.extend(command);
+    let output = apt(&args, SIMULATE_TIMEOUT)?;
+    if !output.success() {
+        return Err(failure("Could not work out the upgrade", &output));
+    }
+    Ok(output.stdout.lines().filter_map(parse_planned).collect())
+}
+
+/// A preferences file that keeps packages as they are, in place of the
+/// computer's own main one, whose pins it carries on. Removed when dropped.
+struct Pins {
+    path: PathBuf,
+    /// The option that has APT read it.
+    option: String,
+}
+
+impl Pins {
+    fn new(pinned: &BTreeMap<String, Option<String>>) -> anyhow::Result<Self> {
+        let own = std::fs::read_to_string("/etc/apt/preferences").unwrap_or_default();
+        let path = std::env::temp_dir().join(format!("meshrmm-apt-{}", uuid::Uuid::new_v4()));
+        let mut file = std::fs::File::create_new(&path)
+            .with_context(|| format!("could not create {}", path.display()))?;
+        let pins = Self {
+            option: format!("Dir::Etc::Preferences={}", path.display()),
+            path,
+        };
+        file.write_all(preferences(pinned, &own).as_bytes())
+            .context("could not write APT's preferences")?;
+        Ok(pins)
+    }
+}
+
+impl Drop for Pins {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Preferences under which the installed version of each `pinned` package is
+/// the only one APT would install, and `own`, the computer's, after them:
+/// for each version APT goes by the first that names it.
+fn preferences(pinned: &BTreeMap<String, Option<String>>, own: &str) -> String {
+    let mut text = String::new();
+    for (id, current) in pinned {
+        if let Some(current) = current {
+            text.push_str(&format!(
+                "Package: {id}\nPin: version {current}\nPin-Priority: 1001\n\n"
+            ));
+        }
+        text.push_str(&format!(
+            "Package: {id}\nPin: version *\nPin-Priority: -1\n\n"
+        ));
+    }
+    text.push_str(own);
+    text
 }
 
 /// Each installed package's versions, by name, from dpkg's database.
@@ -186,16 +347,39 @@ fn parse_simulation(text: &str) -> Vec<PendingUpdate> {
     text.lines().filter_map(parse_inst).collect()
 }
 
-fn parse_inst(line: &str) -> Option<PendingUpdate> {
+/// The package an `Inst` line installs, and the archives it comes from.
+fn parse_line(line: &str) -> Option<(Planned, &str)> {
     let rest = line.strip_prefix("Inst ")?;
     let (name, rest) = rest.split_once(' ')?;
     let rest = rest.trim_start();
-    let old = rest.strip_prefix('[')?;
-    let (current, rest) = old.split_once(']')?;
+    let (current, rest) = match rest.strip_prefix('[') {
+        Some(old) => {
+            let (current, rest) = old.split_once(']')?;
+            (Some(current.to_owned()), rest)
+        }
+        None => (None, rest),
+    };
     let open = rest.find('(')?;
     let inside = &rest[open + 1..];
     let inside = &inside[..inside.find(')')?];
     let (version, origins) = inside.split_once(' ')?;
+    let planned = Planned {
+        id: name.to_owned(),
+        current,
+        version: version.to_owned(),
+    };
+    Some((planned, origins))
+}
+
+/// A package an `Inst` line installs, as an upgrade or anew.
+fn parse_planned(line: &str) -> Option<Planned> {
+    parse_line(line).map(|(planned, _)| planned)
+}
+
+fn parse_inst(line: &str) -> Option<PendingUpdate> {
+    let (planned, origins) = parse_line(line)?;
+    let current = planned.current?;
+    let name = planned.id;
     let origins = match origins.rfind('[') {
         Some(bracket) => &origins[..bracket],
         None => origins,
@@ -213,11 +397,12 @@ fn parse_inst(line: &str) -> Option<PendingUpdate> {
             .to_owned()
     });
     Some(PendingUpdate {
-        id: name.to_owned(),
-        title: name.to_owned(),
+        reboot_required: needs_reboot(&name),
+        id: name.clone(),
+        title: name,
         kb: None,
-        version: Some(version.to_owned()),
-        current_version: Some(current.to_owned()),
+        version: Some(planned.version),
+        current_version: Some(current),
         category: if security.is_some() {
             UpdateCategory::Security
         } else {
@@ -225,9 +410,9 @@ fn parse_inst(line: &str) -> Option<PendingUpdate> {
         },
         severity: None,
         size_bytes: None,
-        reboot_required: needs_reboot(name),
         released_at_unix_ms: None,
         source,
+        packages: Vec::new(),
     })
 }
 
@@ -311,6 +496,42 @@ Remv oldpackage [1.0]
         assert!(libc.reboot_required);
         assert_eq!(libc.category, UpdateCategory::Other);
         assert!(!glib.reboot_required);
+    }
+
+    #[test]
+    fn plans_list_new_packages_too() {
+        let planned = SIMULATION
+            .lines()
+            .filter_map(parse_planned)
+            .collect::<Vec<_>>();
+        assert_eq!(planned.len(), 6);
+        assert_eq!(
+            planned[1],
+            Planned {
+                id: "linux-image-6.8.0-150-generic".into(),
+                current: None,
+                version: "6.8.0-150.150".into(),
+            }
+        );
+        assert_eq!(planned[2].current.as_deref(), Some("1:2.53.0-1ubuntu1"));
+    }
+
+    #[test]
+    fn pinned_packages_come_before_the_computers_own_preferences() {
+        let pinned = BTreeMap::from([
+            ("git".to_owned(), Some("1:2.53.0-1".to_owned())),
+            ("linux-image-new".to_owned(), None),
+        ]);
+        assert_eq!(
+            preferences(
+                &pinned,
+                "Package: *\nPin: release a=stable\nPin-Priority: 900\n"
+            ),
+            "Package: git\nPin: version 1:2.53.0-1\nPin-Priority: 1001\n\n\
+             Package: git\nPin: version *\nPin-Priority: -1\n\n\
+             Package: linux-image-new\nPin: version *\nPin-Priority: -1\n\n\
+             Package: *\nPin: release a=stable\nPin-Priority: 900\n"
+        );
     }
 
     #[test]

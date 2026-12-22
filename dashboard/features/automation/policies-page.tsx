@@ -150,7 +150,7 @@ export function PoliciesPage() {
                   <tr key={policy.id} className={policy.enabled ? undefined : "row-disabled"}>
                     <td>
                       <strong>{policy.name}</strong>
-                      <span>{describePolicyAction(policy)} on {describeTarget(policy, companyNames, deviceNames, tags)}</span>
+                      <span>{describePolicyAction(policy)}{policy.action === "update_install" && (policy.approval_days || policy.security_approval_days) ? "," : ""} on {describeTarget(policy, companyNames, deviceNames, tags)}</span>
                       <span>Runs with {policy.owned_by_you ? "your" : `${policy.owner}’s`} access</span>
                     </td>
                     <td>

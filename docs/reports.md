@@ -12,8 +12,8 @@ Reports are on the **Reports** page, for users with `reports.view`.
 
 | Template | What it shows | Period |
 |---|---|---|
-| Executive summary | Devices by platform and by operating system and version; how many are online now and which haven't been seen in N days (30 unless you choose); alerts raised and resolved in the period by kind, the mean time to resolve them and how many are open now; patch posture (fully patched devices, devices with security or critical updates pending, failed installs in the period, restarts pending); application posture (devices with outdated applications, the applications outdated on the most devices, failed application installs and updates); jobs and policy runs that succeeded or failed; the devices with the most alerts | Yes |
-| Patch compliance | For each device, its last scan, its pending updates by severity and category, failed installs in the period and whether a restart is pending; totals across the devices and the share that is compliant | Yes |
+| Executive summary | Devices by platform and by operating system and version; how many are online now and which haven't been seen in N days (30 unless you choose); alerts raised and resolved in the period by kind, the mean time to resolve them and how many are open now; patch posture (fully patched devices, devices with security or critical updates pending, updates blocked by a rule, failed installs in the period, restarts pending); application posture (devices with outdated applications, the applications outdated on the most devices, failed application installs and updates); jobs and policy runs that succeeded or failed; the devices with the most alerts | Yes |
+| Patch compliance | For each device, its last scan, its pending updates by severity and category, how many are [blocked](patch-management.md#update-rules), failed installs in the period and whether a restart is pending; the blocked updates; totals across the devices and the share that is compliant | Yes |
 | Hardware asset inventory | For each device: company, platform, manufacturer, model, serial number, processor, memory, disks, storage used and free, operating system and version, Agent version and when it was last seen; with counts by model and operating system | No: as the devices are now |
 | Software inventory | The applications on the devices, with how many devices have each and each version; the packages their package managers can update | No: as the devices are now |
 | Alerts | Alerts raised in the period by kind, by rule and by device, with how many are still open, how long the resolved ones took on average and at most, and each alert, with the severity it last had; a rule lists the severities of the alerts it raised | Yes |
@@ -24,7 +24,9 @@ it found no security or critical updates. Devices whose operating system
 MeshRMM can't patch are listed as *Unsupported* and left out of the
 percentage; devices that have never been scanned count as not compliant.
 Pending updates of other kinds (drivers, feature packs) and pending restarts
-are shown but don't make a device non-compliant.
+are shown but don't make a device non-compliant. Neither do updates an
+[update rule](patch-management.md#update-rules) blocks, which count as
+blocked instead of pending.
 
 **Last seen.** An online device is seen now. Otherwise it's the latest of
 its last resource reading, its last system information snapshot and its

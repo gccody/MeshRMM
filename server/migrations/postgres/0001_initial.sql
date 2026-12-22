@@ -1182,6 +1182,13 @@ CREATE TABLE jobs (
   update_categories TEXT,
   reboot TEXT CHECK (reboot IS NULL OR reboot IN ('never', 'if_required', 'always')),
   reboot_delay_minutes BIGINT,
+  -- How often the signed-in user may put the restart off, and by how long.
+  reboot_postpones BIGINT NOT NULL DEFAULT 0,
+  reboot_postpone_minutes BIGINT NOT NULL DEFAULT 0,
+  -- Update installs: how many days an update must have been out before it is
+  -- installed, and the same for security and critical updates.
+  approval_days BIGINT NOT NULL DEFAULT 0,
+  security_approval_days BIGINT NOT NULL DEFAULT 0,
   -- Which devices it was started on, and that in words, such as "Acme, Globex".
   -- 'outdated': the devices where chosen packages, or any, were outdated.
   target TEXT NOT NULL CHECK (target IN ('devices', 'companies', 'tags', 'all', 'outdated')),
@@ -1265,6 +1272,13 @@ CREATE TABLE automation_policies (
   update_categories TEXT,
   reboot TEXT CHECK (reboot IS NULL OR reboot IN ('never', 'if_required', 'always')),
   reboot_delay_minutes BIGINT,
+  -- How often the signed-in user may put the restart off, and by how long.
+  reboot_postpones BIGINT NOT NULL DEFAULT 0,
+  reboot_postpone_minutes BIGINT NOT NULL DEFAULT 0,
+  -- Update installs: how many days an update must have been out before it is
+  -- installed, and the same for security and critical updates.
+  approval_days BIGINT NOT NULL DEFAULT 0,
+  security_approval_days BIGINT NOT NULL DEFAULT 0,
   -- Update installs: each device is in maintenance while it installs.
   maintenance_during_install BOOLEAN NOT NULL DEFAULT FALSE,
   -- Maintenance: how long each window lasts, its reason (empty for the
@@ -1338,7 +1352,7 @@ CREATE TABLE device_update_status (
   device_id TEXT NOT NULL PRIMARY KEY,
   -- The update service or package manager; NULL until a scan names one, or
   -- when the device has none the Agent supports (supported = 0).
-  manager TEXT CHECK (manager IS NULL OR manager IN ('windows_update', 'softwareupdate', 'apt', 'dnf', 'yum', 'pacman')),
+  manager TEXT CHECK (manager IS NULL OR manager IN ('windows_update', 'softwareupdate', 'apt', 'dnf', 'yum', 'zypper', 'pacman')),
   supported BOOLEAN NOT NULL DEFAULT TRUE,
   -- The last scan that worked, by the device's clock.
   scanned_at BIGINT,
@@ -1354,11 +1368,13 @@ CREATE TABLE device_update_status (
   -- What device_pending_updates holds for the device, written with it, so
   -- the Updates page counts, filters and orders the fleet without reading
   -- every pending update: how many, how many are security and critical
-  -- updates, and when a scan first listed the oldest.
+  -- updates, and when a scan first listed the oldest, all without the
+  -- blocked ones, and how many are blocked.
   pending_count BIGINT NOT NULL DEFAULT 0,
   security_count BIGINT NOT NULL DEFAULT 0,
   critical_count BIGINT NOT NULL DEFAULT 0,
   oldest_pending_at BIGINT,
+  blocked_count BIGINT NOT NULL DEFAULT 0,
   -- The device's latest install in update_runs, written with it when it
   -- starts, finishes, is lost or discarded, so the Updates page shows and
   -- counts failed installs without reading the runs. NULL before the first.
@@ -1385,11 +1401,63 @@ CREATE TABLE device_pending_updates (
   reboot_required BOOLEAN NOT NULL DEFAULT FALSE,
   released_at BIGINT,
   source TEXT,
+  -- The packages a patch updates (zypper), as a JSON array of names and
+  -- versions; NULL when the update is one package.
+  packages TEXT,
   first_seen_at BIGINT NOT NULL,
+  -- A rule in update_rules blocks it on this device.
+  blocked BOOLEAN NOT NULL DEFAULT FALSE,
   PRIMARY KEY (device_id, update_id)
 );
 
 CREATE INDEX idx_device_pending_updates_category ON device_pending_updates (category, device_id);
+
+-- When any device first reported a version of an update that gives no usable
+-- release date, so policies that wait count from then. '' is no version.
+-- last_seen_at, about when one last did, is up to a month behind.
+CREATE TABLE seen_updates (
+  manager TEXT NOT NULL,
+  update_id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  first_seen_at BIGINT NOT NULL,
+  last_seen_at BIGINT NOT NULL,
+  PRIMARY KEY (manager, update_id, version)
+);
+
+CREATE INDEX idx_seen_updates_last_seen ON seen_updates (last_seen_at);
+
+-- Updates that are never installed on the devices in scope ('block'), and
+-- those policies that wait install at once ('approve').
+CREATE TABLE update_rules (
+  id TEXT NOT NULL PRIMARY KEY,
+  action TEXT NOT NULL CHECK (action IN ('block', 'approve')),
+  -- Matches a Windows KB number, a Linux package (at pattern_version, or any
+  -- version) or an update's ID or title. '*' stands for any text.
+  match_kind TEXT NOT NULL CHECK (match_kind IN ('kb', 'package', 'update')),
+  pattern TEXT NOT NULL CHECK (length(pattern) BETWEEN 1 AND 300),
+  pattern_version TEXT,
+  -- Why.
+  note TEXT NOT NULL,
+  -- Every device, the companies in update_rule_companies, or the devices
+  -- with any or all (tag_match) of the tags in update_rule_tags.
+  target TEXT NOT NULL CHECK (target IN ('companies', 'tags', 'all')),
+  tag_match TEXT NOT NULL DEFAULT 'any' CHECK (tag_match IN ('any', 'all')),
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  updated_by_user_id TEXT REFERENCES users (id) ON DELETE SET NULL
+);
+
+CREATE TABLE update_rule_companies (
+  rule_id TEXT NOT NULL REFERENCES update_rules (id) ON DELETE CASCADE,
+  company_id TEXT NOT NULL REFERENCES companies (id) ON DELETE CASCADE,
+  PRIMARY KEY (rule_id, company_id)
+);
+
+CREATE TABLE update_rule_tags (
+  rule_id TEXT NOT NULL REFERENCES update_rules (id) ON DELETE CASCADE,
+  tag_id TEXT NOT NULL REFERENCES tags (id) ON DELETE CASCADE,
+  PRIMARY KEY (rule_id, tag_id)
+);
 
 -- Scans and installs the server asked a device for: by a user, or as a
 -- device's part of a job (job_id). Installs are the device's update history.
@@ -1408,6 +1476,13 @@ CREATE TABLE update_runs (
   update_categories TEXT,
   reboot TEXT CHECK (reboot IS NULL OR reboot IN ('never', 'if_required', 'always')),
   reboot_delay_minutes BIGINT,
+  -- How many times the signed-in user may put the restart off, by how long
+  -- each time, and how often they have.
+  reboot_postpones BIGINT NOT NULL DEFAULT 0,
+  reboot_postpone_minutes BIGINT NOT NULL DEFAULT 0,
+  reboot_postponed BIGINT NOT NULL DEFAULT 0,
+  -- A technician chose to install blocked updates too.
+  include_blocked BOOLEAN NOT NULL DEFAULT FALSE,
   -- 'lost': the Agent never reported.
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'succeeded', 'partial', 'failed', 'lost')),
   progress TEXT,
@@ -1415,6 +1490,8 @@ CREATE TABLE update_runs (
   error TEXT,
   installed BIGINT NOT NULL DEFAULT 0,
   failed BIGINT NOT NULL DEFAULT 0,
+  -- Pending updates it left out: blocked, or not out long enough.
+  held BIGINT NOT NULL DEFAULT 0,
   reboot_required BOOLEAN NOT NULL DEFAULT FALSE,
   -- When the Agent set the computer to restart, by its clock, or why it
   -- couldn't.
@@ -1436,7 +1513,8 @@ CREATE TABLE update_run_items (
   title TEXT NOT NULL,
   kb TEXT,
   category TEXT NOT NULL CHECK (category IN ('security', 'critical', 'definition', 'driver', 'feature_pack', 'service_pack', 'update_rollup', 'upgrade', 'tool', 'other')),
-  outcome TEXT NOT NULL CHECK (outcome IN ('installed', 'failed')),
+  -- 'held': left out, as error says.
+  outcome TEXT NOT NULL CHECK (outcome IN ('installed', 'failed', 'held')),
   error TEXT,
   PRIMARY KEY (run_id, update_id)
 );

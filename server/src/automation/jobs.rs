@@ -28,8 +28,8 @@
 use std::collections::{HashMap, HashSet};
 
 use meshrmm_protocol_types::{
-    DevicePlatform, FileDeliveryDestination, RebootBehavior, RunAs, ScriptLanguage,
-    ScriptParameterValue, UpdateCategory, masked_values,
+    DevicePlatform, FileDeliveryDestination, RebootBehavior, RestartPostpone, RunAs,
+    ScriptLanguage, ScriptParameterValue, UpdateCategory, masked_values,
 };
 use sea_query::{Expr, ExprTrait, InsertStatement, Order, Query};
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,10 @@ use crate::{
     secrets::InstanceKey,
     time::{HOUR_MS, SECOND_MS},
     toolbox::{DELIVERY_WINDOW_MS, RUN_REPORT_GRACE_MS},
-    updates::runs::{INSTALL_REPORT_WINDOW_MS, Install, SCAN_REPORT_WINDOW_MS},
+    updates::{
+        rules::Wait,
+        runs::{INSTALL_REPORT_WINDOW_MS, Install, SCAN_REPORT_WINDOW_MS},
+    },
     users::new_id,
 };
 
@@ -180,12 +183,15 @@ pub enum Payload {
         destination: FileDeliveryDestination,
     },
     UpdateScan,
-    /// Installs the pending updates in `categories`, or every one; with
-    /// `maintenance`, each device is in maintenance while it installs.
+    /// Installs the pending updates in `categories`, or every one, that have
+    /// been out for as long as `wait` says; with `maintenance`, each device
+    /// is in maintenance while it installs.
     UpdateInstall {
         categories: Vec<UpdateCategory>,
+        wait: Wait,
         reboot: RebootBehavior,
         reboot_delay_minutes: u32,
+        postpone: RestartPostpone,
         maintenance: bool,
     },
     /// Wakes the devices that are offline.
@@ -704,6 +710,16 @@ pub struct Job {
     pub reboot: Option<RebootBehavior>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reboot_delay_minutes: Option<i64>,
+    /// An install: how often a signed-in user may postpone the restart, for
+    /// how long, and how many days updates must have been out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reboot_postpones: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reboot_postpone_minutes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_days: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security_approval_days: Option<i64>,
     /// An install's devices are each in maintenance while they install.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maintenance_during_install: Option<bool>,
@@ -1146,6 +1162,8 @@ struct Columns<'a> {
     categories: Option<&'a [UpdateCategory]>,
     reboot: Option<&'a str>,
     reboot_delay_minutes: Option<i64>,
+    postpone: RestartPostpone,
+    wait: Wait,
     maintenance_during_install: bool,
 }
 
@@ -1171,13 +1189,17 @@ impl<'a> Columns<'a> {
             },
             Payload::UpdateInstall {
                 categories,
+                wait,
                 reboot,
                 reboot_delay_minutes,
+                postpone,
                 maintenance,
             } => Self {
                 categories: Some(categories.as_slice()),
                 reboot: Some(reboot.as_str()),
                 reboot_delay_minutes: Some(i64::from(*reboot_delay_minutes)),
+                postpone: *postpone,
+                wait: *wait,
                 maintenance_during_install: *maintenance,
                 ..Self::default()
             },
@@ -1271,6 +1293,10 @@ pub async fn draft<'a>(
                     Jobs::UpdateCategories,
                     Jobs::Reboot,
                     Jobs::RebootDelayMinutes,
+                    Jobs::RebootPostpones,
+                    Jobs::RebootPostponeMinutes,
+                    Jobs::ApprovalDays,
+                    Jobs::SecurityApprovalDays,
                     Jobs::Target,
                     Jobs::TargetLabel,
                     Jobs::Offline,
@@ -1297,6 +1323,10 @@ pub async fn draft<'a>(
                     columns.categories.and_then(Install::categories_text).into(),
                     columns.reboot.into(),
                     columns.reboot_delay_minutes.into(),
+                    i64::from(columns.postpone.times).into(),
+                    i64::from(columns.postpone.minutes).into(),
+                    i64::from(columns.wait.days).into(),
+                    i64::from(columns.wait.security_days).into(),
                     job.target.kind().as_str().into(),
                     plan.label.as_str().into(),
                     plan.offline.as_str().into(),
@@ -1467,6 +1497,10 @@ impl Draft<'_> {
         if let Some(reboot) = columns.reboot {
             metadata["reboot"] = reboot.into();
             metadata["reboot_delay_minutes"] = columns.reboot_delay_minutes.into();
+            metadata["reboot_postpones"] = columns.postpone.times.into();
+            metadata["reboot_postpone_minutes"] = columns.postpone.minutes.into();
+            metadata["approval_days"] = columns.wait.days.into();
+            metadata["security_approval_days"] = columns.wait.security_days.into();
         }
         if let Payload::Applications(spec) = &job.payload {
             metadata["applications"] = spec.audit();
@@ -1709,6 +1743,10 @@ struct JobRow {
     update_categories: Option<String>,
     reboot: Option<String>,
     reboot_delay_minutes: Option<i64>,
+    reboot_postpones: i64,
+    reboot_postpone_minutes: i64,
+    approval_days: i64,
+    security_approval_days: i64,
     maintenance_during_install: bool,
     scheduled: bool,
     target: String,
@@ -1743,6 +1781,10 @@ fn job_select() -> sea_query::SelectStatement {
             (Jobs::Table, Jobs::UpdateCategories),
             (Jobs::Table, Jobs::Reboot),
             (Jobs::Table, Jobs::RebootDelayMinutes),
+            (Jobs::Table, Jobs::RebootPostpones),
+            (Jobs::Table, Jobs::RebootPostponeMinutes),
+            (Jobs::Table, Jobs::ApprovalDays),
+            (Jobs::Table, Jobs::SecurityApprovalDays),
             (Jobs::Table, Jobs::MaintenanceDuringInstall),
             (Jobs::Table, Jobs::Scheduled),
             (Jobs::Table, Jobs::Target),
@@ -1783,6 +1825,7 @@ impl JobRow {
             return None;
         };
         let id = self.id;
+        let install = |value: i64| (kind == Kind::UpdateInstall).then_some(value);
         Some(Job {
             kind,
             language: self.language.as_deref().and_then(ScriptLanguage::parse),
@@ -1795,6 +1838,10 @@ impl JobRow {
                 .then(|| Install::parse_categories(self.update_categories.as_deref())),
             reboot: self.reboot.as_deref().and_then(RebootBehavior::parse),
             reboot_delay_minutes: self.reboot_delay_minutes,
+            reboot_postpones: install(self.reboot_postpones),
+            reboot_postpone_minutes: install(self.reboot_postpone_minutes),
+            approval_days: install(self.approval_days),
+            security_approval_days: install(self.security_approval_days),
             maintenance_during_install: (kind == Kind::UpdateInstall)
                 .then_some(self.maintenance_during_install),
             scheduled: self.scheduled,

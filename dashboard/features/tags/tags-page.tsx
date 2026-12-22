@@ -21,13 +21,14 @@ const describe = ({ total, online }: Counts) =>
 
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
 
-// What targets a tag: its policies and alert rules, in words.
+// What targets a tag: its policies, alert rules and update rules, in words.
 function targetedBy(summary: TagSummary | undefined) {
   if (!summary) return null;
   const parts = [];
   if (summary.policy_count) parts.push(count(summary.policy_count, "policy", "policies"));
   if (summary.rule_count) parts.push(count(summary.rule_count, "alert rule", "alert rules"));
-  return parts.length ? parts.join(" and ") : null;
+  if (summary.update_rule_count) parts.push(count(summary.update_rule_count, "update rule", "update rules"));
+  return parts.length > 2 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts.join(" and ") || null;
 }
 
 // The tags devices carry, with how many devices have each and what targets

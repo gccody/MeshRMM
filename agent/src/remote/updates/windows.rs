@@ -49,7 +49,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, IUnknown, Interface, PCWSTR, Ref, implement};
 
 use self::describe::{category_of_classification, error_message, knowledge_base, ole_date_unix_ms};
-use super::{Progress, span};
+use super::{KeptOut, Progress, span};
 use crate::win32::wide;
 
 /// What scans and installs, for messages.
@@ -411,6 +411,7 @@ fn read(update: &IUpdate) -> anyhow::Result<PendingUpdate> {
             // An update for many products, such as the Malicious Software
             // Removal Tool, names none of them in particular.
             source: (products.len() == 1).then(|| products.remove(0)),
+            packages: Vec::new(),
         })
     }
 }
@@ -489,6 +490,7 @@ pub(super) fn install(
     _manager: UpdateManager,
     chosen: &[&PendingUpdate],
     _everything: bool,
+    _kept_out: &KeptOut,
     progress: &Progress,
 ) -> anyhow::Result<Vec<UpdateInstallItem>> {
     let _com = Com::new();

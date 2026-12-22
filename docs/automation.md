@@ -325,6 +325,12 @@ permissions; otherwise it
 doesn't run, records why, and shows it on the policies page. Saving the
 policy again makes the saver its owner and clears the problem.
 
+A policy that installs updates leaves out those an
+[update rule](patch-management.md#update-rules) blocks, can
+[wait](patch-management.md#waiting-before-installing) until updates have
+been out for some days, and can let the user
+[postpone the restart](patch-management.md#postponing-a-restart).
+
 Policies run shared scripts only. A private script is visible to its owner
 alone, so other administrators couldn't see what a policy ran. While a policy
 uses a script, the script can't be deleted or unshared

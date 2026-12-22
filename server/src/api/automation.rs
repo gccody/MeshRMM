@@ -164,13 +164,19 @@ fn metadata(policy: &Policy) -> Value {
         Action::UpdateScan | Action::Wake => {}
         Action::UpdateInstall {
             categories,
+            wait,
             reboot,
             reboot_delay_minutes,
+            postpone,
             maintenance,
         } => {
             metadata["categories"] = json!(categories);
             metadata["reboot"] = reboot.as_str().into();
             metadata["reboot_delay_minutes"] = (*reboot_delay_minutes).into();
+            metadata["reboot_postpones"] = postpone.times.into();
+            metadata["reboot_postpone_minutes"] = postpone.minutes.into();
+            metadata["approval_days"] = wait.days.into();
+            metadata["security_approval_days"] = wait.security_days.into();
             metadata["maintenance_during_install"] = (*maintenance).into();
         }
         Action::Applications { spec, .. } => {

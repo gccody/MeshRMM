@@ -507,6 +507,7 @@ pub struct UpdateStatus {
     pub pending_count: i64,
     pub security_count: i64,
     pub critical_count: i64,
+    pub blocked_count: i64,
     pub last_install_status: Option<String>,
 }
 
@@ -528,6 +529,7 @@ pub async fn update_statuses(
                     DeviceUpdateStatus::PendingCount,
                     DeviceUpdateStatus::SecurityCount,
                     DeviceUpdateStatus::CriticalCount,
+                    DeviceUpdateStatus::BlockedCount,
                     DeviceUpdateStatus::LastInstallStatus,
                 ])
                 .from(DeviceUpdateStatus::Table)
@@ -542,7 +544,7 @@ pub async fn update_statuses(
 }
 
 /// How many updates are pending on each device in each category and of
-/// each severity (`None` for unrated).
+/// each severity (`None` for unrated), without the blocked ones.
 pub async fn pending_updates(
     database: &Database,
     scope: &Scope,
@@ -556,9 +558,34 @@ pub async fn pending_updates(
                 .expr(count())
                 .from(DevicePendingUpdates::Table)
                 .and_where(scope.covers(DevicePendingUpdates::DeviceId))
+                .and_where(Expr::col(DevicePendingUpdates::Blocked).eq(false))
                 .group_by_col(DevicePendingUpdates::DeviceId)
                 .group_by_col(DevicePendingUpdates::Category)
                 .group_by_col(DevicePendingUpdates::Severity)
+                .to_owned(),
+        )
+        .await
+}
+
+/// The pending updates that rules block, by title and category, with how
+/// many devices each is blocked on, the most first.
+pub async fn blocked_updates(
+    database: &Database,
+    scope: &Scope,
+) -> db::Result<Vec<(String, String, i64)>> {
+    database
+        .fetch_all(
+            &Query::select()
+                .column(DevicePendingUpdates::Title)
+                .column(DevicePendingUpdates::Category)
+                .expr(count())
+                .from(DevicePendingUpdates::Table)
+                .and_where(scope.covers(DevicePendingUpdates::DeviceId))
+                .and_where(Expr::col(DevicePendingUpdates::Blocked).eq(true))
+                .group_by_col(DevicePendingUpdates::Title)
+                .group_by_col(DevicePendingUpdates::Category)
+                .order_by_expr(count(), Order::Desc)
+                .order_by(DevicePendingUpdates::Title, Order::Asc)
                 .to_owned(),
         )
         .await

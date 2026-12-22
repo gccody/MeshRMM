@@ -1,4 +1,5 @@
-//! The connection approval prompt's helper.
+//! The helper of the connection approval prompt, and of the one about a
+//! restart.
 use super::*;
 
 /// The connection approval prompt, in its own LocalSystem helper on the
@@ -35,6 +36,10 @@ impl ApprovalHelper {
         send_command(
             &helper.input,
             &ParentCommand::PromptConnectionApproval {
+                postpone: match &prompt.question {
+                    Question::Connection => String::new(),
+                    Question::Restart { postpone } => postpone.clone(),
+                },
                 text: prompt.text.clone(),
                 reason: prompt.reason.clone(),
                 timeout_seconds: prompt.timeout.as_secs().try_into().unwrap_or(u32::MAX),

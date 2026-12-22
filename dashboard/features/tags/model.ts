@@ -23,6 +23,7 @@ export type TagSummary = Tag & {
   device_count: number;
   policy_count: number;
   rule_count: number;
+  update_rule_count: number;
 };
 
 // The tags with these IDs, in the list's order (by name). IDs of tags this

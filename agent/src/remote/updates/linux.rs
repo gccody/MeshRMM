@@ -8,20 +8,26 @@
 //! upgrade would install, without changing anything installed. An install
 //! upgrades the chosen packages, or everything, and then reads the installed
 //! versions to tell which updates went in.
+//!
+//! A package manager brings in whatever the packages it upgrades need, and an
+//! upgrade of everything asks for no names at all. So an install that must
+//! keep some updates out ([`KeptOut`]) tells the package manager to hold
+//! those packages for this one run, each in its own way, and what can't be
+//! upgraded without them stays as it is too.
 mod apt;
 mod pacman;
 mod reboot;
 mod rpm;
 mod zypper;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use meshrmm_protocol::{
     PendingUpdate, UpdateInstallItem, UpdateItemOutcome, UpdateManager, UpdateScan,
 };
 
-use super::Progress;
 use super::process::{Output, find};
+use super::{KeptOut, Progress, held};
 
 /// What scans and installs, for messages.
 pub(super) const SERVICE: &str = "The package manager";
@@ -60,15 +66,16 @@ pub(super) fn install(
     manager: UpdateManager,
     chosen: &[&PendingUpdate],
     everything: bool,
+    kept_out: &KeptOut,
     progress: &Progress,
 ) -> anyhow::Result<Vec<UpdateInstallItem>> {
     match manager {
-        UpdateManager::Apt => apt::install(chosen, everything, progress),
+        UpdateManager::Apt => apt::install(chosen, everything, kept_out, progress),
         UpdateManager::Dnf | UpdateManager::Yum => {
-            rpm::install(manager, chosen, everything, progress)
+            rpm::install(manager, chosen, everything, kept_out, progress)
         }
-        UpdateManager::Pacman => pacman::install(chosen, progress),
-        UpdateManager::Zypper => zypper::install(chosen, everything, progress),
+        UpdateManager::Pacman => pacman::install(chosen, kept_out, progress),
+        UpdateManager::Zypper => zypper::install(chosen, everything, kept_out, progress),
         UpdateManager::WindowsUpdate | UpdateManager::Softwareupdate => {
             anyhow::bail!("{} isn't available on Linux", manager.label())
         }
@@ -138,14 +145,57 @@ fn needs_reboot(name: &str) -> bool {
         || name.ends_with("-microcode")
 }
 
+/// A package a package manager would install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Planned {
+    /// As in a [`PendingUpdate`].
+    id: String,
+    /// The installed version, if it's an upgrade.
+    current: Option<String>,
+    version: String,
+}
+
+impl KeptOut<'_> {
+    /// The IDs of the packages that must stay as they are, among them those
+    /// of a patch, and the versions they have where they're known.
+    fn packages(&self) -> BTreeMap<String, Option<String>> {
+        self.updates
+            .iter()
+            .flat_map(|update| {
+                let own = update
+                    .packages
+                    .is_empty()
+                    .then(|| (update.id.clone(), update.current_version.clone()));
+                own.into_iter()
+                    .chain(update.packages.iter().map(|part| (part.name.clone(), None)))
+            })
+            .collect()
+    }
+
+    /// Whether `planned`, called `name` without its architecture, must not
+    /// be installed.
+    fn keeps(&self, planned: &Planned, name: &str) -> bool {
+        self.updates.iter().any(|update| update.id == planned.id)
+            || self
+                .blocks
+                .iter()
+                .any(|rule| rule.matches_package(name, Some(&planned.version)))
+    }
+}
+
+/// Why a chosen package stayed as it was, when others are held back.
+const NEEDS_HELD: &str = "Kept back: installing it needs an update that is blocked or waiting.";
+
 /// How each chosen update went, from the versions installed afterwards
 /// (`installed`, by update ID) and the package manager's output. An update
 /// went in if its new version is installed, or the version it replaced no
-/// longer is.
+/// longer is. One that didn't although nothing failed was kept back for the
+/// updates the install kept out, if it did (`holding`).
 fn outcomes(
     chosen: &[&PendingUpdate],
     installed: &HashMap<String, Vec<String>>,
     output: &Output,
+    holding: bool,
 ) -> Vec<UpdateInstallItem> {
     chosen
         .iter()
@@ -163,6 +213,9 @@ fn outcomes(
                 || (!versions.is_empty()
                     && update.current_version.is_some()
                     && !has(&update.current_version));
+            if !went_in && holding && output.success() {
+                return held(update, NEEDS_HELD.to_owned());
+            }
             UpdateInstallItem {
                 id: update.id.clone(),
                 title: update.title.clone(),
@@ -197,7 +250,7 @@ fn packages(count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use meshrmm_protocol::UpdateCategory;
+    use meshrmm_protocol::{UpdateCategory, UpdateMatch};
 
     use super::*;
 
@@ -214,6 +267,7 @@ mod tests {
             reboot_required: id == "kernel-core.x86_64",
             released_at_unix_ms: None,
             source: None,
+            packages: Vec::new(),
         }
     }
 
@@ -270,7 +324,7 @@ mod tests {
             (ssh.id.clone(), vec!["9.9p1-14".to_owned()]),
             (git.id.clone(), vec!["1:2.53.0-1".to_owned()]),
         ]);
-        let items = outcomes(&[&kernel, &ssh, &git], &installed, &output);
+        let items = outcomes(&[&kernel, &ssh, &git], &installed, &output, true);
         assert_eq!(items[0].outcome, UpdateItemOutcome::Installed);
         assert!(items[0].reboot_required);
         assert_eq!(items[1].outcome, UpdateItemOutcome::Installed);
@@ -279,7 +333,51 @@ mod tests {
             items[2].error.as_deref(),
             Some("E: Unable to fetch some archives")
         );
+        // Nothing failed, so it was kept back for another.
+        let output = Output {
+            code: Some(0),
+            ..output
+        };
+        let items = outcomes(&[&git], &installed, &output, true);
+        assert_eq!(items[0].outcome, UpdateItemOutcome::Held);
+        let items = outcomes(&[&git], &installed, &output, false);
+        assert_eq!(items[0].outcome, UpdateItemOutcome::Failed);
         assert_eq!(packages(1), "1 package");
+    }
+
+    #[test]
+    fn kept_out_packages_are_named_with_their_versions() {
+        let mut patch = update("patch:SUSE-1", "", "");
+        patch.packages = vec![meshrmm_protocol::UpdatePackage {
+            name: "openssl.x86_64".into(),
+            version: "3.1-2".into(),
+        }];
+        let git = update("git", "2.53-1", "2.53-2");
+        let rule = UpdateMatch::Package {
+            package: "libssl*".into(),
+            version: Some("3.*".into()),
+        };
+        let kept_out = KeptOut {
+            updates: vec![&patch, &git],
+            blocks: vec![&rule],
+        };
+        assert_eq!(
+            kept_out.packages().into_iter().collect::<Vec<_>>(),
+            [
+                ("git".to_owned(), Some("2.53-1".to_owned())),
+                ("openssl.x86_64".to_owned(), None),
+            ]
+        );
+        let planned = |id: &str, version: &str| Planned {
+            id: id.into(),
+            current: None,
+            version: version.into(),
+        };
+        // Any version of a pending update that is kept out, and a package
+        // that isn't installed yet.
+        assert!(kept_out.keeps(&planned("git", "2.53-3"), "git"));
+        assert!(kept_out.keeps(&planned("libssl3:i386", "3.1"), "libssl3"));
+        assert!(!kept_out.keeps(&planned("libssl4", "4.0"), "libssl4"));
     }
 
     /// Scans this computer for real and prints the scan. Run as root on a
@@ -323,6 +421,7 @@ mod tests {
             manager,
             &chosen,
             chosen.len() == before.updates.len(),
+            &KeptOut::default(),
             &progress,
         );
         while let Ok(message) = receiver.try_recv() {

@@ -44,6 +44,7 @@ mod tags;
 mod terminals;
 mod toolbox;
 mod tools;
+mod update_rules;
 mod updates;
 mod users;
 mod wake;
@@ -381,6 +382,14 @@ fn device_routes() -> Router<AppState> {
         .route("/updates/devices", get(updates::devices))
         .route("/update-runs", get(updates::list_runs))
         .route("/update-runs/{id}", get(updates::get_run))
+        .route(
+            "/update-rules",
+            get(update_rules::list).post(update_rules::create),
+        )
+        .route(
+            "/update-rules/{id}",
+            put(update_rules::update).delete(update_rules::delete),
+        )
         .route("/agents/{id}/wake", post(wake::wake_device))
         .route("/agents/{id}/wakes", get(wake::recent))
         .route("/wakes", get(wake::list).post(wake::wake_many))

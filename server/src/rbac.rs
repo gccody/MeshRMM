@@ -116,7 +116,7 @@ macro_rules! permissions {
 // `recovery_keys.reveal` is `Company`: a recovery key is one device's.
 // `local_admin_passwords.reveal` is `Company`: it reveals and rotates one
 // device's password at a time. `local_admin_passwords.manage` is `Instance`:
-// a policy can cover every device.
+// a policy can cover every device. `updates.block` is likewise `Instance`.
 permissions! {
     DevicesView = "devices.view", Company: "See devices, their status and inventory.",
     DevicesEdit = "devices.edit", Company: "Add and remove devices' tags, edit their notes, and set their custom field values, one device or many.",
@@ -156,6 +156,7 @@ permissions! {
     AutomationManage = "automation.manage", Instance: "Create, edit and delete automation policies, which run shared scripts, scan for or install updates and wake devices on a schedule, or run on newly enrolled devices.",
     UpdatesView = "updates.view", Company: "See devices' pending operating system updates, scans and update history, and ask devices to scan.",
     UpdatesInstall = "updates.install", Company: "Install operating system updates on devices and restart them to finish.",
+    UpdatesBlock = "updates.block", Instance: "Block operating system updates, so they aren't installed, and approve updates early for policies that wait, on every device, companies or tags.",
     ApplicationsView = "applications.view", Company: "See the application library, the third-party packages installed and outdated on devices and their application history, and ask devices to scan.",
     ApplicationsDeploy = "applications.deploy", Company: "Install, update and uninstall third-party applications on devices.",
     ApplicationsManage = "applications.manage", Instance: "Add, edit and delete applications in the library, including custom installers, which run as SYSTEM or root.",

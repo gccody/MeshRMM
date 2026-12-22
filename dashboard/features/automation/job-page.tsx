@@ -14,7 +14,7 @@ import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { cancelJob, fetchJob, fetchJobDevices } from "./automation-api";
 import { JobProgressBar, OutcomeChips, OutcomePill } from "./job-progress";
-import { JOB_DEVICES_PAGE, type Job, type JobDevice, type JobDeviceList, MAX_JOB_DEVICES_PAGE, type Outcome, applicationProblems, applyJobDevicesAnswer, countsSummary, deviceResult, devicesRefreshDelay, isApplicationJob, isJobFinished, isUpdateJob, jobChanged, jobDevicesKey, jobStarter, moreJobDevices, progressLabel } from "./model";
+import { JOB_DEVICES_PAGE, type Job, type JobDevice, type JobDeviceList, MAX_JOB_DEVICES_PAGE, type Outcome, applicationProblems, applyJobDevicesAnswer, countsSummary, describeApproval, deviceResult, devicesRefreshDelay, isApplicationJob, isJobFinished, isUpdateJob, jobChanged, jobDevicesKey, jobStarter, moreJobDevices, progressLabel } from "./model";
 import { useJobEvents } from "./use-job-feed";
 
 // Unfinished jobs are read again this often, in case an event was missed.
@@ -297,6 +297,7 @@ function ApplicationProblems({ device }: { device: JobDevice }) {
 
 // What the job sends, where, for whom, and what happens to offline devices.
 function JobFacts({ job }: { job: Job }) {
+  const approval = describeApproval(job.approval_days ?? 0, job.security_approval_days ?? 0);
   return (
     <dl className="job-facts">
       {job.kind === "wake"
@@ -304,9 +305,9 @@ function JobFacts({ job }: { job: Job }) {
         : isApplicationJob(job.kind)
         ? <div><dt>Applications</dt><dd>{job.item_name}</dd></div>
         : isUpdateJob(job.kind)
-        ? <div><dt>Updates</dt><dd>{job.item_name}{job.kind === "update_install" && <span>{describeSelection({ categories: job.categories ?? [] })}</span>}</dd></div>
+        ? <div><dt>Updates</dt><dd>{job.item_name}{job.kind === "update_install" && <span>{describeSelection({ categories: job.categories ?? [] })}{approval && `, ${approval}`}</span>}</dd></div>
         : <div><dt>{job.kind === "script" ? "Script" : "File"}</dt><dd>{job.item_name}{job.language && <span>{LANGUAGE_LABELS[job.language]}</span>}</dd></div>}
-      {job.kind === "update_install" && <div><dt>Restart</dt><dd>{describeReboot(job.reboot ?? null, job.reboot_delay_minutes ?? null)}</dd></div>}
+      {job.kind === "update_install" && <div><dt>Restart</dt><dd>{describeReboot(job.reboot ?? null, job.reboot_delay_minutes ?? null, job.reboot_postpones, job.reboot_postpone_minutes)}</dd></div>}
       {job.run_as && <div><dt>Runs as</dt><dd>{RUN_AS_LABELS[job.run_as]}</dd></div>}
       {job.destination && <div><dt>Saved to</dt><dd>{DESTINATION_LABELS[job.destination]}</dd></div>}
       <div><dt>On</dt><dd>{job.target_label}</dd></div>

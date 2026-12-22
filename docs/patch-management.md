@@ -4,7 +4,10 @@ Agents scan their computers for pending operating system updates and install
 them when asked. The website shows each device's pending updates, last scan
 and update history, gives the fleet an overview, installs on many devices at
 once as a [job](automation.md), and installs on a schedule with
-[automation policies](automation.md#policies). [Alert rules](alerts.md) watch
+[automation policies](automation.md#policies). [Update rules](#update-rules)
+block a bad update, a policy can [wait](#waiting-before-installing) until
+updates have been out for some days, and the user can
+[postpone](#postponing-a-restart) the restart. [Alert rules](alerts.md) watch
 for updates pending too long, failed installs and restarts left pending.
 
 ## Scanning
@@ -139,12 +142,19 @@ every pending update, and what happens afterwards:
   says so); or always.
 - **Delay:** 1 minute to 24 hours (5 by default) of warning before the
   restart.
+- **Postponing:** how many times (none by default, at most 20) and for how
+  long each time (5 minutes to 24 hours) a signed-in user may
+  [postpone](#postponing-a-restart) it.
+
+[Blocked](#update-rules) updates stay out, and so do those a policy
+[waits](#waiting-before-installing) for.
 
 The Agent scans first and installs only what is pending then (chosen updates
 no longer pending fail with "It is no longer pending"), reports progress such
 as "Installing 2 of 5: …", installs, scans again, and sets the restart. Each
-update's outcome is kept: Installed or Failed with the error. The install as
-a whole **succeeded** (every chosen update installed, or none was pending),
+update's outcome is kept: Installed, Failed with the error, or Held back
+with why. The install as a whole **succeeded** (every chosen update that
+wasn't held back installed, or none was pending),
 was **partial**, or **failed** (nothing installed, or it couldn't start, such
 as when another program holds the package manager); one the Agent hasn't
 reported five hours after it started is **lost**; the Agent gives an install
@@ -215,6 +225,47 @@ install_running`).
   the Agent reconnects and scans within a few minutes, and the website shows
   the restart done.
 
+### Postponing a restart
+
+When the install allows it, whoever is signed in at the screen gets a window
+instead of the plain warning: that updates were installed, how long until
+the restart, **Restart now**, and **Postpone 1 hour** (or whatever the
+install says) with how many times are left. It doesn't take the keyboard
+focus, and it stays until it is answered or the time is up. The warning is at
+least 5 minutes, so there is time to answer.
+
+- **Postpone** closes the window; after that time it comes back with a new
+  warning. The website shows the restart's new time and how often it was
+  postponed.
+- **Nobody answers** by the end of the warning, or it was postponed as often
+  as allowed: the operating system counts the last minute, or the whole last
+  warning, down with its own notice (**Restarts** above), and the computer
+  restarts. So the latest it restarts is the first warning plus, for each
+  postponement, its time and another warning.
+- **Nobody is signed in** at the screen (or only over SSH, at a terminal, or
+  over Remote Desktop, whose sessions the window doesn't reach): there is
+  nobody to ask, so the restart goes ahead after the ordinary warning. A
+  time already postponed to stands, though, even when the user signs out.
+  A user signed in with the screen locked is asked, and gets the whole
+  warning to come back.
+
+The Agent (`agent/src/remote/updates/restart.rs`) keeps the restart, what is
+left of its postponements and its deadline in `pending-restart.json` in its
+folder, with the running boot's ID, so restarting the Agent, updating it or
+signing out and in again gains no postponements, and a computer that started
+in the meantime isn't restarted again. A computer that slept through the
+time asks again with a fresh warning; past the deadline it only warns.
+Setting the clock back gains at most one postponement's time. Another
+install that has to restart joins the restart already waiting: it never
+moves it later or adds postponements, and one that allows none takes over at
+once. A running install holds the restart off until it is done. If the
+window can't be shown, the ordinary countdown runs.
+
+A [maintenance window](maintenance-windows.md#maintenance-while-installing)
+the install set for itself lasts through the postponed restart. A window
+that holds back scheduled automation doesn't stop the restart of an install
+that already ran, postponed or not.
+
 ### Time limits
 
 A scan has 30 minutes and an install, with the scans before and after it, 4
@@ -246,19 +297,113 @@ are left behind. A scan still runs beside an install given up on; it
 changes nothing, and Windows Update and the package managers' locks keep the
 two apart.
 
+## Update rules
+
+An update rule blocks an update, or approves it early for policies that
+wait. Rules are on the **Rules** tab of **Updates** (`/update-rules`), and
+the button on a pending update of a device starts one for it. A rule has:
+
+- **What it is about:**
+  - a Windows KB number (`KB5034441`);
+  - a Linux package by its name without the architecture, for every version
+    or one (as the package manager writes it, with the epoch and release:
+    `1:3.5.9-1.fc44`);
+  - any update by its whole title, in any case, or its ID, for macOS
+    updates, Windows drivers and SUSE patches.
+
+  `*` stands for any text in a package's name, a version or a title:
+  `linux-image-*`, `3.0.*`, `*Firmware*`.
+- **Which devices:** every one, those of chosen companies, or those with
+  chosen [tags](devices.md#tags).
+- **A note** on why, which everybody who sees the update on a device sees.
+
+A blocked update is **never installed by a policy or a bulk install**. Where
+it is pending it shows as **Blocked** with the rule and its note, and it
+counts as blocked rather than pending: on the device, on the Updates page
+(which can list the devices with blocked updates), in
+[alert rules](#alerts) and in [reports](reports.md), whose compliance it
+doesn't lower. Changing a rule, or a device's company or tags, changes this
+at once. When one rule blocks an update and another approves it, it is
+blocked.
+
+A technician who may install updates can still install a blocked one on a
+device: **Install** lists the blocked updates among those chosen with their
+notes, and only **Install them anyway** includes them. The audit log's
+`update.install` then says so and names the updates and rules. **Install
+all** leaves them out unless that box is ticked. Other blocked updates stay
+out even then, also as dependencies of the ones installed.
+
+Rules can reach every company's devices, so changing them needs
+`updates.block`, which only roles over every company grant. Whoever may tag
+a device (`devices.edit`) can bring it under a tag's rule or take it out of
+one, as with everything tags target.
+
+### How a block holds
+
+The server sends the device's rules with every install, and the Agent
+applies them to what it finds pending then, including updates released since
+its last scan. Package managers would also pull a blocked package in as a
+dependency of another update, so the Agent keeps it out of the whole
+transaction, and updates that can't install without it are held back with
+it ("Kept back: installing it needs an update that is blocked or waiting").
+The computer's own configuration (`apt-mark hold`, `versionlock`, zypper
+locks, `IgnorePkg`) isn't changed, and still applies.
+
+| | How | What it can't do |
+|---|---|---|
+| APT | The Agent simulates the install with preferences of its own that pin each blocked package to its installed version, and installs only if no blocked package would change. | With anything held back, updates that need to *remove* a package wait too (`apt-get upgrade --with-new-pkgs` instead of `dist-upgrade`). |
+| DNF, YUM | `--exclude` for the packages, with `best=False` (DNF) or `--skip-broken` (YUM), so what needs them stays back. | |
+| zypper | Locks in a file of the Agent's own beside the computer's locks, tried with `--dry-run` first. | A blocked package keeps back every patch that contains it, as a whole, since a patch can't be installed in part. On Tumbleweed, `dist-upgrade` fails with zypper's reason, and changes nothing, when it can't be done without the blocked package. |
+| pacman | `--ignore` for the packages and for those that declare they need their new version, planned against a copy of the databases first. | Arch doesn't support partial upgrades. Packages only declare some of the library versions they need, so a blocked *library* can break programs built against its new version: block leaf packages, briefly. With `glibc` blocked nothing is upgraded. When pacman can't upgrade around the blocked package, such as when it was split or replaced, the install fails and changes nothing. |
+| Windows Update | Each update installs on its own, so a blocked one is left out. | A later cumulative update contains the blocked one's changes; block it too. |
+| macOS | Each update installs by its label, never `--all`. | |
+
+Two things a block doesn't reach: updates installed some other way, by a
+person, a script, an [application policy](application-deployment.md) or the
+operating system's own automatic updating (Windows Update's schedule,
+`unattended-upgrades`, `dnf-automatic`), which stays as the computer has it;
+and a package that another update *newly* installs under a different name.
+
+## Waiting before installing
+
+An install policy can wait until updates have been out for a number of days
+(0 to 365, 0 by default), with a number of its own for security and critical
+updates. A bad update is then usually known, and can be blocked, before it
+reaches the devices; a policy on a pilot group can install at once. Updates
+that haven't been out for long enough are held back like blocked ones,
+dependencies included, but still count as pending.
+
+How long an update has been out counts from **its release date where the
+platform gives one** (Windows Update, DNF 5 advisories, zypper patches),
+**otherwise from when any device of this server first reported that
+version**. A release date in the future counts as none. Each new version of
+a package starts over, so on a distribution that updates one often, a long
+wait can keep it back for good; for Arch Linux and Tumbleweed, where
+everything moves together, leave it at 0. The server remembers when it first
+saw a version for a year after a device last reported it.
+
+- **Antivirus definitions** never wait.
+- **Approve early**, an [update rule](#update-rules), lets one update
+  install without waiting, on every device or some.
+- An install a technician starts, on a device or in bulk, doesn't wait.
+- The device's clock isn't used: the server sends its own time and the
+  updates that are ready. An update the server hasn't seen yet installs only
+  if its release date is old enough.
+
 ## The website
 
 - **A device's Updates tab** (`/device?id=…&tab=updates`): the update
   manager, last scan, a scan error, a pending restart, the scan or install in
   progress with its progress, **Scan now**, the pending updates by category
-  with checkboxes, **Install selected** and **Install all** with the restart
-  choice, and the install history with each update's outcome, who or which
+  with checkboxes, the blocked ones last with their rule's note, **Install
+  selected** and **Install all** with the restart choice, a button to block
+  or approve an update for those who may, and the install history with each update's outcome, who or which
   policy started it, and the restart.
 - **Updates** in the navigation (`/updates`): every device with its pending,
   security and critical counts, the oldest pending update's age, last scan,
   restart pending and last install; tiles and filters for devices with
   security updates pending, failed installs, restarts pending and devices not
-  scanned for three days, by company, [tag](devices.md#tags) and operating
+  scanned for three days, a filter for blocked updates, by company, [tag](devices.md#tags) and operating
   system; and, for chosen
   devices, **Scan now** and **Install updates…** as a job. The server
   filters, orders and counts the fleet and sends it 100 devices at a time,
@@ -268,9 +413,11 @@ two apart.
   chooses the devices loaded, and chosen devices stay chosen as the
   filters change and pages load.
 - **Policies** can scan for updates or install them (chosen categories, or
-  all, with the restart choice), on any schedule and target policies have,
+  all, once out for some days, with the restart choice), on any schedule and target policies have,
   tags included: an install policy on a tag such as "Pilot ring" covers the
-  devices tagged when it runs.
+  devices tagged when it runs. A new install policy lets users postpone the
+  restart three times for an hour.
+- **Rules** beside it (`/update-rules`): the [update rules](#update-rules).
 - Both pages update live from the event socket.
 
 Bulk installs and scans are ordinary [jobs](automation.md): each device's
@@ -283,7 +430,7 @@ the device has no supported update manager. A policy's channels get
 
 | Condition | Raised when | Resolves |
 |---|---|---|
-| Updates pending | Updates of a category (or any) have been pending for N days (1 to 365), by when a scan first listed them | When none is pending that long |
+| Updates pending | Updates of a category (or any) have been pending for N days (1 to 365), by when a scan first listed them; blocked updates don't count | When none is pending that long |
 | Update install failed | An install failed, partly or entirely, or never reported | By a person |
 | Restart pending | The device has had to restart for N days | When a scan says it no longer has to |
 
@@ -298,12 +445,14 @@ scheduled update scans run while holding back installs.
 | Permission | Allows | Technician |
 |---|---|---|
 | `updates.view` | Seeing pending updates, scans, history and the fleet page; **Scan now**; scan jobs. | Yes |
-| `updates.install` | Installing updates and restarting for them; install jobs. | Yes |
+| `updates.install` | Installing updates, blocked ones after a warning, and restarting for them; install jobs. | Yes |
+| `updates.block` | Seeing and changing [update rules](#update-rules). Only in roles over every company. | No |
 | `jobs.run_wide` | Jobs on whole companies, tags or every device. | No |
 | `automation.manage` | Policies; saving an update policy also needs `updates.view` (scan) or `updates.install` (install), which it then runs with. | No |
 
 The audit log records `update.scan` and `update.install` (with the
-selection and restart) against the device, `job.start` for jobs, and
+selection, the restart, and any blocked updates it included) against the
+device, `update_rule.create`, `update_rule.update` and `update_rule.delete`, `job.start` for jobs, and
 `automation_policy.*` for policies.
 
 ## Retention
@@ -318,21 +467,25 @@ with it.
 |---|---|
 | `GET /v1/agents/{id}/updates` | `{device_id, status, updates}`: the device's summary (below) with `scanning` (`{run_id, created_at}`) and `installing` (a run) or null, and its pending updates. |
 | `POST /v1/agents/{id}/updates/scan` | 202 with the scan's run (an already pending scan's). `409 device_offline`. |
-| `POST /v1/agents/{id}/updates/install` | `{update_ids, categories, reboot, reboot_delay_minutes}`; IDs win over categories, neither means everything. 202 with the run. `409 device_offline`, `409 install_running`, `400 not_scanned`, `400 unsupported`, `400 selection_unsupported`, `400 invalid_install`. |
+| `POST /v1/agents/{id}/updates/install` | `{update_ids, categories, reboot, reboot_delay_minutes, reboot_postpones, reboot_postpone_minutes, include_blocked}`; IDs win over categories, neither means everything. 202 with the run. `409 update_blocked` when one of the IDs is blocked and `include_blocked` isn't true; blocked updates among categories or everything are left out without it. `409 device_offline`, `409 install_running`, `400 not_scanned`, `400 unsupported`, `400 selection_unsupported`, `400 invalid_install`. |
 | `GET /v1/update-runs?device_id=&kind=&limit=` | Runs, newest first (50 by default, at most 200); installs with `items`. |
 | `GET /v1/update-runs/{id}` | |
-| `GET /v1/updates/devices?query=&company=&tag=&platform=&status=&limit=&offset=` | `{devices, matching, totals}`: a page of enrolled devices' summaries, most security and critical updates first, then most pending, then by name; `matching`, how many devices the filters match; and `totals` (`{devices, pending, security, failed, reboot, stale}`), the counts of every device the user may see (all of them, or those in the companies their roles reach) whatever the filters. `query` is part of the name in any case, `company` an ID or `none`, `status` one of `pending`, `security` (security or critical), `failed` (the latest install failed, partly failed or never reported), `reboot` and `stale` (supported, and no scan report for three days, or never). 100 a page by default, at most 200; `limit=0` for the counts alone. Unknown parameters are refused. |
-| `POST /v1/jobs` | With `updates: {action: "scan"}` or `{action: "install", categories, reboot, reboot_delay_minutes}` instead of a script or file. |
-| `POST/PUT /v1/automation-policies` | With `action` `update_scan` or `update_install` (`update_categories`, `reboot`, `reboot_delay_minutes`). |
+| `GET /v1/updates/devices?query=&company=&tag=&platform=&status=&limit=&offset=` | `{devices, matching, totals}`: a page of enrolled devices' summaries, most security and critical updates first, then most pending, then by name; `matching`, how many devices the filters match; and `totals` (`{devices, pending, security, failed, reboot, stale, blocked}`), the counts of every device the user may see (all of them, or those in the companies their roles reach) whatever the filters. `query` is part of the name in any case, `company` an ID or `none`, `status` one of `pending`, `security` (security or critical), `failed` (the latest install failed, partly failed or never reported), `reboot`, `stale` (supported, and no scan report for three days, or never) and `blocked`. 100 a page by default, at most 200; `limit=0` for the counts alone. Unknown parameters are refused. |
+| `POST /v1/jobs` | With `updates: {action: "scan"}` or `{action: "install", categories, reboot, reboot_delay_minutes, reboot_postpones, reboot_postpone_minutes}` instead of a script or file. |
+| `POST/PUT /v1/automation-policies` | With `action` `update_scan` or `update_install` (`update_categories`, `reboot`, `reboot_delay_minutes`, `reboot_postpones`, `reboot_postpone_minutes`, `approval_days`, `security_approval_days`). |
+| `GET/POST /v1/update-rules`, `PUT/DELETE /v1/update-rules/{id}` | `{action, match, pattern, version, note, target, company_ids, tag_ids, tag_match}`: `action` is `block` or `approve`, `match` `kb`, `package` or `update`, `target` `all`, `companies` or `tags`. `400 invalid_rule`; at most 500 rules (`409 too_many_rules`). |
 
 A summary reads `{device_id, device_name, company_id, platform, connected,
 manager, supported, can_select, scanned_at, received_at, scan_error,
 reboot_pending, reboot_pending_since, pending, security, critical,
-oldest_pending_at, scanning, installing, last_install}`. A run reads `{id,
+blocked, oldest_pending_at, scanning, installing, last_install}`; `pending`, `security` and `critical` leave out blocked
+updates. A device's pending update also has `available_at` (since when it
+has been out), `blocked` (`{rule_id, what, note}` or null) and `approved`. A run reads `{id,
 device_id, device_name, kind, status, progress, progress_percent, update_ids,
-categories, reboot, reboot_delay_minutes, requested_by, policy_name, job_id,
-error, installed, failed, reboot_required, reboot_scheduled_at,
-reboot_error, created_at, completed_at, items}`. The event socket sends
+categories, reboot, reboot_delay_minutes, reboot_postpones,
+reboot_postpone_minutes, reboot_postponed, include_blocked, requested_by,
+policy_name, job_id, error, installed, failed, held, reboot_required,
+reboot_scheduled_at, reboot_error, created_at, completed_at, items}`. The event socket sends
 `{"type": "device_updates", "device": …}`, `{"type": "update_run", "run": …}`
 (without items) and `{"type": "updates_resync"}` to users with
 `updates.view`.
@@ -344,7 +497,8 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
   {received_ms_ago, reboot_pending}}}` (on connecting with the last scan, on
   an interval change without), `scan_updates {run_id}` and `install_updates
   {install}`; the Agent sends
-  `update_scan {run_ids, scan}` and `update_progress` on the control
+  `update_scan {run_ids, scan}`, `update_progress` and, when a restart is
+  postponed, `update_restart {run_id, restart_in_ms, postponed}` on the control
   connection, where they wait in a queue that outlives reconnects; a scan
   three connections in a row fail to send is dropped, and its run is lost.
   An install's result goes to `POST /v1/agents/{id}/update-runs/{run}/result`
@@ -352,8 +506,12 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
   on disk until the server answers it with a success, and retries server
   errors and an unreachable server for up to a week. The server answers a
   result it already has with a success and changes nothing.
+- Rules: `crates/protocol-types/src/update_rules.rs` matches them for both
+  the server, which marks each device's stored updates blocked
+  (`server/src/updates/rules.rs`), and the Agent, which gets the device's
+  rules and wait as an install's `holds`.
 - Agent: `agent/src/remote/updates.rs` (one operation at a time, choosing
-  what to install, the restart), `schedule.rs` (when to scan) with
+  what to install, the restart), `restart.rs` (postponing it), `schedule.rs` (when to scan) with
   `windows.rs` (WUA COM), `macos.rs`,
   `linux.rs` and `linux/` (`apt.rs`, `rpm.rs`, `pacman.rs`, `zypper.rs`,
   `reboot.rs`),
@@ -374,7 +532,9 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
   starts, finishes, loses or discards it, so the Updates page counts,
   filters and orders the fleet from its devices and status rows alone; a
   latest install older than the install history is left out, as the purge
-  removes it), `device_pending_updates`, `update_runs`, `update_run_items`; `jobs` and `automation_policies` have the install's
+  removes it), `device_pending_updates`, `seen_updates` (when each version was
+  first reported), `update_rules`, `update_rule_companies`,
+  `update_rule_tags`, `update_runs`, `update_run_items`; `jobs` and `automation_policies` have the install's
   categories and restart; `alert_rules` has `update_category` and `days`;
   `alerts` has `update_run_id`; `settings` has `update_scan_interval_hours`.
 - Website: `dashboard/features/updates/`.
@@ -391,6 +551,10 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
   that a page costs as many statements for any fleet. `--test query_plans`
   checks the fleet's reads use the status rows' key and read neither
   pending updates nor runs.
+- `cargo test -p meshrmm-server --test integration update_rules::`: rules and
+  who may change them, what they block as devices move between companies and
+  tags, installing a blocked update anyway, what policies hold back and since
+  when updates have been out, and postponed restarts with their windows.
 - `cargo test -p meshrmm-agent updates` runs the parsers of every platform's
   tool output and the schedule's arithmetic (`updates::schedule`: on time,
   overdue, after a restart, off, changed, the jitter, and 10,000 overdue
@@ -402,7 +566,11 @@ reboot_error, created_at, completed_at, items}`. The event socket sends
   `real_scan_is_plausible` tests scan the computer
   they run on (as root or SYSTEM); `real_scan_stops_at_its_deadline` checks
   Windows Update stops a search that runs out of time; `real_install_installs_the_chosen_updates`
-  installs on a Linux test machine (`MESHRMM_TEST_INSTALL=ids|all`).
+  installs on a Linux test machine (`MESHRMM_TEST_INSTALL=ids|all`), and
+  `real_install_keeps_blocked_updates_back` with the packages in
+  `MESHRMM_TEST_BLOCK=name[=version],…` blocked. `updates::restart` checks
+  postponing with a stand-in for the desktop, and `shows_the_restart_prompt`
+  shows the window on a Linux desktop.
 - `cargo test -p meshrmm-agent restart` (macOS and Linux) checks the restart
   notice: when it shows again, the time left and the restart's time and
   day it says, when it grows urgent, and that the coordinator tells every

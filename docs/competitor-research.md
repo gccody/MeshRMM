@@ -147,9 +147,10 @@ Small effort, high payoff.
   instance key, encrypted with a passphrase, to a path or S3, with
   retention, a last-backup status and a `restore` command. MeshCentral has
   `autoBackup`. **Status:** done; see [backups](self-hosting.md#backups).
-- **Patch exclusions:** a KB or package blocklist per company or tag,
+- ~~**Patch exclusions:** a KB or package blocklist per company or tag,
   auto-approval after N days, and letting the user postpone a restart a set
-  number of times. NinjaOne and Level have these.
+  number of times. NinjaOne and Level have these.~~ Done:
+  [update rules](patch-management.md#update-rules).
 - **Swap mouse buttons and reverse the wheel** in the viewer (MeshCentral,
   RustDesk).
 - **Recent and pinned devices** on the device wall.

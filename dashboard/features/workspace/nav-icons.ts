@@ -40,6 +40,7 @@ export const VIEW_ICONS: Record<View, LucideIcon> = {
   companies: Building2,
   company: Building2,
   updates: RefreshCw,
+  "update-rules": RefreshCw,
   applications: AppWindow,
   software: Package,
   security: ShieldCheck,

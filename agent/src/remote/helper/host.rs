@@ -16,6 +16,7 @@ use meshrmm_protocol::DisplayId;
 
 use super::platform::local::{LocalInput, LocalScreen};
 use super::protocol::{self, Call, Event, Frame, Hello, Reply, Request, StreamSettings};
+use crate::remote::connection_approval::Question;
 use crate::remote::platform::ScreenInput;
 use crate::remote::video::with_codec_config;
 
@@ -146,6 +147,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
     let screen = Arc::new(Mutex::new(LocalScreen::new(Arc::clone(input))));
     let audio = Arc::new(Mutex::new(None::<meshrmm_audio::Capture>));
     let approval = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
+    let restart_prompt = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
     let credential_dialog = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
     let active = Arc::new(AtomicBool::new(false));
     let stopped = Arc::new(AtomicBool::new(false));
@@ -180,6 +182,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
             audio: Arc::clone(&audio),
             active: Arc::clone(&active),
             approval: Arc::clone(&approval),
+            restart_prompt: Arc::clone(&restart_prompt),
             credential_dialog: Arc::clone(&credential_dialog),
             prompts: Arc::clone(&prompts),
             sequence: Arc::clone(&sequence),
@@ -214,7 +217,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
         }
     };
     stopped.store(true, Ordering::SeqCst);
-    for dialog in [&approval, &credential_dialog] {
+    for dialog in [&approval, &restart_prompt, &credential_dialog] {
         dialog
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -237,6 +240,8 @@ struct Served {
     active: Arc<AtomicBool>,
     /// Set to cancel the approval prompt that is showing.
     approval: Arc<Mutex<Arc<AtomicBool>>>,
+    /// Set to cancel the prompt about a restart that is showing.
+    restart_prompt: Arc<Mutex<Arc<AtomicBool>>>,
     /// Set to cancel the credential dialog that is showing.
     credential_dialog: Arc<Mutex<Arc<AtomicBool>>>,
     prompts: Arc<Mutex<super::platform::prompt::Prompts>>,
@@ -245,14 +250,27 @@ struct Served {
 }
 
 impl Served {
-    /// Shows `prompt` in its own thread, cancelling any prompt that is already showing.
+    /// What cancels the prompt about a restart, or about a connection.
+    fn prompt_stop(&self, restart: bool) -> &Mutex<Arc<AtomicBool>> {
+        if restart {
+            &self.restart_prompt
+        } else {
+            &self.approval
+        }
+    }
+
+    /// Shows `prompt` in its own thread, cancelling any of its kind that is already showing.
     fn prompt_approval(
         &self,
         prompt: crate::remote::connection_approval::ApprovalPrompt,
     ) -> anyhow::Result<()> {
+        let restart = prompt.question != Question::Connection;
         let cancelled = Arc::new(AtomicBool::new(false));
         let previous = std::mem::replace(
-            &mut *self.approval.lock().unwrap_or_else(|e| e.into_inner()),
+            &mut *self
+                .prompt_stop(restart)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
             Arc::clone(&cancelled),
         );
         previous.store(true, Ordering::SeqCst);
@@ -264,7 +282,10 @@ impl Served {
                     cancelled.load(Ordering::SeqCst)
                 });
                 if let Some(decision) = answer {
-                    let _ = events.send(Event::ApprovalDecision(decision.to_byte()));
+                    let _ = events.send(Event::ApprovalDecision {
+                        restart,
+                        decision: decision.to_byte(),
+                    });
                 }
             })?;
         Ok(())
@@ -345,7 +366,6 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         screen,
         audio,
         active,
-        approval,
         events,
         ..
     } = served;
@@ -367,11 +387,13 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
             .unwrap_or_else(|e| e.into_inner())
             .set_display_border(enabled)?,
         Request::PromptApproval {
+            question,
             text,
             reason,
             timeout_seconds,
             lock_idle_seconds,
         } => served.prompt_approval(crate::remote::connection_approval::ApprovalPrompt {
+            question,
             text,
             reason,
             timeout: Duration::from_secs(timeout_seconds.into()),
@@ -387,7 +409,8 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
                 previous.as_ref(),
             )?));
         }
-        Request::CancelApproval => approval
+        Request::CancelApproval { restart } => served
+            .prompt_stop(restart)
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .store(true, Ordering::SeqCst),

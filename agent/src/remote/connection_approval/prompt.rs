@@ -37,6 +37,11 @@ pub fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Option<Deci
             |error| tracing::warn!(%error, "could not show the connection approval prompt"),
         )
         .ok();
+    if window.is_none()
+        && let Some(decision) = prompt.question.unshown()
+    {
+        return Some(decision);
+    }
     loop {
         if let Some(answer) = window.as_ref().and_then(|window| window.answer(POLL)) {
             return Some(answer);
@@ -105,6 +110,7 @@ fn input_idle() -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Question;
     use super::*;
 
     #[test]
@@ -118,6 +124,7 @@ mod tests {
     #[test]
     fn a_cancelled_prompt_returns_without_an_answer() {
         let prompt = ApprovalPrompt {
+            question: Question::Connection,
             text: "Ada would like to connect.".into(),
             reason: String::new(),
             timeout: Duration::from_secs(60),
@@ -132,6 +139,7 @@ mod tests {
     #[test]
     fn an_unanswered_prompt_times_out_as_accepted() {
         let prompt = ApprovalPrompt {
+            question: Question::Connection,
             text: "Ada would like to connect.".into(),
             reason: "Timeout check".into(),
             timeout: Duration::from_millis(600),

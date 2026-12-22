@@ -21,19 +21,23 @@
 //! a run lost.
 //!
 //! An install scans first, picks the chosen updates from what is pending
-//! then, installs them, scans again and, as the request asks, sets the
-//! computer to restart after a delay that warns its user.
+//! then, leaves alone the ones a rule blocks or a policy waits to install
+//! ([`choose`]), installs the rest, scans again and, as the request asks,
+//! sets the computer to restart after a delay that warns its user, who may
+//! be able to postpone it ([`restart`]).
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use meshrmm_protocol::{
     AgentStatusMessage, PendingUpdate, RebootBehavior, UPDATE_INSTALL_TIMEOUT_SECONDS,
-    UPDATE_SCAN_TIMEOUT_SECONDS, UpdateInstallItem, UpdateInstallRequest, UpdateInstallResult,
-    UpdateInstallStatus, UpdateItemOutcome, UpdateManager, UpdateScan,
+    UPDATE_SCAN_TIMEOUT_SECONDS, UpdateHolds, UpdateInstallItem, UpdateInstallRequest,
+    UpdateInstallResult, UpdateInstallStatus, UpdateItemOutcome, UpdateManager, UpdateMatch,
+    UpdateScan,
 };
 use tokio::sync::mpsc;
 
+use crate::remote::config::ExecutionMode;
 use crate::remote::outbox::{Final, Outbox};
 use crate::remote::service_link::ActivityGuard;
 use crate::remote::unsent::{ATTEMPTS, Report, Unsent};
@@ -47,6 +51,7 @@ mod macos;
 mod macos_restart;
 #[cfg(unix)]
 mod process;
+mod restart;
 mod schedule;
 #[cfg(windows)]
 mod windows;
@@ -55,6 +60,7 @@ mod windows;
 use self::linux as platform;
 #[cfg(target_os = "macos")]
 use self::macos as platform;
+use self::restart::Restarts;
 pub(crate) use self::schedule::Schedule;
 #[cfg(windows)]
 use self::windows as platform;
@@ -91,7 +97,9 @@ trait Runner: Send + Sync + 'static {
 }
 
 /// This computer's update service or package manager.
-struct Computer;
+struct Computer {
+    restarts: Arc<Restarts>,
+}
 
 impl Runner for Computer {
     fn scan(&self) -> UpdateScan {
@@ -103,7 +111,7 @@ impl Runner for Computer {
         request: &UpdateInstallRequest,
         progress: &Progress,
     ) -> (UpdateInstallResult, Option<UpdateScan>) {
-        install_now(request, progress)
+        install_now(request, progress, &self.restarts)
     }
 }
 
@@ -214,16 +222,39 @@ pub struct Updates {
     /// A report the connection failed to send, sent first on the next one.
     unsent: Unsent,
     shared: Arc<Shared>,
+    /// The restart its user may postpone; none in tests.
+    restarts: Option<Arc<Restarts>>,
 }
 
 impl Updates {
-    pub fn new(outbox: Arc<Outbox>) -> Self {
-        Self::with(Box::new(Computer), Limits::AGENT, outbox)
+    pub fn new(mode: ExecutionMode, outbox: Arc<Outbox>) -> Self {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let restarts = Restarts::resume(mode, sender.clone());
+        let computer = Computer {
+            restarts: Arc::clone(&restarts),
+        };
+        Self {
+            restarts: Some(restarts),
+            ..Self::with(
+                Box::new(computer),
+                Limits::AGENT,
+                outbox,
+                (sender, receiver),
+            )
+        }
     }
 
-    fn with(runner: Box<dyn Runner>, limits: Limits, outbox: Arc<Outbox>) -> Self {
-        let (sender, receiver) = mpsc::unbounded_channel();
+    fn with(
+        runner: Box<dyn Runner>,
+        limits: Limits,
+        outbox: Arc<Outbox>,
+        (sender, receiver): (
+            mpsc::UnboundedSender<Report>,
+            mpsc::UnboundedReceiver<Report>,
+        ),
+    ) -> Self {
         Self {
+            restarts: None,
             receiver,
             unsent: Unsent::default(),
             shared: Arc::new(Shared {
@@ -297,6 +328,13 @@ impl Updates {
                 },
                 now_unix_ms(),
             );
+        }
+    }
+
+    /// The server accepted a connection.
+    pub fn connected(&self) {
+        if let Some(restarts) = &self.restarts {
+            restarts.connected();
         }
     }
 
@@ -624,25 +662,86 @@ fn scan_now() -> UpdateScan {
     scan
 }
 
-/// What an install of `request` installs from `scan`: the chosen pending
-/// updates, and the chosen IDs that are no longer pending.
-fn choose<'a>(
-    request: &UpdateInstallRequest,
-    scan: &'a UpdateScan,
-) -> (Vec<&'a PendingUpdate>, Vec<String>) {
-    let chosen = scan
-        .updates
-        .iter()
-        .filter(|update| request.selection.covers(update))
-        .collect::<Vec<_>>();
-    let gone = request
-        .selection
-        .ids
-        .iter()
-        .filter(|id| !scan.updates.iter().any(|update| update.id == **id))
-        .cloned()
-        .collect();
-    (chosen, gone)
+/// What an install does with what is pending.
+#[derive(Debug, Default)]
+struct Choice<'a> {
+    /// The updates it installs.
+    chosen: Vec<&'a PendingUpdate>,
+    /// The updates it covers but leaves alone, and why.
+    held: Vec<(&'a PendingUpdate, String)>,
+    /// Every pending update that must stay out, covered or not: a package
+    /// manager could bring one in for another.
+    kept_out: Vec<&'a PendingUpdate>,
+    /// The chosen IDs that are no longer pending.
+    gone: Vec<String>,
+}
+
+/// What an install of `request` does with the updates in `scan`.
+fn choose<'a>(request: &UpdateInstallRequest, scan: &'a UpdateScan) -> Choice<'a> {
+    let mut choice = Choice {
+        gone: request
+            .selection
+            .ids
+            .iter()
+            .filter(|id| !scan.updates.iter().any(|update| update.id == **id))
+            .cloned()
+            .collect(),
+        ..Default::default()
+    };
+    let Some(manager) = scan.manager else {
+        return choice;
+    };
+    // Blocked updates are included only where the install covers them.
+    let others = UpdateHolds {
+        include_blocked: false,
+        ..request.holds.clone()
+    };
+    for update in &scan.updates {
+        if request.selection.covers(update) {
+            match request.holds.reason(manager, update) {
+                Some(reason) => {
+                    choice.held.push((update, reason));
+                    choice.kept_out.push(update);
+                }
+                None => choice.chosen.push(update),
+            }
+        } else if others.reason(manager, update).is_some() {
+            choice.kept_out.push(update);
+        }
+    }
+    choice
+}
+
+/// What a package manager must not bring in, whatever needs it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Default)]
+pub(crate) struct KeptOut<'a> {
+    /// Pending updates.
+    updates: Vec<&'a PendingUpdate>,
+    /// The rules that block updates, which also concern packages that
+    /// aren't installed yet; not those a technician overrode for an update
+    /// the install takes.
+    blocks: Vec<&'a UpdateMatch>,
+}
+
+impl KeptOut<'_> {
+    #[cfg_attr(windows, allow(dead_code))]
+    fn is_empty(&self) -> bool {
+        self.updates.is_empty() && self.blocks.is_empty()
+    }
+}
+
+/// The outcome of `update` when it was held back because of `reason`.
+fn held(update: &PendingUpdate, reason: String) -> UpdateInstallItem {
+    UpdateInstallItem {
+        id: update.id.clone(),
+        title: update.title.clone(),
+        kb: update.kb.clone(),
+        category: update.category,
+        outcome: UpdateItemOutcome::Held,
+        error: Some(reason),
+        reboot_required: false,
+    }
 }
 
 /// Installs what `request` chooses, and returns how it went and the scan
@@ -650,7 +749,9 @@ fn choose<'a>(
 fn install_now(
     request: &UpdateInstallRequest,
     progress: &Progress,
+    restarts: &Arc<Restarts>,
 ) -> (UpdateInstallResult, Option<UpdateScan>) {
+    let _installing = restarts.installing();
     progress.report("Looking for updates", None);
     let before = scan_now();
     if let Some(error) = &before.error {
@@ -667,8 +768,13 @@ fn install_now(
             Some(before),
         );
     };
-    let (chosen, gone) = choose(request, &before);
-    let everything = chosen.len() == before.updates.len();
+    let Choice {
+        chosen,
+        held: held_back,
+        kept_out,
+        gone,
+    } = choose(request, &before);
+    let everything = chosen.len() + held_back.len() == before.updates.len();
     if !manager.installs_selected() && !chosen.is_empty() && !everything {
         return (
             UpdateInstallResult::failed(format!(
@@ -689,10 +795,25 @@ fn install_now(
             error: Some("It is no longer pending.".into()),
             reboot_required: false,
         })
+        .chain(
+            held_back
+                .into_iter()
+                .map(|(update, reason)| held(update, reason)),
+        )
         .collect::<Vec<_>>();
+    let kept_out = KeptOut {
+        updates: kept_out,
+        blocks: request
+            .holds
+            .blocks
+            .iter()
+            .map(|block| &block.matching)
+            .filter(|rule| !chosen.iter().any(|update| rule.matches(manager, update)))
+            .collect(),
+    };
     let mut error = None;
     if !chosen.is_empty() {
-        match platform::install(manager, &chosen, everything, progress) {
+        match platform::install(manager, &chosen, everything, &kept_out, progress) {
             Ok(installed) => items.extend(installed),
             Err(failure) => {
                 error = Some(format!("{failure:#}"));
@@ -729,12 +850,8 @@ fn install_now(
         RebootBehavior::Always => true,
     };
     if restart {
-        let delay = Duration::from_secs(u64::from(request.reboot_delay_minutes.max(1)) * 60);
-        match crate::power::schedule_restart(delay, RESTART_MESSAGE) {
-            Ok(()) => {
-                result.reboot_scheduled_at_unix_ms =
-                    Some(now_unix_ms() + i64::try_from(delay.as_millis()).unwrap_or(0));
-            }
+        match restarts.begin(request) {
+            Ok(restart_at) => result.reboot_scheduled_at_unix_ms = Some(restart_at),
             Err(failure) => {
                 tracing::warn!(error = ?failure, "could not set the computer to restart after updates");
                 result.reboot_error = Some(format!("{failure:#}"));
@@ -749,7 +866,9 @@ pub(crate) const RESTART_MESSAGE: &str = "Your IT administrator installed update
 
 #[cfg(test)]
 mod tests {
-    use meshrmm_protocol::{UpdateCategory, UpdateSelection};
+    use meshrmm_protocol::{
+        RestartPostpone, UpdateApproval, UpdateBlock, UpdateCategory, UpdateSelection,
+    };
 
     use super::*;
 
@@ -766,6 +885,7 @@ mod tests {
             reboot_required: false,
             released_at_unix_ms: None,
             source: None,
+            packages: Vec::new(),
         }
     }
 
@@ -775,6 +895,8 @@ mod tests {
             selection,
             reboot: RebootBehavior::Never,
             reboot_delay_minutes: 5,
+            postpone: RestartPostpone::default(),
+            holds: UpdateHolds::default(),
         }
     }
 
@@ -860,6 +982,7 @@ mod tests {
             Box::new(Arc::clone(fake)),
             LIMITS,
             Arc::new(Outbox::in_memory()),
+            mpsc::unbounded_channel(),
         )
     }
 
@@ -1167,40 +1290,152 @@ mod tests {
         assert_eq!(updates.next().now_or_never().unwrap().message, newer);
     }
 
+    fn ids(updates: &[&PendingUpdate]) -> Vec<String> {
+        updates.iter().map(|update| update.id.clone()).collect()
+    }
+
     #[test]
     fn installs_choose_pending_updates_and_name_the_missing_ones() {
         let scan = UpdateScan {
+            manager: Some(UpdateManager::Apt),
             updates: vec![
                 update("a", UpdateCategory::Security),
                 update("b", UpdateCategory::Other),
             ],
             ..Default::default()
         };
-        let (chosen, gone) = choose(&request(UpdateSelection::default()), &scan);
-        assert_eq!(chosen.len(), 2);
-        assert!(gone.is_empty());
-        let (chosen, gone) = choose(
+        let choice = choose(&request(UpdateSelection::default()), &scan);
+        assert_eq!(ids(&choice.chosen), ["a", "b"]);
+        assert!(choice.gone.is_empty());
+        let choice = choose(
             &request(UpdateSelection {
                 ids: vec!["b".into(), "c".into()],
                 categories: vec![],
             }),
             &scan,
         );
-        assert_eq!(
-            chosen.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(),
-            ["b"]
-        );
-        assert_eq!(gone, ["c"]);
-        let (chosen, _) = choose(
+        assert_eq!(ids(&choice.chosen), ["b"]);
+        assert_eq!(choice.gone, ["c"]);
+        let choice = choose(
             &request(UpdateSelection {
                 ids: vec![],
                 categories: vec![UpdateCategory::Security],
             }),
             &scan,
         );
-        assert_eq!(
-            chosen.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(),
-            ["a"]
-        );
+        assert_eq!(ids(&choice.chosen), ["a"]);
+        assert!(choice.kept_out.is_empty());
+    }
+
+    fn block(package: &str, note: &str) -> UpdateBlock {
+        UpdateBlock {
+            matching: UpdateMatch::Package {
+                package: package.into(),
+                version: None,
+            },
+            note: note.into(),
+        }
+    }
+
+    #[test]
+    fn installs_leave_blocked_and_waiting_updates_alone() {
+        let scan = UpdateScan {
+            manager: Some(UpdateManager::Apt),
+            updates: vec![
+                update("fix", UpdateCategory::Security),
+                update("bad", UpdateCategory::Security),
+                update("new", UpdateCategory::Other),
+                update("worse", UpdateCategory::Other),
+            ],
+            ..Default::default()
+        };
+        let mut request = request(UpdateSelection {
+            ids: vec![],
+            categories: vec![UpdateCategory::Security],
+        });
+        request.holds = UpdateHolds {
+            blocks: vec![block("bad", "Breaks printing."), block("worse", "")],
+            approval: Some(UpdateApproval {
+                days: 7,
+                now_unix_ms: now_unix_ms(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let choice = choose(&request, &scan);
+        assert_eq!(ids(&choice.chosen), ["fix"]);
+        assert_eq!(choice.held.len(), 1);
+        assert_eq!(choice.held[0].1, "Blocked: Breaks printing.");
+        // What the install doesn't cover stays out too, should another
+        // package need it.
+        assert_eq!(ids(&choice.kept_out), ["bad", "new", "worse"]);
+
+        // A technician overrode the block for what they chose, and only
+        // for that.
+        request.holds.include_blocked = true;
+        let choice = choose(&request, &scan);
+        assert_eq!(ids(&choice.chosen), ["fix", "bad"]);
+        assert!(choice.held.is_empty());
+        assert_eq!(ids(&choice.kept_out), ["new", "worse"]);
+    }
+
+    /// Installs what `MESHRMM_TEST_INSTALL` names (comma separated, or
+    /// `all`) for real, with the packages in `MESHRMM_TEST_BLOCK` (with `=`
+    /// before a version) blocked. Only on a disposable test machine.
+    #[test]
+    #[ignore = "installs updates on this computer"]
+    fn real_install_keeps_blocked_updates_back() {
+        let list = |name: &str| {
+            std::env::var(name)
+                .unwrap_or_default()
+                .split(',')
+                .filter(|id| !id.is_empty() && *id != "all")
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let (sender, _receiver) = mpsc::unbounded_channel();
+        let restarts = Restarts::resume(ExecutionMode::Console, sender.clone());
+        let progress = Progress {
+            run_id: "test".into(),
+            sender,
+            given_up: Arc::default(),
+        };
+        let mut request = request(UpdateSelection {
+            ids: list("MESHRMM_TEST_INSTALL"),
+            categories: vec![],
+        });
+        request.holds.blocks = list("MESHRMM_TEST_BLOCK")
+            .iter()
+            .map(|rule| {
+                let (package, version) = rule
+                    .split_once('=')
+                    .map_or((rule.as_str(), None), |(name, version)| {
+                        (name, Some(version.to_owned()))
+                    });
+                UpdateBlock {
+                    matching: UpdateMatch::Package {
+                        package: package.into(),
+                        version,
+                    },
+                    note: "test".into(),
+                }
+            })
+            .collect();
+        let (result, after) = install_now(&request, &progress, &restarts);
+        println!("status {:?}, error {:?}", result.status, result.error);
+        for item in &result.items {
+            println!(
+                "{} {}: {}",
+                item.outcome.as_str(),
+                item.id,
+                item.error.as_deref().unwrap_or_default()
+            );
+        }
+        let after = after.expect("a scan");
+        println!("still pending:");
+        for update in &after.updates {
+            println!("{} {:?}", update.id, update.version);
+        }
+        assert_ne!(result.status, UpdateInstallStatus::Failed);
     }
 }

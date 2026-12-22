@@ -18,6 +18,7 @@ import { savePolicy } from "./automation-api";
 import { DevicePicker } from "../device-picker/device-picker";
 import {
   ACTION_LABELS,
+  MAX_APPROVAL_DAYS,
   MAX_WAIT_HOURS,
   type Policy,
   type PolicyAction,
@@ -143,7 +144,22 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
           </>}
           {draft.action === "update_install" && <>
             <CategoryChoice categories={draft.updateCategories} onToggle={(category, checked) => update({ updateCategories: checked ? [...draft.updateCategories, category] : draft.updateCategories.filter((candidate) => candidate !== category) })} />
-            <RebootFields name="policy-reboot" reboot={draft.reboot} delay={draft.rebootDelayMinutes} onReboot={(reboot) => update({ reboot })} onDelay={(rebootDelayMinutes) => update({ rebootDelayMinutes })} />
+            <div className="form-row">
+              <label htmlFor="policy-security-approval">Wait for security and critical updates
+                <span className="input-with-unit">
+                  <input id="policy-security-approval" type="number" inputMode="numeric" min={0} max={MAX_APPROVAL_DAYS} step={1} required value={draft.securityApprovalDays} onChange={(event) => update({ securityApprovalDays: event.target.value })} />
+                  <span aria-hidden="true">days</span>
+                </span>
+              </label>
+              <label htmlFor="policy-approval">Wait for other updates
+                <span className="input-with-unit">
+                  <input id="policy-approval" type="number" inputMode="numeric" min={0} max={MAX_APPROVAL_DAYS} step={1} required value={draft.approvalDays} onChange={(event) => update({ approvalDays: event.target.value })} />
+                  <span aria-hidden="true">days</span>
+                </span>
+              </label>
+            </div>
+            <small className="field-help">How long updates must have been out before the policy installs them, so a bad one can be blocked first; 0 installs them at once. Counted from the release date, or from when a device first reported the version. Antivirus definitions never wait, blocked updates never install, and updates approved early don&apos;t wait.</small>
+            <RebootFields name="policy-reboot" reboot={draft.reboot} delay={draft.rebootDelayMinutes} postpone={draft.postpone} onReboot={(reboot) => update({ reboot })} onDelay={(rebootDelayMinutes) => update({ rebootDelayMinutes })} onPostpone={(postpone) => update({ postpone })} />
             <label className="checkbox-row">
               <input type="checkbox" checked={draft.maintenanceDuringInstall} disabled={!can("devices.maintenance") && !draft.maintenanceDuringInstall} onChange={(event) => update({ maintenanceDuringInstall: event.target.checked })} />
               <span><strong>Put each device in maintenance while it installs</strong>{can("devices.maintenance") ? "Its alerts are held back from when it starts until it reports, and through its restart; a failed install still alerts." : "Needs the devices.maintenance permission."}</span>

@@ -13,23 +13,33 @@
 //! on Tumbleweed and Slowroll `dist-upgrade`, the only upgrade openSUSE
 //! supports for its rolling releases. Installed versions come from rpm, and
 //! whether a patch went in from listing the patches again.
-use std::collections::{HashMap, HashSet};
+//!
+//! Packages an install must keep out are locked for that one run, in a locks
+//! file of its own beside the computer's locks ([`Locks`]). zypper refuses a
+//! patch that upgrades a locked package, and a system upgrade that needs one,
+//! as a whole. So each command is tried first (`--dry-run`): patches and
+//! packages that zypper says are in the way are left out or locked too, and
+//! so is anything in its plan that must stay out.
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use meshrmm_protocol::{
-    PendingUpdate, UpdateCategory, UpdateInstallItem, UpdateItemOutcome, UpdateSeverity,
+    PendingUpdate, UpdateCategory, UpdateInstallItem, UpdateItemOutcome, UpdateMatch,
+    UpdatePackage, UpdateSeverity, without_architecture,
 };
 
-use super::super::Progress;
 use super::super::process::{Output, find, run};
-use super::{needs_reboot, outcomes, packages, rpm};
+use super::super::{KeptOut, Progress, held};
+use super::{NEEDS_HELD, Planned, needs_reboot, outcomes, packages, rpm};
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// zypper's exit codes (zypper's `src/main.h`).
+const FAILED: i32 = 4;
 const LOCKED: i32 = 7;
 const UPDATE_NEEDED: i32 = 100;
 const SECURITY_UPDATE_NEEDED: i32 = 101;
@@ -45,19 +55,25 @@ const PATCH: &str = "patch:";
 /// How long zypper waits for another program, such as YaST or PackageKit,
 /// to let go of the package database (libzypp's `ZYPP_LOCK_TIMEOUT`).
 const LOCK_WAIT_SECONDS: &str = "600";
+/// How many times a dry run may show more to keep out.
+const ROUNDS: usize = 25;
 
 /// Runs zypper with `args` after the options every run uses: it asks
 /// nothing and takes the default answers.
 fn zypper(args: &[&str], timeout: Duration) -> anyhow::Result<Output> {
+    zypper_with(None, args, timeout)
+}
+
+/// [`zypper`] with `locks` in place of the computer's own.
+fn zypper_with(locks: Option<&Locks>, args: &[&str], timeout: Duration) -> anyhow::Result<Output> {
     let zypper = find(&["zypper"]).context("zypper isn't installed")?;
     let mut all = vec!["--non-interactive"];
     all.extend_from_slice(args);
-    run(
-        &zypper,
-        &all,
-        &[("ZYPP_LOCK_TIMEOUT", LOCK_WAIT_SECONDS)],
-        timeout,
-    )
+    let mut environment = vec![("ZYPP_LOCK_TIMEOUT", LOCK_WAIT_SECONDS)];
+    if let Some(locks) = locks {
+        environment.push(("ZYPP_CONF", &locks.configuration));
+    }
+    run(&zypper, &all, &environment, timeout)
 }
 
 /// Why zypper failed, in words.
@@ -95,7 +111,7 @@ pub(super) fn scan() -> anyhow::Result<Vec<PendingUpdate>> {
     if !matches!(refresh.code, Some(0 | REPOSITORIES_SKIPPED)) {
         return Err(failure("Could not refresh the repositories", &refresh));
     }
-    let patches = needed_patches()?;
+    let mut patches = needed_patches()?;
     let listed = zypper(&["--no-refresh", "--xmlout", "list-updates"], QUERY_TIMEOUT)?;
     if !queried(&listed) {
         return Err(failure("Could not list the package updates", &listed));
@@ -108,8 +124,16 @@ pub(super) fn scan() -> anyhow::Result<Vec<PendingUpdate>> {
         args.extend(patches.iter().map(|patch| &patch.id[PATCH.len()..]));
         match zypper(&args, QUERY_TIMEOUT) {
             Ok(output) if queried(&output) => {
-                let fixed = parse_patch_conflicts(&output.stdout);
+                let contents = parse_patch_contents(&output.stdout);
+                let fixed = contents.values().flatten().cloned().collect();
                 updates.retain(|update| !patched(update, &fixed));
+                // A patch names its packages for every architecture and
+                // edition; the ones here are what it's about.
+                let installed = rpm::installed_versions().unwrap_or_default();
+                for patch in &mut patches {
+                    let parts = contents.get(&patch.id[PATCH.len()..]);
+                    patch.packages = installed_parts(parts.into_iter().flatten(), &installed);
+                }
             }
             Ok(output) => tracing::warn!(
                 error = output.complaint(),
@@ -150,8 +174,10 @@ fn needed_patches() -> anyhow::Result<Vec<PendingUpdate>> {
 pub(super) fn install(
     chosen: &[&PendingUpdate],
     everything: bool,
+    kept_out: &KeptOut,
     progress: &Progress,
 ) -> anyhow::Result<Vec<UpdateInstallItem>> {
+    let mut holding = (!kept_out.is_empty()).then(|| Holding::new(kept_out));
     let (chosen_patches, chosen_packages): (Vec<&PendingUpdate>, Vec<&PendingUpdate>) = chosen
         .iter()
         .partition(|update| update.id.starts_with(PATCH));
@@ -159,7 +185,11 @@ pub(super) fn install(
     let mut package_output = None;
     if everything && rolling() {
         progress.report("Upgrading the distribution".to_owned(), None);
-        let output = again_after_restart(&["dist-upgrade", "--auto-agree-with-licenses"])?;
+        let output = install_with(
+            holding.as_mut(),
+            &["dist-upgrade", "--auto-agree-with-licenses"],
+            &[],
+        )?;
         if output.code == Some(LOCKED) {
             return Err(failure("Could not install the updates", &output));
         }
@@ -170,16 +200,21 @@ pub(super) fn install(
                 format!("Installing {}", patches(chosen_patches.len())),
                 None,
             );
-            let output = if everything {
-                again_after_restart(&["patch", "--with-interactive", "--auto-agree-with-licenses"])?
+            let output = if everything && holding.is_none() {
+                again_after_restart(
+                    None,
+                    &["patch", "--with-interactive", "--auto-agree-with-licenses"],
+                )?
             } else {
-                let mut args = vec!["install", "--auto-agree-with-licenses", "-t", "patch"];
-                args.extend(
-                    chosen_patches
-                        .iter()
-                        .map(|update| &update.id[PATCH.len()..]),
-                );
-                again_after_restart(&args)?
+                let names = chosen_patches
+                    .iter()
+                    .map(|update| &update.id[PATCH.len()..])
+                    .collect::<Vec<_>>();
+                install_with(
+                    holding.as_mut(),
+                    &["install", "--auto-agree-with-licenses", "-t", "patch"],
+                    &names,
+                )?
             };
             if output.code == Some(LOCKED) {
                 return Err(failure("Could not install the updates", &output));
@@ -194,11 +229,19 @@ pub(super) fn install(
                 ),
                 None,
             );
-            let mut args = vec!["update", "--auto-agree-with-licenses"];
-            if !everything {
-                args.extend(chosen_packages.iter().map(|update| update.id.as_str()));
-            }
-            let output = again_after_restart(&args)?;
+            let names = if everything {
+                Vec::new()
+            } else {
+                chosen_packages
+                    .iter()
+                    .map(|update| update.id.as_str())
+                    .collect::<Vec<_>>()
+            };
+            let output = install_with(
+                holding.as_mut(),
+                &["update", "--auto-agree-with-licenses"],
+                &names,
+            )?;
             if output.code == Some(LOCKED) && patch_output.is_none() {
                 return Err(failure("Could not install the updates", &output));
             }
@@ -215,6 +258,9 @@ pub(super) fn install(
         let output = patch_output.as_ref().or(package_output.as_ref());
         items.extend(chosen_patches.iter().map(|patch| {
             let went_in = !still_needed.contains(&patch.id);
+            if !went_in && holding.is_some() && output.is_none_or(committed) {
+                return held(patch, NEEDS_HELD.to_owned());
+            }
             UpdateInstallItem {
                 id: patch.id.clone(),
                 title: patch.title.clone(),
@@ -236,7 +282,12 @@ pub(super) fn install(
     if !chosen_packages.is_empty() {
         let installed = rpm::installed_versions()?;
         if let Some(output) = package_output.as_ref().or(patch_output.as_ref()) {
-            items.extend(outcomes(&chosen_packages, &installed, &as_judged(output)));
+            items.extend(outcomes(
+                &chosen_packages,
+                &installed,
+                &as_judged(output),
+                holding.is_some(),
+            ));
         }
     }
     // In the order they were chosen.
@@ -251,15 +302,257 @@ pub(super) fn install(
 
 /// Runs zypper with `args` until it no longer says it updated itself and
 /// must run again for the rest (twice more at most).
-fn again_after_restart(args: &[&str]) -> anyhow::Result<Output> {
-    let mut output = zypper(args, INSTALL_TIMEOUT)?;
+fn again_after_restart(locks: Option<&Locks>, args: &[&str]) -> anyhow::Result<Output> {
+    let mut output = zypper_with(locks, args, INSTALL_TIMEOUT)?;
     for _ in 0..2 {
         if output.code != Some(RESTART_NEEDED) {
             break;
         }
-        output = zypper(args, INSTALL_TIMEOUT)?;
+        output = zypper_with(locks, args, INSTALL_TIMEOUT)?;
     }
     Ok(output)
+}
+
+/// Runs the install `command` for `names`, or for everything it covers when
+/// there are none, without what `holding` keeps out.
+fn install_with(
+    holding: Option<&mut Holding>,
+    command: &[&str],
+    names: &[&str],
+) -> anyhow::Result<Output> {
+    let mut names = names.to_vec();
+    let locks = match holding {
+        Some(holding) => {
+            let asked = !names.is_empty();
+            let locks = holding.settle(command, &mut names)?;
+            if asked && names.is_empty() {
+                // Each needs a package that is kept out.
+                return Ok(Output {
+                    code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                });
+            }
+            Some(locks)
+        }
+        None => None,
+    };
+    let mut args = Vec::new();
+    if locks.is_some() {
+        // The plan was made with the repositories as they are.
+        args.push("--no-refresh");
+    }
+    args.extend_from_slice(command);
+    args.extend(names);
+    again_after_restart(locks.as_ref(), &args)
+}
+
+/// The packages an install locks, which grow as dry runs show more.
+struct Holding<'a> {
+    kept_out: &'a KeptOut<'a>,
+    /// Names, without an architecture; a rule's may have `*` in it.
+    locked: BTreeSet<String>,
+}
+
+impl<'a> Holding<'a> {
+    fn new(kept_out: &'a KeptOut<'a>) -> Self {
+        let rules = kept_out.blocks.iter().filter_map(|rule| match rule {
+            UpdateMatch::Package {
+                package,
+                version: None,
+            } => Some(package.clone()),
+            _ => None,
+        });
+        let locked = kept_out
+            .packages()
+            .into_keys()
+            .filter(|id| !id.starts_with(PATCH))
+            .map(|id| without_architecture(&id).to_owned())
+            .chain(rules)
+            .collect();
+        Self { kept_out, locked }
+    }
+
+    /// Tries `command` until its plan leaves out everything that must stay
+    /// out, taking what can't be installed without it from `names`. Returns
+    /// the locks to run it with.
+    fn settle(&mut self, command: &[&str], names: &mut Vec<&str>) -> anyhow::Result<Locks> {
+        let asked = !names.is_empty();
+        for _ in 0..ROUNDS {
+            let locks = Locks::new(&self.locked)?;
+            if asked && names.is_empty() {
+                return Ok(locks);
+            }
+            let mut args = vec!["--no-refresh", "--xmlout"];
+            args.extend_from_slice(command);
+            args.push("--dry-run");
+            args.extend(names.iter());
+            let output = zypper_with(Some(&locks), &args, QUERY_TIMEOUT)?;
+            let mut more = Vec::new();
+            if committed(&output) {
+                for planned in parse_plan(&output.stdout) {
+                    let name = without_architecture(&planned.id).to_owned();
+                    if self.kept_out.keeps(&planned, &name) {
+                        more.push(name);
+                    }
+                }
+                if more.is_empty() {
+                    return Ok(locks);
+                }
+            } else if output.code == Some(FAILED) {
+                let problems = parse_problems(&output.stdout);
+                let before = names.len();
+                names.retain(|name| {
+                    // Its version follows.
+                    let id = format!("{PATCH}{name}-");
+                    !problems.iter().any(|problem| problem.starts_with(&id))
+                });
+                if names.len() < before {
+                    continue;
+                }
+                more = problems
+                    .iter()
+                    .filter(|problem| !problem.starts_with(PATCH))
+                    .filter_map(|problem| split_edition(problem))
+                    .collect();
+            }
+            let known = self.locked.len();
+            self.locked.extend(more.iter().cloned());
+            if self.locked.len() == known {
+                bail!(
+                    "Could not work out an upgrade without the updates that are blocked or waiting: {}",
+                    first_problem(&output.stdout).unwrap_or_else(|| output.complaint())
+                );
+            }
+        }
+        bail!("Could not work out an upgrade without the updates that are blocked or waiting")
+    }
+}
+
+/// A folder with zypper's configuration for one run, which names a locks
+/// file with the computer's own locks and more. Removed when dropped.
+struct Locks {
+    folder: PathBuf,
+    /// The configuration file's path.
+    configuration: String,
+}
+
+impl Locks {
+    fn new(names: &BTreeSet<String>) -> anyhow::Result<Self> {
+        let own = |paths: &[&str]| {
+            paths
+                .iter()
+                .find_map(|path| std::fs::read_to_string(path).ok())
+                .unwrap_or_default()
+        };
+        let folder = std::env::temp_dir().join(format!("meshrmm-zypp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder)
+            .with_context(|| format!("could not create {}", folder.display()))?;
+        let configuration = folder.join("zypp.conf");
+        let locks = Self {
+            configuration: configuration.to_string_lossy().into_owned(),
+            folder,
+        };
+        let file = locks.folder.join("locks");
+        std::fs::write(
+            &configuration,
+            zypp_conf(
+                &own(&["/etc/zypp/zypp.conf", "/usr/etc/zypp/zypp.conf"]),
+                &file.to_string_lossy(),
+            ),
+        )
+        .and_then(|()| std::fs::write(&file, lock_file(&own(&["/etc/zypp/locks"]), names)))
+        .context("could not write zypper's locks")?;
+        Ok(locks)
+    }
+}
+
+impl Drop for Locks {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// zypper's configuration `own` with its locks in the file `locks`.
+fn zypp_conf(own: &str, locks: &str) -> String {
+    let mut text = format!("[main]\nlocksfile.path = {locks}\nlocksfile.apply = true\n");
+    for line in own.lines() {
+        let line = line.trim();
+        if line != "[main]" && !line.starts_with("locksfile.") {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// The locks `own` and one for each package in `names`.
+fn lock_file(own: &str, names: &BTreeSet<String>) -> String {
+    let mut text = own.to_owned();
+    for name in names {
+        text.push_str(&format!(
+            "\ntype: package\nmatch_type: glob\ncase_sensitive: on\nsolvable_name: {name}\n"
+        ));
+    }
+    text
+}
+
+/// What a dry run would install, from its XML output's summary.
+fn parse_plan(text: &str) -> Vec<Planned> {
+    let document = xml::parse(text);
+    ["to-install", "to-upgrade", "to-reinstall", "to-downgrade"]
+        .iter()
+        .flat_map(|list| document.iter().flat_map(|root| root.find(list)))
+        .flat_map(|list| list.find("solvable"))
+        .filter(|solvable| solvable.attribute("type") == Some("package"))
+        .filter_map(|solvable| {
+            let name = solvable.attribute("name")?;
+            let arch = solvable.attribute("arch")?;
+            Some(Planned {
+                id: format!("{name}.{arch}"),
+                current: solvable.attribute("edition-old").map(str::to_owned),
+                version: solvable.attribute("edition")?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// What a refused run was about, such as `patch:SUSE-2026-1-1.noarch` or
+/// `curl-8.23.0-3.2.x86_64`, from its problems: `Problem: 1: the to be
+/// installed patch:… conflicts with …`, or `Problem: 2: Detailed
+/// information:` with a line such as `- the installed curl-… requires …` for
+/// each package. The solutions zypper offers follow.
+fn parse_problems(text: &str) -> Vec<String> {
+    xml::unescape(text)
+        .lines()
+        .filter(|line| line.contains("Problem: ") || line.starts_with("- "))
+        .filter_map(|line| {
+            let (_, rest) = line
+                .split_once("the to be installed ")
+                .or_else(|| line.split_once("the installed "))?;
+            rest.split_whitespace().next().map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The first problem of a refused run, in zypper's words.
+fn first_problem(text: &str) -> Option<String> {
+    let text = xml::unescape(text);
+    let mut lines = text.lines().skip_while(|line| !line.contains("Problem: "));
+    let first = lines.next()?;
+    let line = match lines.next() {
+        Some(detail) if detail.starts_with("- ") => &detail[2..],
+        _ => first,
+    };
+    let line = line.split_once("Problem: ").map_or(line, |(_, rest)| rest);
+    Some(line.to_owned())
+}
+
+/// The name in `name-version-release.arch`.
+fn split_edition(nevra: &str) -> Option<String> {
+    let (rest, _release) = nevra.rsplit_once('-')?;
+    let (name, _version) = rest.rsplit_once('-')?;
+    Some(name.to_owned())
 }
 
 /// `output` with the exit codes that mean zypper finished as success, for
@@ -355,6 +648,7 @@ fn parse_patches(text: &str) -> Vec<PendingUpdate> {
                 .filter(|time| *time > 0)
                 .map(|time| time * 1000),
             source: Some(name.to_owned()),
+            packages: Vec::new(),
         });
     }
     patches
@@ -392,19 +686,45 @@ fn parse_package_updates(text: &str) -> Vec<PendingUpdate> {
                 .child("source")
                 .and_then(|source| source.attribute("alias"))
                 .map(str::to_owned),
+            packages: Vec::new(),
         });
     }
     updates
 }
 
-/// The (`name.arch`, version) of each package the patches in `zypper info
-/// -t patch` output upgrade, from their conflicts: a patch conflicts with
-/// the versions before the one it installs (`openssh.x86_64 <
-/// 9.6p1-150600.3.3.1`). One conflict is on the property's line; several
-/// follow it, indented, after their count (`Conflicts : [4]`), and may be
-/// wrapped at spaces. Conflicts on source packages are skipped.
-fn parse_patch_conflicts(text: &str) -> HashSet<(String, String)> {
-    let mut words = Vec::new();
+/// Those of `parts`, a patch's packages, that are installed, by their
+/// installed ID. A part may leave out the architecture.
+fn installed_parts<'a>(
+    parts: impl Iterator<Item = &'a (String, String)>,
+    installed: &HashMap<String, Vec<String>>,
+) -> Vec<UpdatePackage> {
+    let mut packages = Vec::new();
+    for (name, version) in parts {
+        for id in installed
+            .keys()
+            .filter(|id| *id == name || without_architecture(id) == name)
+        {
+            packages.push(UpdatePackage {
+                name: id.clone(),
+                version: version.clone(),
+            });
+        }
+    }
+    packages.sort_by(|one, other| (&one.name, &one.version).cmp(&(&other.name, &other.version)));
+    packages.dedup();
+    packages
+}
+
+/// The (`name.arch`, version) of each package that each patch in `zypper
+/// info -t patch` output upgrades, by the patch's name, from its conflicts:
+/// a patch conflicts with the versions before the one it installs
+/// (`openssh.x86_64 < 9.6p1-150600.3.3.1`). One conflict is on the
+/// property's line; several follow it, indented, after their count
+/// (`Conflicts : [4]`), and may be wrapped at spaces. Conflicts on source
+/// packages are skipped.
+fn parse_patch_contents(text: &str) -> HashMap<String, HashSet<(String, String)>> {
+    let mut contents: HashMap<String, Vec<&str>> = HashMap::new();
+    let mut patch = String::new();
     let mut inside = false;
     for line in text.lines() {
         if line.trim().is_empty() {
@@ -412,26 +732,43 @@ fn parse_patch_conflicts(text: &str) -> HashSet<(String, String)> {
         }
         if line.starts_with(char::is_whitespace) {
             if inside {
-                words.extend(line.split_whitespace());
+                contents
+                    .entry(patch.clone())
+                    .or_default()
+                    .extend(line.split_whitespace());
             }
             continue;
         }
         inside = false;
-        if let Some((key, value)) = line.split_once(':')
-            && key.trim() == "Conflicts"
-        {
-            inside = true;
-            let value = value.trim();
-            if !value.starts_with('[') {
-                words.extend(value.split_whitespace());
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "Name" => patch = value.to_owned(),
+            "Conflicts" => {
+                inside = true;
+                if !value.starts_with('[') {
+                    contents
+                        .entry(patch.clone())
+                        .or_default()
+                        .extend(value.split_whitespace());
+                }
             }
+            _ => {}
         }
     }
-    words
-        .windows(3)
-        .filter(|window| window[1] == "<")
-        .filter(|window| !window[0].contains(':'))
-        .map(|window| (window[0].to_owned(), window[2].to_owned()))
+    contents
+        .into_iter()
+        .map(|(patch, words)| {
+            let packages = words
+                .windows(3)
+                .filter(|window| window[1] == "<")
+                .filter(|window| !window[0].contains(':'))
+                .map(|window| (window[0].to_owned(), window[2].to_owned()))
+                .collect();
+            (patch, packages)
+        })
         .collect()
 }
 
@@ -590,7 +927,7 @@ mod xml {
         Some((element, empty, end + 1))
     }
 
-    fn unescape(text: &str) -> String {
+    pub(super) fn unescape(text: &str) -> String {
         if !text.contains('&') {
             return text.to_owned();
         }
@@ -877,7 +1214,8 @@ Conflicts   : timezone.x86_64 < 2025a-150600.91.6.1
 
     #[test]
     fn packages_a_needed_patch_installs_are_left_to_the_patch() {
-        let fixed = parse_patch_conflicts(PATCH_INFO);
+        let contents = parse_patch_contents(PATCH_INFO);
+        let fixed = contents.values().flatten().cloned().collect::<HashSet<_>>();
         assert!(fixed.contains(&("openssh.x86_64".into(), "9.6p1-150600.6.18.1".into())));
         assert!(fixed.contains(&(
             "openssh-askpass-gnome-with-a-very-long-name-for-wrapping.x86_64".into(),
@@ -910,6 +1248,85 @@ Conflicts   : timezone.x86_64 < 2025a-150600.91.6.1
                 "vim-data-common.noarch"
             ]
         );
+    }
+
+    #[test]
+    fn patches_name_their_installed_packages() {
+        let contents = parse_patch_contents(PATCH_INFO);
+        let installed = HashMap::from([
+            ("openssh.x86_64".to_owned(), vec!["9.6p1-1".to_owned()]),
+            ("openssh-clients.x86_64".to_owned(), vec![]),
+            ("timezone.x86_64".to_owned(), vec![]),
+        ]);
+        let parts = installed_parts(contents["openSUSE-SLE-15.6-2025-1092"].iter(), &installed);
+        let names = parts
+            .iter()
+            .map(|part| (part.name.as_str(), part.version.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                ("openssh-clients.x86_64", "9.6p1-150600.6.18.1"),
+                ("openssh.x86_64", "9.6p1-150600.6.18.1"),
+            ]
+        );
+        // Some patches leave the architecture out.
+        let part = ("timezone".to_owned(), "2025a-1".to_owned());
+        let parts = installed_parts([&part].into_iter(), &installed);
+        assert_eq!(parts[0].name, "timezone.x86_64");
+    }
+
+    #[test]
+    fn dry_runs_say_what_would_go_in_and_what_is_in_the_way() {
+        // From openSUSE Leap 15.6.
+        let planned = parse_plan(
+            r#"<?xml version='1.0'?><stream>
+<message type="info">Reading installed packages...</message>
+<install-summary download-size="58377084"><to-upgrade>
+<solvable type="package" name="python3" edition="3.6.15-150300.10.118.1" arch="x86_64" edition-old="3.6.15-150300.10.109.1"><description>Python &gt; all</description></solvable>
+</to-upgrade><to-install>
+<solvable type="patch" name="openSUSE-SLE-15.6-2026-1715" edition="1" arch="noarch"/>
+<solvable type="package" name="kernel-default-base" edition="6.4.0-1" arch="x86_64"/>
+</to-install></install-summary></stream>"#,
+        );
+        assert_eq!(planned.len(), 2);
+        assert_eq!(planned[0].id, "kernel-default-base.x86_64");
+        assert_eq!(planned[0].current, None);
+        assert_eq!(planned[1].id, "python3.x86_64");
+
+        let refused = "<prompt id=\"1\">\n<description>Problem: 1: the to be installed patch:openSUSE-SLE-15.6-2026-1715-1.noarch conflicts with &apos;python3-base.x86_64 &lt; 3.6.15-150300.10.118.1&apos; provided by the installed python3-base-3.6.15-150300.10.109.1.x86_64\n Solution 1: do not install patch:openSUSE-SLE-15.6-2026-1715-1.noarch\nProblem: 2: Detailed information: \n- the installed curl-8.23.0-3.1.x86_64 requires &apos;libcurl4&apos;\n Solution 1: Following actions will be done:\n</description>";
+        let problems = parse_problems(refused);
+        assert_eq!(
+            problems,
+            [
+                "patch:openSUSE-SLE-15.6-2026-1715-1.noarch",
+                "curl-8.23.0-3.1.x86_64"
+            ]
+        );
+        assert_eq!(split_edition(&problems[1]).as_deref(), Some("curl"));
+        assert!(
+            first_problem(refused)
+                .unwrap()
+                .contains("'python3-base.x86_64 < 3.6.15-150300.10.118.1'")
+        );
+    }
+
+    #[test]
+    fn a_run_has_its_own_locks_beside_the_computers() {
+        assert_eq!(
+            zypp_conf(
+                "[main]\n# locksfile.path = /etc/zypp/locks\nlocksfile.path = /x\nsolver.onlyRequires = true\n",
+                "/tmp/locks"
+            ),
+            "[main]\nlocksfile.path = /tmp/locks\nlocksfile.apply = true\n\
+             # locksfile.path = /etc/zypp/locks\nsolver.onlyRequires = true\n"
+        );
+        let locks = lock_file(
+            "type: package\nsolvable_name: vim\n",
+            &BTreeSet::from(["openssl*".to_owned()]),
+        );
+        assert!(locks.starts_with("type: package\nsolvable_name: vim\n\ntype: package\n"));
+        assert!(locks.ends_with("match_type: glob\ncase_sensitive: on\nsolvable_name: openssl*\n"));
     }
 
     #[test]

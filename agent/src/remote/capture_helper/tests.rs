@@ -511,6 +511,7 @@ fn command_protocol_round_trips_desktop_input() {
             text: "Zoë 王 has connected\nSay hi".into(),
         },
         ParentCommand::PromptConnectionApproval {
+            postpone: "Postpone 1 hour".into(),
             text: "Zoë 王 would like to connect.".into(),
             reason: "Printer queue\nticket 42".into(),
             timeout_seconds: 30,
@@ -546,12 +547,14 @@ fn command_protocol_round_trips_desktop_input() {
             assert_eq!(text, "Zoë 王 has connected\nSay hi");
         }
         if let ParentCommand::PromptConnectionApproval {
+            postpone,
             text,
             reason,
             timeout_seconds,
             lock_idle_seconds,
         } = &decoded
         {
+            assert_eq!(postpone, "Postpone 1 hour");
             assert_eq!(text, "Zoë 王 would like to connect.");
             assert_eq!(reason, "Printer queue\nticket 42");
             assert_eq!((*timeout_seconds, *lock_idle_seconds), (30, 0));

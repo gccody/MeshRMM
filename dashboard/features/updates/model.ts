@@ -22,7 +22,8 @@ export type UpdateSeverity = "critical" | "important" | "moderate" | "low";
 export type RebootBehavior = "never" | "if_required" | "always";
 export type RunKind = "scan" | "install";
 export type RunStatus = "pending" | "succeeded" | "partial" | "failed" | "lost";
-export type ItemOutcome = "installed" | "failed";
+// "held" was blocked, or is waiting to have been out for long enough.
+export type ItemOutcome = "installed" | "failed" | "held";
 
 // An update a device doesn't have yet.
 export type PendingUpdate = {
@@ -39,6 +40,13 @@ export type PendingUpdate = {
   source: string | null;
   // When the server first saw it pending.
   first_seen_at: number;
+  // Since when it has been out, for policies that wait: its release date, or
+  // when any device first reported this version.
+  available_at: number;
+  // The rule that blocks it on this device: what it blocks and why.
+  blocked: { rule_id: string; what: string; note: string } | null;
+  // Policies that wait install it at once.
+  approved: boolean;
 };
 
 export type UpdateRunItem = {
@@ -63,12 +71,20 @@ export type UpdateRun = {
   categories: UpdateCategory[];
   reboot: RebootBehavior | null;
   reboot_delay_minutes: number | null;
+  // How many times the signed-in user may postpone the restart, for how
+  // long each time, and how many times they have.
+  reboot_postpones: number;
+  reboot_postpone_minutes: number;
+  reboot_postponed: number;
+  // Whoever started it chose to install blocked updates too.
+  include_blocked: boolean;
   requested_by: string;
   policy_name: string | null;
   job_id: string | null;
   error: string | null;
   installed: number;
   failed: number;
+  held: number;
   reboot_required: boolean;
   reboot_scheduled_at: number | null;
   reboot_error: string | null;
@@ -92,9 +108,11 @@ export type UpdateStatus = {
   reboot_pending_since: number | null;
   scanning: { run_id: string; created_at: number } | null;
   installing: UpdateRun | null;
+  // Pending updates, without the blocked ones.
   pending: number;
   security: number;
   critical: number;
+  blocked: number;
   oldest_pending_at: number | null;
 };
 
@@ -124,6 +142,8 @@ export type DeviceUpdateSummary = {
   pending: number;
   security: number;
   critical: number;
+  // Not counted as pending.
+  blocked: number;
   oldest_pending_at: number | null;
   scanning: boolean;
   installing: boolean;
@@ -235,19 +255,22 @@ export function formatDelay(minutes: number) {
   return hours === 1 ? "1 hour" : `${hours} hours`;
 }
 
-// The most urgent first: by category, then severity, then title.
+// The most urgent first: by category, then severity, then title. Blocked
+// ones come last.
 export function sortPendingUpdates(updates: readonly PendingUpdate[]) {
   return [...updates].sort((left, right) =>
-    (CATEGORY_ORDER.get(left.category) ?? 99) - (CATEGORY_ORDER.get(right.category) ?? 99)
+    Number(left.blocked !== null) - Number(right.blocked !== null)
+    || (CATEGORY_ORDER.get(left.category) ?? 99) - (CATEGORY_ORDER.get(right.category) ?? 99)
     || (left.severity ? SEVERITY_ORDER[left.severity] : 9) - (right.severity ? SEVERITY_ORDER[right.severity] : 9)
     || left.title.localeCompare(right.title, undefined, { sensitivity: "base" })
     || left.id.localeCompare(right.id));
 }
 
-// How many pending updates each category has, in list order, without empty ones.
+// How many pending updates each category has, in list order, without empty
+// ones and blocked updates.
 export function categoryCounts(updates: readonly PendingUpdate[]) {
   const counts = new Map<UpdateCategory, number>();
-  for (const update of updates) counts.set(update.category, (counts.get(update.category) ?? 0) + 1);
+  for (const update of updates) if (!update.blocked) counts.set(update.category, (counts.get(update.category) ?? 0) + 1);
   return CATEGORIES.filter((category) => counts.has(category)).map((category) => ({ category, count: counts.get(category) ?? 0 }));
 }
 
@@ -270,10 +293,14 @@ export function describeSelection(selection: { update_ids?: readonly string[]; c
   return `${list[0].toUpperCase()}${list.slice(1)} updates`;
 }
 
+// "once", "3 times".
+const times = (count: number) => (count === 1 ? "once" : `${count} times`);
+
 // When the device restarts after an install, in words.
-export function describeReboot(reboot: RebootBehavior | null, delayMinutes: number | null) {
+export function describeReboot(reboot: RebootBehavior | null, delayMinutes: number | null, postpones = 0, postponeMinutes = 0) {
   if (!reboot || reboot === "never") return "Doesn’t restart";
-  const delay = delayMinutes ? `, ${formatDelay(delayMinutes)} after warning the user` : "";
+  const postpone = postpones ? `, who can postpone it ${times(postpones)} for ${formatDelay(postponeMinutes)}` : "";
+  const delay = delayMinutes ? `, ${formatDelay(delayMinutes)} after warning the user${postpone}` : "";
   return reboot === "always" ? `Restarts${delay}` : `Restarts if needed${delay}`;
 }
 
@@ -289,13 +316,14 @@ export function runTone(status: RunStatus): RunTone {
 }
 
 // "3 installed · 1 failed", or what happened instead.
-export function runSummary(run: Pick<UpdateRun, "kind" | "status" | "installed" | "failed" | "error">) {
+export function runSummary(run: Pick<UpdateRun, "kind" | "status" | "installed" | "failed" | "held" | "error">) {
   if (run.status === "pending") return run.kind === "scan" ? "Scanning" : "Installing";
   if (run.status === "lost") return "The device never reported back";
   if (run.kind === "scan") return run.status === "succeeded" ? "Scanned" : run.error ?? "The scan failed";
   const parts = [];
   if (run.installed) parts.push(`${run.installed} installed`);
   if (run.failed) parts.push(`${run.failed} failed`);
+  if (run.held) parts.push(`${run.held} held back`);
   if (!parts.length) return run.error ?? (run.status === "succeeded" ? "Nothing was pending" : "Nothing installed");
   return parts.join(" · ");
 }
@@ -305,10 +333,10 @@ export const runStarter = (run: Pick<UpdateRun, "policy_name" | "requested_by">)
   run.policy_name ? `Policy “${run.policy_name}”` : run.requested_by;
 
 // What the restart after an install did, or null when none was asked for.
-export function runRebootText(run: Pick<UpdateRun, "status" | "reboot" | "reboot_required" | "reboot_scheduled_at" | "reboot_error">, formatTime: (unixMs: number) => string) {
+export function runRebootText(run: Pick<UpdateRun, "status" | "reboot" | "reboot_required" | "reboot_scheduled_at" | "reboot_postponed" | "reboot_error">, formatTime: (unixMs: number) => string) {
   if (run.status === "pending") return null;
   if (run.reboot_error) return `Couldn’t restart: ${run.reboot_error}`;
-  if (run.reboot_scheduled_at) return `Restart set for ${formatTime(run.reboot_scheduled_at)}`;
+  if (run.reboot_scheduled_at) return `Restart set for ${formatTime(run.reboot_scheduled_at)}${run.reboot_postponed ? `, postponed ${times(run.reboot_postponed)}` : ""}`;
   if (run.reboot_required) return "Needs a restart to finish";
   return null;
 }
@@ -327,11 +355,23 @@ export function rebootDelayProblem(minutes: number) {
     : `Warn users ${MIN_REBOOT_DELAY_MINUTES} minute to ${MAX_REBOOT_DELAY_MINUTES / 60} hours before restarting.`;
 }
 
+// How often a signed-in user may postpone a restart, and for how long.
+export type RestartPostpone = { times: number; minutes: number };
+export const MAX_RESTART_POSTPONES = 20;
+export const NO_POSTPONE: RestartPostpone = { times: 0, minutes: 60 };
+// What a new install policy starts with.
+export const DEFAULT_POLICY_POSTPONE: RestartPostpone = { times: 3, minutes: 60 };
+// What the website offers.
+export const POSTPONE_TIMES = [0, 1, 2, 3, 5, 10, MAX_RESTART_POSTPONES] as const;
+export const POSTPONE_MINUTES = [15, 30, 60, 120, 240, 480, 1440] as const;
+
 export type InstallChoice = {
   updateIds: readonly string[];
   categories: readonly UpdateCategory[];
   reboot: RebootBehavior;
   rebootDelayMinutes: number;
+  postpone: RestartPostpone;
+  includeBlocked: boolean;
 };
 
 // POST /v1/agents/{id}/updates/install's body.
@@ -341,12 +381,15 @@ export function installBody(choice: InstallChoice) {
     categories: choice.updateIds.length ? [] : [...choice.categories],
     reboot: choice.reboot,
     reboot_delay_minutes: choice.rebootDelayMinutes,
+    reboot_postpones: choice.postpone.times,
+    reboot_postpone_minutes: choice.postpone.minutes,
+    include_blocked: choice.includeBlocked,
   };
 }
 
 // ── The fleet ──────────────────────────────────────────────
 
-export type FleetStatusFilter = "" | "pending" | "security" | "failed" | "reboot" | "stale";
+export type FleetStatusFilter = "" | "pending" | "security" | "failed" | "reboot" | "stale" | "blocked";
 
 export const FLEET_STATUS_LABELS: Record<Exclude<FleetStatusFilter, "">, string> = {
   pending: "Updates pending",
@@ -354,6 +397,7 @@ export const FLEET_STATUS_LABELS: Record<Exclude<FleetStatusFilter, "">, string>
   failed: "Last install failed",
   reboot: "Restart pending",
   stale: "Not scanned recently",
+  blocked: "Updates blocked",
 };
 
 export type FleetFilters = {
@@ -400,7 +444,7 @@ export const isStale = (device: Pick<DeviceUpdateSummary, "received_at" | "suppo
   device.supported && (device.received_at === null || now - device.received_at > STALE_SCAN_MS);
 
 // How many devices the fleet has, and how many are in each state.
-export type FleetTotals = { devices: number; pending: number; security: number; failed: number; reboot: number; stale: number };
+export type FleetTotals = { devices: number; pending: number; security: number; failed: number; reboot: number; stale: number; blocked: number };
 
 // GET /v1/updates/devices: a page of the devices the filters match, most
 // urgent first, how many match, and the whole fleet's totals.

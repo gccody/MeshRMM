@@ -483,7 +483,7 @@ Roles are built from these permissions (`server/src/rbac.rs`):
 `terminal.connect_system`, `scripts.run`,
 `scripts.manage_shared`, `files.deliver`, `files.manage_shared`,
 `files.browse`, `files.manage`, `files.system`,
-`jobs.run_wide`, `automation.manage`, `updates.view`, `updates.install`,
+`jobs.run_wide`, `automation.manage`, `updates.view`, `updates.install`, `updates.block`,
 `applications.view`, `applications.deploy`, `applications.manage`,
 `alerts.view`, `alerts.respond`, `alerts.manage`, `reports.view`, `reports.manage`, `users.manage`, `roles.manage`, `settings.manage`, `backups.manage`, `authentication.manage`,
 `api_tokens.manage`, `audit.view`.

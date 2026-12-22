@@ -29,6 +29,9 @@ pub use system_info::*;
 mod updates;
 pub use updates::*;
 
+mod update_rules;
+pub use update_rules::*;
+
 mod terminal;
 pub use terminal::*;
 

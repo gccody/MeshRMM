@@ -5,7 +5,7 @@ import type { Agent, DevicePlatform, MaintenanceAutomation, Tag } from "../agent
 import { type TagMatch, describeTagTarget, hasTags } from "../tags/model.ts";
 import { type RunAs, type ScriptLanguage, LANGUAGE_LABELS, runsOn } from "../toolbox/model.ts";
 import type { Permission } from "../auth/types.ts";
-import { DEFAULT_REBOOT_DELAY_MINUTES, type RebootBehavior, type UpdateCategory, installName, rebootDelayProblem } from "../updates/model.ts";
+import { DEFAULT_POLICY_POSTPONE, DEFAULT_REBOOT_DELAY_MINUTES, NO_POSTPONE, type RebootBehavior, type RestartPostpone, type UpdateCategory, installName, rebootDelayProblem } from "../updates/model.ts";
 import { MAX_RUN_ITEMS, type UpdateMode } from "../applications/model.ts";
 
 export type JobKind = "script" | "file" | "update_scan" | "update_install" | "wake" | "app_install" | "app_update" | "app_uninstall";
@@ -57,6 +57,12 @@ export type Job = {
   categories?: UpdateCategory[];
   reboot?: RebootBehavior;
   reboot_delay_minutes?: number;
+  // How often a signed-in user may postpone the restart, and for how long.
+  reboot_postpones?: number;
+  reboot_postpone_minutes?: number;
+  // How many days updates must have been out, others and security ones.
+  approval_days?: number;
+  security_approval_days?: number;
   target: JobTargetKind;
   // The device's name, the companies' or tags' names, how many devices, or
   // which packages were outdated, such as "Where Firefox is outdated".
@@ -223,6 +229,12 @@ export type Policy = {
   update_categories?: UpdateCategory[] | null;
   reboot?: RebootBehavior | null;
   reboot_delay_minutes?: number | null;
+  reboot_postpones?: number | null;
+  reboot_postpone_minutes?: number | null;
+  // How many days updates must have been out before it installs them, with
+  // security and critical ones apart; 0 for at once.
+  approval_days?: number | null;
+  security_approval_days?: number | null;
   // An install policy puts each device in maintenance while it installs.
   maintenance_during_install?: boolean;
   // A maintenance policy's windows: how long each lasts, why (empty for
@@ -276,6 +288,15 @@ export function minutesText(minutes: number) {
   if (minutes % (24 * 60) === 0) return minutes === 24 * 60 ? "1 day" : `${minutes / (24 * 60)} days`;
   if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
   return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+export const MAX_APPROVAL_DAYS = 365;
+
+// "once out for 7 days, security ones for 2 days", or null for at once.
+export function describeApproval(days: number, securityDays: number) {
+  const text = (count: number) => (count ? `once out for ${count === 1 ? "1 day" : `${count} days`}` : "at once");
+  if (!days && !securityDays) return null;
+  return days === securityDays ? text(days) : `${text(days)}, security and critical ones ${text(securityDays)}`;
 }
 
 export const MIN_INTERVAL_MINUTES = 5;
@@ -535,7 +556,7 @@ function describeApplicationUpdate(spec: ApplicationPolicySpec | null | undefine
 
 // What a policy does, in words: its script, the updates it scans or
 // installs, or the applications it installs or updates.
-export function describePolicyAction(policy: Pick<Policy, "action" | "script_name" | "update_categories"> & Partial<Pick<Policy, "applications" | "maintenance_minutes">>) {
+export function describePolicyAction(policy: Pick<Policy, "action" | "script_name" | "update_categories"> & Partial<Pick<Policy, "applications" | "maintenance_minutes" | "approval_days" | "security_approval_days">>) {
   switch (policy.action) {
     case "app_install": {
       const count = policy.applications?.application_ids.length ?? 0;
@@ -543,7 +564,10 @@ export function describePolicyAction(policy: Pick<Policy, "action" | "script_nam
     }
     case "app_update": return describeApplicationUpdate(policy.applications);
     case "update_scan": return "Scan for updates";
-    case "update_install": return installName(policy.update_categories ?? []);
+    case "update_install": {
+      const wait = describeApproval(policy.approval_days ?? 0, policy.security_approval_days ?? 0);
+      return `${installName(policy.update_categories ?? [])}${wait ? ` ${wait}` : ""}`;
+    }
     case "wake": return "Wake devices";
     case "maintenance": return policy.maintenance_minutes ? `Maintenance for ${minutesText(policy.maintenance_minutes)}` : "Maintenance";
     default: return policy.script_name ?? "Deleted script";
@@ -605,6 +629,9 @@ export type PolicyDraft = {
   updateCategories: UpdateCategory[];
   reboot: RebootBehavior;
   rebootDelayMinutes: number;
+  postpone: RestartPostpone;
+  approvalDays: string;
+  securityApprovalDays: string;
   maintenanceDuringInstall: boolean;
   maintenanceMinutes: string;
   maintenanceReason: string;
@@ -644,6 +671,11 @@ export function policyDraft(policy: Policy | null, timeZone: string, action: Pol
     updateCategories: [...(policy?.update_categories ?? (policy ? [] : ["security", "critical"]))],
     reboot: policy?.reboot ?? "if_required",
     rebootDelayMinutes: policy?.reboot_delay_minutes ?? DEFAULT_REBOOT_DELAY_MINUTES,
+    postpone: policy?.action !== "update_install" ? DEFAULT_POLICY_POSTPONE
+      : policy.reboot_postpones ? { times: policy.reboot_postpones, minutes: policy.reboot_postpone_minutes ?? NO_POSTPONE.minutes }
+      : NO_POSTPONE,
+    approvalDays: String(policy?.approval_days ?? 0),
+    securityApprovalDays: String(policy?.security_approval_days ?? 0),
     maintenanceDuringInstall: policy?.maintenance_during_install ?? false,
     maintenanceMinutes: String(policy?.maintenance_minutes ?? 180),
     maintenanceReason: policy?.maintenance_reason ?? "",
@@ -694,6 +726,9 @@ export function policyDraftProblem(draft: PolicyDraft, zones: readonly string[] 
   if (draft.action === "update_install" && draft.reboot !== "never") {
     const problem = rebootDelayProblem(draft.rebootDelayMinutes);
     if (problem) return problem;
+  }
+  if (draft.action === "update_install" && [draft.approvalDays, draft.securityApprovalDays].some((days) => !/^\d+$/u.test(days.trim()) || Number(days) > MAX_APPROVAL_DAYS)) {
+    return `Wait 0 to ${MAX_APPROVAL_DAYS} days for updates to have been out.`;
   }
   if (draft.action === "maintenance") {
     const minutes = Number(draft.maintenanceMinutes);
@@ -758,6 +793,10 @@ export function policyInput(draft: PolicyDraft) {
     body.update_categories = [...draft.updateCategories];
     body.reboot = draft.reboot;
     body.reboot_delay_minutes = draft.rebootDelayMinutes;
+    body.reboot_postpones = draft.postpone.times;
+    body.reboot_postpone_minutes = draft.postpone.minutes;
+    body.approval_days = Number(draft.approvalDays);
+    body.security_approval_days = Number(draft.securityApprovalDays);
     body.maintenance_during_install = draft.maintenanceDuringInstall;
   }
   if (draft.action === "maintenance") {

@@ -37,8 +37,8 @@
 use std::collections::HashMap;
 
 use meshrmm_protocol_types::{
-    AgentCommand, FileDeliveryDestination, FileDeliveryRequest, RebootBehavior, RunAs,
-    ScriptLanguage, ScriptRunRequest,
+    AgentCommand, FileDeliveryDestination, FileDeliveryRequest, MIN_RESTART_POSTPONE_MINUTES,
+    RebootBehavior, RunAs, ScriptLanguage, ScriptRunRequest, UpdateHolds,
 };
 use sea_query::{Cond, Expr, ExprTrait, Order, Query, UnionType};
 
@@ -56,9 +56,12 @@ use crate::{
     realtime::Unsent,
     time::{MINUTE_MS, SECOND_MS},
     toolbox::{self, DELIVERY_WINDOW_MS, NewDelivery, NewRun, RUN_REPORT_GRACE_MS, Source},
-    updates::runs::{
-        self as update_runs, INSTALL_REPORT_WINDOW_MS, Install, Kind as UpdateKind,
-        SCAN_REPORT_WINDOW_MS,
+    updates::{
+        rules as update_rules,
+        runs::{
+            self as update_runs, INSTALL_REPORT_WINDOW_MS, Install, Kind as UpdateKind,
+            SCAN_REPORT_WINDOW_MS,
+        },
     },
     users::new_id,
 };
@@ -525,6 +528,10 @@ struct JobRow {
     update_categories: Option<String>,
     reboot: Option<String>,
     reboot_delay_minutes: Option<i64>,
+    reboot_postpones: i64,
+    reboot_postpone_minutes: i64,
+    approval_days: i64,
+    security_approval_days: i64,
     offline: String,
     expires_at: i64,
     requested_by_user_id: String,
@@ -536,7 +543,7 @@ struct JobRow {
 }
 
 /// The columns of [`JobRow`].
-const JOB_COLUMNS: [Jobs; 21] = [
+const JOB_COLUMNS: [Jobs; 25] = [
     Jobs::Id,
     Jobs::Kind,
     Jobs::ItemId,
@@ -550,6 +557,10 @@ const JOB_COLUMNS: [Jobs; 21] = [
     Jobs::UpdateCategories,
     Jobs::Reboot,
     Jobs::RebootDelayMinutes,
+    Jobs::RebootPostpones,
+    Jobs::RebootPostponeMinutes,
+    Jobs::ApprovalDays,
+    Jobs::SecurityApprovalDays,
     Jobs::Offline,
     Jobs::ExpiresAt,
     Jobs::RequestedByUserId,
@@ -1119,6 +1130,18 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
     if kind.is_application() && crate::applications::busy(&mut &state.database, device_id).await? {
         return Ok(false);
     }
+    let holds = if kind == Kind::UpdateInstall {
+        update_rules::holds(
+            &mut &state.database,
+            device_id,
+            update_runs::stored_wait(job.approval_days, job.security_approval_days),
+            false,
+            now,
+        )
+        .await?
+    } else {
+        UpdateHolds::default()
+    };
     let id = new_id();
     let mut transaction = state.database.begin().await?;
     let command = match kind {
@@ -1243,6 +1266,11 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                         reboot,
                         reboot_delay_minutes: u32::try_from(job.reboot_delay_minutes.unwrap_or(5))
                             .unwrap_or(5),
+                        postpone: update_runs::stored_postpone(
+                            job.reboot_postpones,
+                            job.reboot_postpone_minutes,
+                        ),
+                        holds,
                     }),
                 )
             } else {
@@ -1421,11 +1449,18 @@ async fn install_window(
             "Installing updates".to_owned(),
         ),
     };
+    // The restart may be put off after the install finishes; each time the
+    // Agent warns again, for at least its shortest warning.
+    let warning = Ord::max(
+        job.reboot_delay_minutes.unwrap_or(0),
+        i64::from(MIN_RESTART_POSTPONE_MINUTES),
+    );
+    let postponed = job.reboot_postpones * (job.reboot_postpone_minutes + warning) * MINUTE_MS;
     let window = store::NewWindow {
         id: crate::users::new_id(),
         device_id,
         starts_at: now,
-        ends_at: Some(now + INSTALL_WINDOW_MS),
+        ends_at: Some(now + INSTALL_WINDOW_MS + postponed),
         reason: &reason,
         automation: Automation::Skip,
         created_by_user_id: Some(&job.requested_by_user_id),
