@@ -368,6 +368,7 @@ mod tests {
                 lock_idle_seconds: 60,
             }),
             connection_reason: "  Printer queue\nticket 42 ".into(),
+            help_request_id: None,
             viewer_name: "Zoë 王".into(),
             session_id: RemoteSessionId::new(session_id),
             signaling_token: "token".into(),

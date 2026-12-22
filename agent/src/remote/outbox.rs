@@ -1,7 +1,8 @@
 //! The final results the Agent owes the server, kept until the server
 //! acknowledges them: how a toolbox script or file delivery, an update
 //! install or an application run ended, and whether a managed local
-//! administrator password was set (never the password itself).
+//! administrator password was set (never the password itself). A user's
+//! request for help goes the same way (docs/request-help.md).
 //!
 //! Each result is written to a file of its own in the Agent's private state
 //! directory, beside its configuration (script output is in these files, so
@@ -36,8 +37,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use meshrmm_protocol::{
-    ApplicationRunResult, FileDeliveryReport, LocalAdminPasswordResult, ScriptRunReport,
-    UpdateInstallResult,
+    ApplicationRunResult, FileDeliveryReport, HelpRequestReport, LocalAdminPasswordResult,
+    ScriptRunReport, UpdateInstallResult,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -92,6 +93,11 @@ pub(crate) enum Final {
         rotation_id: String,
         result: LocalAdminPasswordResult,
     },
+    /// A user asks for help, or takes that back.
+    HelpRequest {
+        request_id: String,
+        report: HelpRequestReport,
+    },
 }
 
 impl Final {
@@ -103,6 +109,7 @@ impl Final {
             Self::UpdateInstall { .. } => "update-runs",
             Self::ApplicationRun { .. } => "application-runs",
             Self::LocalAdminPassword { .. } => "local-admin-rotations",
+            Self::HelpRequest { .. } => "help-requests",
         }
     }
 
@@ -113,12 +120,17 @@ impl Final {
             | Self::ApplicationRun { run_id, .. } => run_id,
             Self::FileDelivery { delivery_id, .. } => delivery_id,
             Self::LocalAdminPassword { rotation_id, .. } => rotation_id,
+            Self::HelpRequest { request_id, .. } => request_id,
         }
     }
 
     /// Where it is posted, under `/v1/agents/{device}/`.
-    fn path(&self) -> [&str; 3] {
-        [self.collection(), self.id(), "result"]
+    fn path(&self) -> Vec<&str> {
+        let mut path = vec![self.collection(), self.id()];
+        if !matches!(self, Self::HelpRequest { .. }) {
+            path.push("result");
+        }
+        path
     }
 
     fn body(&self) -> serde_json::Result<Vec<u8>> {
@@ -128,12 +140,19 @@ impl Final {
             Self::UpdateInstall { result, .. } => serde_json::to_vec(result),
             Self::ApplicationRun { result, .. } => serde_json::to_vec(result),
             Self::LocalAdminPassword { result, .. } => serde_json::to_vec(result),
+            Self::HelpRequest { report, .. } => serde_json::to_vec(report),
         }
     }
 
     /// Its file's name: one per result, whatever characters its ID has.
     fn file_name(&self) -> String {
-        let digest = Sha256::digest(self.id().as_bytes());
+        // Taking a request for help back is a result of its own: it must
+        // outlast the request, which may be on its way.
+        let suffix = match self {
+            Self::HelpRequest { report, .. } if report.cancelled => "/cancelled",
+            _ => "",
+        };
+        let digest = Sha256::digest(format!("{}{suffix}", self.id()).as_bytes());
         let hex: String = digest[..16]
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -391,6 +410,23 @@ impl Outbox {
             .collect()
     }
 
+    /// Takes the request for help `id` out, and returns it, if the server
+    /// has not taken it yet.
+    pub(crate) fn withdraw_help_request(&self, id: &str) -> Option<HelpRequestReport> {
+        let mut state = self.lock();
+        let entry = state
+            .queue
+            .iter()
+            .find(|entry| entry.collection == "help-requests" && entry.id == id)?;
+        let (name, unstored) = (entry.name.clone(), entry.unstored.clone());
+        let loaded = self.load(&name, unstored);
+        self.forget(&mut state, &name);
+        match loaded {
+            Ok(Final::HelpRequest { report, .. }) => Some(report),
+            _ => None,
+        }
+    }
+
     /// Drops what is too old, then the oldest while there is too much.
     fn bound(&self, state: &mut State, now: i64) {
         state.queue.retain(|entry| {
@@ -495,6 +531,8 @@ impl Outbox {
                     tracing::info!(collection, id, "delivered a result");
                     state.failures = 0;
                     self.forget(&mut state, &name);
+                    drop(state);
+                    settled(&result, true, now);
                 }
                 Verdict::Refused => {
                     tracing::warn!(
@@ -505,6 +543,8 @@ impl Outbox {
                     );
                     state.failures = 0;
                     self.forget(&mut state, &name);
+                    drop(state);
+                    settled(&result, false, now);
                 }
                 Verdict::Retry => {
                     state.failures = state.failures.saturating_add(1);
@@ -566,6 +606,16 @@ impl Outbox {
         if let Err(error) = spawned {
             tracing::error!(%error, "could not start the thread that delivers results");
         }
+    }
+}
+
+/// Tells whoever waits that the server took `result`, or never will.
+fn settled(result: &Final, taken: bool, now: i64) {
+    if let Final::HelpRequest { request_id, report } = result
+        && !report.cancelled
+        && let Some(support) = super::support::get()
+    {
+        support.delivered(request_id, taken, now);
     }
 }
 

@@ -1259,6 +1259,7 @@ async fn two_requests_at_once_start_one_run() {
                 requested_by_user_id: "nobody",
                 policy_name: None,
                 job_id: None,
+                device_user: None,
                 created_at: now_ms(),
             },
         )

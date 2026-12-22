@@ -35,6 +35,7 @@ mod registry;
 mod remote_sessions;
 mod reports;
 mod request_authentication;
+mod request_help;
 mod schema_parity;
 mod scim;
 mod security;

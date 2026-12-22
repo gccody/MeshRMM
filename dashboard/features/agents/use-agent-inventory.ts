@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthenticationRequired, type AuthorizedFetch, errorMessage } from "../../lib/http";
 import type { AlertEvent } from "../alerts/model";
 import type { JobEvent } from "../automation/model";
+import type { HelpEvent } from "../help-requests/model";
 import type { MetricsReading } from "../metrics/model";
 import type { UpdateEvent } from "../updates/model";
 import { DeviceStore } from "./device-store";
@@ -23,6 +24,8 @@ type Options = {
   onJobs: (event: JobEvent) => void;
   // What the socket says about updates.
   onUpdates: (event: UpdateEvent) => void;
+  // What the socket says about help requests.
+  onHelp: (event: HelpEvent) => void;
 };
 
 async function fetchAgentList(authorizedFetch: AuthorizedFetch) {
@@ -37,7 +40,7 @@ async function fetchAgentList(authorizedFetch: AuthorizedFetch) {
 // that components subscribe to piece by piece (see use-devices.ts), and the
 // state of the connection that keeps it current. What it returns changes
 // only with that state, not with the devices.
-export function useAgentInventory({ enabled, authorizedFetch, onRefused, onAlerts, onJobs, onUpdates }: Options) {
+export function useAgentInventory({ enabled, authorizedFetch, onRefused, onAlerts, onJobs, onUpdates, onHelp }: Options) {
   const [devices] = useState(() => new DeviceStore());
   const hasData = useDevicesLoaded(devices);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -122,7 +125,7 @@ export function useAgentInventory({ enabled, authorizedFetch, onRefused, onAlert
     document.addEventListener("visibilitychange", update);
     return () => document.removeEventListener("visibilitychange", update);
   }, [watch]);
-  const { connection, since, now, reconnect } = useInventoryConnection({ enabled, revisionRef: revision, inventory: target, onMetrics: applyMetrics, onThumbnails, watch, onAlerts, onJobs, onUpdates, onRefused });
+  const { connection, since, now, reconnect } = useInventoryConnection({ enabled, revisionRef: revision, inventory: target, onMetrics: applyMetrics, onThumbnails, watch, onAlerts, onJobs, onUpdates, onHelp, onRefused });
 
   const refresh = useCallback(
     () => refreshInventory(connection, { wake: reconnect, load: loadAgents }),

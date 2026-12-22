@@ -23,6 +23,9 @@ pub(crate) const EXECUTABLE: &str = "/opt/meshrmm/meshrmm-agent";
 pub(crate) const SERVICE: &str = "meshrmm-agent.service";
 const UNIT: &str = "/etc/systemd/system/meshrmm-agent.service";
 const DESKTOP_FILE: &str = "/usr/share/applications/meshrmm-agent.desktop";
+/// The support window's entry in the application launcher, for desktops
+/// without a tray.
+const SUPPORT_DESKTOP_FILE: &str = "/usr/share/applications/meshrmm-support.desktop";
 /// The icon the desktop entry names, which docks and window switchers show
 /// for the Agent's windows.
 const ICON_FILE: &str = "/opt/meshrmm/meshrmm-agent.png";
@@ -124,6 +127,10 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
         &crate::remote::linux::tray::icon_png()?,
     )?;
     write_public_file(Path::new(DESKTOP_FILE), desktop_file().as_bytes())?;
+    write_public_file(
+        Path::new(SUPPORT_DESKTOP_FILE),
+        support_desktop_file().as_bytes(),
+    )?;
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", SERVICE])?;
     crate::enrollment::finish(&config_directory);
@@ -138,7 +145,7 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
 pub fn uninstall() -> anyhow::Result<()> {
     require_root()?;
     let _ = systemctl(&["disable", SERVICE]);
-    for path in [UNIT, DESKTOP_FILE] {
+    for path in [UNIT, DESKTOP_FILE, SUPPORT_DESKTOP_FILE] {
         match std::fs::remove_file(path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(error).with_context(|| format!("could not remove {path}"));
@@ -384,8 +391,12 @@ WantedBy=multi-user.target
     )
 }
 
-/// Names the Agent's executable for KWin, which lends its screencast
-/// interface only to programs a desktop file lists it for.
+/// What KWin lends only to programs a desktop file lists it for. KWin reads
+/// one of the files that start a program, so both of the Agent's have it.
+const KWIN_INTERFACES: &str =
+    "X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input";
+
+/// Names the Agent's executable for KWin, and its windows' icon.
 fn desktop_file() -> String {
     format!(
         "[Desktop Entry]
@@ -396,7 +407,23 @@ Exec={EXECUTABLE}
 Icon={ICON_FILE}
 StartupWMClass=meshrmm-agent
 NoDisplay=true
-X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input
+{KWIN_INTERFACES}
+"
+    )
+}
+
+/// The support window's entry among the desktop's applications.
+fn support_desktop_file() -> String {
+    format!(
+        "[Desktop Entry]
+Type=Application
+Name=MeshRMM support
+Comment=Ask for help and run what your administrator approved
+Keywords=help;support;technician;IT;
+Exec={EXECUTABLE} --support
+Icon={ICON_FILE}
+Categories=Utility;
+{KWIN_INTERFACES}
 "
     )
 }
@@ -500,6 +527,10 @@ mod tests {
         assert!(unit.contains("Restart=always"));
         assert!(desktop_file().contains("Exec=/opt/meshrmm/meshrmm-agent\n"));
         assert!(desktop_file().contains("Icon=/opt/meshrmm/meshrmm-agent.png\n"));
+        assert!(support_desktop_file().contains("Exec=/opt/meshrmm/meshrmm-agent --support\n"));
+        for file in [desktop_file(), support_desktop_file()] {
+            assert!(file.ends_with(&format!("\n{KWIN_INTERFACES}\n")));
+        }
     }
 
     #[test]

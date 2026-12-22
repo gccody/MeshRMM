@@ -14,6 +14,7 @@ use crate::{
     http::{ApiError, AppState, JsonBody},
     realtime::sessions::Remote,
     secrets::{new_token, token_hash},
+    support::help_requests,
     time::{MINUTE_MS, now_ms},
 };
 
@@ -30,6 +31,10 @@ pub struct HandoffRequest {
     /// Why the technician is connecting, for the Agent's approval prompt.
     #[serde(default)]
     reason: String,
+    /// The help request this answers, which the technician claimed: the
+    /// Agent then connects them without asking the user again.
+    #[serde(default)]
+    help_request_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,7 +54,10 @@ pub async fn create(
 ) -> Result<Json<Handoff>, ApiError> {
     let device_id = parse_id(&request.device_id, "device")?;
     let remote = Remote::Device(device_id.clone());
-    let required = remote.required_permissions(request.start_in_background);
+    let required = remote.required_permissions(
+        request.start_in_background,
+        request.help_request_id.is_some(),
+    );
     for permission in required {
         actor.require(*permission)?;
     }
@@ -58,12 +66,25 @@ pub async fn create(
             "the connection reason must be at most 500 bytes, without control characters except line breaks",
         ));
     }
+    let help_request_id = request
+        .help_request_id
+        .map(|id| parse_id(&id, "help request"))
+        .transpose()?;
+    // The user expects to see the technician at work.
+    if help_request_id.is_some() && request.start_in_background {
+        return Err(ApiError::bad_request(
+            "a session from a help request can't start in the background",
+        ));
+    }
     let reason = request.reason.trim();
     let mut transaction = state.database.begin().await?;
     for permission in required {
         actor
             .require_device(&mut transaction, *permission, &device_id)
             .await?;
+    }
+    if let Some(id) = &help_request_id {
+        help_requests::check_approval(&mut transaction, id, &device_id, &actor.user.id).await?;
     }
     let platform = agents::active_platform(&mut transaction, &device_id)
         .await?
@@ -82,6 +103,7 @@ pub async fn create(
         &actor.user.id,
         request.start_in_background,
         reason,
+        help_request_id.as_deref(),
     )
     .await?;
     audit::record(
@@ -89,7 +111,11 @@ pub async fn create(
         &actor.actor(),
         "remote.handoff_create",
         Target::device(&device_id),
-        json!({ "start_in_background": request.start_in_background, "reason": reason }),
+        json!({
+            "start_in_background": request.start_in_background,
+            "reason": reason,
+            "help_request_id": help_request_id,
+        }),
     )
     .await?;
     transaction.commit().await?;
@@ -105,6 +131,7 @@ pub(super) async fn issue(
     user_id: &str,
     start_in_background: bool,
     reason: &str,
+    help_request_id: Option<&str>,
 ) -> Result<Handoff, ApiError> {
     let token = new_token();
     let now = now_ms();
@@ -123,6 +150,7 @@ pub(super) async fn issue(
                     RemoteHandoffs::UserId,
                     RemoteHandoffs::StartInBackground,
                     RemoteHandoffs::Reason,
+                    RemoteHandoffs::HelpRequestId,
                     RemoteHandoffs::CreatedAt,
                     RemoteHandoffs::ExpiresAt,
                 ])
@@ -132,6 +160,7 @@ pub(super) async fn issue(
                     user_id.into(),
                     start_in_background.into(),
                     reason.into(),
+                    help_request_id.into(),
                     now.into(),
                     expires_at.into(),
                 ])

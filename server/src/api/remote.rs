@@ -35,6 +35,7 @@ use crate::{
         user_access,
     },
     secrets::token_hash,
+    support::help_requests,
     time::now_ms,
     toolbox::{self, DeliveryRow, RunRow, Source, ToolboxUser},
     turn, users,
@@ -63,6 +64,7 @@ struct HandoffRow {
     user_id: String,
     start_in_background: bool,
     reason: String,
+    help_request_id: Option<String>,
 }
 
 /// `POST /v1/remote/handoffs/redeem`: the viewer trades the website's
@@ -84,6 +86,7 @@ pub async fn redeem(
                     RemoteHandoffs::UserId,
                     RemoteHandoffs::StartInBackground,
                     RemoteHandoffs::Reason,
+                    RemoteHandoffs::HelpRequestId,
                 ])
                 .from(RemoteHandoffs::Table)
                 .and_where(Expr::col(RemoteHandoffs::TokenHash).eq(hash.as_str()))
@@ -127,7 +130,8 @@ pub async fn redeem(
     // The website checked when it made the handoff; roles may have changed
     // since.
     let access = user_access(&mut database, &user.id).await?;
-    let required = remote.required_permissions(handoff.start_in_background);
+    let for_help = handoff.help_request_id.is_some();
+    let required = remote.required_permissions(handoff.start_in_background, for_help);
     if let Some(missing) = required
         .iter()
         .find(|permission| !access.holds(**permission))
@@ -144,20 +148,37 @@ pub async fn redeem(
     {
         return Err(gone());
     }
+    // It may have been closed or released since.
+    if let Some(id) = &handoff.help_request_id {
+        help_requests::check_approval(&mut database, id, remote.id(), &user.id).await?;
+    }
     let bootstrap = state
         .sessions
         .create(
             &state,
             NewSession {
-                grant: remote.grant(&access, company_id.as_deref()),
-                remote,
+                grant: remote.grant(&access, company_id.as_deref(), for_help),
+                remote: remote.clone(),
                 user: &user,
                 start_in_background: handoff.start_in_background,
                 reason: &handoff.reason,
+                help_request_id: handoff.help_request_id.as_deref(),
                 actor: Actor::user(&user.id, &user.email, Some(ip)),
             },
         )
         .await?;
+    // One that ended while the session was starting didn't find it to end.
+    if let Some(id) = &handoff.help_request_id
+        && !help_requests::held_by(&mut database, id, remote.id(), &user.id).await?
+    {
+        state
+            .sessions
+            .end_for_help_request(&state, remote.id(), id, "the help request is over")
+            .await?;
+        return Err(
+            ApiError::conflict("the help request is over").with_code("help_request_unavailable")
+        );
+    }
     Ok(Json(bootstrap))
 }
 
@@ -458,6 +479,7 @@ pub async fn session_run_script(
         start.run_as,
         &start.parameters,
         Source::Session,
+        None,
     )
     .await?;
     Ok((StatusCode::CREATED, Json(run)))

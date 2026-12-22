@@ -3,6 +3,7 @@
 // inventory it already has; the hook shows it as stale.
 import { type AlertEvent, parseAlertEvent } from "../alerts/model.ts";
 import { type JobEvent, parseJobEvent } from "../automation/model.ts";
+import { type HelpEvent, parseHelpEvent } from "../help-requests/model.ts";
 import { type MetricsReading, parseMetricsEvent } from "../metrics/model.ts";
 import { type UpdateEvent, parseUpdateEvent } from "../updates/model.ts";
 import type { SendWatch } from "./metrics-watch.ts";
@@ -92,6 +93,8 @@ type Options = {
   onJobs?: (event: JobEvent) => void;
   // Devices' updates and update runs, for users who may see them.
   onUpdates?: (event: UpdateEvent) => void;
+  // Help requests that came or changed, for users who may see them.
+  onHelp?: (event: HelpEvent) => void;
   onConnection: (connection: InventoryConnection) => void;
   // The server refused the socket or closed it for lost access. A browser
   // can't see why a handshake failed, so the caller checks the session. Kept
@@ -275,7 +278,7 @@ export const watchMessage = (devices: readonly string[]) => JSON.stringify({ typ
 type SocketEnd = "refused" | "revoked" | "dropped";
 
 // Handles one socket's events while it is the stream's current socket.
-function watchSocket(socket: SocketLike, { revision, inventory, onMetrics, onThumbnails, onAlerts, onJobs, onUpdates, now, reportError, current, onOpen, onHeard, onLive, onUnusable, onClose }: {
+function watchSocket(socket: SocketLike, { revision, inventory, onMetrics, onThumbnails, onAlerts, onJobs, onUpdates, onHelp, now, reportError, current, onOpen, onHeard, onLive, onUnusable, onClose }: {
   revision: { current: number };
   inventory: InventoryTarget;
   onMetrics?: (readings: MetricsReading[]) => void;
@@ -283,6 +286,7 @@ function watchSocket(socket: SocketLike, { revision, inventory, onMetrics, onThu
   onAlerts?: (event: AlertEvent) => void;
   onJobs?: (event: JobEvent) => void;
   onUpdates?: (event: UpdateEvent) => void;
+  onHelp?: (event: HelpEvent) => void;
   now: () => number;
   reportError: (error: unknown) => void;
   current: () => boolean;
@@ -362,13 +366,15 @@ function watchSocket(socket: SocketLike, { revision, inventory, onMetrics, onThu
     const alert = readings ? null : parseAlertEvent(message);
     const job = readings || alert ? null : parseJobEvent(message);
     const update = readings || alert || job ? null : parseUpdateEvent(message);
+    const help = readings || alert || job || update ? null : parseHelpEvent(message);
     if (readings) deliver(onMetrics, readings);
     else if (alert) deliver(onAlerts, alert);
     else if (job) deliver(onJobs, job);
     else if (update) deliver(onUpdates, update);
+    else if (help) deliver(onHelp, help);
     // A change of a type a newer server added: skipping its revision keeps
     // the changes after it in order. Anything else unrecognised, like an
-    // unreadable reading, alert, job or update, carries no revision, so
+    // unreadable reading, alert, job, update or help request, carries no revision, so
     // dropping it leaves the inventory whole.
     else if (Number.isSafeInteger(message.revision) && (message.revision as number) >= 0) {
       sequence({ type: "unknown", revision: message.revision as number });
@@ -405,6 +411,7 @@ export function inventoryStream({
   onAlerts,
   onJobs,
   onUpdates,
+  onHelp,
   onConnection,
   onRefused,
   online = true,
@@ -465,6 +472,7 @@ export function inventoryStream({
     onAlerts,
     onJobs,
     onUpdates,
+    onHelp,
     now: timers.now,
     reportError,
     current: () => !stopped && socket === nextSocket,

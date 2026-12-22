@@ -1,4 +1,4 @@
-import { Check, ChevronDown, CircleAlert, Copy, ExternalLink, LifeBuoy, LoaderCircle, Monitor, MonitorCheck, Plus, X } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, Copy, ExternalLink, Headset, LoaderCircle, Monitor, MonitorCheck, Plus, X } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
 import { formatDateTime } from "../../lib/format";
@@ -60,7 +60,7 @@ export function QuickSupportPage() {
   if (!enabled) {
     return (
       <div className="empty-state">
-        <LifeBuoy size={22} aria-hidden="true" />
+        <Headset size={22} aria-hidden="true" />
         <strong>Quick Support is turned off</strong>
         <span>It lets technicians help someone at a computer that isn’t enrolled, with a one-time code. An administrator can turn it on in the settings.</span>
         {can("settings.manage") && <Link className="secondary-button" to={VIEW_PATHS.settings}>Open Settings</Link>}
@@ -91,7 +91,7 @@ export function QuickSupportPage() {
         !error && <div className="empty-state compact"><LoaderCircle size={22} className="spin" aria-hidden="true" /><strong>Loading support sessions…</strong></div>
       ) : sessions.length === 0 ? (
         <div className="empty-state compact">
-          <LifeBuoy size={22} aria-hidden="true" />
+          <Headset size={22} aria-hidden="true" />
           <strong>No support sessions</strong>
           <span>Create a code and read it out, or send its link, to the person who needs help.</span>
         </div>

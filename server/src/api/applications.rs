@@ -26,11 +26,12 @@ use crate::{
         runs::{self, Action, Filter, NewRun, Run},
         store::{self, Matches},
     },
-    audit::{self, Target as AuditTarget},
+    audit::{self, Actor, Target as AuditTarget},
     auth::Authorized,
     http::{ApiError, AppState, JsonBody},
     rbac::Permission,
     realtime::Reserved,
+    support::self_service::{self, Asked},
     time::now_ms,
     users::new_id,
 };
@@ -234,11 +235,13 @@ pub async fn update(
         .ok_or_else(ApiError::internal)?;
     let view = view(&mut transaction, application).await?;
     transaction.commit().await?;
+    // Its installers decide which devices are offered it.
+    state.support.wake();
     Ok(Json(view))
 }
 
-/// `DELETE /v1/applications/{id}`. Applications that policies name can't be
-/// deleted.
+/// `DELETE /v1/applications/{id}`. Applications that policies or
+/// self-service items name can't be deleted.
 pub async fn delete(
     State(state): State<AppState>,
     actor: Authorized,
@@ -263,6 +266,12 @@ pub async fn delete(
             )
         };
         return Err(ApiError::conflict(message).with_code("application_in_use"));
+    }
+    if let Some(item) = self_service::using_application(&mut transaction, &id).await? {
+        return Err(ApiError::conflict(format!(
+            "The self-service item \u{201c}{item}\u{201d} installs this application. Change or delete it first."
+        ))
+        .with_code("application_in_use"));
     }
     if !library::delete(&mut transaction, &id).await? {
         return Err(not_found());
@@ -388,6 +397,7 @@ pub async fn scan(
             requested_by_user_id: &actor.user.id,
             policy_name: None,
             job_id: None,
+            device_user: None,
             created_at: now_ms(),
         },
     )
@@ -416,7 +426,7 @@ pub async fn scan(
     )
     .await?;
     transaction.commit().await?;
-    send(&state, place, &run_id, None).await?;
+    send(&state, place, &run_id, None, None).await?;
     let run = runs::get(&mut &state.database, &run_id, false)
         .await?
         .ok_or_else(ApiError::internal)?;
@@ -430,8 +440,9 @@ async fn send(
     place: Reserved,
     run_id: &str,
     operation: Option<&ApplicationOperation>,
+    asked: Option<&Asked>,
 ) -> Result<(), ApiError> {
-    if place.send(runs::command(run_id, operation)) {
+    if place.send(runs::command(run_id, operation, asked)) {
         return Ok(());
     }
     runs::discard(&mut &state.database, run_id).await?;
@@ -448,23 +459,38 @@ pub async fn start_run(
 ) -> Result<(StatusCode, Json<Run>), ApiError> {
     actor.require(Permission::ApplicationsDeploy)?;
     let id = device(&state, &actor, Permission::ApplicationsDeploy, &id).await?;
-    let place = hold_place(&state, &id)?;
+    let run = start(&state, &id, request, &actor.user.id, &actor.actor(), None).await?;
+    Ok((StatusCode::ACCEPTED, Json(run)))
+}
+
+/// Starts what `request` asks for on the online device `id`, for the user
+/// `user_id`, recorded as `actor`'s doing. The caller has checked that they
+/// may. `asked` is the device's user who ran it from the tray.
+pub(crate) async fn start(
+    state: &AppState,
+    id: &str,
+    request: Request,
+    user_id: &str,
+    actor: &Actor,
+    asked: Option<&Asked>,
+) -> Result<Run, ApiError> {
+    let place = hold_place(state, id)?;
     let mut transaction = state.database.begin().await?;
-    if applications::busy(&mut transaction, &id).await? {
+    if applications::busy(&mut transaction, id).await? {
         return Err(running());
     }
     let spec = jobs::build(&mut transaction, request).await?;
     if let Some(reason) = spec.all_pinned() {
         return Err(jobs::pinned(reason));
     }
-    let platform = applications::platform(&mut transaction, &id)
+    let platform = applications::platform(&mut transaction, id)
         .await?
         .ok_or_else(|| jobs::invalid("the device's operating system is unknown"))?;
-    let installed = store::packages(&mut transaction, &id, &Matches::new(&[])).await?;
+    let installed = store::packages(&mut transaction, id, &Matches::new(&[])).await?;
     let operation = spec
         .operation(platform, &installed)
         .map_err(|reason| jobs::invalid(reason).with_code("not_applicable"))?;
-    if let Some(reason) = applications::unusable(&mut transaction, &id, &spec).await? {
+    if let Some(reason) = applications::unusable(&mut transaction, id, &spec).await? {
         return Err(jobs::invalid(reason).with_code("not_applicable"));
     }
     let run_id = new_id();
@@ -472,10 +498,11 @@ pub async fn start_run(
         &mut transaction,
         &Start {
             run_id: &run_id,
-            device_id: &id,
-            requested_by_user_id: &actor.user.id,
+            device_id: id,
+            requested_by_user_id: user_id,
             policy_name: None,
             job_id: None,
+            asked,
             now: now_ms(),
         },
         &spec,
@@ -491,22 +518,22 @@ pub async fn start_run(
     })?;
     let mut metadata = spec.audit();
     metadata["run_id"] = run_id.as_str().into();
+    Asked::audit(asked, &mut metadata);
     audit::record(
         &mut transaction,
-        &actor.actor(),
+        actor,
         spec.action.action().audit_kind(),
-        AuditTarget::device(&id),
+        AuditTarget::device(id),
         metadata,
     )
     .await?;
     transaction.commit().await?;
     if command.is_some() {
-        send(&state, place, &run_id, Some(&operation)).await?;
+        send(state, place, &run_id, Some(&operation), asked).await?;
     }
-    let run = runs::get(&mut &state.database, &run_id, true)
+    runs::get(&mut &state.database, &run_id, true)
         .await?
-        .ok_or_else(ApiError::internal)?;
-    Ok((StatusCode::ACCEPTED, Json(run)))
+        .ok_or_else(ApiError::internal)
 }
 
 #[derive(Debug, Deserialize)]

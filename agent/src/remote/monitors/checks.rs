@@ -426,6 +426,7 @@ fn script(
         fields: Vec::new(),
         parameters: parameters.to_vec(),
         device: None,
+        self_service: None,
     };
     judge_script(
         crate::remote::toolbox::run_check(context.mode, &run),

@@ -1177,6 +1177,7 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                     run_as,
                     timeout_seconds,
                     job_id: Some(&job.id),
+                    device_user: None,
                     created_at: now,
                 },
             )
@@ -1198,6 +1199,7 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                     parameters,
                     device: crate::script_parameters::script_device(&mut transaction, device_id)
                         .await?,
+                    self_service: None,
                 },
             })
         }
@@ -1306,12 +1308,13 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                     requested_by_user_id: &job.requested_by_user_id,
                     policy_name: job.policy_name.as_deref(),
                     job_id: Some(&job.id),
+                    asked: None,
                     now,
                 },
             )
             .await;
             match started {
-                Ok(crate::applications::JobStart::Run(command)) => command,
+                Ok(crate::applications::JobStart::Run(command)) => command.map(|command| *command),
                 // Nothing in it is for the device: skipped, not failed.
                 Ok(crate::applications::JobStart::Skip(reason)) => {
                     transaction

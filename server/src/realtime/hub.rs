@@ -481,6 +481,7 @@ mod tests {
             connection_notification_message: String::new(),
             connection_approval: None,
             connection_reason: String::new(),
+            help_request_id: None,
             viewer_name: "Ada Lovelace".into(),
             session_id: RemoteSessionId::new("one"),
             signaling_token: "token".into(),

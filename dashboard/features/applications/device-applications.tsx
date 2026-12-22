@@ -304,7 +304,7 @@ function RunProgress({ run }: { run: ApplicationRun }) {
       <div>
         <LoaderCircle size={16} className="spin" aria-hidden="true" />
         <strong>{run.summary}</strong>
-        <span>Started {formatRelative(run.created_at)} by {run.policy_name ? `policy “${run.policy_name}”` : run.requested_by}</span>
+        <span>Started {formatRelative(run.created_at)} by {run.policy_name ? `policy “${run.policy_name}”` : run.device_user ?? run.requested_by}</span>
       </div>
       <span>{run.progress ?? "Waiting for the device to start…"}</span>
     </div>

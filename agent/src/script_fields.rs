@@ -555,6 +555,7 @@ mod tests {
             fields,
             parameters: Vec::new(),
             device: None,
+            self_service: None,
         }
     }
 

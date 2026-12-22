@@ -138,6 +138,8 @@ export type ApplicationRun = {
   status: RunStatus;
   progress: string | null;
   requested_by: string;
+  // The device's user who ran it from the tray, for a self-service item.
+  device_user: string | null;
   policy_name: string | null;
   job_id: string | null;
   error: string | null;

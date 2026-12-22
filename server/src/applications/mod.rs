@@ -31,6 +31,7 @@ use self::runs::{Action, NewRun};
 use crate::{
     db::{Executor, tables::Agents},
     http::AppState,
+    support::self_service::Asked,
     time::{DAY_MS, HOUR_MS, now_ms},
 };
 
@@ -223,6 +224,8 @@ pub struct Start<'a> {
     pub requested_by_user_id: &'a str,
     pub policy_name: Option<&'a str>,
     pub job_id: Option<&'a str>,
+    /// The device's user who ran it from the tray.
+    pub asked: Option<&'a Asked>,
     pub now: i64,
 }
 
@@ -248,11 +251,16 @@ pub async fn record_run(
         requested_by_user_id: start.requested_by_user_id,
         policy_name: start.policy_name,
         job_id: start.job_id,
+        device_user: Asked::device_user(start.asked),
         created_at: start.now,
     };
     runs::insert(executor, &run).await?;
     match operation {
-        Ok(operation) => Ok(Some(runs::command(start.run_id, Some(&operation)))),
+        Ok(operation) => Ok(Some(runs::command(
+            start.run_id,
+            Some(&operation),
+            start.asked,
+        ))),
         Err(reason) => {
             runs::fail(executor, start.run_id, &reason, start.now).await?;
             Ok(None)
@@ -263,7 +271,7 @@ pub async fn record_run(
 /// How a job's device starts.
 pub enum JobStart {
     /// The run is recorded; the command for its Agent, if it has one.
-    Run(Option<AgentCommand>),
+    Run(Option<Box<AgentCommand>>),
     /// Nothing in the job is for the device, and why: no run.
     Skip(String),
 }
@@ -304,6 +312,7 @@ pub async fn start_job_run(
             requested_by_user_id: start.requested_by_user_id,
             policy_name: start.policy_name,
             job_id: start.job_id,
+            device_user: None,
             created_at: start.now,
         };
         runs::insert(executor, &run).await?;
@@ -319,7 +328,8 @@ pub async fn start_job_run(
     if let Some(reason) = unusable(executor, start.device_id, &spec).await? {
         return Ok(JobStart::Skip(reason));
     }
-    Ok(JobStart::Run(record_run(executor, start, &spec).await?))
+    let command = record_run(executor, start, &spec).await?;
+    Ok(JobStart::Run(command.map(Box::new)))
 }
 
 /// Whether the device is installing, updating or uninstalling.

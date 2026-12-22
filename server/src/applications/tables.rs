@@ -72,6 +72,7 @@ pub enum ApplicationRuns {
     Summary,
     Request,
     RequestedByUserId,
+    DeviceUser,
     PolicyName,
     JobId,
     Status,

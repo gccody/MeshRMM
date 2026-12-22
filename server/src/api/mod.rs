@@ -4,7 +4,7 @@ mod agent;
 mod agent_rollout;
 mod alerts;
 mod api_tokens;
-mod applications;
+pub(crate) mod applications;
 mod audit_log;
 mod automation;
 mod backups;
@@ -17,6 +17,7 @@ pub(crate) mod enrollment;
 mod events;
 mod files;
 mod handoffs;
+mod help_requests;
 mod instance;
 mod invitations;
 mod jobs;
@@ -45,6 +46,7 @@ mod tags;
 mod terminals;
 mod toolbox;
 mod tools;
+mod tray;
 mod update_rules;
 mod updates;
 mod users;
@@ -101,6 +103,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(custom_field_routes())
         .merge(credential_routes())
         .merge(local_admin_routes())
+        .merge(support_routes())
         .merge(remote_tool_routes())
         .layer(middleware::from_fn_with_state(state, csrf::check))
         // Responses carry account data; browsers and proxies must not keep them.
@@ -607,6 +610,37 @@ fn quick_support_routes() -> Router<AppState> {
             post(quick_support::offer_enrollment),
         )
         .route("/quick-support/{id}/connect", get(quick_support::connect))
+}
+
+/// Help requests from devices' users, and what their trays show.
+fn support_routes() -> Router<AppState> {
+    Router::new()
+        .route("/help-requests", get(help_requests::list))
+        .route("/help-requests/{id}", get(help_requests::get))
+        .route("/help-requests/{id}/claim", post(help_requests::claim))
+        .route("/help-requests/{id}/release", post(help_requests::release))
+        .route("/help-requests/{id}/close", post(help_requests::close))
+        .route(
+            "/help-requests/{id}/screenshot",
+            get(help_requests::screenshot),
+        )
+        .route(
+            "/agents/{id}/help-requests/{request_id}",
+            post(help_requests::report),
+        )
+        .route(
+            "/tray/settings",
+            get(tray::settings).put(tray::update_default),
+        )
+        .route(
+            "/tray/settings/{company_id}",
+            put(tray::update_company).delete(tray::reset_company),
+        )
+        .route("/tray/items", get(tray::items).post(tray::create_item))
+        .route(
+            "/tray/items/{id}",
+            put(tray::update_item).delete(tray::delete_item),
+        )
 }
 
 fn toolbox_routes() -> Router<AppState> {

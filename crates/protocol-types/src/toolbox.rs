@@ -127,6 +127,10 @@ pub struct ScriptRunRequest {
     /// The device it runs on, as the website names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<ScriptDevice>,
+    /// The user who ran it from the tray, if one did. [`RunAs::User`] is
+    /// then that user, whoever is at the console.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_service: Option<crate::SelfServiceRun>,
 }
 
 /// The device a run is on, which the script reads as `MESHRMM_DEVICE_ID`,

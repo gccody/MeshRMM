@@ -90,6 +90,10 @@ MeshRMM is in heavy development and not production ready.
 - [Quick Support](docs/quick-support.md): help someone at a computer that
   isn't enrolled. They enter a one-time code in a portable program that asks
   before each connection and removes itself afterwards. Off by default.
+- [Request help and self-service](docs/request-help.md): users ask for help
+  from the tray, with a screenshot if they like, technicians claim requests
+  from a live queue and connect without a second prompt, and users run the
+  scripts and installs you approved for them.
 - Saved Windows credentials, encrypted on the device, that fill sign-in and
   UAC prompts with one click.
 - [Credential passthrough](docs/credential-passthrough.md): credentials kept
@@ -306,6 +310,8 @@ For developers:
   blackout, notification, approval, restart and Safe Mode
 - [Background mode](docs/background-mode.md): the Session 0 workspace and its
   built-in tools
+- [Request help and self-service](docs/request-help.md): the tray's menu,
+  help requests, and what users may run themselves
 - [Remote terminal](docs/terminal.md): shells in the browser, and how
   their traffic and flow control work
 - [File browser](docs/files.md): browsing and changing a device's files,

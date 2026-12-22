@@ -200,6 +200,7 @@ impl Record {
                         .unwrap_or(0),
                 }),
                 connection_reason: reason.to_owned(),
+                help_request_id: new.help_request_id.map(str::to_owned),
                 viewer_name: meshrmm_protocol_types::session_viewer_name(&new.user.display_name),
                 session_id: RemoteSessionId::new(session_id.as_str()),
                 signaling_token: new_token(),
@@ -503,6 +504,8 @@ pub struct NewSession<'a> {
     /// What the technician's roles let the session do on the device.
     pub grant: SessionGrant,
     pub reason: &'a str,
+    /// The help request it answers, which the technician claimed.
+    pub help_request_id: Option<&'a str>,
     pub actor: Actor,
 }
 
@@ -695,6 +698,23 @@ impl Sessions {
         }
     }
 
+    /// Ends the device's session if it was started from the help request.
+    pub async fn end_for_help_request(
+        &self,
+        state: &AppState,
+        device_id: &str,
+        help_request_id: &str,
+        reason: &'static str,
+    ) -> Result<(), ApiError> {
+        if let Some(session) = self.with(state, &Remote::device(device_id)).await?
+            && let Some(request) = session.handle.current().await
+            && request.help_request_id.as_deref() == Some(help_request_id)
+        {
+            session.handle.expire(reason).await;
+        }
+        Ok(())
+    }
+
     /// Starts a session on the device for the user and asks its Agent to
     /// join. The caller has checked the user may.
     pub async fn create(
@@ -737,6 +757,7 @@ impl Sessions {
                 "start_in_background": new.start_in_background,
                 "grant": new.grant,
                 "reason": reason,
+                "help_request_id": new.help_request_id,
                 "replaced_session_id": replaced,
             }),
         )

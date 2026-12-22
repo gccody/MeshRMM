@@ -217,14 +217,14 @@ pub fn encode_if_changed(
     Ok(Capture::Changed { signature, jpeg })
 }
 
-/// The thumbnail size for a `width` by `height` display: its aspect ratio,
-/// fitted in the [`MAX_WIDTH`] by [`MAX_HEIGHT`] box, never enlarged.
-pub fn scaled_size(width: u32, height: u32) -> (u32, u32) {
+/// The size of the picture of a display: its aspect ratio, fitted in a box,
+/// never enlarged.
+pub fn fitted((width, height): (u32, u32), (max_width, max_height): (u32, u32)) -> (u32, u32) {
     if width == 0 || height == 0 {
         return (0, 0);
     }
     let (width, height) = (u64::from(width), u64::from(height));
-    let (max_width, max_height) = (u64::from(MAX_WIDTH), u64::from(MAX_HEIGHT));
+    let (max_width, max_height) = (u64::from(max_width), u64::from(max_height));
     let (scaled_width, scaled_height) = if width <= max_width && height <= max_height {
         (width, height)
     } else if width * max_height >= height * max_width {
@@ -244,7 +244,7 @@ pub use self::schedule::Thumbnails;
 #[cfg(windows)]
 use self::windows as platform;
 #[cfg(windows)]
-pub use self::windows::{capture_primary_display, follow_input_desktop};
+pub use self::windows::{capture_primary_display, follow_input_desktop, screenshot};
 
 #[cfg(windows)]
 mod windows {
@@ -275,8 +275,11 @@ mod windows {
     use windows::Win32::UI::Shell::SHCreateMemStream;
     use windows::core::w;
 
-    use super::{Capture, Layout, Pixels, Signature, encode_if_changed, scaled_size};
+    use super::{
+        Capture, Layout, MAX_HEIGHT, MAX_WIDTH, Pixels, Signature, encode_if_changed, fitted,
+    };
     use crate::remote::config::ExecutionMode;
+    use crate::remote::support::client::Screenshot;
 
     const JPEG_QUALITY: f32 = 0.7;
 
@@ -305,6 +308,28 @@ mod windows {
     /// Captures the primary display, scaled to the thumbnail size, as a JPEG
     /// unless it looks like `previous`.
     pub fn capture_primary_display(previous: Option<&Signature>) -> anyhow::Result<Capture> {
+        let (pixels, width, height) = grab((MAX_WIDTH, MAX_HEIGHT))?;
+        let (columns, rows) = (width as usize, height as usize);
+        let image = Pixels::new(&pixels, columns, rows, columns * 4, Layout::BGRX)?;
+        encode_if_changed(Signature::of(&image), previous, || {
+            encode_jpeg(&pixels, width, height)
+        })
+    }
+
+    /// The primary display, scaled to fit `size`, for a request for help.
+    pub fn screenshot(size: (u32, u32)) -> anyhow::Result<Screenshot> {
+        let (pixels, width, height) = grab(size)?;
+        Ok(Screenshot {
+            jpeg: encode_jpeg(&pixels, width, height)?,
+            pixels,
+            width,
+            height,
+        })
+    }
+
+    /// The primary display's pixels, scaled to fit `size`, and what size
+    /// that is.
+    fn grab(size: (u32, u32)) -> anyhow::Result<(Vec<u8>, u32, u32)> {
         // Physical pixels. A process that already chose a DPI context gets
         // access denied and keeps it.
         let _ =
@@ -320,17 +345,13 @@ mod windows {
         let bounds = info.rcMonitor;
         let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         anyhow::ensure!(width > 0 && height > 0, "the primary display has no area");
-        let (scaled_width, scaled_height) = scaled_size(width as u32, height as u32);
+        let (scaled_width, scaled_height) = fitted((width as u32, height as u32), size);
         let pixels = capture(
             (bounds.left, bounds.top, width, height),
             scaled_width,
             scaled_height,
         )?;
-        let (width, height) = (scaled_width as usize, scaled_height as usize);
-        let image = Pixels::new(&pixels, width, height, width * 4, Layout::BGRX)?;
-        encode_if_changed(Signature::of(&image), previous, || {
-            encode_jpeg(&pixels, scaled_width, scaled_height)
-        })
+        Ok((pixels, scaled_width, scaled_height))
     }
 
     struct ScreenDc(HDC);
@@ -1149,6 +1170,10 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scaled_size(width: u32, height: u32) -> (u32, u32) {
+        fitted((width, height), (MAX_WIDTH, MAX_HEIGHT))
+    }
 
     #[test]
     fn thumbnails_keep_the_aspect_ratio_inside_the_box() {

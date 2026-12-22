@@ -55,7 +55,7 @@ export function RunHistory({ deviceId, reloadKey }: { deviceId: string; reloadKe
                       {run.reboot_required && <span className="badge badge-warn"><RotateCcw size={11} aria-hidden="true" />Restart needed</span>}
                     </td>
                     <td title={formatDateTime(run.created_at)}>{formatRelative(run.created_at)}</td>
-                    <td>{run.policy_name ? `Policy “${run.policy_name}”` : run.requested_by}{run.job_id && <> · <Link to={`/job?id=${encodeURIComponent(run.job_id)}`}>Job</Link></>}</td>
+                    <td>{run.policy_name ? `Policy “${run.policy_name}”` : run.device_user ? `${run.device_user} on the device` : run.requested_by}{run.job_id && <> · <Link to={`/job?id=${encodeURIComponent(run.job_id)}`}>Job</Link></>}</td>
                   </tr>
                   {open === run.id && <tr><td colSpan={4}><RunDetail run={run} /></td></tr>}
                 </Fragment>

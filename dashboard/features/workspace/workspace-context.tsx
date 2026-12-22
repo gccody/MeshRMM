@@ -5,6 +5,7 @@ import type { AlertFeed } from "../alerts/use-alert-feed";
 import type { JobFeed } from "../automation/use-job-feed";
 import type { useAgentInventory } from "../agents/use-agent-inventory";
 import type { Account, Permission } from "../auth/types";
+import type { HelpFeed } from "../help-requests/use-help-feed";
 import type { useRemoteHandoff } from "../session/use-remote-handoff";
 import type { GeneralSettings } from "../settings/general-settings";
 import type { SettingsDraft } from "../settings/use-settings-draft";
@@ -28,6 +29,8 @@ export type Workspace = {
   jobs: JobFeed;
   // Update events for pages to follow.
   updates: UpdateFeed;
+  // Help requests that haven't ended, and their events.
+  help: HelpFeed;
   remote: ReturnType<typeof useRemoteHandoff>;
   // Whether it deleted the device: the user may cancel, or the server refuse.
   deleteAgent: (agent: Agent) => Promise<boolean>;

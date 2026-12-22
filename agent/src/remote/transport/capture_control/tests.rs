@@ -182,7 +182,10 @@ fn control(
         configured.bits_per_second,
     );
     CaptureControl {
-        grant: SessionGrant::FULL,
+        offer: Offer {
+            background: true,
+            other_users: true,
+        },
         streamer: Arc::new(Mutex::new(Box::new(streamer))),
         slot: Arc::new(LatestFrameSlot::default()),
         control_channel: Arc::new(RTCDataChannel::default()),

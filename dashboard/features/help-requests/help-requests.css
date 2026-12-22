@@ -1,0 +1,8 @@
+/* Help requests: the queue and one request. */
+.help-table td:first-child { width: 48%; }
+.help-table td:first-child .link-button { text-align: left; overflow-wrap: anywhere; }
+.help-table td svg { vertical-align: -2px; }
+.help-message { max-height: 260px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.help-screenshot { width: 100%; margin-top: 12px; display: block; border: 1px solid var(--border); border-radius: var(--radius); }
+.help-screenshot-ask { display: flex; margin-top: 12px; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.help-dialog .dialog-actions { flex-wrap: wrap; }

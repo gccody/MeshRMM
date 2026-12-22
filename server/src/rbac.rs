@@ -119,6 +119,9 @@ macro_rules! permissions {
 // `local_admin_passwords.reveal` is `Company`: it reveals and rotates one
 // device's password at a time. `local_admin_passwords.manage` is `Instance`:
 // a policy can cover every device. `updates.block` is likewise `Instance`.
+// `help_requests.*` are `Company`: a request is one device's. `tray.manage`
+// is `Instance`: its default settings and self-service items can cover every
+// device.
 permissions! {
     DevicesView = "devices.view", Company: "See devices, their status and inventory.",
     DevicesEdit = "devices.edit", Company: "Add and remove devices' tags, edit their notes, and set their custom field values, one device or many.",
@@ -171,6 +174,10 @@ permissions! {
     AlertsView = "alerts.view", Company: "See alerts and the rules that raise them.",
     AlertsRespond = "alerts.respond", Company: "Acknowledge and resolve alerts.",
     AlertsManage = "alerts.manage", Instance: "Create, edit and delete alert rules and notification channels.",
+    HelpRequestsView = "help_requests.view", Company: "See the help requests users send from their devices' tray, without their screenshots.",
+    HelpRequestsRespond = "help_requests.respond", Company: "Claim, release and close help requests. Connecting from a claimed request also needs sessions.connect, and doesn't ask the user again.",
+    HelpRequestsScreenshots = "help_requests.screenshots", Company: "See the screenshots users send with their help requests. Each view is recorded in the audit log.",
+    TrayManage = "tray.manage", Instance: "Change what devices' tray shows, and choose the scripts and applications users may run from it, including as SYSTEM or root.",
     ReportsView = "reports.view", Company: "See report templates, schedules and generated reports, and run and download reports.",
     ReportsManage = "reports.manage", Instance: "Create, edit, run and delete report schedules and choose who they are emailed to, and delete generated reports.",
     UsersManage = "users.manage", Instance: "Invite, disable and remove users and assign their roles.",

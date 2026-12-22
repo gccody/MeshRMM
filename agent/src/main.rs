@@ -155,6 +155,7 @@ fn main() -> anyhow::Result<()> {
                 logging::flush();
                 return result;
             }
+            ["--support"] => return remote::linux::support_window::launch(),
             ["--session-helper"] => {
                 let result = remote::run_session_helper();
                 if let Err(error) = &result {

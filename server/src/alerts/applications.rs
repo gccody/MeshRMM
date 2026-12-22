@@ -283,6 +283,7 @@ mod tests {
             progress: None,
             requested_by: "Ann".into(),
             requested_by_user_id: "u".into(),
+            device_user: None,
             policy_name: None,
             job_id: None,
             error: None,

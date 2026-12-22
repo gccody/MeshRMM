@@ -17,7 +17,8 @@ there.
 - **Audio.** ScreenCaptureKit captures the Mac's system audio, from macOS 13;
   on macOS 12 sessions have no audio.
 - **Clipboard, file transfer and chat.** The Agent keeps a menu bar item
-  while a user is signed in. During a session it opens the chat, which also
+  while a user is signed in, whose menu asks for [help and runs self-service
+  items](request-help.md). During a session a click opens the chat, which also
   opens by itself for the technician's messages. Files dropped on the remote
   view are dragged onto the app at the drop point; see
   [Files](remote-sessions.md#files).

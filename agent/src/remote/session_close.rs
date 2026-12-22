@@ -357,6 +357,14 @@ fn same_logon(recorded: Option<&Logon>, current: &Logon) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The session on the console and the logon ID of the user signed in there.
+#[cfg(windows)]
+pub(crate) fn console_logon() -> Option<(u32, u64)> {
+    resolve_logon(&DesktopSession::Console)
+        .ok()
+        .map(|logon| (logon.session, logon.logon_id))
+}
+
 #[cfg(windows)]
 fn resolve_logon(target: &DesktopSession) -> anyhow::Result<Logon> {
     user_session(target).map(|(logon, _)| logon)

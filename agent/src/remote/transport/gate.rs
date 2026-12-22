@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use meshrmm_protocol::{
-    Direction, Display, FileMessage, SessionCapability, SessionGrant, SessionMessage,
+    DesktopSession, Direction, Display, FileMessage, SessionCapability, SessionGrant,
+    SessionMessage,
 };
 use tokio::sync::mpsc;
 
@@ -71,13 +72,29 @@ impl Gate {
     }
 }
 
-/// The displays to offer the viewer: the background desktop only when the
-/// session may show it. A display that is not offered cannot be selected.
-pub(super) fn offered_displays(grant: SessionGrant, mut displays: Vec<Display>) -> Vec<Display> {
-    displays.retain(|display| {
-        grant.background || display.id != meshrmm_protocol::BACKGROUND_DISPLAY_ID
-    });
-    displays
+/// Which of the device's displays a connection offers the viewer. A display
+/// that is not offered cannot be selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Offer {
+    /// The background desktop, only when the session may show it.
+    pub(super) background: bool,
+    /// Those of users who aren't at the console, unless the session runs
+    /// because of the console user's help request, which speaks for no other
+    /// user.
+    pub(super) other_users: bool,
+}
+
+impl Offer {
+    pub(super) fn of(self, mut displays: Vec<Display>) -> Vec<Display> {
+        displays.retain(|display| {
+            if display.id == meshrmm_protocol::BACKGROUND_DISPLAY_ID {
+                self.background
+            } else {
+                self.other_users || display.session == DesktopSession::Console
+            }
+        });
+        displays
+    }
 }
 
 /// Refusals waiting for the viewer. One that asks for more at once is not
@@ -230,29 +247,39 @@ mod tests {
     }
 
     #[test]
-    fn the_background_desktop_is_offered_only_when_granted() {
-        let displays = || {
-            [BACKGROUND_DISPLAY_ID, meshrmm_protocol::DisplayId(1)]
-                .map(|id| Display {
-                    session: meshrmm_protocol::DesktopSession::Console,
-                    id,
-                    name: String::new(),
-                    x: 0,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                    primary: true,
-                })
-                .to_vec()
+    fn only_the_displays_a_session_may_show_are_offered() {
+        let rdp = DesktopSession::Rdp {
+            id: 3,
+            user: "bob".into(),
         };
-        let control = SessionGrant {
-            background: false,
-            ..SessionGrant::FULL
+        let displays = [
+            (DesktopSession::Console, meshrmm_protocol::DisplayId(1)),
+            (DesktopSession::Background, BACKGROUND_DISPLAY_ID),
+            (rdp, meshrmm_protocol::DisplayId(3)),
+        ]
+        .map(|(session, id)| Display {
+            session,
+            id,
+            name: String::new(),
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            primary: true,
+        });
+        let offered = |background, other_users| {
+            Offer {
+                background,
+                other_users,
+            }
+            .of(displays.to_vec())
+            .iter()
+            .map(|display| display.id.0)
+            .collect::<Vec<_>>()
         };
-        let offered = offered_displays(control, displays());
-        assert_eq!(offered.len(), 1);
-        assert_ne!(offered[0].id, BACKGROUND_DISPLAY_ID);
-        assert_eq!(offered_displays(SessionGrant::FULL, displays()).len(), 2);
+        assert_eq!(offered(true, true), [1, BACKGROUND_DISPLAY_ID.0, 3]);
+        assert_eq!(offered(false, true), [1, 3]);
+        assert_eq!(offered(false, false), [1]);
     }
 
     #[test]

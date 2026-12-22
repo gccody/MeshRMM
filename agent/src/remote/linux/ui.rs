@@ -212,6 +212,18 @@ pub(crate) fn restart_notice(summary: &str, body: &str, urgent: bool) -> anyhow:
     Notice::show(summary, body, urgent, &[], None)
 }
 
+/// Tells the user how their request for help or a self-service item goes,
+/// in place of what they were told before.
+pub(crate) fn support_notice(title: &str, text: &str) -> anyhow::Result<()> {
+    static SHOWN: Mutex<Option<Notice>> = Mutex::new(None);
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    // First: GNOME doesn't pop up a notification that waits for one on
+    // screen that is closed.
+    *shown = None;
+    *shown = Some(Notice::show(title, text, false, &[], None)?);
+    Ok(())
+}
+
 /// The banner and chat of a remote session.
 pub(crate) struct SessionIndicator {
     viewer_name: String,

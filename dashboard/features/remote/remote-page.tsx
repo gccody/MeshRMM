@@ -27,16 +27,17 @@ const checking = () => "checking" as const;
 
 // `/remote?id=…`, with `&mode=background` for the background desktop: a
 // device's screen in this tab, the browser's own viewer. The session ends
-// when the tab closes.
+// when the tab closes. `&request=…` is the claimed help request it answers.
 export function RemotePage() {
   const [searchParams] = useSearchParams();
   const deviceId = searchParams.get("id") ?? "";
   const background = searchParams.get("mode") === "background";
+  const helpRequestId = searchParams.get("request") ?? undefined;
   const { inventory } = useWorkspace();
   const agent = useDevice(inventory.devices, deviceId);
   if (inventory.hasData && !agent) return <NotFound title="Device not found" text="It may have been deleted." to="/" back="Back to devices" />;
   if (!agent) return <Loading label="Loading the device…" />;
-  return <Remote key={agent.id} agent={agent} background={background} backTo={`/device?id=${encodeURIComponent(agent.id)}`} backLabel={agent.name} />;
+  return <Remote key={agent.id} agent={agent} background={background} helpRequestId={helpRequestId} backTo={`/device?id=${encodeURIComponent(agent.id)}`} backLabel={agent.name} />;
 }
 
 // `/support-remote?id=…`: the same for a Quick Support session's computer.
@@ -72,14 +73,14 @@ const Loading = ({ label }: { label: string }) => (
   <div className="empty-state compact"><LoaderCircle size={22} className="spin" aria-hidden="true" /><strong>{label}</strong></div>
 );
 
-function Remote({ agent, background, backTo, backLabel }: { agent: RemoteTarget; background: boolean; backTo: string; backLabel: string }) {
+function Remote({ agent, background, helpRequestId, backTo, backLabel }: { agent: RemoteTarget; background: boolean; helpRequestId?: string; backTo: string; backLabel: string }) {
   const { account, setPageTitle } = useWorkspace();
   // Why this browser can't be a viewer, or null when it can.
   const support = useSyncExternalStore<string | null>(subscribeNever, browserSupport, checking);
   // Each Connect starts a session of its own.
   const [request, setRequest] = useState<Request | null>(null);
   const [asking, setAsking] = useState(false);
-  const approval = account.connection_approval;
+  const approval = account.connection_approval && !helpRequestId;
   const { name, connected } = agent;
 
   useEffect(() => {
@@ -109,7 +110,7 @@ function Remote({ agent, background, backTo, backLabel }: { agent: RemoteTarget;
     <>
       {request ? (
         <Suspense fallback={<div className="remote-loading"><LoaderCircle size={18} className="spin" aria-hidden="true" />Loading the viewer…</div>}>
-          <RemoteView key={`${request.attempt}:${background}`} agent={agent} background={background} reason={request.reason} back={back} onConnectAgain={connect} />
+          <RemoteView key={`${request.attempt}:${background}`} agent={agent} background={background} reason={request.reason} helpRequestId={helpRequestId} back={back} onConnectAgain={connect} />
         </Suspense>
       ) : (
         <div className="remote-page">

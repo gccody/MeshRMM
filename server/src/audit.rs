@@ -185,6 +185,28 @@ impl<'a> Target<'a> {
         }
     }
 
+    pub fn help_request(id: &'a str) -> Self {
+        Self {
+            kind: "help_request",
+            id,
+        }
+    }
+
+    /// The default's `id` is `default`, a company's own its company's.
+    pub fn tray_settings(id: &'a str) -> Self {
+        Self {
+            kind: "tray_settings",
+            id,
+        }
+    }
+
+    pub fn self_service_item(id: &'a str) -> Self {
+        Self {
+            kind: "self_service_item",
+            id,
+        }
+    }
+
     pub fn automation_policy(id: &'a str) -> Self {
         Self {
             kind: "automation_policy",

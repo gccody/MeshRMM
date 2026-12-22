@@ -38,6 +38,7 @@ type Props = {
   agent: RemoteTarget;
   background: boolean;
   reason: string;
+  helpRequestId?: string;
   back: ReactNode;
   onConnectAgain: () => void;
 };
@@ -47,9 +48,9 @@ const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve,
 // Starts the session: a handoff, which this browser redeems as its viewer.
 // A session this browser left a moment ago, by reloading, may still be
 // ending, so a device that is busy is asked again twice.
-async function openSession(authorizedFetch: AuthorizedFetch, target: Pick<RemoteTarget, "id" | "support">, background: boolean, reason: string): Promise<SessionBootstrap> {
+async function openSession(authorizedFetch: AuthorizedFetch, target: Pick<RemoteTarget, "id" | "support">, background: boolean, reason: string, helpRequestId?: string): Promise<SessionBootstrap> {
   for (let attempt = 1; ; attempt += 1) {
-    const handoff = await requestHandoff(authorizedFetch, target, background, reason);
+    const handoff = await requestHandoff(authorizedFetch, target, background, reason, helpRequestId);
     try {
       return await redeemHandoff(handoff.handoff_token);
     } catch (error) {
@@ -61,10 +62,10 @@ async function openSession(authorizedFetch: AuthorizedFetch, target: Pick<Remote
 
 // One session with the device, from its handoff to its end; the page keys
 // it so that Connect again starts another.
-export default function RemoteView({ agent, background, reason, back, onConnectAgain }: Props) {
+export default function RemoteView({ agent, background, reason, helpRequestId, back, onConnectAgain }: Props) {
   const { authorizedFetch } = useWorkspace();
   const { id, name: deviceName, support } = agent;
-  const [session] = useState(() => new RemoteSession({ open: () => openSession(authorizedFetch, { id, support }, background, reason), deviceName }));
+  const [session] = useState(() => new RemoteSession({ open: () => openSession(authorizedFetch, { id, support }, background, reason, helpRequestId), deviceName }));
   const endTimer = useRef<number | undefined>(undefined);
   useEffect(() => {
     window.clearTimeout(endTimer.current);

@@ -358,6 +358,10 @@ pub async fn update_script(
     .await?;
     let row = toolbox::visible_script(&mut transaction, &user, &id).await?;
     transaction.commit().await?;
+    if input.shared {
+        // Its language decides which devices are offered it.
+        state.support.wake();
+    }
     Ok(match row {
         Some(row) => Json(script_view(row, &user, true)).into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
@@ -382,13 +386,29 @@ async fn refuse_if_policies_use(
             "The alert rule “{first}” runs this script. Change or delete it first."
         ))
         .with_code("script_in_use")),
+        None => refuse_if_self_service_uses(executor, script_id).await,
+    }
+}
+
+/// Self-service items run shared scripts only too.
+async fn refuse_if_self_service_uses(
+    executor: &mut impl crate::db::Executor,
+    script_id: &str,
+) -> Result<(), ApiError> {
+    let items = crate::support::self_service::script_values(executor, script_id).await?;
+    match items.first() {
+        Some((first, _)) => Err(ApiError::conflict(format!(
+            "The self-service item \u{201c}{first}\u{201d} runs this script. Change or delete it first."
+        ))
+        .with_code("script_in_use")),
         None => Ok(()),
     }
 }
 
-/// Policies and alert rules keep values for a shared script's parameters,
-/// so a change to the parameters that leaves any of them without what the
-/// script needs, or with a value it no longer takes, is refused.
+/// Policies, alert rules and self-service items keep values for a shared
+/// script's parameters, so a change to the parameters that leaves any of
+/// them without what the script needs, or with a value it no longer takes,
+/// is refused.
 async fn refuse_if_saved_values_break(
     executor: &mut impl crate::db::Executor,
     script_id: &str,
@@ -404,6 +424,12 @@ async fn refuse_if_saved_values_break(
             .await?
             .into_iter()
             .map(|(name, values)| (format!("alert rule \u{201c}{name}\u{201d}"), values)),
+    );
+    users.extend(
+        crate::support::self_service::script_values(executor, script_id)
+            .await?
+            .into_iter()
+            .map(|(name, values)| (format!("self-service item \u{201c}{name}\u{201d}"), values)),
     );
     for (user, values) in users {
         if let Err(problem) = crate::script_parameters::check_saved(parameters, values) {

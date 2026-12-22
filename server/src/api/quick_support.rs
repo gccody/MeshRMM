@@ -294,6 +294,7 @@ pub async fn handoff(
         &actor.user.id,
         false,
         reason,
+        None,
     )
     .await?;
     audit::record(

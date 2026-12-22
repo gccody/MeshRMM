@@ -668,6 +668,7 @@ async fn start_attempt(
                     run_as,
                     timeout_seconds: script.timeout_seconds,
                     job_id: None,
+                    device_user: None,
                     created_at: now,
                 },
             )
@@ -732,6 +733,7 @@ async fn start_attempt(
                         fields,
                         parameters,
                         device,
+                        self_service: None,
                     },
                 },
             }

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use meshrmm_protocol::{
-    FileDeliveryDestination, FileDeliveryRequest, RunAs, ScriptRunReport, ScriptRunRequest,
+    FileDeliveryDestination, FileDeliveryRequest, ScriptRunReport, ScriptRunRequest,
     ScriptRunStatus,
 };
 use windows::Win32::Foundation::{
@@ -58,10 +58,11 @@ pub(super) fn execute_script(
     run: &ScriptRunRequest,
     variables: &[(String, String)],
 ) -> ScriptRunReport {
-    let user = match run.run_as {
-        RunAs::User => signed_in_user(mode),
-        RunAs::System => None,
-    };
+    let user =
+        match super::shared::run_as(run, || signed_in_user(mode), |id| user_with_id(mode, id)) {
+            Ok(user) => user,
+            Err(report) => return report,
+        };
     let ran_as = user
         .as_ref()
         .map_or_else(own_account, |user| user.name.clone());
@@ -180,16 +181,26 @@ impl UserLogon {
 /// Desktop session. `None` when nobody is, or when the Agent runs for
 /// development without the right to act for other users.
 pub(crate) fn signed_in_user(mode: ExecutionMode) -> Option<UserLogon> {
-    if mode == ExecutionMode::Console {
-        return None;
-    }
-    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    signed_in_users(mode).next()
+}
+
+/// The user with this SID, while they are signed in and connected.
+fn user_with_id(mode: ExecutionMode, sid: &str) -> Option<UserLogon> {
+    signed_in_users(mode).find(|user| user.sid == sid)
+}
+
+/// The users signed in to a connected session, the console's first.
+fn signed_in_users(mode: ExecutionMode) -> impl Iterator<Item = UserLogon> {
     let mut sessions = Vec::new();
-    if console != u32::MAX {
-        sessions.push(console);
+    // A console Agent already runs as the user.
+    if mode != ExecutionMode::Console {
+        let console = unsafe { WTSGetActiveConsoleSessionId() };
+        if console != u32::MAX {
+            sessions.push(console);
+        }
+        sessions.extend(active_sessions().into_iter().filter(|&id| id != console));
     }
-    sessions.extend(active_sessions().into_iter().filter(|&id| id != console));
-    sessions.into_iter().find_map(|session| {
+    sessions.into_iter().filter_map(|session| {
         let mut token = HANDLE::default();
         unsafe { WTSQueryUserToken(session, &mut token) }.ok()?;
         let token = OwnedHandle(token);
@@ -239,7 +250,7 @@ fn user_logon(token: OwnedHandle) -> anyhow::Result<UserLogon> {
 }
 
 /// The token's account as `DOMAIN\name`, and its SID as a string.
-fn token_account(token: &OwnedHandle) -> anyhow::Result<(String, String)> {
+pub(crate) fn token_account(token: &OwnedHandle) -> anyhow::Result<(String, String)> {
     let mut length = 0;
     let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut length) };
     anyhow::ensure!(length > 0, "Windows reported no token user");

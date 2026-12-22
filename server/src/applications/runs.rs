@@ -16,6 +16,7 @@ use crate::{
         self, Database, Executor,
         tables::{Agents, Users},
     },
+    support::self_service::Asked,
     time::{MINUTE_MS, SECOND_MS},
 };
 
@@ -98,6 +99,8 @@ pub struct NewRun<'a> {
     pub requested_by_user_id: &'a str,
     pub policy_name: Option<&'a str>,
     pub job_id: Option<&'a str>,
+    /// The device's user who ran it from the tray.
+    pub device_user: Option<&'a str>,
     pub created_at: i64,
 }
 
@@ -131,6 +134,7 @@ pub async fn insert(executor: &mut impl Executor, run: &NewRun<'_>) -> db::Resul
                     ApplicationRuns::RequestedByUserId,
                     ApplicationRuns::PolicyName,
                     ApplicationRuns::JobId,
+                    ApplicationRuns::DeviceUser,
                     ApplicationRuns::CreatedAt,
                 ])
                 .values_panic([
@@ -146,6 +150,7 @@ pub async fn insert(executor: &mut impl Executor, run: &NewRun<'_>) -> db::Resul
                     run.requested_by_user_id.into(),
                     run.policy_name.into(),
                     run.job_id.into(),
+                    run.device_user.into(),
                     run.created_at.into(),
                 ])
                 .to_owned(),
@@ -155,12 +160,17 @@ pub async fn insert(executor: &mut impl Executor, run: &NewRun<'_>) -> db::Resul
 }
 
 /// The command that asks the Agent for the run.
-pub fn command(id: &str, operation: Option<&ApplicationOperation>) -> AgentCommand {
+pub fn command(
+    id: &str,
+    operation: Option<&ApplicationOperation>,
+    asked: Option<&Asked>,
+) -> AgentCommand {
     match operation {
         Some(operation) => AgentCommand::RunApplications {
             run: ApplicationRunRequest {
                 run_id: id.to_owned(),
                 operation: operation.clone(),
+                self_service: asked.map(|asked| asked.run.clone()),
             },
         },
         None => AgentCommand::ScanApplications {
@@ -230,11 +240,14 @@ pub struct Run {
     pub summary: String,
     pub status: String,
     pub progress: Option<String>,
-    /// Who asked for it, or whose access the policy ran with.
+    /// Who asked for it, or whose access the policy or self-service item ran
+    /// with.
     pub requested_by: String,
     #[serde(skip)]
     pub requested_by_user_id: String,
     pub policy_name: Option<String>,
+    /// The device's user who ran it from the tray.
+    pub device_user: Option<String>,
     pub job_id: Option<String>,
     pub error: Option<String>,
     /// How many of its applications were done, had nothing to do, were
@@ -262,6 +275,7 @@ struct RunRow {
     requested_by: Option<String>,
     requested_by_user_id: String,
     policy_name: Option<String>,
+    device_user: Option<String>,
     job_id: Option<String>,
     error: Option<String>,
     succeeded: i64,
@@ -292,6 +306,7 @@ impl RunRow {
             progress: self.progress,
             requested_by_user_id: self.requested_by_user_id,
             policy_name: self.policy_name,
+            device_user: self.device_user,
             job_id: self.job_id,
             error: self.error,
             succeeded: self.succeeded,
@@ -326,6 +341,7 @@ fn select() -> sea_query::SelectStatement {
         .columns([
             (ApplicationRuns::Table, ApplicationRuns::RequestedByUserId),
             (ApplicationRuns::Table, ApplicationRuns::PolicyName),
+            (ApplicationRuns::Table, ApplicationRuns::DeviceUser),
             (ApplicationRuns::Table, ApplicationRuns::JobId),
             (ApplicationRuns::Table, ApplicationRuns::Error),
             (ApplicationRuns::Table, ApplicationRuns::Succeeded),
