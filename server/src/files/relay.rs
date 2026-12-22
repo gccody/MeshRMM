@@ -21,6 +21,10 @@
 //! A browser that sends nothing for [`Timeouts::stall`](super::Timeouts)
 //! has left, as one whose body breaks off has, and the Agent keeps its
 //! partial file for a resume.
+//!
+//! A transfer ends when its user could no longer start it: they signed out,
+//! were disabled, lost a permission it needs, or the device moved out of
+//! their reach.
 use std::{
     sync::{
         Arc,
@@ -39,19 +43,21 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use meshrmm_protocol_types::{
     AgentCommand, FILE_STREAM_CHUNK_BYTES, FileDownloadKind, FileStreamControl, FileStreamEvent,
-    FileTransfer, FileTransferRequest, FileVersion,
+    FileTransfer, FileTransferRequest, FileVersion, RunAs,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use super::{
-    Download, Files, Progress, ProgressState, TransferClaim, Upload, agent_error, device_offline,
-    transfer_limit,
+    Download, Files, Progress, ProgressState, TransferClaim, Upload, account_permission,
+    agent_error, device_offline, transfer_limit,
 };
 use crate::{
     audit::{self, Target},
+    auth::{accounts::Lost, session::Credential},
     http::{ApiError, AppState},
+    rbac::Permission,
 };
 
 /// How long the Agent gets to save an upload's last pieces.
@@ -133,7 +139,7 @@ async fn connect_agent(
     state: &AppState,
     claim: &mut TransferClaim,
     device_id: &str,
-    run_as: meshrmm_protocol_types::RunAs,
+    run_as: RunAs,
     transfer: FileTransfer,
 ) -> Result<WebSocket, ApiError> {
     let command = AgentCommand::FileTransfer {
@@ -158,6 +164,41 @@ async fn connect_agent(
             .with_code("device_timeout")),
         },
         () = offline.cancelled() => Err(disconnected()),
+    }
+}
+
+/// Returns once the transfer has to end, because `credential` no longer
+/// allows it. A transfer under way counts as its user's activity, as the
+/// website's questions about its progress do.
+async fn access_lost(
+    state: &AppState,
+    credential: &Credential,
+    needed: Permission,
+    run_as: RunAs,
+    device_id: &str,
+) -> Lost {
+    let needed: Vec<Permission> = std::iter::once(needed)
+        .chain(account_permission(run_as))
+        .collect();
+    credential.lost(state, &needed, device_id, || true).await
+}
+
+fn lost_error(lost: Lost) -> ApiError {
+    match lost {
+        Lost::SignedOut => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "you were signed out during the transfer; sign in again",
+        )
+        .with_code("unauthenticated"),
+        Lost::PermissionRemoved => {
+            ApiError::forbidden("you may no longer transfer files with this device")
+                .with_code("permission_denied")
+        }
+        Lost::Unknown => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the server couldn't check your permissions; try again in a moment",
+        )
+        .with_code("access_unknown"),
     }
 }
 
@@ -194,6 +235,7 @@ fn disposition(name: &str) -> HeaderValue {
 /// asks, or the archive.
 pub async fn download(
     state: &AppState,
+    credential: Credential,
     download: Download,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -327,7 +369,7 @@ pub async fn download(
     // One piece waits for the browser at a time.
     let (pieces, taken) = mpsc::channel(1);
     let completed = Arc::new(AtomicBool::new(false));
-    tokio::spawn(sending.run(pieces, completed.clone()));
+    tokio::spawn(sending.run(credential, pieces, completed.clone()));
     let body = futures_util::stream::unfold(Some(taken), move |taken| {
         let completed = completed.clone();
         async move {
@@ -452,10 +494,25 @@ impl Sending {
     /// [`Timeouts::stall`](super::Timeouts), like one that keeps its
     /// connection open but stopped reading, has left: the transfer ends,
     /// freeing its place and the Agent's socket.
-    async fn run(mut self, body: mpsc::Sender<Piece>, completed: Arc<AtomicBool>) {
+    /// The transfer also ends once `credential` no longer allows it.
+    async fn run(
+        mut self,
+        credential: Credential,
+        body: mpsc::Sender<Piece>,
+        completed: Arc<AtomicBool>,
+    ) {
         let stall = self.state.files.timeouts().stall;
+        let (state, device_id) = (self.state.clone(), self.download.device_id.clone());
+        let mut lost = std::pin::pin!(access_lost(
+            &state,
+            &credential,
+            Permission::FilesBrowse,
+            self.download.run_as,
+            &device_id,
+        ));
         loop {
             let piece = tokio::select! {
+                lost = &mut lost => Some(self.fail(lost_error(lost).message())),
                 piece = self.next() => piece,
                 // The browser went away; dropping records it.
                 () = body.closed() => return,
@@ -470,7 +527,16 @@ impl Sending {
                 let _ = tokio::time::timeout(stall, body.send(piece)).await;
                 return;
             }
-            match tokio::time::timeout(stall, body.send(piece)).await {
+            let sent = tokio::select! {
+                sent = tokio::time::timeout(stall, body.send(piece)) => sent,
+                // The browser, which hasn't taken the last piece, sees the
+                // response break off.
+                lost = &mut lost => {
+                    let _ = self.fail(lost_error(lost).message());
+                    return;
+                }
+            };
+            match sent {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => return,
                 Err(_) => {
@@ -624,8 +690,28 @@ pub async fn record(
 }
 
 /// `PUT /v1/file-uploads/{id}`: sends `body`, the upload's bytes from
-/// `offset`, to the device. Returns how many bytes its partial file holds.
+/// `offset`, to the device, for as long as `credential` allows it. Returns
+/// how many bytes its partial file holds.
 pub async fn upload(
+    state: &AppState,
+    credential: &Credential,
+    upload: &Upload,
+    offset: u64,
+    body: Body,
+) -> Result<u64, ApiError> {
+    tokio::select! {
+        received = send_upload(state, upload, offset, body) => received,
+        lost = access_lost(
+            state,
+            credential,
+            Permission::FilesManage,
+            upload.run_as,
+            &upload.device_id,
+        ) => Err(lost_error(lost)),
+    }
+}
+
+async fn send_upload(
     state: &AppState,
     upload: &Upload,
     offset: u64,

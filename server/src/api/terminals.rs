@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     agents::{self, parse_id},
-    auth::{Authorized, SignedIn, session},
+    auth::{
+        Authorized, SignedIn,
+        session::{self, Credential},
+    },
     http::{ApiError, AppState, JsonBody, client_ip::ClientIp},
     settings,
     terminals::{
@@ -149,6 +152,7 @@ pub async fn connect(
     }
     let id = parse_id(&id, "terminal")?;
     let token = session::token(&headers).expect("an authorized request has a session cookie");
+    let credential = Credential::session(token, ip);
     let (claim, requested, agent) = state
         .terminals
         .claim_browser(&id, &actor.user.id)
@@ -167,7 +171,7 @@ pub async fn connect(
         .await?;
     Ok(upgrade
         .max_message_size(MAX_SOCKET_MESSAGE_BYTES)
-        .on_upgrade(move |socket| relay::serve(state, claim, requested, agent, token, ip, socket)))
+        .on_upgrade(move |socket| relay::serve(state, claim, requested, agent, credential, socket)))
 }
 
 /// `GET /v1/agents/{id}/terminals/{terminal_id}`: the Agent's socket for a

@@ -24,7 +24,6 @@
 //!
 //! [`TERMINAL_WINDOW_BYTES`]: meshrmm_protocol_types::TERMINAL_WINDOW_BYTES
 use std::{
-    net::IpAddr,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
@@ -44,11 +43,7 @@ use tokio::sync::oneshot;
 use super::{Claim, Requested, permission};
 use crate::{
     audit::{self, Target},
-    auth::{
-        Authorized,
-        accounts::{ACCESS_RECHECK, DueCheck},
-        session,
-    },
+    auth::{accounts::Lost, session::Credential},
     http::AppState,
     realtime::{SEND_TIMEOUT, Unsent},
     settings,
@@ -181,15 +176,14 @@ impl Shared {
 }
 
 /// Serves the browser's socket of `requested`, whose user signed in with
-/// the session `token` from `ip`. `agent` brings the Agent's socket. The
+/// `credential`. `agent` brings the Agent's socket. The
 /// terminal is forgotten when `claim` drops, however this ends.
 pub async fn serve(
     state: AppState,
     claim: Claim,
     requested: Requested,
     agent: oneshot::Receiver<WebSocket>,
-    token: String,
-    ip: IpAddr,
+    credential: Credential,
     mut browser: WebSocket,
 ) {
     let _claim = claim;
@@ -245,8 +239,7 @@ pub async fn serve(
                 agent,
                 resize,
                 idle,
-                &token,
-                ip,
+                &credential,
                 &mut outcome,
             )
             .await
@@ -347,8 +340,7 @@ async fn relay(
     agent: WebSocket,
     resize: Option<TerminalControl>,
     idle: Duration,
-    token: &str,
-    ip: IpAddr,
+    credential: &Credential,
     outcome: &mut Outcome,
 ) -> End {
     let (mut browser_tx, mut browser_rx) = browser.split();
@@ -370,7 +362,7 @@ async fn relay(
             end = upstream(&mut browser_rx, &mut agent_tx, &shared, timeouts) => end,
             end = downstream(&mut agent_rx, &mut browser_tx, &shared, outcome, timeouts) => end,
             end = idle_timer(&shared, idle) => end,
-            end = access(state, token, ip, requested, &shared) => end,
+            end = access(state, credential, requested, &shared) => end,
         }
     }
     .await;
@@ -578,57 +570,20 @@ async fn idle_timer(shared: &Shared, idle: Duration) -> End {
 /// work in a terminal stays signed in.
 async fn access(
     state: &AppState,
-    token: &str,
-    ip: IpAddr,
+    credential: &Credential,
     requested: &Requested,
     shared: &Shared,
 ) -> End {
-    let needed = permission(requested.run_as);
-    let mut changes = state.presence.access_changes();
-    let mut recheck = tokio::time::interval(ACCESS_RECHECK);
-    recheck.tick().await;
-    let mut due = DueCheck::default();
-    loop {
-        tokio::select! {
-            // The sender lives in the state, so this never fails.
-            Ok(()) = changes.changed() => due.begin(),
-            () = due.wait() => {}
-            _ = recheck.tick() => {}
-        }
-        let typed = shared.typed.swap(false, Ordering::Relaxed);
-        let allowed = async {
-            let signed_in = session::load(state, token, ip, typed).await;
-            let authorized = match signed_in {
-                Ok(signed_in) => Authorized::new(signed_in).map_err(|_| End::SignedOut)?,
-                Err(error) if error.status().is_server_error() => return Ok(false),
-                Err(_) => return Err(End::SignedOut),
-            };
-            if !authorized.has(needed) {
-                return Err(End::PermissionRemoved);
-            }
-            if authorized.everywhere(needed) {
-                return Ok(true);
-            }
-            // The device may have moved out of the user's companies.
-            match authorized
-                .require_device(&mut &state.database, needed, &requested.device_id)
-                .await
-            {
-                Ok(()) => Ok(true),
-                Err(error) if error.status().is_server_error() => Ok(false),
-                Err(_) => Err(End::PermissionRemoved),
-            }
-        };
-        match due.within(allowed).await {
-            Some(Ok(true)) => {
-                due.answered();
-            }
-            // A database outage doesn't sign anyone out, unless a change
-            // just before it may have.
-            Some(Ok(false)) | None if due.overdue() => return End::AccessUnknown,
-            Some(Ok(false)) | None => due.failed(),
-            Some(Err(end)) => return end,
-        }
+    let needed = [permission(requested.run_as)];
+    let lost = credential
+        .lost(state, &needed, &requested.device_id, || {
+            shared.typed.swap(false, Ordering::Relaxed)
+        })
+        .await;
+    match lost {
+        Lost::SignedOut => End::SignedOut,
+        Lost::PermissionRemoved => End::PermissionRemoved,
+        Lost::Unknown => End::AccessUnknown,
     }
 }
 

@@ -11,8 +11,8 @@ use axum::{
 };
 use bytes::Bytes;
 use common::{
-    Agent, App, Browser, Server, Ws, apps_with, audit_events, receive_json, send_json, set_up,
-    user_with, ws,
+    Agent, App, Browser, Server, Ws, add_role, add_user, apps_with, audit_events, receive_json,
+    send_json, set_up, user_with, ws,
 };
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
@@ -1761,6 +1761,180 @@ async fn downloads_whose_browser_stops_reading_end() {
             "{name}: the reading outlasted the limit"
         );
         assert_eq!(progress(&admin, &url).await["state"], "done", "{name}");
+        app.finish().await;
+    }
+}
+
+/// Starts fetching the download at `url`, whose device has sent only its
+/// first bytes, and returns how its body ends and the Agent's socket.
+async fn half_downloaded(
+    app: &App,
+    server: &Server,
+    agent: &Agent,
+    control: &mut Ws,
+    request: Request<Body>,
+) -> (tokio::task::JoinHandle<Result<(), String>>, Ws) {
+    let response = respond(app, request);
+    let (_, mut socket) = next_transfer(server, agent, control).await;
+    event(&mut socket, json!({ "type": "begin", "size": 1000 })).await;
+    send(&mut socket, Message::Binary(Bytes::from_static(b"abc"))).await;
+    let response = response.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = tokio::spawn(async move {
+        let ended = response.into_body().collect().await;
+        ended.map(|_| ()).map_err(|error| error.to_string())
+    });
+    (body, socket)
+}
+
+#[tokio::test]
+async fn transfers_end_when_their_user_may_no_longer_make_them() {
+    const FILES: [&str; 3] = ["files.browse", "files.manage", "files.system"];
+    for app in apps_with(quick).await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let (agent, mut control) = enrolled(&app, &mut admin, &server).await;
+        let acme = admin
+            .post("/v1/companies", json!({ "name": "Acme" }))
+            .await
+            .body["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let company = format!("/v1/agents/{}/company", agent.device_id);
+        let moved = admin.put(&company, json!({ "company_id": acme })).await;
+        assert_eq!(moved.status, 204, "{name}");
+        let role = admin
+            .post(
+                "/v1/roles",
+                json!({ "name": "Acme files", "permissions": FILES, "all_companies": false, "company_ids": [acme] }),
+            )
+            .await
+            .body["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (mut user, user_id) = add_user(&app, &mut admin, "files@example.com", &[&role]).await;
+        let other = add_role(&mut admin, "Other", &["devices.view"]).await;
+        let roles = format!("/v1/users/{user_id}");
+
+        // A change that leaves them their access ends nothing; the device
+        // moving out of their reach does, and refuses going on with it.
+        let url = new_download(&user, &mut control, &agent.device_id, 1000).await;
+        let upload = new_upload(&user, &mut control, &agent.device_id, "/srv/in/a", 9).await;
+        let fetch = |browser: &Browser| {
+            browser
+                .request(Method::GET, &url)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (body, mut socket) =
+            half_downloaded(&app, &server, &agent, &mut control, fetch(&user)).await;
+        let changed = admin
+            .patch(&roles, json!({ "role_ids": [role, other] }))
+            .await;
+        assert_eq!(changed.status, 200, "{name}: {:?}", changed.body);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!body.is_finished(), "{name}: they may still download");
+        let moved = admin.put(&company, json!({ "company_id": null })).await;
+        assert_eq!(moved.status, 204, "{name}");
+        let ended = tokio::time::timeout(common::SOCKET_WAIT, body)
+            .await
+            .expect("the download ends")
+            .unwrap();
+        assert!(ended.is_err(), "{name}: the response breaks off");
+        assert_eq!(uploaded(&mut socket).await, (Vec::new(), false), "{name}");
+        let recorded = wait_for_audit(&app, "files.download", 1).await;
+        assert_eq!(recorded[0].metadata["result"], "failed", "{name}");
+        assert_eq!(
+            recorded[0].metadata["error"], "you may no longer transfer files with this device",
+            "{name}"
+        );
+        for path in [url.clone(), format!("{url}/progress"), upload.clone()] {
+            assert_eq!(user.get(&path).await.status, 404, "{name}: {path}");
+        }
+        for path in [format!("{upload}?offset=0"), upload.clone()] {
+            let method = if path == upload {
+                Method::DELETE
+            } else {
+                Method::PUT
+            };
+            let request = user.request(method, &path).body(Body::empty()).unwrap();
+            assert_eq!(user.raw(request).await.status, 404, "{name}: {path}");
+        }
+        common::quiet(&mut control, Duration::from_millis(200)).await;
+        let moved = admin.put(&company, json!({ "company_id": acme })).await;
+        assert_eq!(moved.status, 204, "{name}");
+
+        // An upload under way ends when its role goes, and the device keeps
+        // what it has.
+        let body = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from("abc"))])
+            .chain(futures_util::stream::pending());
+        let request = user
+            .request(Method::PUT, &format!("{upload}?offset=0"))
+            .body(Body::from_stream(body))
+            .unwrap();
+        let sending = {
+            let mut browser = user.clone();
+            tokio::spawn(async move { browser.raw(request).await })
+        };
+        let (_, mut socket) = next_transfer(&server, &agent, &mut control).await;
+        event(&mut socket, json!({ "type": "ready", "received": 0 })).await;
+        let first = socket.next().await.unwrap().unwrap();
+        assert_eq!(first.into_data(), "abc", "{name}");
+        let changed = admin.patch(&roles, json!({ "role_ids": [other] })).await;
+        assert_eq!(changed.status, 200, "{name}");
+        let refused = tokio::time::timeout(common::SOCKET_WAIT, sending)
+            .await
+            .expect("the upload ends")
+            .unwrap();
+        assert_eq!(refused.status, 403, "{name}: {:?}", refused.body);
+        assert_eq!(refused.code(), "permission_denied", "{name}");
+        assert_eq!(uploaded(&mut socket).await, (Vec::new(), false), "{name}");
+        let changed = admin.patch(&roles, json!({ "role_ids": [role] })).await;
+        assert_eq!(changed.status, 200, "{name}");
+
+        // Signing out ends the website's, and revoking a token its own.
+        let (body, _socket) =
+            half_downloaded(&app, &server, &agent, &mut control, fetch(&user)).await;
+        let created = admin
+            .post(
+                "/v1/api-tokens",
+                json!({ "name": "Collector", "expires_in_days": 30, "permissions": FILES }),
+            )
+            .await;
+        let url = new_download(&admin, &mut control, &agent.device_id, 1000).await;
+        let request = Request::builder()
+            .uri(&url)
+            .header(
+                "authorization",
+                format!("Bearer {}", created.body["secret"].as_str().unwrap()),
+            )
+            .body(Body::empty())
+            .unwrap();
+        let (by_token, _token_socket) =
+            half_downloaded(&app, &server, &agent, &mut control, request).await;
+        let out = user.post("/v1/auth/sign-out", json!({})).await;
+        assert!(out.status.is_success(), "{name}: {:?}", out.body);
+        let ended = tokio::time::timeout(common::SOCKET_WAIT, body)
+            .await
+            .expect("the download ends")
+            .unwrap();
+        assert!(ended.is_err(), "{name}");
+        assert!(!by_token.is_finished(), "{name}: the token still works");
+        let id = created.body["token"]["id"]
+            .as_str()
+            .or(created.body["id"].as_str())
+            .unwrap();
+        let revoked = admin.delete(&format!("/v1/api-tokens/{id}")).await;
+        assert!(revoked.status.is_success(), "{name}: {:?}", revoked.body);
+        let ended = tokio::time::timeout(common::SOCKET_WAIT, by_token)
+            .await
+            .expect("the token's download ends")
+            .unwrap();
+        assert!(ended.is_err(), "{name}");
+        assert_eq!(app.state.files.transfers_on(&agent.device_id), 0, "{name}");
         app.finish().await;
     }
 }
