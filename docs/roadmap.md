@@ -33,9 +33,10 @@ Everything else in the competitor research comes after 1.0.
    per company or tag, approval after N days, and letting the user postpone
    a restart a set number of times. Without them a scheduled patch policy
    can't hold back a bad update.
-4. **Script check severity**
+4. ~~**Script check severity**
    ([Q5](competitor-research.md#q5-smaller-items)): exit codes mapped to
-   info, warning or critical, instead of any non-zero exit failing. The
+   info, warning or critical, instead of any non-zero exit failing.~~ Done:
+   see [script check exit codes](monitors.md#script-check-exit-codes). The
    chart of each check's value can wait until after 1.0.
 5. ~~**Audit log export** ([Q5](competitor-research.md#q5-smaller-items)): to
    syslog or a JSON-lines file, besides the API.~~ Done: see

@@ -16,7 +16,7 @@ Reports are on the **Reports** page, for users with `reports.view`.
 | Patch compliance | For each device, its last scan, its pending updates by severity and category, failed installs in the period and whether a restart is pending; totals across the devices and the share that is compliant | Yes |
 | Hardware asset inventory | For each device: company, platform, manufacturer, model, serial number, processor, memory, disks, storage used and free, operating system and version, Agent version and when it was last seen; with counts by model and operating system | No: as the devices are now |
 | Software inventory | The applications on the devices, with how many devices have each and each version; the packages their package managers can update | No: as the devices are now |
-| Alerts | Alerts raised in the period by kind, by rule and by device, with how many are still open, how long the resolved ones took on average and at most, and each alert | Yes |
+| Alerts | Alerts raised in the period by kind, by rule and by device, with how many are still open, how long the resolved ones took on average and at most, and each alert, with the severity it last had; a rule lists the severities of the alerts it raised | Yes |
 
 **Compliance.** A device is compliant when its update manager is one
 MeshRMM supports, its last scan worked, that scan is at most 7 days old and

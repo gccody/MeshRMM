@@ -30,7 +30,7 @@ raise its alert (1 to 100). A check that passes resolves the alert
 | Port not answering | a TCP connection to the host's port fails within the time limit |
 | Website check fails | an `http://` or `https://` request doesn't answer with the expected status (200 by default), or its page (the first MB) lacks the keyword; redirects aren't followed, so a 301 is what is checked; a certificate the device doesn't trust is named in words (expired, not yet valid, self-signed or from an unknown authority, for another name), with TLS's own error as the output |
 | Certificate expiring | the certificate a TLS server presents has expired or expires within N days (1 to 365) |
-| Script check fails | a shared toolbox script exits with a code other than 0, can't run, or runs out of time; the rule gives values for its [parameters](toolbox.md#parameters), but no secrets |
+| Script check fails | a shared toolbox script exits with a code other than 0 or one the rule calls OK, can't run, or runs out of time; [the code sets the alert's severity](#script-check-exit-codes); the rule gives values for its [parameters](toolbox.md#parameters), but no secrets |
 
 Each result carries a sentence (`detail`), a value where one makes sense
 (milliseconds for ping, ports and websites, days left for a certificate, the
@@ -38,6 +38,41 @@ load for a process, matching entries for the event log, the exit code for a
 script), and output: the matching entries for an event log check, and the
 script's standard output and error (the first 16 KB) for a script check. An
 alert shows the latest failure's sentence and output.
+
+### Script check exit codes
+
+A script check's exit code says how severe the failure is, on the same
+scale as every alert (info, warning or critical). A rule lists the codes
+that are OK, info, warning and critical; a new one starts with **1 as a
+warning and 2 as critical**, what the plugins of Nagios, Icinga and Checkmk
+exit with.
+
+| The script | The check |
+|---|---|
+| exits with 0 | passes, always; 0 can't be given another meaning |
+| exits with a code listed as OK | passes |
+| exits with a code listed as info, warning or critical | fails with that severity |
+| exits with any other code | fails with the rule's own severity |
+| runs out of time, is stopped by a signal, or can't start (no interpreter, or an error in the Agent) | fails with the rule's own severity |
+
+A Windows script or program that crashes exits with the crash's code (such
+as -1073741819 for an access violation), which is an "other code" unless the
+rule lists it. Codes are signed 32-bit numbers, as Windows reports them;
+Linux and macOS have 0 to 255. A code has one meaning, and a rule lists at
+most 256. The website takes ranges: for robocopy, `1-7` is OK, `8-15` a
+warning and `16` critical.
+
+So choose the severity of the rule for the case nobody planned for, and
+list the codes the script exits with on purpose. The Agent judges the code,
+and sends the severity with the result. Every other kind of monitor fails
+with its rule's severity.
+
+Failures of any severity count towards the failures in a row that raise the
+alert, which starts with the latest check's severity. From then on the alert
+has the severity of the latest failed check: see
+[when the severity changes](alerts.md#when-the-severity-changes).
+Self-healing starts for an alert of any severity, and a change of severity
+neither restarts it nor adds an attempt.
 
 ### On each operating system
 
@@ -153,23 +188,25 @@ the Agent's.
   offline); failures and recoveries show at once.
 - **Reconnecting.** The monitors the server sends an Agent when it connects
   (`set_monitors`) carry `known`: what the server holds of each one's latest
-  result (when it was checked, whether it passed, and its failures in a
-  row). The Agent waits for them (at most 10 seconds), then sends only the
-  results the server lacks or holds with another outcome or count, such as
+  result (when it was checked, whether it passed, its severity, and its
+  failures in a row). The Agent waits for them (at most 10 seconds), then
+  sends only the results the server lacks or holds with another outcome,
+  severity or count, such as
   ones it sent as the old connection dropped. A monitor still passing as the
   server holds it sends nothing until the next refresh. Results the socket
   refuses go again 5 seconds later.
 - **Judging.** The Agent counts failures in a row; the server stores each
   monitor's latest result per device (`monitor_states`), raises the rule's
   alert once the count reaches the rule's threshold, keeps it describing the
-  latest failure, and resolves it on a pass. It takes a message's results
-  together: it matches them against the monitors it last sent the device
-  (reading the device's row, tags and platform only if it sent none on this
-  connection), keeps them in one statement, and reads the device's
+  latest failure, with its severity (also when the count has started over, as
+  after the Agent restarts), and resolves it on a pass. It takes a message's
+  results together: it matches them against the monitors it last sent the
+  device (reading the device's row, tags and platform only if it sent none on
+  this connection), keeps them in one statement, and reads the device's
   unresolved alerts of those rules once. A message of passes with no alert
-  open costs those two statements and changes no alert, however many
-  results it carries. A result for a monitor the device wasn't sent is
-  dropped and the device gets its monitors again.
+  open costs those two statements and changes no alert, however many results
+  it carries. A result for a monitor the device wasn't sent is dropped and the
+  device gets its monitors again.
 - **Offline devices** report nothing, so their monitor alerts stay as they
   are until the device reconnects and checks again.
 
@@ -256,11 +293,12 @@ detail and output, and when) and shown on the alert, and in the audit log as
 **Notifications.** A rule notifies its channels when it raises an alert, as
 usual, or, if it says so (`notify_when: remediation_failed`), only once
 self-healing has failed, as `alert.remediation_failed`, so the problems it
-fixes stay quiet. That notice says how the last attempt ended (its outcome,
-detail and any exit code; `last_attempt` in a webhook). Saving such a rule so that it notifies at once, or without
-self-healing, tells its channels about its open alerts they haven't heard of
-yet. A resolution is announced, when the rule asks for it, only for an alert
-its channels heard about.
+fixes stay quiet, also when they become more severe meanwhile. That notice
+says how the last attempt ended (its outcome, detail and any exit code;
+`last_attempt` in a webhook). Saving such a rule so that it notifies at once,
+or without self-healing, tells its channels about its open alerts they haven't
+heard of yet. A resolution is announced, when the rule asks for it, only for
+an alert its channels heard about.
 
 ### Whose access it runs with
 
@@ -305,23 +343,25 @@ rule editor marks the other conditions as needing `scripts.run`.
 
 - The rule editor's monitor conditions show their check's fields, the
   interval, time limit and failures in a row, and the **Self-healing**
-  section (for anyone holding `scripts.run`).
-- **Rules** says what each rule's self-healing does, whose access it runs
-  with, and any problem.
+  section (for anyone holding `scripts.run`). A script check also has its exit
+  codes.
+- **Rules** shows every severity a rule can raise, and says what each rule's
+  self-healing does, whose access it runs with, and any problem.
 - An alert shows its output and, behind a disclosure, its self-healing
   attempts.
 - A device's **Monitors** tab (`/device?id=…&tab=monitors`, with
   `alerts.view`) lists the monitors that apply to it with what each last
-  found, when (for a passing monitor, as of the Agent's last refresh, up to
-  15 minutes ago), its output and alert, why one isn't checked there, and
-  **Check now** (with `alerts.respond`), which updates live.
+  found, how severe that is (while it passes, the rule's severity), when (for
+  a passing monitor, as of the Agent's last refresh, up to 15 minutes ago),
+  its output and alert, why one isn't checked there, and **Check now** (with
+  `alerts.respond`), which updates live.
 
 ## API
 
 | Route | Permission | |
 |---|---|---|
-| `GET`, `POST /v1/alert-rules`; `PUT /v1/alert-rules/{id}` | `alerts.view`; `alerts.manage` (and `scripts.run` for self-healing, or a script, ping, port, website, certificate or event log check, except to turn such a rule off) | A monitor rule's `monitor`: `interval_seconds`, `timeout_seconds`, `failures` and `check` (`kind` and its fields, as in `crates/protocol-types/src/monitors.rs`). Any rule's `remediation`: `action` (`restart_service`, `end_process` or `script`), `script_id`, `run_as` and `parameters` (names to values, no secrets) for a script, `attempts` and `retry_minutes`; and `notify_when` (`raised` or `remediation_failed`). Rules list with `remediation_description`, `owner` and `problem`. |
-| `GET /v1/agents/{id}/monitors` | `devices.view` and `alerts.view` | The monitors that apply to the device, each with its latest `state`, unresolved alert and why the device doesn't run it (`problem`) |
+| `GET`, `POST /v1/alert-rules`; `PUT /v1/alert-rules/{id}` | `alerts.view`; `alerts.manage` (and `scripts.run` for self-healing, or a script, ping, port, website, certificate or event log check, except to turn such a rule off) | A monitor rule's `monitor`: `interval_seconds`, `timeout_seconds`, `failures` and `check` (`kind` and its fields, as in `crates/protocol-types/src/monitors.rs`). A script check's `exit_codes` has the lists `ok`, `info`, `warning` and `critical`; without it, 1 is a warning and 2 critical, and a list left out of it is empty. Any rule's `remediation`: `action` (`restart_service`, `end_process` or `script`), `script_id`, `run_as` and `parameters` (names to values, no secrets) for a script, `attempts` and `retry_minutes`; and `notify_when` (`raised` or `remediation_failed`). Rules list with `remediation_description`, `owner` and `problem`. |
+| `GET /v1/agents/{id}/monitors` | `devices.view` and `alerts.view` | The monitors that apply to the device, each with its latest `state` (whose `severity` is the failure's, or `null` while passing), unresolved alert and why the device doesn't run it (`problem`) |
 | `POST /v1/agents/{id}/monitors/check` | `devices.view` and `alerts.respond` | `{ "rule_ids": [...] }`, or every monitor when empty; `202`, `404` for a monitor the device doesn't run, `409 device_offline`; audited as `monitor.check` |
 | `GET /v1/monitor-states?rule=` | `alerts.view` | A monitor's latest result on each device that reported one, failing first |
 | `GET /v1/alerts/{id}/remediations` | `alerts.view` | The alert's attempts, first first |
@@ -334,13 +374,15 @@ whenever a device reports, besides the alert events.
 
 `alert_rules` carries `monitor_check` (the check as JSON) and its schedule,
 `check_script_id`, the `remediation_*` columns and `notify_when`; `alerts`
-carries `output`, `notified` and the `remediation_*` columns;
-`monitor_states` holds each monitor's latest result per device and
-`alert_remediations` each attempt.
+carries `output`, `notified` and the `remediation_*` columns; `monitor_states`
+holds each monitor's latest result per device, and `alert_remediations` each
+attempt. `severity` in `alerts` and `monitor_states` is what a script check's
+exit code set, or null for the rule's own.
 
 ## Tests
 
-- `cargo test -p meshrmm-protocol-types` covers validating checks.
+- `cargo test -p meshrmm-protocol-types` covers validating checks and judging
+  exit codes.
 - `cargo test -p meshrmm-server --lib` covers the monitor and self-healing
   settings and their wording, and turning script runs into attempts.
 - `cargo test -p meshrmm-server --test integration monitors::` runs on SQLite and
@@ -359,22 +401,24 @@ carries `output`, `notified` and the `remediation_*` columns;
   rather than `remediated` after failed or skipped attempts, alerts resolved
   during an attempt, taking self-healing off a quiet rule, stopping for a
   problem that keeps coming back, permissions (including for probes and
-  limited tokens), owners losing access, and API tokens.
+  limited tokens), owners losing access, API tokens, and exit codes setting
+  and changing an alert's severity: who is told, acknowledged alerts, the
+  threshold, quiet rules, and other checks' results claiming one.
 - `cargo test -p meshrmm-agent monitors` covers the scheduler, which results
-  go at once and which wait for the refresh, what a reconnect sends given
-  what the server holds, results the socket refused, every check's
-  judging, an event log read on Windows against a log in memory (reading on
-  after a check that stopped part way, each match once, a cleared or full
-  log, skipping ahead at the bound, keeping the place until the rule
-  changes), and reading each tool's output from captures of the real tools
-  (`agent/src/remote/monitors/testdata/`): Windows Event Log XML, journal
-  JSON, `systemctl show`, `/proc/<pid>/stat`, `ping` and certificates.
-  On Windows it also reads the Service Control Manager, processes, the
-  System log and pings; `--include-ignored` on Linux reads systemd, the
-  journal and `ping`.
-- `npm test` in `dashboard` covers the monitor and self-healing forms,
-  which conditions need `scripts.run`, results on the event socket and their
-  statuses.
+  go at once and which wait for the refresh, what a reconnect sends given what
+  the server holds, results the socket refused, every check's judging, a
+  script's exit codes, timeouts and signals, an event log read on Windows
+  against a log in memory (reading on after a check that stopped part way,
+  each match once, a cleared or full log, skipping ahead at the bound, keeping
+  the place until the rule changes), and reading each tool's output from
+  captures of the real tools (`agent/src/remote/monitors/testdata/`): Windows
+  Event Log XML, journal JSON, `systemctl show`, `/proc/<pid>/stat`, `ping`
+  and certificates. On Windows it also reads the Service Control Manager,
+  processes, the System log and pings; `--include-ignored` on Linux reads
+  systemd, the journal and `ping`.
+- `npm test` in `dashboard` covers the monitor and self-healing forms, typing
+  exit codes and ranges, which conditions need `scripts.run`, results on the
+  event socket and their statuses.
 
 ## Known gaps
 

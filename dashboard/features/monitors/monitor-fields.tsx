@@ -3,10 +3,12 @@ import { ParameterInputs } from "../toolbox/parameter-inputs";
 import { useResource } from "../../lib/use-resource";
 import { fetchToolbox } from "../toolbox/toolbox-api";
 import type { ToolboxScript } from "../toolbox/model";
+import { SEVERITY_LABELS, type Severity } from "../alerts/model";
 import { useWorkspace } from "../workspace/workspace-context";
 import {
   EVENT_LEVELS,
   EVENT_LEVEL_LABELS,
+  EXIT_MEANINGS,
   type EventLevel,
   INTERVAL_CHOICES,
   MAX_CERTIFICATE_DAYS,
@@ -65,8 +67,10 @@ const SERVICE_PLACEHOLDER = "Spooler, nginx or com.example.backup";
 
 // What a monitor rule’s Agent checks, how often, and how many failures in
 // a row raise its alert.
-export function MonitorFields({ condition, form, scripts, scriptsError, onChange }: {
+export function MonitorFields({ condition, severity, form, scripts, scriptsError, onChange }: {
   condition: MonitorCondition;
+  // The rule's own.
+  severity: Severity;
   form: MonitorForm;
   scripts: ToolboxScript[] | null;
   scriptsError: string | null;
@@ -169,6 +173,17 @@ export function MonitorFields({ condition, form, scripts, scriptsError, onChange
             <RunAsChoice id="monitor-run-as" value={form.runAs} onChange={(runAs) => onChange({ runAs })} />
           </div>
           <ParameterInputs parameters={scripts?.find((script) => script.id === form.scriptId)?.parameters ?? []} values={form.parameters} onChange={(parameters) => onChange({ parameters })} idPrefix="monitor" saved />
+          <fieldset className="exit-codes">
+            <legend>Exit codes</legend>
+            <div className="form-row">
+              {EXIT_MEANINGS.map((meaning) => (
+                <label key={meaning} htmlFor={`monitor-exit-${meaning}`}>{meaning === "ok" ? "OK" : SEVERITY_LABELS[meaning]}
+                  <input id={`monitor-exit-${meaning}`} aria-describedby="monitor-exit-help" value={form.exitCodes[meaning]} onChange={(event) => onChange({ exitCodes: { ...form.exitCodes, [meaning]: event.target.value } })} placeholder={meaning === "ok" ? "0" : "None"} />
+                </label>
+              ))}
+            </div>
+            <p className="field-help" id="monitor-exit-help">Separate codes with commas, or give a range such as 1-7. 0 always passes. Any other code, running out of time, and a script that can’t run fail with the rule’s own severity, {SEVERITY_LABELS[severity].toLowerCase()}.</p>
+          </fieldset>
         </>
       )}
       <div className="form-row">

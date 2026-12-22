@@ -33,7 +33,7 @@ export const MONITOR_CONDITION_HELP: Record<MonitorCondition, string> = {
   tcp_port: "The device's Agent connects to a TCP port, such as a database or mail server's.",
   http: "The device's Agent requests an http:// or https:// address and checks the answer.",
   certificate: "The device's Agent reads the TLS certificate a server presents and checks when it expires.",
-  script_check: "The device's Agent runs a shared toolbox script: exiting with 0 passes, anything else, or running out of time, fails. Its output is kept with the alert.",
+  script_check: "The device's Agent runs a shared toolbox script: exiting with 0 passes, and the other exit codes say how severe a failure is. Its output is kept with the alert.",
 };
 
 export const MONITOR_CONDITIONS = Object.keys(MONITOR_CONDITION_LABELS) as MonitorCondition[];
@@ -85,6 +85,10 @@ export const RUN_AS_LABELS: Record<RunAs, string> = {
   user: "The signed-in user",
 };
 
+// What a script check's exit codes mean. 0 always passes and isn't listed;
+// a code that isn't listed fails with the rule's own severity.
+export type ExitCodes = Record<"ok" | Severity, number[]>;
+
 export type MonitorCheck =
   | { kind: "service"; name: string; automatic: boolean }
   | { kind: "process"; name: string; alert_when: ProcessAlert; percent?: number | null; megabytes?: number | null; minutes?: number | null }
@@ -93,7 +97,7 @@ export type MonitorCheck =
   | { kind: "tcp_port"; host: string; port: number }
   | { kind: "http"; url: string; status: number; keyword: string; verify_tls: boolean }
   | { kind: "certificate"; host: string; port: number; days: number }
-  | { kind: "script_check"; script_id: string; run_as: RunAs; parameters?: Record<string, string> };
+  | { kind: "script_check"; script_id: string; run_as: RunAs; parameters?: Record<string, string>; exit_codes: ExitCodes };
 
 export type MonitorSettings = {
   interval_seconds: number;
@@ -128,6 +132,8 @@ export type MonitorState = {
   checked_at: number;
   received_at: number;
   passing: boolean;
+  // How severe the failure is; null while passing.
+  severity: Severity | null;
   failures: number;
   value: number | null;
   detail: string;
@@ -221,6 +227,12 @@ export function monitorStatus(monitor: Pick<DeviceMonitor, "problem" | "state" |
   return { label: "Failing", tone: "problem" };
 }
 
+// How severe a device's monitor is: as its latest failure, or while it
+// passes, as its rule.
+export function monitorSeverity(monitor: Pick<DeviceMonitor, "severity" | "state">): Severity {
+  return monitor.state?.severity ?? monitor.severity;
+}
+
 export const REMEDIATION_STATE_LABELS: Record<RemediationState, string> = {
   waiting: "Self-healing waiting",
   running: "Self-healing running",
@@ -253,6 +265,7 @@ export const INTERVAL_CHOICES: readonly number[] = [30, 60, 120, 300, 600, 900, 
 
 export const MAX_FAILURES = 100;
 export const MAX_EVENT_IDS = 32;
+export const MAX_EXIT_CODES = 256;
 export const MAX_CERTIFICATE_DAYS = 365;
 export const MAX_PROCESS_MINUTES = 1440;
 export const MAX_PROCESS_MEGABYTES = 1_048_576;
@@ -288,6 +301,8 @@ export type MonitorForm = {
   runAs: RunAs;
   // A script check's values for its script's parameters.
   parameters: Record<string, string>;
+  // What its exit codes mean, each as "1-7, 16".
+  exitCodes: Record<keyof ExitCodes, string>;
 };
 
 export function monitorForm(monitor: MonitorSettings | null | undefined, condition: MonitorCondition): MonitorForm {
@@ -316,6 +331,8 @@ export function monitorForm(monitor: MonitorSettings | null | undefined, conditi
     scriptId: "",
     runAs: "system",
     parameters: {},
+    // As monitoring plugins (Nagios, Icinga, Checkmk) exit.
+    exitCodes: { ok: "", info: "", warning: "1", critical: "2" },
   };
   if (!monitor || monitor.check.kind !== condition) return form;
   form.interval = monitor.interval_seconds;
@@ -345,7 +362,13 @@ export function monitorForm(monitor: MonitorSettings | null | undefined, conditi
     case "certificate":
       return { ...form, host: check.host, port: String(check.port), days: String(check.days) };
     case "script_check":
-      return { ...form, scriptId: check.script_id, runAs: check.run_as, parameters: { ...(check.parameters ?? {}) } };
+      return {
+        ...form,
+        scriptId: check.script_id,
+        runAs: check.run_as,
+        parameters: { ...(check.parameters ?? {}) },
+        exitCodes: mapExitCodes((meaning) => formatExitCodes(check.exit_codes[meaning])),
+      };
   }
 }
 
@@ -358,6 +381,57 @@ export function parseEventIds(text: string): number[] | null {
   const ids = parts.map(integer);
   if (ids.some((id) => !within(id, 0, 65_535))) return null;
   return [...new Set(ids)].sort((left, right) => left - right);
+}
+
+// A script check's meanings of an exit code, as the rule editor lists them.
+export const EXIT_MEANINGS: readonly (keyof ExitCodes)[] = ["ok", "info", "warning", "critical"];
+
+function mapExitCodes<T>(value: (meaning: keyof ExitCodes) => T): Record<keyof ExitCodes, T> {
+  return { ok: value("ok"), info: value("info"), warning: value("warning"), critical: value("critical") };
+}
+
+// The exit codes typed as "1-7, 16", or null if they aren't. A range that
+// is too long stops just past what a check may list.
+export function parseExitCodes(text: string): number[] | null {
+  const codes = new Set<number>();
+  for (const part of text.split(/[\s,]+/).filter(Boolean)) {
+    const range = /^(-?\d+)(?:-(-?\d+))?$/.exec(part);
+    if (!range) return null;
+    const first = Number(range[1]);
+    const last = range[2] === undefined ? first : Number(range[2]);
+    if (!within(first, -(2 ** 31), 2 ** 31 - 1) || !within(last, first, 2 ** 31 - 1)) return null;
+    for (let code = first; code <= last && codes.size <= MAX_EXIT_CODES; code++) codes.add(code);
+  }
+  return [...codes].sort((left, right) => left - right);
+}
+
+// Exit codes as they are typed, with three or more in a row as a range.
+export function formatExitCodes(codes: readonly number[]): string {
+  const parts: string[] = [];
+  for (let start = 0; start < codes.length;) {
+    let end = start;
+    while (end + 1 < codes.length && codes[end + 1] === codes[end]! + 1) end++;
+    if (end - start >= 2) parts.push(`${codes[start]}-${codes[end]}`);
+    else parts.push(...codes.slice(start, end + 1).map(String));
+    start = end + 1;
+  }
+  return parts.join(", ");
+}
+
+// What keeps a script check's exit codes from saving, or null.
+function exitCodesProblem(typed: MonitorForm["exitCodes"]): string | null {
+  const meanings = new Map<number, string>();
+  for (const meaning of EXIT_MEANINGS) {
+    const codes = parseExitCodes(typed[meaning]);
+    if (!codes) return "Enter exit codes as whole numbers and ranges, such as 1-7, 16.";
+    for (const code of codes) {
+      if (code === 0) return "Exit code 0 always passes, so don’t list it.";
+      const other = meanings.get(code);
+      if (other) return `Exit code ${code} can’t be both ${other === "ok" ? "OK" : other} and ${meaning}.`;
+      meanings.set(code, meaning);
+    }
+  }
+  return meanings.size > MAX_EXIT_CODES ? `List at most ${MAX_EXIT_CODES} exit codes.` : null;
 }
 
 const HOST = /^(?:\[[0-9a-fA-F:.%\w-]+\]|[0-9a-fA-F:.%\w-]+)$/;
@@ -401,7 +475,7 @@ export function monitorFormProblem(form: MonitorForm, condition: MonitorConditio
       if (!within(integer(form.status), 100, 599)) return "Enter an HTTP status from 100 to 599.";
       return null;
     case "script_check":
-      return form.scriptId ? null : "Choose the script to run.";
+      return form.scriptId ? exitCodesProblem(form.exitCodes) : "Choose the script to run.";
   }
 }
 
@@ -434,7 +508,13 @@ export function monitorInput(form: MonitorForm, condition: MonitorCondition): Mo
       case "certificate":
         return { kind: "certificate", host: form.host.trim(), port: integer(form.port), days: integer(form.days) };
       case "script_check":
-        return { kind: "script_check", script_id: form.scriptId, run_as: form.runAs, parameters: filledValues(form.parameters) };
+        return {
+          kind: "script_check",
+          script_id: form.scriptId,
+          run_as: form.runAs,
+          parameters: filledValues(form.parameters),
+          exit_codes: mapExitCodes((meaning) => parseExitCodes(form.exitCodes[meaning]) ?? []),
+        };
     }
   })();
   return { ...base, check };

@@ -1069,6 +1069,36 @@ async fn the_alerts_report_groups_by_kind_rule_and_device() {
         assert_eq!(listed[0][5], "Open");
         assert_eq!(listed[2][7], "2.00");
         assert_eq!(listed[2][8], "Cleared by itself");
+
+        // An alert whose severity a script check's exit code set counts as
+        // that, not as its rule's.
+        app.db()
+            .execute(
+                &Query::update()
+                    .table(Alias::new("alerts"))
+                    .value(Alias::new("severity"), "critical")
+                    .and_where(sea_query::ExprTrait::eq(
+                        sea_query::Expr::col(Alias::new("raised_at")),
+                        start + 3 * HOUR_MS,
+                    ))
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let id = run(
+            &app,
+            &mut admin,
+            request("alerts", &days_ago(6), &days_ago(0)),
+        )
+        .await;
+        let report = document(&app, &id).await;
+        assert_eq!(figures(&report, "summary")["Critical"], "3", "{name}");
+        let by_rule = rows(&report, "by-rule");
+        assert_eq!(by_rule.len(), 2);
+        let short = by_rule.iter().find(|row| row[0] == "Offline short");
+        assert_eq!(short.unwrap()[1], "Critical, Warning");
+        let listed = rows(&report, "alerts");
+        assert_eq!((&*listed[0][2], &*listed[3][2]), ("Critical", "Warning"));
         app.finish().await;
     }
 }

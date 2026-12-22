@@ -6,15 +6,21 @@ import {
   ruleForm,
   ruleFormProblem,
   ruleInput,
+  ruleSeverities,
   withCondition,
 } from "../features/alerts/model.ts";
 import {
   applyMonitorUpdate,
+  formatExitCodes,
   formatSeconds,
   monitorForm,
+  monitorFormProblem,
+  monitorInput,
+  monitorSeverity,
   monitorStatus,
   needsScriptsRun,
   parseEventIds,
+  parseExitCodes,
   remediationChoices,
   scriptsRunReason,
 } from "../features/monitors/model.ts";
@@ -61,12 +67,40 @@ test("monitor rules send their check, and only theirs", () => {
   assert.equal(script.monitor.timeout, "60");
   assert.equal(ruleFormProblem(script), "Choose the script to run.");
   assert.equal(ruleFormProblem({ ...script, monitor: { ...script.monitor, scriptId: "s", timeout: "5" } }), "Enter a timeout of 10 to 3,600 seconds.");
-  assert.deepEqual(ruleInput({ ...script, monitor: { ...script.monitor, scriptId: "s", runAs: "user" } }).monitor.check, { kind: "script_check", script_id: "s", run_as: "user", parameters: {} });
+  assert.deepEqual(ruleInput({ ...script, monitor: { ...script.monitor, scriptId: "s", runAs: "user" } }).monitor.check, { kind: "script_check", script_id: "s", run_as: "user", parameters: {}, exit_codes: { ok: [], info: [], warning: [1], critical: [2] } });
   assert.deepEqual(
     ruleInput({ ...script, monitor: { ...script.monitor, scriptId: "s", parameters: { mode: " full ", empty: " " } } }).monitor.check.parameters,
     { mode: "full" },
     "values are trimmed and empty ones left out",
   );
+});
+
+test("a script check's exit codes are typed as numbers and ranges", () => {
+  assert.deepEqual(parseExitCodes(" 16, 1-7 3,-1 "), [-1, 1, 2, 3, 4, 5, 6, 7, 16]);
+  assert.deepEqual(parseExitCodes("-3--1"), [-3, -2, -1]);
+  assert.deepEqual(parseExitCodes(""), []);
+  for (const wrong of ["x", "1.5", "7-1", "1-", "2147483648", "0x10"]) assert.equal(parseExitCodes(wrong), null, wrong);
+  assert.equal(formatExitCodes([-3, -2, -1, 1, 2, 5, 16, 17, 18]), "-3--1, 1, 2, 5, 16-18");
+  assert.deepEqual(parseExitCodes(formatExitCodes([-3, -2, -1, 1, 2, 5])), [-3, -2, -1, 1, 2, 5]);
+
+  const form = { ...named("script_check").monitor, scriptId: "s" };
+  const problem = (codes) => monitorFormProblem({ ...form, exitCodes: { ...form.exitCodes, ...codes } }, "script_check");
+  assert.equal(problem({ ok: "3-5", info: "10" }), null);
+  assert.equal(problem({ info: "ten" }), "Enter exit codes as whole numbers and ranges, such as 1-7, 16.");
+  assert.equal(problem({ ok: "0" }), "Exit code 0 always passes, so don’t list it.");
+  assert.equal(problem({ ok: "1-3" }), "Exit code 1 can’t be both OK and warning.");
+  assert.equal(problem({ critical: "5-2000000000", warning: "" }), "List at most 256 exit codes.");
+  assert.equal(problem({ info: "10-137", critical: "200-327", warning: "" }), null, "256 codes in all");
+
+  const exit_codes = { ok: [3], info: [], warning: [1, 2], critical: [10, 11, 12] };
+  const monitor = { interval_seconds: 60, timeout_seconds: 60, failures: 1, check: { kind: "script_check", script_id: "s", run_as: "system", parameters: {}, exit_codes } };
+  const saved = monitorForm(monitor, "script_check");
+  assert.deepEqual(saved.exitCodes, { ok: "3", info: "", warning: "1, 2", critical: "10-12" });
+  assert.deepEqual(monitorInput(saved, "script_check"), monitor);
+
+  assert.deepEqual(ruleSeverities({ severity: "info", monitor }), ["critical", "warning", "info"]);
+  assert.deepEqual(ruleSeverities({ severity: "critical", monitor }), ["critical", "warning"]);
+  assert.deepEqual(ruleSeverities({ severity: "warning", monitor: null }), ["warning"]);
 });
 
 test("saved monitors fill the form back", () => {
@@ -110,7 +144,7 @@ test("self-healing offers what fits the condition", () => {
 });
 
 test("monitor results arrive on the event socket and update the device's list", () => {
-  const state = { rule_id: "r1", device_id: "d", checked_at: 5, received_at: 6, passing: false, failures: 2, value: null, detail: "down", output: "" };
+  const state = { rule_id: "r1", device_id: "d", checked_at: 5, received_at: 6, passing: false, severity: "info", failures: 2, value: null, detail: "down", output: "" };
   const update = { type: "monitor_update", device_id: "d", states: [state] };
   assert.deepEqual(parseAlertEvent(update), update);
   assert.equal(parseAlertEvent({ type: "monitor_update", device_id: "d", states: [{ rule_id: "r" }] }), null);
@@ -121,6 +155,9 @@ test("monitor results arrive on the event socket and update the device's list", 
   const applied = applyMonitorUpdate(monitors, update);
   assert.equal(applied[0].state, state);
   assert.equal(applied[1].state, null);
+  assert.equal(monitorSeverity({ ...applied[0], severity: "critical" }), "info", "as its latest failure");
+  assert.equal(monitorSeverity({ severity: "critical", state: { ...state, passing: true, severity: null } }), "critical", "as its rule");
+  assert.equal(monitorSeverity({ ...applied[1], severity: "warning" }), "warning");
   assert.deepEqual(monitorStatus(applied[0]), { label: "Failing (2 of 3)", tone: "pending" });
   assert.deepEqual(monitorStatus({ ...applied[0], failures_before_alert: 2 }), { label: "Failing", tone: "problem" });
   assert.deepEqual(monitorStatus(applied[1]), { label: "Not checked yet", tone: "pending" });

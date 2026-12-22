@@ -137,9 +137,10 @@ Small effort, high payoff.
 - **Monitor types:** a push or heartbeat URL that alerts when it goes quiet,
   DNS record checks, a JSON-path condition on website checks (as Uptime Kuma
   has).
-- **Script check severity:** exit codes mapped to info, warning or critical,
-  and a chart of each check's `value` over time. Tactical RMM has both or
-  has them requested. Today any non-zero exit fails (`docs/monitors.md:29`).
+- ~~**Script check severity:** exit codes mapped to info, warning or
+  critical~~, and a chart of each check's `value` over time. Tactical RMM has
+  both or has them requested. The severities are done: see
+  [script check exit codes](monitors.md#script-check-exit-codes).
 - ~~**Audit log to syslog** or a JSON-lines file. MeshCentral has syslog
   output.~~ Done: see [audit log export](audit-log-export.md).
 - **Scheduled server backups:** `VACUUM INTO` or `pg_dump` bundled with the

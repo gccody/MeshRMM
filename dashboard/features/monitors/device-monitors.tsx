@@ -8,7 +8,7 @@ import type { Agent } from "../agents/types";
 import { SeverityBadge } from "../alerts/alert-table";
 import { useAlertEvents } from "../alerts/use-alert-feed";
 import { useWorkspace } from "../workspace/workspace-context";
-import { REMEDIATION_STATE_LABELS, applyMonitorUpdate, formatSeconds, monitorStatus } from "./model";
+import { REMEDIATION_STATE_LABELS, applyMonitorUpdate, formatSeconds, monitorSeverity, monitorStatus } from "./model";
 import { checkMonitors, fetchDeviceMonitors } from "./monitors-api";
 
 // `/device?id=…&tab=monitors`: the monitor rules that apply to the device,
@@ -82,7 +82,7 @@ export function DeviceMonitors({ agent }: { agent: Agent }) {
                 const { state } = monitor;
                 return (
                   <tr key={monitor.rule_id}>
-                    <td><SeverityBadge severity={monitor.severity} /></td>
+                    <td><SeverityBadge severity={monitorSeverity(monitor)} /></td>
                     <td>
                       <strong>{monitor.rule_name}</strong>
                       <span>{monitor.description}, checked every {formatSeconds(monitor.interval_seconds)}</span>

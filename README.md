@@ -142,7 +142,8 @@ MeshRMM is in heavy development and not production ready.
   as CSV; schedules make them daily, weekly or monthly and email them.
 - Monitors: the Agent watches services, processes, the event log, the
   journal or the unified log, other computers by ping, TCP port, website and
-  certificate expiry, and toolbox script checks, on its own schedule. Rules
+  certificate expiry, and toolbox script checks, whose exit codes set how
+  severe the alert is, on its own schedule. Rules
   heal their alerts themselves by restarting the service, ending the process
   or running a shared script, recording every attempt, and can notify only
   when that fails.

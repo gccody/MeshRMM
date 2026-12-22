@@ -213,11 +213,51 @@ impl Monitor {
                 }),
                 plural(i64::from(*days), "day")
             ),
-            MonitorCheck::ScriptCheck { .. } => format!(
-                "{} fails or times out",
-                quoted(script_name.unwrap_or("A deleted script"))
-            ),
+            MonitorCheck::ScriptCheck { exit_codes, .. } => {
+                let codes = std::iter::once(("OK", exit_codes.ok.as_slice()))
+                    .chain(
+                        exit_codes
+                            .by_severity()
+                            .map(|(severity, codes)| (severity.as_str(), codes)),
+                    )
+                    .filter(|(_, codes)| !codes.is_empty())
+                    .map(|(meaning, codes)| format!("{} {meaning}", describe_codes(codes)))
+                    .collect::<Vec<_>>();
+                let mut text = format!(
+                    "{} fails or times out",
+                    quoted(script_name.unwrap_or("A deleted script"))
+                );
+                if !codes.is_empty() {
+                    text.push_str(&format!(" (exit codes: {})", codes.join("; ")));
+                }
+                text
+            }
         }
+    }
+}
+
+/// The most codes and ranges of codes a description names.
+const DESCRIBED_CODES: usize = 8;
+
+/// Sorted exit codes in words, such as `1 to 7 and 16`.
+fn describe_codes(codes: &[i32]) -> String {
+    let runs = codes
+        .chunk_by(|left, right| left.checked_add(1) == Some(*right))
+        .flat_map(|run| match run {
+            [first, _, .., last] => vec![format!("{first} to {last}")],
+            _ => run.iter().map(i32::to_string).collect(),
+        })
+        .collect::<Vec<_>>();
+    match runs.as_slice() {
+        [only] => only.clone(),
+        [named @ .., last] if runs.len() <= DESCRIBED_CODES => {
+            format!("{} and {last}", named.join(", "))
+        }
+        _ => format!(
+            "{} and {} more",
+            runs[..DESCRIBED_CODES - 1].join(", "),
+            runs.len() + 1 - DESCRIBED_CODES
+        ),
     }
 }
 
@@ -464,7 +504,31 @@ mod tests {
         );
         assert_eq!(
             script.describe(Some("Backups fresh")),
-            "\u{201c}Backups fresh\u{201d} fails or times out"
+            "\u{201c}Backups fresh\u{201d} fails or times out (exit codes: 1 warning; 2 critical)"
+        );
+    }
+
+    #[test]
+    fn script_checks_describe_their_exit_codes() {
+        let describe = |exit_codes: serde_json::Value| {
+            monitor(json!({ "check": { "kind": "script_check", "script_id": "s", "run_as": "system", "exit_codes": exit_codes } }))
+                .describe(Some("Copy"))
+        };
+        assert_eq!(
+            describe(json!({ "ok": [1, 2, 3], "info": [8], "critical": [-1, 16, 17] })),
+            "\u{201c}Copy\u{201d} fails or times out (exit codes: 1 to 3 OK; 8 info; -1, 16 and 17 critical)"
+        );
+        assert_eq!(
+            describe(json!({})),
+            "\u{201c}Copy\u{201d} fails or times out"
+        );
+        assert_eq!(
+            describe_codes(&[1, 3, 5, 7, 9, 11, 13, 15]),
+            "1, 3, 5, 7, 9, 11, 13 and 15"
+        );
+        assert_eq!(
+            describe_codes(&[1, 3, 5, 7, 9, 11, 13, 15, 17, 18]),
+            "1, 3, 5, 7, 9, 11, 13 and 3 more"
         );
     }
 

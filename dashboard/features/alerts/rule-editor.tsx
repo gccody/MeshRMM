@@ -179,6 +179,7 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
           {isMonitorCondition(form.condition) && (
             <MonitorFields
               condition={form.condition}
+              severity={form.severity}
               form={form.monitor}
               scripts={scripts}
               scriptsError={scriptsError}
@@ -218,7 +219,7 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
           {form.channelIds.length > 0 && (
             <label className="checkbox-row">
               <input type="checkbox" checked={form.notifyOnResolve} onChange={(event) => update({ notifyOnResolve: event.target.checked })} />
-              <span><strong>Notify when alerts resolve too</strong>Otherwise only raised alerts notify.</span>
+              <span><strong>Notify when alerts resolve too</strong>{form.condition === "script_check" ? "And when they become less severe. Otherwise only raised alerts, and ones that become more severe, notify." : "Otherwise only raised alerts notify."}</span>
             </label>
           )}
           <RemediationFields

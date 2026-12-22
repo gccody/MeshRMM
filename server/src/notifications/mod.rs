@@ -177,6 +177,7 @@ pub fn digest(
     let what = match event {
         Some("alert.raised") => "alerts raised",
         Some("alert.resolved") => "alerts resolved",
+        Some("alert.severity_changed") => "alerts changed severity",
         _ => "notifications",
     };
     let mut body = format!(

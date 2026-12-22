@@ -2,6 +2,7 @@
 //! cover and which notification channels they notify.
 use std::collections::HashMap;
 
+pub use meshrmm_protocol_types::Severity;
 use meshrmm_protocol_types::{MonitorCheck, ParameterValues, UpdateCategory};
 use sea_query::{Expr, ExprTrait, Order, Query};
 use serde::{Deserialize, Serialize};
@@ -31,41 +32,6 @@ pub const MAX_PENDING_DAYS: i64 = 365;
 /// An updates rule's category that counts every pending update.
 pub const ANY_CATEGORY: &str = "any";
 const MAX_GB: f64 = 1_000_000.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Severity {
-    Info,
-    Warning,
-    Critical,
-}
-
-impl Severity {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Warning => "warning",
-            Self::Critical => "critical",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "info" => Some(Self::Info),
-            "warning" => Some(Self::Warning),
-            "critical" => Some(Self::Critical),
-            _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Info => "Info",
-            Self::Warning => "Warning",
-            Self::Critical => "Critical",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -255,6 +221,8 @@ impl ThresholdUnit {
 pub struct Rule {
     pub id: String,
     pub name: String,
+    /// How severe its alerts are, unless a script check's exit code says
+    /// otherwise.
     pub severity: Severity,
     pub enabled: bool,
     pub condition: Condition,

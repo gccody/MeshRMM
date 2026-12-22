@@ -24,8 +24,8 @@
 //! such monitors go together every [`MONITOR_REFRESH_INTERVAL_SECONDS`], from
 //! a random point in the interval for each connection. On connecting the
 //! Agent waits for the server's monitors and what it holds of them, then
-//! sends only the results it lacks or holds with a different outcome or
-//! count of failures.
+//! sends only the results it lacks or holds with a different outcome,
+//! severity or count of failures.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -34,7 +34,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use meshrmm_protocol::{
     AgentStatusMessage, KnownMonitorResult, MAX_MONITOR_DETAIL_CHARS, MAX_MONITOR_FAILURES,
     MAX_MONITOR_OUTPUT_BYTES, MAX_MONITORS, MONITOR_REFRESH_INTERVAL_SECONDS, MonitorAction,
-    MonitorActionResult, MonitorCheck, MonitorDefinition, MonitorResult, truncate_text,
+    MonitorActionResult, MonitorCheck, MonitorDefinition, MonitorResult, Severity, truncate_text,
 };
 
 use super::config::ExecutionMode;
@@ -93,6 +93,8 @@ fn refresh_interval() -> Duration {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Outcome {
     pub(crate) passing: bool,
+    /// A failure's severity, when it isn't the rule's own.
+    pub(crate) severity: Option<Severity>,
     pub(crate) value: Option<f64>,
     pub(crate) detail: String,
     pub(crate) output: String,
@@ -102,6 +104,7 @@ impl Outcome {
     pub(crate) fn passing(detail: impl Into<String>) -> Self {
         Self {
             passing: true,
+            severity: None,
             value: None,
             detail: detail.into(),
             output: String::new(),
@@ -163,6 +166,7 @@ pub(crate) fn now_ms() -> i64 {
 struct Held {
     checked_at_unix_ms: u64,
     passing: bool,
+    severity: Option<Severity>,
     failures: u32,
 }
 
@@ -171,14 +175,18 @@ impl Held {
         Self {
             checked_at_unix_ms: result.checked_at_unix_ms,
             passing: result.passing,
+            severity: result.severity,
             failures: result.failures,
         }
     }
 
-    /// Whether `result` says something this doesn't: another outcome or
-    /// count of failures. A later pass of a passing monitor doesn't.
+    /// Whether `result` says something this doesn't: another outcome,
+    /// severity or count of failures. A later pass of a passing monitor
+    /// doesn't.
     fn differs(self, result: &MonitorResult) -> bool {
-        self.passing != result.passing || self.failures != result.failures
+        self.passing != result.passing
+            || self.severity != result.severity
+            || self.failures != result.failures
     }
 }
 
@@ -302,6 +310,7 @@ impl Outbox {
                 let held = Held {
                     checked_at_unix_ms: known.checked_at_unix_ms,
                     passing: known.passing,
+                    severity: known.severity,
                     failures: known.failures,
                 };
                 (known.monitor_id, held)
@@ -979,6 +988,7 @@ impl Scheduler {
             monitor_id: id.to_owned(),
             checked_at_unix_ms: checked_at_ms.max(0) as u64,
             passing: outcome.passing,
+            severity: outcome.severity,
             failures: entry.failures,
             value: outcome.value,
             detail: truncate_text(&outcome.detail, MAX_MONITOR_DETAIL_CHARS).to_owned(),
@@ -1067,6 +1077,7 @@ mod tests {
             monitor_id: id.into(),
             checked_at_unix_ms,
             passing,
+            severity: None,
             failures,
         }
     }
@@ -1215,6 +1226,18 @@ mod tests {
             ]),
         );
         assert_eq!(sent_at(&outbox, third), ["b", "d"]);
+
+        // So does a failure of another severity, though the count of
+        // failures, which stops at its most, is the same.
+        let mut critical = known("c", 1, false, 1);
+        critical.severity = Some(Severity::Critical);
+        outbox.known(vec![
+            known("a", 2, true, 0),
+            known("b", 1, true, 0),
+            critical,
+            known("d", 1, true, 0),
+        ]);
+        assert_eq!(sent_at(&outbox, third), ["c"]);
 
         // Without word from the server, news goes once the wait is over.
         let fourth = third + Duration::from_secs(1);
@@ -1420,6 +1443,7 @@ mod tests {
             check: MonitorCheck::ScriptCheck {
                 script_id: "script-1".into(),
                 run_as: meshrmm_protocol::RunAs::System,
+                exit_codes: Default::default(),
                 parameters: Default::default(),
                 language: Some(meshrmm_protocol::ScriptLanguage::Shell),
                 body: "exit 0".into(),
@@ -1732,6 +1756,7 @@ mod tests {
                 monitor_id: "one".into(),
                 checked_at_unix_ms: 1,
                 passing: false,
+                severity: None,
                 failures: 1,
                 value: None,
                 detail: "down".into(),
