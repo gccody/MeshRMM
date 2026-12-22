@@ -10,6 +10,8 @@ fn fixture_format() -> VideoFormat {
     VideoFormat {
         width: 64,
         height: 48,
+        source_width: 64,
+        source_height: 48,
         frames_per_second: 30,
         codec: Codec::H264,
         pixel_format: meshrmm_protocol::PixelFormat::Nv12,

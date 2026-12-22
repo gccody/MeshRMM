@@ -38,11 +38,13 @@ pub struct BgraToYuvConverter {
 }
 
 impl BgraToYuvConverter {
+    /// Converts frames of `input` size into pictures of `output` size,
+    /// scaling them down when it is smaller.
     pub fn new(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
-        width: u32,
-        height: u32,
+        input: (u32, u32),
+        output: (u32, u32),
         frames_per_second: u32,
         pixel_format: VideoPixelFormat,
     ) -> Result<Self, Error> {
@@ -57,14 +59,14 @@ impl BgraToYuvConverter {
                     Numerator: frames_per_second,
                     Denominator: 1,
                 },
-                InputWidth: width,
-                InputHeight: height,
+                InputWidth: input.0,
+                InputHeight: input.1,
                 OutputFrameRate: DXGI_RATIONAL {
                     Numerator: frames_per_second,
                     Denominator: 1,
                 },
-                OutputWidth: width,
-                OutputHeight: height,
+                OutputWidth: output.0,
+                OutputHeight: output.1,
                 Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
             };
             let enumerator = video_device
@@ -88,13 +90,13 @@ impl BgraToYuvConverter {
             let processor = video_device
                 .CreateVideoProcessor(&enumerator, 0)
                 .map_err(Error::Processor)?;
-            configure_processor(&video_context, &processor, width, height);
+            configure_processor(&video_context, &processor, input, output);
             let surfaces = create_surfaces(
                 device,
                 &video_device,
                 &enumerator,
-                width,
-                height,
+                output.0,
+                output.1,
                 output_format,
             )?;
             Ok(Self {
@@ -153,29 +155,31 @@ impl BgraToYuvConverter {
     }
 }
 
-/// Sets full-frame rectangles and the color spaces for one input stream.
+/// Sets full-frame rectangles, which scale the whole `input` frame to the
+/// whole `output` picture, and the color spaces for one input stream.
 fn configure_processor(
     video_context: &ID3D11VideoContext,
     processor: &ID3D11VideoProcessor,
-    width: u32,
-    height: u32,
+    input: (u32, u32),
+    output: (u32, u32),
 ) {
+    let rect = |(width, height): (u32, u32)| RECT {
+        left: 0,
+        top: 0,
+        right: width as i32,
+        bottom: height as i32,
+    };
+    let (source, target) = (rect(input), rect(output));
     // Safety: the processor was created on the device that owns `video_context`.
     unsafe {
-        let rect = RECT {
-            left: 0,
-            top: 0,
-            right: width as i32,
-            bottom: height as i32,
-        };
-        video_context.VideoProcessorSetOutputTargetRect(processor, true, Some(&rect));
+        video_context.VideoProcessorSetOutputTargetRect(processor, true, Some(&target));
         video_context.VideoProcessorSetStreamFrameFormat(
             processor,
             0,
             D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
         );
-        video_context.VideoProcessorSetStreamSourceRect(processor, 0, true, Some(&rect));
-        video_context.VideoProcessorSetStreamDestRect(processor, 0, true, Some(&rect));
+        video_context.VideoProcessorSetStreamSourceRect(processor, 0, true, Some(&source));
+        video_context.VideoProcessorSetStreamDestRect(processor, 0, true, Some(&target));
         // Desktop capture is full-range RGB. Make the RGB -> studio-range
         // BT.709 conversion explicit so drivers do not choose SD-video
         // defaults and the bitstream's color metadata matches its pixels.
@@ -240,4 +244,84 @@ fn create_surfaces(
         }
     }
     Ok(surfaces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a D3D11 video processor"]
+    fn a_smaller_output_scales_the_whole_frame_down() {
+        let (device, context) = windows_capture::d3d11::create_d3d_device().unwrap();
+        // White on the left half, black on the right.
+        let pixels: Vec<u32> = (0..256 * 256)
+            .map(|i| {
+                if i % 256 < 128 {
+                    0xffffffff
+                } else {
+                    0xff000000
+                }
+            })
+            .collect();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 256,
+            Height: 256,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            ..Default::default()
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: 256 * 4,
+            ..Default::default()
+        };
+        let mut texture = None;
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }.unwrap();
+        let mut converter = BgraToYuvConverter::new(
+            &device,
+            &context,
+            (256, 256),
+            (192, 192),
+            30,
+            VideoPixelFormat::Yuv420,
+        )
+        .unwrap();
+        let output = converter.convert(&texture.unwrap()).unwrap().clone();
+        let mut output_desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { output.GetDesc(&mut output_desc) };
+        assert_eq!((output_desc.Width, output_desc.Height), (192, 192));
+
+        // Read the luma back: the edge between white and black is now in
+        // the middle of 192 columns, not 256.
+        let staging_desc = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..output_desc
+        };
+        let mut staging = None;
+        unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging)) }.unwrap();
+        let staging = staging.unwrap();
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let row = unsafe {
+            context.CopyResource(&staging, &output);
+            context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .unwrap();
+            let row = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), 192).to_vec();
+            context.Unmap(&staging, 0);
+            row
+        };
+        // Studio range: white is 235 and black 16.
+        assert!(row[..90].iter().all(|&y| y > 225), "{row:?}");
+        assert!(row[102..].iter().all(|&y| y < 26), "{row:?}");
+    }
 }

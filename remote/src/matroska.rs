@@ -283,6 +283,8 @@ pub(crate) mod tests {
             VideoFormat {
                 width: 64,
                 height: 48,
+                source_width: 64,
+                source_height: 48,
                 frames_per_second: 1,
                 codec,
                 pixel_format: if chroma444 {

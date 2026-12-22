@@ -11,7 +11,7 @@ use webrtc::data_channel::RTCDataChannel;
 
 use super::{ControlCommand, VideoPause};
 use crate::remote::bitrate::{
-    AdaptiveBitrate, DeliveryMeter, EncodeTarget, EncoderStatus, FrameRateControl, RestartLadder,
+    AdaptiveBitrate, DeliveryMeter, EncodeTarget, EncoderStatus, RestartLadder, ShapeControl,
     VideoPacer, video_backlog_bytes, video_pacing_bitrate,
 };
 use crate::remote::platform::monotonic_timestamp_us;
@@ -186,7 +186,7 @@ struct VideoSender<C> {
     last_keyframe_request_us: u64,
     bitrate: AdaptiveBitrate,
     ladder: RestartLadder,
-    frame_rate: FrameRateControl,
+    shape: ShapeControl,
     delivery: DeliveryMeter,
     /// Bytes handed to the channel this connection.
     bytes_sent: u64,
@@ -221,7 +221,7 @@ impl<C: VideoChannel> VideoSender<C> {
             last_keyframe_request_us: 0,
             bitrate: AdaptiveBitrate::new(range),
             ladder: RestartLadder::new(range),
-            frame_rate: FrameRateControl::default(),
+            shape: ShapeControl::default(),
             delivery: DeliveryMeter::default(),
             bytes_sent: 0,
             pacer: VideoPacer::default(),
@@ -261,7 +261,7 @@ impl<C: VideoChannel> VideoSender<C> {
                 .is_some_and(|(stream_id, _)| stream_id != source.stream_id)
             {
                 self.ladder.note_restart(now_us);
-                self.frame_rate.note_restart(now_us);
+                self.shape.note_restart(now_us);
             }
             let (live_bitrate, queued_bytes) =
                 self.adapt_bitrate(now_us, reference_chain_lost).await;
@@ -291,7 +291,7 @@ impl<C: VideoChannel> VideoSender<C> {
             self.pauses_seen = pauses;
             self.bitrate.restart_observation();
             self.ladder.restart_observation();
-            self.frame_rate.restart_observation();
+            self.shape.restart_observation();
             self.delivery.reset();
             self.stats = VideoStats::new();
         }
@@ -322,7 +322,7 @@ impl<C: VideoChannel> VideoSender<C> {
         let plan = self.encoder_status.plan();
         let live_bitrate = self.encoder_status.live_bitrate();
         let encoder_bitrate = self.encoder_status.bits_per_second();
-        let encoder_frame_rate = self.encoder_status.frames_per_second();
+        let encoder_shape = self.encoder_status.shape();
         let recording = self.encoder_status.recording();
         if let Some(bits_per_second) = self.bitrate.set_range(plan.range())
             && live_bitrate
@@ -364,22 +364,26 @@ impl<C: VideoChannel> VideoSender<C> {
             );
             restart_bitrate.unwrap_or(encoder_bitrate)
         };
-        let restart_frame_rate =
-            self.frame_rate
-                .observe(now_us, &plan, network, encoder_frame_rate, recording);
-        if restart_bitrate.is_some() || restart_frame_rate.is_some() {
+        let restart_shape = self
+            .shape
+            .observe(now_us, &plan, network, encoder_shape, recording);
+        if restart_bitrate.is_some() || restart_shape.is_some() {
+            let shape = restart_shape.unwrap_or(encoder_shape);
             let target = EncodeTarget {
                 bits_per_second: network,
-                frames_per_second: restart_frame_rate.unwrap_or(encoder_frame_rate),
+                frames_per_second: shape.frames_per_second,
+                scale_percent: shape.scale_percent,
             };
             self.ladder.note_restart(now_us);
-            self.frame_rate.note_restart(now_us);
+            self.shape.note_restart(now_us);
             let _ = self.recovery.send(ControlCommand::Restart(target));
             tracing::info!(
                 previous_bits_per_second = encoder_bitrate,
-                previous_frames_per_second = encoder_frame_rate,
+                previous_frames_per_second = encoder_shape.frames_per_second,
+                previous_scale_percent = encoder_shape.scale_percent,
                 bits_per_second = target.bits_per_second,
                 frames_per_second = target.frames_per_second,
+                scale_percent = target.scale_percent,
                 delivered_bits_per_second = delivered,
                 queued_bytes,
                 queued_frames,
@@ -760,6 +764,7 @@ mod tests {
             EncodeTarget {
                 bits_per_second: scenario.ceiling,
                 frames_per_second: scenario.frames_per_second as u32,
+                scale_percent: crate::remote::bitrate::FULL_SCALE,
             },
             true,
             false,

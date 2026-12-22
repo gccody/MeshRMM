@@ -11,8 +11,8 @@ fn hardware_encode_1440p60() {
         let mut converter = converter::BgraToYuvConverter::new(
             &device,
             &context,
-            2560,
-            1440,
+            (2560, 1440),
+            (2560, 1440),
             60,
             VideoPixelFormat::Yuv420,
         )
@@ -122,6 +122,7 @@ fn desktop_capture_throughput() {
             StreamConfig {
                 frames_per_second: 60,
                 bitrate_bits_per_second: 12_000_000,
+                scale_percent: 100,
                 codec: VideoCodec::H265,
                 pixel_format: VideoPixelFormat::Yuv420,
                 capture_cursor: true,
@@ -188,8 +189,8 @@ fn hardware_bitrate_presets_under_high_motion() {
             let mut converter = converter::BgraToYuvConverter::new(
                 &device,
                 &context,
-                WIDTH,
-                HEIGHT,
+                (WIDTH, HEIGHT),
+                (WIDTH, HEIGHT),
                 60,
                 VideoPixelFormat::Yuv420,
             )

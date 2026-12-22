@@ -143,6 +143,7 @@ impl PlatformScreenStreamer {
             encoding: crate::remote::bitrate::EncodeTarget {
                 bits_per_second: bitrate_bits_per_second,
                 frames_per_second,
+                scale_percent: crate::remote::bitrate::FULL_SCALE,
             },
             codec: Codec::H264,
             capture_cursor: true,
@@ -156,6 +157,7 @@ impl PlatformScreenStreamer {
         StreamSettings {
             frames_per_second: self.encoding.frames_per_second,
             bitrate_bits_per_second: self.encoding.bits_per_second,
+            scale_percent: self.encoding.scale_percent,
             codec: self.codec,
             // VideoToolbox has no 4:4:4 hardware encoder.
             chroma: ChromaMode::Yuv420,

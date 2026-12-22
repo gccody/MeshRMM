@@ -224,8 +224,12 @@ impl Presenter {
                 ui.reset_stream(format)?;
                 ui.window
                     .setTitle(&NSString::from_str(&window_title(&display.name)));
-                ui.input_view
-                    .configure_display(display, displays, format.width, format.height);
+                ui.input_view.configure_display(
+                    display,
+                    displays,
+                    format.source_width,
+                    format.source_height,
+                );
                 Ok(())
             });
             let _ = reset_tx.send(result);
@@ -529,14 +533,20 @@ impl MacUi {
             codec = ?format.codec,
             "creating macOS viewer window"
         );
-        let scale = (1440.0_f64 / f64::from(format.width))
-            .min((900.0_f64 - VIEWER_TOOLBAR_HEIGHT) / f64::from(format.height))
+        // At the picture's full size, which a stream scaled down for a slow
+        // network keeps.
+        let (width, height) = (
+            f64::from(format.source_width.max(1)),
+            f64::from(format.source_height.max(1)),
+        );
+        let scale = (1440.0_f64 / width)
+            .min((900.0_f64 - VIEWER_TOOLBAR_HEIGHT) / height)
             .min(1.0);
         let rect = NSRect {
             origin: NSPoint { x: 0.0, y: 0.0 },
             size: NSSize {
-                width: f64::from(format.width) * scale,
-                height: f64::from(format.height) * scale + VIEWER_TOOLBAR_HEIGHT,
+                width: width * scale,
+                height: height * scale + VIEWER_TOOLBAR_HEIGHT,
             },
         };
         let style = NSWindowStyleMask::Titled
@@ -577,8 +587,8 @@ impl MacUi {
             rect,
             active_display,
             displays,
-            format.width,
-            format.height,
+            format.source_width,
+            format.source_height,
             control,
             debug.clone(),
         );

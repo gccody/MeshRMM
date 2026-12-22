@@ -279,6 +279,12 @@ export async function redeemHandoff(handoffToken: string): Promise<SessionBootst
 const sessionPath = (bootstrap: SessionBootstrap, action: string) => `/v1/remote/sessions/${encodeURIComponent(bootstrap.session_id)}/${action}`;
 const bearer = (bootstrap: SessionBootstrap) => ({ Authorization: `Bearer ${bootstrap.signaling_token}` });
 
+/** The encoded picture's size, and the full size when it is scaled down. */
+const streamSize = (format: VideoFormat) =>
+  format.width === format.source_width && format.height === format.source_height
+    ? `${format.width}×${format.height}`
+    : `${format.width}×${format.height} of ${format.source_width}×${format.source_height}`;
+
 // What resuming the session found: the bootstrap to go on with, the end
 // of the session, or, when it couldn't resume, what that says about why.
 type Resumed = { bootstrap: SessionBootstrap } | { ended: Failure } | { reason: ReconnectReason | null };
@@ -1216,7 +1222,7 @@ export class RemoteSession {
         receiveBps: bytesPerSecond === null ? null : bytesPerSecond * 8,
         channels: [...attempt.channels].map(([label, channel]) => `${label.replace(/^meshrmm-/u, "")}=${channel.readyState}`).join(" ") || "none",
         display: display ? `${display.name} ${display.width}×${display.height}` : "--",
-        stream: format ? `${format.width}×${format.height} @ ${format.frames_per_second} fps, ${(format.bitrate_bits_per_second / 1_000_000).toFixed(1)} Mbps` : "--",
+        stream: format ? `${streamSize(format)} @ ${format.frames_per_second} fps, ${(format.bitrate_bits_per_second / 1_000_000).toFixed(1)} Mbps` : "--",
         codec: presenter.stats.codec ?? "--",
         fps: {
           receive: stats.receiveRate.update(now, stats.framesReceived),

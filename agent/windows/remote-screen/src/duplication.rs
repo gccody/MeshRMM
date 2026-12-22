@@ -549,8 +549,11 @@ struct CaptureLoop {
     cursor_compositor: Option<CursorCompositor>,
     desktop: Option<DesktopCapture>,
     context: ID3D11DeviceContext,
+    /// The captured frames' size.
     width: u32,
     height: u32,
+    /// The encoded picture's size: the captured one's, or smaller.
+    size: (u32, u32),
     frames_per_second: u32,
 }
 
@@ -571,6 +574,7 @@ impl CaptureLoop {
             separate_cursor_visible,
             pointer,
         } = kept;
+        let size = crate::scaled_size(width, height, config.scale_percent);
         let Pipeline {
             converter,
             encoder,
@@ -579,8 +583,8 @@ impl CaptureLoop {
             device,
             &context,
             &PipelineConfig {
-                width,
-                height,
+                source: (width, height),
+                size,
                 frames_per_second: config.frames_per_second,
                 bitrate_bits_per_second: config.bitrate_bits_per_second,
                 codec: config.codec,
@@ -597,8 +601,8 @@ impl CaptureLoop {
             keyframe_input_pending: false,
             frame_pacer: FramePacer::new(frames_per_second),
             refinement: StaticRefinement::new(
-                width,
-                height,
+                size.0,
+                size.1,
                 frames_per_second,
                 config.bitrate_bits_per_second,
             ),
@@ -616,14 +620,17 @@ impl CaptureLoop {
             context,
             width,
             height,
+            size,
             frames_per_second,
         })
     }
 
     fn format(&self, config: &StreamConfig) -> ActiveFormat {
         ActiveFormat {
-            width: self.width,
-            height: self.height,
+            width: self.size.0,
+            height: self.size.1,
+            source_width: self.width,
+            source_height: self.height,
             frames_per_second: self.frames_per_second,
             bitrate_bits_per_second: config.bitrate_bits_per_second,
             codec: config.codec,

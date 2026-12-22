@@ -30,6 +30,7 @@ fn headless_console_gets_a_resizable_virtual_display() {
     let config = StreamConfig {
         frames_per_second: 30,
         bitrate_bits_per_second: 4_000_000,
+        scale_percent: 100,
         codec: VideoCodec::H264,
         pixel_format: VideoPixelFormat::Yuv420,
         capture_cursor: true,
@@ -116,6 +117,7 @@ fn virtual_display_is_captured_at_the_requested_size() {
     let config = StreamConfig {
         frames_per_second: 30,
         bitrate_bits_per_second: 4_000_000,
+        scale_percent: 100,
         codec: VideoCodec::H264,
         pixel_format: VideoPixelFormat::Yuv420,
         capture_cursor: true,

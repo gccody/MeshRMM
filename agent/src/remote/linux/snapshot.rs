@@ -116,6 +116,7 @@ mod tests {
                 EncoderSettings {
                     frames_per_second: 30,
                     bitrate_bits_per_second: 4_000_000,
+                    scale_percent: 100,
                     codec: meshrmm_protocol::Codec::H264,
                     chroma: meshrmm_protocol::ChromaMode::Yuv420,
                 },
@@ -207,6 +208,7 @@ mod tests {
         let settings = EncoderSettings {
             frames_per_second: 60,
             bitrate_bits_per_second: 8_000_000,
+            scale_percent: 100,
             codec: meshrmm_protocol::Codec::H264,
             chroma: meshrmm_protocol::ChromaMode::Yuv420,
         };

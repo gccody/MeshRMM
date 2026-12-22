@@ -75,6 +75,9 @@ export type PixelFormat = "Nv12" | "Ayuv";
 export type VideoFormat = {
   width: number;
   height: number;
+  /** The picture's size before the Agent scaled it down for a slow network. */
+  source_width: number;
+  source_height: number;
   frames_per_second: number;
   codec: VideoCodec;
   pixel_format: PixelFormat;
@@ -251,6 +254,8 @@ const chromaMode = units<ChromaMode>(["Yuv420", "Yuv444"]);
 const videoFormat = struct<VideoFormat>({
   width: u32,
   height: u32,
+  source_width: u32,
+  source_height: u32,
   frames_per_second: u16,
   codec: videoCodec,
   pixel_format: units<PixelFormat>(["Nv12", "Ayuv"]),

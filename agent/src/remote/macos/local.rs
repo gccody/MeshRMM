@@ -179,6 +179,7 @@ impl LocalScreen {
             CaptureConfig {
                 frames_per_second: settings.frames_per_second,
                 bitrate_bits_per_second: settings.bitrate_bits_per_second,
+                scale_percent: settings.scale_percent,
                 codec: settings.codec,
                 capture_cursor: settings.capture_cursor,
             },
@@ -195,6 +196,8 @@ impl LocalScreen {
             format: VideoFormat {
                 width: format.width,
                 height: format.height,
+                source_width: format.source_width,
+                source_height: format.source_height,
                 frames_per_second: format.frames_per_second as u16,
                 codec: format.codec,
                 pixel_format: PixelFormat::Nv12,

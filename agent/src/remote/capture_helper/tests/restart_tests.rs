@@ -194,6 +194,8 @@ impl Helpers {
                             format: ActiveFormat {
                                 width: 1920,
                                 height: 1080,
+                                source_width: 1920,
+                                source_height: 1080,
                                 frames_per_second,
                                 bitrate_bits_per_second,
                                 codec,
@@ -326,6 +328,7 @@ fn config(bitrate_bits_per_second: u32) -> StreamConfig {
     StreamConfig {
         frames_per_second: 30,
         bitrate_bits_per_second,
+        scale_percent: 100,
         codec: VideoCodec::H265,
         pixel_format: VideoPixelFormat::Yuv420,
         capture_cursor: true,
@@ -694,6 +697,8 @@ fn a_new_streams_frames_follow_its_started_event_on_the_pipe() {
             format: ActiveFormat {
                 width: 1920,
                 height: 1080,
+                source_width: 1920,
+                source_height: 1080,
                 frames_per_second: 30,
                 bitrate_bits_per_second: 2_000_000,
                 codec: VideoCodec::H265,

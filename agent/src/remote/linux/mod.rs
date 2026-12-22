@@ -130,6 +130,7 @@ impl PlatformScreenStreamer {
             encoding: crate::remote::bitrate::EncodeTarget {
                 bits_per_second: bitrate_bits_per_second,
                 frames_per_second,
+                scale_percent: crate::remote::bitrate::FULL_SCALE,
             },
             codec: Codec::H264,
             chroma: ChromaMode::Yuv420,
@@ -149,6 +150,7 @@ impl PlatformScreenStreamer {
                 .frames_per_second
                 .min(encoder::MAX_FRAMES_PER_SECOND),
             bitrate_bits_per_second: self.encoding.bits_per_second,
+            scale_percent: self.encoding.scale_percent,
             codec: self.codec,
             chroma: self.chroma,
             capture_cursor: self.capture_cursor,

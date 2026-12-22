@@ -2967,6 +2967,8 @@ mod tests {
             format: meshrmm_protocol::VideoFormat {
                 width: 1920,
                 height: 1080,
+                source_width: 1920,
+                source_height: 1080,
                 frames_per_second: 30,
                 codec: meshrmm_protocol::Codec::H264,
                 pixel_format: meshrmm_protocol::PixelFormat::Nv12,
@@ -2993,6 +2995,7 @@ mod tests {
         StreamSettings {
             frames_per_second: 30,
             bitrate_bits_per_second: 4_000_000,
+            scale_percent: 100,
             codec: meshrmm_protocol::Codec::H264,
             chroma: meshrmm_protocol::ChromaMode::Yuv420,
             capture_cursor: true,
@@ -3879,6 +3882,7 @@ mod tests {
                 StreamSettings {
                     frames_per_second: 30,
                     bitrate_bits_per_second: 4_000_000,
+                    scale_percent: 100,
                     codec: meshrmm_protocol::Codec::H264,
                     chroma: meshrmm_protocol::ChromaMode::Yuv420,
                     capture_cursor: true,

@@ -24,7 +24,7 @@ use meshrmm_protocol::ChromaMode;
 use super::gl::{Converter, Device};
 use super::nvenc::{self, DevicePicture, GlCopy};
 use super::vaapi::Surfaces;
-use super::{BandPool, DeviceMemory, Picture, PixelLayout, RawFrame, encoded_size};
+use super::{BandPool, DeviceMemory, Picture, PictureFit, PixelLayout, RawFrame};
 use crate::remote::linux::dmabuf::{DmaBufFormat, DmaBufFrame};
 
 /// How a frame reaches the encoder.
@@ -275,7 +275,7 @@ impl GpuInput {
         }
     }
 
-    /// Converts `frame` into `picture` at its encoded size within `max`,
+    /// Converts `frame` into `picture` at the size `fit` gives it,
     /// by the best route that works: into the encoder's GPU memory when
     /// `device`, as when the encoder in use reads it.
     #[allow(clippy::too_many_arguments)]
@@ -285,24 +285,24 @@ impl GpuInput {
         picture: &mut Picture,
         device: bool,
         chroma: ChromaMode,
-        max: (u32, u32),
+        fit: PictureFit,
         pool: &BandPool,
     ) -> anyhow::Result<()> {
         loop {
             let routes = self.routes();
             let route = routes.choose(device && self.offers_device(chroma));
             let converted = match route {
-                Route::Device => self.convert_on_device(frame, picture, chroma, max),
-                Route::Memory => self.convert_in_memory(frame, picture, chroma, max),
+                Route::Device => self.convert_on_device(frame, picture, chroma, fit),
+                Route::Memory => self.convert_in_memory(frame, picture, chroma, fit),
                 Route::ReadBack => {
-                    return self.read_back(frame, picture, chroma, max, pool);
+                    return self.read_back(frame, picture, chroma, fit, pool);
                 }
             };
             let checked = converted.and_then(|()| {
                 if !routes.unchecked(route) {
                     return Ok(());
                 }
-                self.check(frame, picture, chroma, max, pool)
+                self.check(frame, picture, chroma, fit, pool)
             });
             match checked {
                 Ok(()) => {
@@ -336,11 +336,11 @@ impl GpuInput {
         frame: &DmaBufFrame<'_>,
         picture: &Picture,
         chroma: ChromaMode,
-        max: (u32, u32),
+        fit: PictureFit,
         pool: &BandPool,
     ) -> anyhow::Result<()> {
         let mut reference = std::mem::take(&mut self.reference);
-        let read = self.read_back(frame, &mut reference, chroma, max, pool);
+        let read = self.read_back(frame, &mut reference, chroma, fit, pool);
         self.reference = reference;
         read?;
         let ours = match &picture.device {
@@ -363,9 +363,9 @@ impl GpuInput {
         frame: &DmaBufFrame<'_>,
         picture: &mut Picture,
         chroma: ChromaMode,
-        max: (u32, u32),
+        fit: PictureFit,
     ) -> anyhow::Result<()> {
-        let (width, height) = encoded_size(frame.width, frame.height, max);
+        let (width, height) = fit.size(frame.width, frame.height);
         match &mut self.output {
             Output::Cuda(copy) => {
                 let fits = matches!(
@@ -423,9 +423,9 @@ impl GpuInput {
         frame: &DmaBufFrame<'_>,
         picture: &mut Picture,
         chroma: ChromaMode,
-        max: (u32, u32),
+        fit: PictureFit,
     ) -> anyhow::Result<()> {
-        let (width, height) = encoded_size(frame.width, frame.height, max);
+        let (width, height) = fit.size(frame.width, frame.height);
         self.converter.convert_to_memory(
             frame,
             (width, height),
@@ -446,7 +446,7 @@ impl GpuInput {
         frame: &DmaBufFrame<'_>,
         picture: &mut Picture,
         chroma: ChromaMode,
-        max: (u32, u32),
+        fit: PictureFit,
         pool: &BandPool,
     ) -> anyhow::Result<()> {
         self.converter.read(frame, &mut self.pixels)?;
@@ -460,7 +460,7 @@ impl GpuInput {
                 timestamp_us: frame.timestamp_us,
             },
             chroma,
-            max,
+            fit,
             pool,
         );
         Ok(())
@@ -784,7 +784,9 @@ pub(super) mod tests {
     use meshrmm_protocol::ChromaMode;
 
     use super::gbm::{Buffer, nvidia_render_node};
-    use super::{GpuInput, Output, Route, Routes, Trust, compare, differences, tolerance};
+    use super::{
+        GpuInput, Output, PictureFit, Route, Routes, Trust, compare, differences, tolerance,
+    };
     use crate::remote::linux::dmabuf::{
         DRM_FORMAT_GR88, DRM_FORMAT_MOD_INVALID, DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_R8,
         DRM_FORMAT_RG88, DRM_FORMAT_XRGB8888, DmaBufFrame,
@@ -947,6 +949,7 @@ pub(super) mod tests {
             for buffer in &buffers {
                 let modifier = buffer.with_frame(|frame| frame.modifier);
                 for (chroma, max, scaled) in CASES {
+                    let max = PictureFit::from(max);
                     let mut expected = Picture::default();
                     expected.convert(&raw(&pixels, width, height), chroma, max, &pool);
                     let label =
@@ -1107,7 +1110,7 @@ pub(super) mod tests {
                 expected.convert(
                     &raw(&pixels, width, height),
                     ChromaMode::Yuv420,
-                    (4096, 4096),
+                    (4096, 4096).into(),
                     &pool,
                 );
                 if let Err(difference) = compare(&ours, &expected, false) {
@@ -1152,7 +1155,7 @@ pub(super) mod tests {
                         &mut picture,
                         device,
                         ChromaMode::Yuv420,
-                        (4096, 4096),
+                        (4096, 4096).into(),
                         &pool,
                     )
                 })
@@ -1341,6 +1344,7 @@ pub(super) mod tests {
                 timestamp_us: 7,
             };
             for (chroma, max, scaled) in CASES {
+                let max = PictureFit::from(max);
                 let mut expected = Picture::default();
                 expected.convert(&raw(&pixels, width, height), chroma, max, &pool);
                 for (name, gpu, route) in [

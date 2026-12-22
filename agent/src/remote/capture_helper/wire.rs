@@ -53,6 +53,7 @@ pub(super) fn write_command(mut writer: impl Write, command: &ParentCommand) -> 
             display_id,
             frames_per_second,
             bitrate_bits_per_second,
+            scale_percent,
             codec,
             pixel_format,
             capture_cursor,
@@ -63,7 +64,8 @@ pub(super) fn write_command(mut writer: impl Write, command: &ParentCommand) -> 
             write_sized(&mut writer, viewer_name.as_bytes())?;
             write_u32(&mut writer, display_id.map_or(NO_DISPLAY, |id| id.0))?;
             write_u32(&mut writer, *frames_per_second)?;
-            write_u32(&mut writer, *bitrate_bits_per_second)
+            write_u32(&mut writer, *bitrate_bits_per_second)?;
+            write_u32(&mut writer, *scale_percent)
                 .and_then(|()| writer.write_all(&[codec_byte(*codec)]))
                 .and_then(|()| writer.write_all(&[pixel_format_byte(*pixel_format)]))
                 .and_then(|()| writer.write_all(&[u8::from(*capture_cursor)]))?;
@@ -206,6 +208,7 @@ fn read_start_command(reader: &mut impl Read) -> io::Result<ParentCommand> {
         display_id: (display_id != NO_DISPLAY).then_some(DisplayId(display_id)),
         frames_per_second: read_u32(reader)?,
         bitrate_bits_per_second: read_u32(reader)?,
+        scale_percent: read_u32(reader)?,
         codec: read_codec(reader)?,
         pixel_format: read_pixel_format(reader)?,
         capture_cursor: read_bool(reader)?,
@@ -263,6 +266,8 @@ pub(super) fn write_event(mut writer: impl Write, event: &ChildEvent) -> io::Res
             writer.write_all(&[EVENT_STARTED])?;
             write_u32(&mut writer, started.format.width)?;
             write_u32(&mut writer, started.format.height)?;
+            write_u32(&mut writer, started.format.source_width)?;
+            write_u32(&mut writer, started.format.source_height)?;
             write_u32(&mut writer, started.format.frames_per_second)?;
             write_u32(&mut writer, started.format.bitrate_bits_per_second)?;
             writer.write_all(&[codec_byte(started.format.codec)])?;
@@ -394,6 +399,8 @@ fn read_started_event(reader: &mut impl Read) -> io::Result<ChildEvent> {
     let format = ActiveFormat {
         width: read_u32(reader)?,
         height: read_u32(reader)?,
+        source_width: read_u32(reader)?,
+        source_height: read_u32(reader)?,
         frames_per_second: read_u32(reader)?,
         bitrate_bits_per_second: read_u32(reader)?,
         codec: read_codec(reader)?,

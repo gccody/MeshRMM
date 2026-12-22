@@ -188,6 +188,8 @@ mod tests {
         let format = VideoFormat {
             width: 1920,
             height: 1080,
+            source_width: 1920,
+            source_height: 1080,
             frames_per_second: 60,
             codec: Codec::H264,
             pixel_format: PixelFormat::Nv12,

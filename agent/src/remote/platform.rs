@@ -241,6 +241,7 @@ impl PlatformScreenStreamer {
             encoding: super::bitrate::EncodeTarget {
                 bits_per_second: bitrate_bits_per_second,
                 frames_per_second,
+                scale_percent: super::bitrate::FULL_SCALE,
             },
             codec: Codec::H264,
             chroma: ChromaMode::Yuv420,
@@ -296,6 +297,7 @@ impl ScreenStreamer for PlatformScreenStreamer {
         let config = meshrmm_remote_screen::StreamConfig {
             frames_per_second: self.encoding.frames_per_second,
             bitrate_bits_per_second: self.encoding.bits_per_second,
+            scale_percent: self.encoding.scale_percent,
             codec: remote_screen_codec(self.codec),
             pixel_format: remote_screen_pixel_format(self.chroma),
             capture_cursor: self.capture_cursor,
@@ -676,6 +678,8 @@ fn video_format(active: meshrmm_remote_screen::ActiveFormat) -> VideoFormat {
     VideoFormat {
         width: active.width,
         height: active.height,
+        source_width: active.source_width,
+        source_height: active.source_height,
         frames_per_second: active.frames_per_second as u16,
         codec: match active.codec {
             meshrmm_remote_screen::VideoCodec::H264 => Codec::H264,

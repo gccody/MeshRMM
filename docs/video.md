@@ -76,7 +76,8 @@ Three things that compilation does not catch, found on real hardware:
 The Agent streams the display's real resolution, cropped by at most one row
 or column for NV12, at 60 FPS by default. A Linux Agent scales a display down
 to fit its encoder's largest picture: what NVENC or VA-API reports, or
-3840 × 2160 for OpenH264.
+3840 × 2160 for OpenH264. On a slow network Auto and Smooth also scale the
+picture down (see [Quality and rate control](#quality-and-rate-control)).
 
 ## Codecs and negotiation
 
@@ -105,6 +106,15 @@ When the device replaces its stream (another display, codec or size), the
 Windows viewer keeps its window and rebuilds only what the new stream needs
 (`remote/src/stream_reset.rs`).
 
+A scaled stream's `VideoFormat` carries both the encoded size (`width`,
+`height`) and the full size (`source_width`, `source_height`). Viewers size
+their windows from the full size, so a stream scaled down for the network
+keeps its window and is drawn larger. Pointer and annotation positions are
+normalized to the display, so scaling does not move them. The Agents scale
+where they capture: ScreenCaptureKit on a Mac, the D3D11 video processor on
+Windows (a bilinear CPU pass in front of the software encoder), and the
+Linux Agent's GPU or CPU conversion.
+
 ## Quality and rate control
 
 Quality is chosen in the viewer, separately from chroma: a preset and an
@@ -113,11 +123,19 @@ does not name a bitrate. It sets how many bits each pixel of a frame gets and
 which frame rates the stream may use, so the ceiling follows the picture
 size and frame rate:
 
-| Preset | Bits per pixel per frame | Frame rates | 1080p ceiling | Lowers its frame rate |
-|---|---|---|---|---|
-| Auto (default) | 0.10, at least 0.04 | 10 to 60 | 12.4 Mbps at 60 FPS | below about 5 Mbps for 60 FPS |
-| Sharp | 0.20, at least 0.10 | 5 to 30 | 12.4 Mbps at 30 FPS | below about 6 Mbps for 30 FPS |
-| Smooth | 0.08, at least 0.02 | 30 to 60 | 10 Mbps at 60 FPS | below about 2.5 Mbps for 60 FPS |
+| Preset | Bits per pixel per frame | Frame rates | 1080p ceiling | Lowers its frame rate | Scales down |
+|---|---|---|---|---|---|
+| Auto (default) | 0.10, at least 0.04 | 10 to 60 | 12.4 Mbps at 60 FPS | below about 5 Mbps for 60 FPS | at 15 FPS, below about 1.2 Mbps |
+| Sharp | 0.20, at least 0.10 | 5 to 30 | 12.4 Mbps at 30 FPS | below about 6 Mbps for 30 FPS | never |
+| Smooth | 0.08, at least 0.02 | 30 to 60 | 10 Mbps at 60 FPS | below about 2.5 Mbps for 60 FPS | at 30 FPS, below about 1.2 Mbps |
+
+Each preset steps down through shapes: a frame rate and a scale. Auto at
+1080p60 goes 60, 30, 20 and 15 FPS at full size, then 15 FPS at 75% and 50%
+of each side, then 10 FPS at 50%. Smooth goes 60 and 30 FPS at full size,
+then 30 FPS at 75% and 50%. Sharp keeps every pixel and only lowers its
+frame rate. A shape's minimum rate is the preset's minimum bits for each
+pixel it encodes, so a 75% picture needs 9/16 of the full one's. The plan's
+floor is a quarter of the lowest frame rate's minimum at full size.
 
 The highest frame rate is the Agent's configured one when that is lower than
 the preset's. The ceiling is also capped by the Agent's configured bitrate,
@@ -146,13 +164,12 @@ Below the ceiling the Agent adapts (`agent/src/remote/bitrate.rs`):
   that, so a link that suddenly drops to a fraction of the bitrate is matched
   in one step instead of several. Once the queue empties the measure starts
   again: a still screen sends little, and that says nothing about the link.
-- **Frame rate.** When the bitrate stays below what the plan's frame rate
-  needs for 2 seconds, the stream restarts at the highest lower rate it
-  supports (30, 20, 15, 10 or 5, within the preset's range), so each frame
-  keeps enough bits to stay legible. A keyframe can queue for a moment and
+- **Frame rate and scale.** When the bitrate stays below what the stream's
+  shape needs for 2 seconds, the stream restarts at the richest shape the
+  bitrate supports, so each encoded pixel keeps enough bits to stay legible. A keyframe can queue for a moment and
   cut the bitrate once; the wait lets the bitrate recover from that first.
   Every restart, including a quality or display change, is followed by 3
-  seconds without another frame rate step down. It steps back up only after the bitrate has had 25% headroom for
+  seconds without another step down. It steps back up only after the bitrate has had 25% headroom for
   10 seconds, waits twice as long after a step up that failed, and never
   steps up while recording.
 

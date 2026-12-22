@@ -32,6 +32,7 @@ impl Recorder {
             encoding: EncodeTarget {
                 bits_per_second: 8_000_000,
                 frames_per_second: 30,
+                scale_percent: crate::remote::bitrate::FULL_SCALE,
             },
         }
     }
@@ -58,6 +59,8 @@ fn format(codec: Codec, chroma: ChromaMode) -> VideoFormat {
     VideoFormat {
         width: 1920,
         height: 1080,
+        source_width: 1920,
+        source_height: 1080,
         frames_per_second: 30,
         codec,
         pixel_format: match chroma {
@@ -244,6 +247,7 @@ async fn encoder_restarts_end_the_stream_and_never_stop_capture() {
         ControlCommand::Restart(EncodeTarget {
             bits_per_second: 2_000_000,
             frames_per_second: 30,
+            scale_percent: crate::remote::bitrate::FULL_SCALE,
         }),
         ControlCommand::Quality(VideoQuality {
             preset: QualityPreset::Sharp,
@@ -356,6 +360,7 @@ async fn a_paused_stream_captures_and_sends_nothing_until_the_viewer_shows_it() 
         ControlCommand::Restart(EncodeTarget {
             bits_per_second: 2_000_000,
             frames_per_second: 30,
+            scale_percent: crate::remote::bitrate::FULL_SCALE,
         }),
         ControlCommand::Quality(VideoQuality {
             preset: QualityPreset::Sharp,
@@ -405,6 +410,7 @@ async fn a_pause_while_capture_restarts_holds_until_the_viewer_shows_the_video()
         .apply(ControlCommand::Restart(EncodeTarget {
             bits_per_second: 2_000_000,
             frames_per_second: 30,
+            scale_percent: crate::remote::bitrate::FULL_SCALE,
         }))
         .await
         .unwrap();

@@ -1019,6 +1019,8 @@ mod tests {
     const CURRENT_FORMAT: meshrmm_protocol::VideoFormat = meshrmm_protocol::VideoFormat {
         width: 1920,
         height: 1080,
+        source_width: 1920,
+        source_height: 1080,
         frames_per_second: 60,
         codec: Codec::H264,
         pixel_format: meshrmm_protocol::PixelFormat::Nv12,
@@ -1028,6 +1030,8 @@ mod tests {
     const REPLACEMENT_FORMAT: meshrmm_protocol::VideoFormat = meshrmm_protocol::VideoFormat {
         width: 2560,
         height: 1440,
+        source_width: 2560,
+        source_height: 1440,
         frames_per_second: 30,
         bitrate_bits_per_second: 8_000_000,
         ..CURRENT_FORMAT
@@ -1074,6 +1078,8 @@ mod tests {
             meshrmm_protocol::VideoFormat {
                 width: 1080,
                 height: 1920,
+                source_width: 1080,
+                source_height: 1920,
                 ..CURRENT_FORMAT
             },
         ] {

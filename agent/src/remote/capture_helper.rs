@@ -170,6 +170,8 @@ enum ParentCommand {
         display_id: Option<DisplayId>,
         frames_per_second: u32,
         bitrate_bits_per_second: u32,
+        /// The share of each side of the picture that is encoded, in percent.
+        scale_percent: u32,
         codec: VideoCodec,
         pixel_format: VideoPixelFormat,
         capture_cursor: bool,

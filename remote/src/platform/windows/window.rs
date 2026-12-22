@@ -308,8 +308,8 @@ impl WindowContext {
             self.annotator.borrow_mut().disable();
             unsafe { apply_cursor(self.video_cursor()) };
         }
-        self.video_width.set(format.width);
-        self.video_height.set(format.height);
+        self.video_width.set(format.source_width);
+        self.video_height.set(format.source_height);
         self.title.replace(window_title(&display));
         self.active_display.replace(display);
         self.displays.replace(displays);

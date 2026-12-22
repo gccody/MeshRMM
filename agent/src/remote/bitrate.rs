@@ -39,6 +39,9 @@ struct RatePolicy {
     /// The fewest before the frame rate drops, in thousandths.
     minimum_millibits: u64,
     frame_rates: std::ops::RangeInclusive<u32>,
+    /// The frame rate at which the picture scales down before the frame
+    /// rate drops further; None keeps the picture at full size.
+    downscale_at: Option<u32>,
 }
 
 impl RatePolicy {
@@ -52,16 +55,19 @@ impl RatePolicy {
                 ceiling_millibits: 100,
                 minimum_millibits: 40,
                 frame_rates: 10..=60,
+                downscale_at: Some(15),
             },
             QualityPreset::Sharp => Self {
                 ceiling_millibits: 200,
                 minimum_millibits: 100,
                 frame_rates: 5..=30,
+                downscale_at: None,
             },
             QualityPreset::Smooth => Self {
                 ceiling_millibits: 80,
                 minimum_millibits: 20,
                 frame_rates: 30..=60,
+                downscale_at: Some(30),
             },
         }
     }
@@ -69,26 +75,65 @@ impl RatePolicy {
 
 /// The frame rates below the highest that a plan steps down through.
 const FRAME_RATE_STEPS: [u32; 5] = [30, 20, 15, 10, 5];
+/// The scales a plan steps down through, in percent of each side.
+pub(crate) const FULL_SCALE: u32 = 100;
+const SCALE_STEPS: [u32; 2] = [75, 50];
+
+/// The plan scale nearest `percent`: a stream's measured scale is a little
+/// off the one asked for, as its sides are rounded down to even.
+pub(crate) fn plan_scale(percent: u32) -> u32 {
+    std::iter::once(FULL_SCALE)
+        .chain(SCALE_STEPS)
+        .min_by_key(|&scale| scale.abs_diff(percent))
+        .unwrap_or(FULL_SCALE)
+}
 /// The lowest network rate any plan goes down to.
 const LOWEST_VIDEO_BITRATE: u32 = 150_000;
 
-/// What an encoder runs at: its bitrate and frame rate.
+/// What an encoder runs at: its bitrate, frame rate and picture scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EncodeTarget {
     pub(crate) bits_per_second: u32,
     pub(crate) frames_per_second: u32,
+    /// The encoded picture's share of each side of the captured one, in
+    /// percent.
+    pub(crate) scale_percent: u32,
+}
+
+impl EncodeTarget {
+    pub(crate) fn shape(self) -> Shape {
+        Shape {
+            frames_per_second: self.frames_per_second,
+            scale_percent: self.scale_percent,
+        }
+    }
+}
+
+/// How a stream spends its frames: how many a second, and how large.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shape {
+    pub(crate) frames_per_second: u32,
+    pub(crate) scale_percent: u32,
+}
+
+impl Shape {
+    /// Pixels a second relative to others of the same picture: more is a
+    /// richer stream.
+    fn cost(self) -> u64 {
+        u64::from(self.frames_per_second) * u64::from(self.scale_percent).pow(2)
+    }
 }
 
 /// How one stream spends the network's rate: the range the rate moves in,
-/// and the frame rate for each rate. Capture control makes it from the
-/// person's [`VideoQuality`], the picture size and the Agent's configured
-/// limits; the video sender adapts within it.
+/// and the frame rate and picture scale for each rate. Capture control
+/// makes it from the person's [`VideoQuality`], the picture size and the
+/// Agent's configured limits; the video sender adapts within it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RatePlan {
     range: RateRange,
-    /// Frame rates from the highest down, each with the lowest rate it runs
-    /// at; the last runs at any rate.
-    frame_rates: Vec<(u32, u32)>,
+    /// Shapes from the richest down, each with the lowest rate it runs at;
+    /// the last runs at any rate.
+    shapes: Vec<(Shape, u32)>,
 }
 
 impl RatePlan {
@@ -109,23 +154,52 @@ impl RatePlan {
             .min(configured_bits_per_second)
             .min(quality.bandwidth_limit_bits_per_second.unwrap_or(u32::MAX))
             .clamp(1, MAX_VIDEO_BITRATE_BITS_PER_SECOND);
-        let mut frame_rates = vec![(top, bits(policy.minimum_millibits, top))];
-        frame_rates.extend(
+        let rates = std::iter::once(top).chain(
             FRAME_RATE_STEPS
                 .into_iter()
-                .filter(|&rate| rate < top && policy.frame_rates.contains(&rate))
-                .map(|rate| (rate, bits(policy.minimum_millibits, rate))),
+                .filter(|&rate| rate < top && policy.frame_rates.contains(&rate)),
         );
-        let lowest = frame_rates.last().map_or(0, |&(_, bits)| bits);
-        if let Some(last) = frame_rates.last_mut() {
+        // Each frame rate at full size, down to the one the preset scales
+        // down at; that one again at each smaller scale; and the lower ones
+        // at the smallest.
+        let mut shapes = Vec::new();
+        let mut scale = FULL_SCALE;
+        for rate in rates {
+            shapes.push(Shape {
+                frames_per_second: rate,
+                scale_percent: scale,
+            });
+            if scale == FULL_SCALE && policy.downscale_at.is_some_and(|at| rate <= at) {
+                for step in SCALE_STEPS {
+                    scale = step;
+                    shapes.push(Shape {
+                        frames_per_second: rate,
+                        scale_percent: scale,
+                    });
+                }
+            }
+        }
+        let minimum = |shape: Shape| {
+            let full = u64::from(bits(policy.minimum_millibits, shape.frames_per_second));
+            u32::try_from(full * u64::from(shape.scale_percent).pow(2) / 10_000).unwrap_or(u32::MAX)
+        };
+        let mut shapes: Vec<_> = shapes
+            .into_iter()
+            .map(|shape| (shape, minimum(shape)))
+            .collect();
+        // The lowest frame rate's minimum at full size: below it the picture
+        // has shrunk, where the preset allows it, and then loses sharpness;
+        // a quarter of it is as far as the rate goes.
+        let lowest_full = shapes.last().map_or(0, |&(shape, _)| {
+            bits(policy.minimum_millibits, shape.frames_per_second)
+        });
+        if let Some(last) = shapes.last_mut() {
             last.1 = 0;
         }
-        // Below the lowest frame rate's minimum the picture loses sharpness
-        // instead; a quarter of that minimum is as far as it goes.
-        let floor = (lowest / 4).max(LOWEST_VIDEO_BITRATE).min(ceiling / 2);
+        let floor = (lowest_full / 4).max(LOWEST_VIDEO_BITRATE).min(ceiling / 2);
         Self {
             range: RateRange::new(floor, ceiling),
-            frame_rates,
+            shapes,
         }
     }
 
@@ -133,12 +207,19 @@ impl RatePlan {
         self.range
     }
 
-    /// A plan at one frame rate whose floor is an eighth of its ceiling.
+    /// A plan at one frame rate and full size whose floor is an eighth of
+    /// its ceiling.
     #[cfg(test)]
     pub(super) fn fixed(ceiling: u32, frames_per_second: u32) -> Self {
         Self {
             range: RateRange::new(ceiling / 8, ceiling),
-            frame_rates: vec![(frames_per_second, 0)],
+            shapes: vec![(
+                Shape {
+                    frames_per_second,
+                    scale_percent: FULL_SCALE,
+                },
+                0,
+            )],
         }
     }
 
@@ -146,13 +227,19 @@ impl RatePlan {
         self.range.maximum
     }
 
-    /// The highest frame rate the plan runs at `bits_per_second`.
-    pub(super) fn frame_rate(&self, bits_per_second: u32) -> u32 {
-        self.frame_rates
+    /// The richest shape the plan runs at `bits_per_second`.
+    pub(super) fn shape(&self, bits_per_second: u32) -> Shape {
+        self.shapes
             .iter()
             .find(|&&(_, minimum)| bits_per_second >= minimum)
-            .or(self.frame_rates.last())
-            .map_or(1, |&(rate, _)| rate)
+            .or(self.shapes.last())
+            .map_or(
+                Shape {
+                    frames_per_second: 1,
+                    scale_percent: FULL_SCALE,
+                },
+                |&(shape, _)| shape,
+            )
     }
 
     /// What an encoder starts at while the network allows `network`, or the
@@ -161,9 +248,11 @@ impl RatePlan {
         let bits_per_second = network
             .unwrap_or(self.range.maximum)
             .clamp(self.range.minimum, self.range.maximum);
+        let shape = self.shape(bits_per_second);
         EncodeTarget {
             bits_per_second,
-            frames_per_second: self.frame_rate(bits_per_second),
+            frames_per_second: shape.frames_per_second,
+            scale_percent: shape.scale_percent,
         }
     }
 }
@@ -619,25 +708,26 @@ pub(super) fn carried_network_rate(adapted: Option<u32>, range: RateRange) -> Op
         .filter(|&rate| rate < range.maximum)
 }
 
-// A step up in frame rate waits for the network rate to give the higher
-// frame rate this much more than its minimum.
-const FRAME_RATE_HEADROOM_PERCENT: u64 = 125;
+// A step up waits for the network rate to give the richer shape this much
+// more than its minimum.
+const SHAPE_HEADROOM_PERCENT: u64 = 125;
 // Steps down wait this long after any restart.
-const FRAME_RATE_RESTART_SPACING_US: u64 = 3_000_000;
+const SHAPE_RESTART_SPACING_US: u64 = 3_000_000;
 // And for the network rate to stay too low this long: a keyframe can queue
 // for a moment and cut the rate once, which the bitrate soon recovers from.
-const FRAME_RATE_STEP_DOWN_DWELL_US: u64 = 2_000_000;
-const FRAME_RATE_INITIAL_HOLD_US: u64 = 10_000_000;
+const SHAPE_STEP_DOWN_DWELL_US: u64 = 2_000_000;
+const SHAPE_INITIAL_HOLD_US: u64 = 10_000_000;
 
-/// Chooses the frame rate within a [`RatePlan`] as the network rate moves.
+/// Chooses the frame rate and picture scale within a [`RatePlan`] as the
+/// network rate moves.
 ///
-/// A frame rate change restarts the encoder, which costs a keyframe, so a
+/// A change of either restarts the encoder, which costs a keyframe, so a
 /// step down waits for the rate to stay too low for a while and for spacing
-/// after the last restart, and a step up waits
-/// for the higher rate to have headroom for a hold that grows, as the
-/// [`RestartLadder`]'s does, when a step up soon fails.
+/// after the last restart, and a step up waits for the richer shape to have
+/// headroom for a hold that grows, as the [`RestartLadder`]'s does, when a
+/// step up soon fails.
 #[derive(Debug)]
-pub(super) struct FrameRateControl {
+pub(super) struct ShapeControl {
     candidate_since_us: u64,
     /// Since when the network rate has been too low for the frame rate.
     short_since_us: u64,
@@ -646,21 +736,21 @@ pub(super) struct FrameRateControl {
     hold_us: u64,
 }
 
-impl Default for FrameRateControl {
+impl Default for ShapeControl {
     fn default() -> Self {
         Self {
             candidate_since_us: 0,
             short_since_us: 0,
             last_restart_us: 0,
             last_step_up_us: 0,
-            hold_us: FRAME_RATE_INITIAL_HOLD_US,
+            hold_us: SHAPE_INITIAL_HOLD_US,
         }
     }
 }
 
-impl FrameRateControl {
-    /// Forgets how long a higher frame rate has looked possible, after a
-    /// pause in which nothing was sent.
+impl ShapeControl {
+    /// Forgets how long a richer shape has looked possible, after a pause
+    /// in which nothing was sent.
     pub(super) fn restart_observation(&mut self) {
         self.candidate_since_us = 0;
         self.short_since_us = 0;
@@ -671,26 +761,26 @@ impl FrameRateControl {
         self.last_restart_us = now_us.max(1);
     }
 
-    /// The frame rate to restart the encoder at, given the network rate and
-    /// the frame rate the encoder runs at.
+    /// The shape to restart the encoder at, given the network rate and the
+    /// shape the encoder runs at.
     pub(super) fn observe(
         &mut self,
         now_us: u64,
         plan: &RatePlan,
         bits_per_second: u32,
-        running: u32,
+        running: Shape,
         recording: bool,
-    ) -> Option<u32> {
+    ) -> Option<Shape> {
         let now_us = now_us.max(1);
         let spaced = self.last_restart_us == 0
-            || now_us.saturating_sub(self.last_restart_us) >= FRAME_RATE_RESTART_SPACING_US;
-        let lower = plan.frame_rate(bits_per_second);
-        if lower < running {
+            || now_us.saturating_sub(self.last_restart_us) >= SHAPE_RESTART_SPACING_US;
+        let lower = plan.shape(bits_per_second);
+        if lower.cost() < running.cost() {
             self.candidate_since_us = 0;
             if self.short_since_us == 0 {
                 self.short_since_us = now_us;
             }
-            if !spaced || now_us - self.short_since_us < FRAME_RATE_STEP_DOWN_DWELL_US {
+            if !spaced || now_us - self.short_since_us < SHAPE_STEP_DOWN_DWELL_US {
                 return None;
             }
             self.short_since_us = 0;
@@ -707,13 +797,13 @@ impl FrameRateControl {
         if self.last_step_up_us != 0
             && now_us.saturating_sub(self.last_step_up_us) >= LADDER_STABLE_STEP_UP_US
         {
-            self.hold_us = FRAME_RATE_INITIAL_HOLD_US;
+            self.hold_us = SHAPE_INITIAL_HOLD_US;
             self.last_step_up_us = 0;
         }
-        let headroom = u64::from(bits_per_second) * 100 / FRAME_RATE_HEADROOM_PERCENT;
-        let higher = plan.frame_rate(headroom as u32);
+        let headroom = u64::from(bits_per_second) * 100 / SHAPE_HEADROOM_PERCENT;
+        let higher = plan.shape(headroom as u32);
         // Each restart starts a new recording part, so recordings only step down.
-        if higher <= running || recording {
+        if higher.cost() <= running.cost() || recording {
             self.candidate_since_us = 0;
             return None;
         }
@@ -737,6 +827,7 @@ impl FrameRateControl {
 pub(super) struct EncoderStatus {
     bits_per_second: AtomicU32,
     frames_per_second: AtomicU32,
+    scale_percent: AtomicU32,
     live_bitrate: AtomicBool,
     recording: AtomicBool,
     plan: Mutex<Arc<RatePlan>>,
@@ -747,6 +838,7 @@ impl Default for EncoderStatus {
         Self {
             bits_per_second: AtomicU32::new(1),
             frames_per_second: AtomicU32::new(1),
+            scale_percent: AtomicU32::new(FULL_SCALE),
             live_bitrate: AtomicBool::new(false),
             recording: AtomicBool::new(false),
             plan: Mutex::new(Arc::new(RatePlan::new(
@@ -765,6 +857,10 @@ impl EncoderStatus {
             .store(running.bits_per_second.max(1), Ordering::Release);
         self.frames_per_second
             .store(running.frames_per_second.max(1), Ordering::Release);
+        self.scale_percent.store(
+            running.scale_percent.clamp(1, FULL_SCALE),
+            Ordering::Release,
+        );
         self.live_bitrate.store(live_bitrate, Ordering::Release);
         self.recording.store(recording, Ordering::Release);
     }
@@ -788,8 +884,12 @@ impl EncoderStatus {
         self.bits_per_second.load(Ordering::Acquire).max(1)
     }
 
-    pub(super) fn frames_per_second(&self) -> u32 {
-        self.frames_per_second.load(Ordering::Acquire).max(1)
+    /// The frame rate and scale the encoder runs at.
+    pub(super) fn shape(&self) -> Shape {
+        Shape {
+            frames_per_second: self.frames_per_second.load(Ordering::Acquire).max(1),
+            scale_percent: self.scale_percent.load(Ordering::Acquire),
+        }
     }
 
     /// Whether the encoder applies bitrate changes without a restart.
@@ -1451,29 +1551,30 @@ mod tests {
     #[test]
     fn encoder_status_reports_the_latest_start() {
         let status = EncoderStatus::default();
-        let running = |bits_per_second, frames_per_second| EncodeTarget {
+        let running = |bits_per_second, frames_per_second, scale_percent| EncodeTarget {
             bits_per_second,
             frames_per_second,
+            scale_percent,
         };
-        status.publish(running(20_000_000, 60), false, false);
+        status.publish(running(20_000_000, 60, FULL_SCALE), false, false);
         assert_eq!(
             (
                 status.bits_per_second(),
-                status.frames_per_second(),
+                status.shape(),
                 status.live_bitrate(),
                 status.recording()
             ),
-            (20_000_000, 60, false, false)
+            (20_000_000, full(60), false, false)
         );
-        status.publish(running(3_000_000, 30), true, true);
+        status.publish(running(3_000_000, 30, 75), true, true);
         assert_eq!(
             (
                 status.bits_per_second(),
-                status.frames_per_second(),
+                status.shape(),
                 status.live_bitrate(),
                 status.recording()
             ),
-            (3_000_000, 30, true, true)
+            (3_000_000, shape(30, 75), true, true)
         );
         let plan = RatePlan::fixed(8_000_000, 30);
         status.set_plan(plan.clone());
@@ -1492,8 +1593,22 @@ mod tests {
         )
     }
 
-    fn frame_rates(plan: &RatePlan) -> Vec<u32> {
-        plan.frame_rates.iter().map(|&(rate, _)| rate).collect()
+    fn shape(frames_per_second: u32, scale_percent: u32) -> Shape {
+        Shape {
+            frames_per_second,
+            scale_percent,
+        }
+    }
+
+    fn full(frames_per_second: u32) -> Shape {
+        shape(frames_per_second, FULL_SCALE)
+    }
+
+    fn shapes(plan: &RatePlan) -> Vec<(u32, u32)> {
+        plan.shapes
+            .iter()
+            .map(|&(shape, _)| (shape.frames_per_second, shape.scale_percent))
+            .collect()
     }
 
     #[test]
@@ -1501,11 +1616,29 @@ mod tests {
         let hd = (1920, 1080);
         let auto = plan(QualityPreset::Auto, hd, None);
         assert_eq!(auto.ceiling(), 12_441_600);
-        assert_eq!(frame_rates(&auto), [60, 30, 20, 15, 10]);
+        // Auto drops the frame rate to 15, then the picture's size, then
+        // the frame rate again.
+        assert_eq!(
+            shapes(&auto),
+            [
+                (60, 100),
+                (30, 100),
+                (20, 100),
+                (15, 100),
+                (15, 75),
+                (15, 50),
+                (10, 50)
+            ]
+        );
         // 60 frames a second down to 0.04 bits a pixel a frame.
-        assert_eq!(auto.frame_rate(4_976_640), 60);
-        assert_eq!(auto.frame_rate(4_976_639), 30);
-        assert_eq!(auto.frame_rate(1), 10);
+        assert_eq!(auto.shape(4_976_640), full(60));
+        assert_eq!(auto.shape(4_976_639), full(30));
+        // 15 at three quarters of each side has 9/16 of the pixels.
+        assert_eq!(auto.shape(1_244_159), shape(15, 75));
+        assert_eq!(auto.shape(699_840), shape(15, 75));
+        assert_eq!(auto.shape(699_839), shape(15, 50));
+        assert_eq!(auto.shape(1), shape(10, 50));
+        // A quarter of 10 frames a second's minimum at full size.
         assert_eq!(auto.range().minimum, 207_360);
         // Four times the pixels, four times the ceiling.
         assert_eq!(
@@ -1513,12 +1646,17 @@ mod tests {
             MAX_VIDEO_BITRATE_BITS_PER_SECOND.min(4 * 12_441_600)
         );
 
+        // Sharp keeps every pixel.
         let sharp = plan(QualityPreset::Sharp, hd, None);
-        assert_eq!(frame_rates(&sharp), [30, 20, 15, 10, 5]);
+        assert_eq!(
+            shapes(&sharp),
+            [(30, 100), (20, 100), (15, 100), (10, 100), (5, 100)]
+        );
         assert_eq!(sharp.ceiling(), 12_441_600);
+        // Smooth keeps 30 frames a second and scales down instead.
         let smooth = plan(QualityPreset::Smooth, hd, None);
-        assert_eq!(frame_rates(&smooth), [60, 30]);
-        assert_eq!(smooth.frame_rate(1), 30);
+        assert_eq!(shapes(&smooth), [(60, 100), (30, 100), (30, 75), (30, 50)]);
+        assert_eq!(smooth.shape(1), shape(30, 50));
 
         // A limit or the Agent's configuration lowers the ceiling, never
         // below twice the floor.
@@ -1528,38 +1666,56 @@ mod tests {
         );
         let configured = RatePlan::new(VideoQuality::default(), hd, 24, 3_000_000);
         assert_eq!(configured.ceiling(), 3_000_000);
-        assert_eq!(frame_rates(&configured), [24, 20, 15, 10]);
+        assert_eq!(
+            shapes(&configured),
+            [
+                (24, 100),
+                (20, 100),
+                (15, 100),
+                (15, 75),
+                (15, 50),
+                (10, 50)
+            ]
+        );
         let tiny = plan(QualityPreset::Auto, hd, Some(200_000));
         assert_eq!(tiny.range(), RateRange::new(100_000, 200_000));
     }
 
     #[test]
-    fn every_frame_rate_below_the_ceiling_gets_at_least_its_minimum_bits_per_frame() {
+    fn every_shape_below_the_ceiling_gets_at_least_its_minimum_bits_per_pixel() {
         for preset in QualityPreset::ALL {
             let plan = plan(preset, (2560, 1440), None);
             let policy = RatePolicy::of(preset);
-            let pixels = 2560 * 1440;
-            for &(rate, minimum) in &plan.frame_rates {
-                // The rate the frame rate starts at, or any above it below
-                // the next frame rate's minimum, gives each frame at least
+            for (index, &(shape, minimum)) in plan.shapes.iter().enumerate() {
+                // The rate a shape starts at, or any above it below the
+                // richer shape's minimum, gives each encoded pixel at least
                 // the minimum and no more than the ceiling's bits.
-                let bits_per_frame_pixel =
-                    |bits: u32| u64::from(bits) * 1_000 / u64::from(rate) / pixels;
+                let pixels = u64::from(2560 * shape.scale_percent / 100)
+                    * u64::from(1440 * shape.scale_percent / 100);
+                let bits_per_frame_pixel = |bits: u32| {
+                    u64::from(bits) * 1_000 / u64::from(shape.frames_per_second) / pixels
+                };
                 if minimum > 0 {
                     assert!(bits_per_frame_pixel(minimum) >= policy.minimum_millibits - 1);
                 }
-                let above = plan
-                    .frame_rates
-                    .iter()
-                    .rev()
-                    .find(|&&(higher, _)| higher > rate)
-                    .map_or(plan.ceiling(), |&(_, minimum)| minimum);
+                let above = index
+                    .checked_sub(1)
+                    .map_or(plan.ceiling(), |richer| plan.shapes[richer].1);
                 assert!(
                     bits_per_frame_pixel(above) <= policy.ceiling_millibits,
-                    "{preset:?} at {rate}"
+                    "{preset:?} at {shape:?}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn plan_scales_snap_to_the_nearest_step() {
+        assert_eq!(plan_scale(100), 100);
+        assert_eq!(plan_scale(99), 100);
+        assert_eq!(plan_scale(74), 75);
+        assert_eq!(plan_scale(49), 50);
+        assert_eq!(plan_scale(0), 50);
     }
 
     #[test]
@@ -1569,14 +1725,24 @@ mod tests {
             auto.target(None),
             EncodeTarget {
                 bits_per_second: auto.ceiling(),
-                frames_per_second: 60
+                frames_per_second: 60,
+                scale_percent: FULL_SCALE,
             }
         );
         assert_eq!(
             auto.target(Some(3_000_000)),
             EncodeTarget {
                 bits_per_second: 3_000_000,
-                frames_per_second: 30
+                frames_per_second: 30,
+                scale_percent: FULL_SCALE,
+            }
+        );
+        assert_eq!(
+            auto.target(Some(500_000)),
+            EncodeTarget {
+                bits_per_second: 500_000,
+                frames_per_second: 15,
+                scale_percent: 50,
             }
         );
         assert_eq!(auto.target(Some(1)).bits_per_second, auto.range().minimum);
@@ -1589,74 +1755,77 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_rate_drops_with_the_network_and_climbs_back_after_a_hold() {
+    fn the_shape_drops_with_the_network_and_climbs_back_after_a_hold() {
         let auto = plan(QualityPreset::Auto, (1920, 1080), None);
-        let mut control = FrameRateControl::default();
+        let mut control = ShapeControl::default();
         // Plenty of rate at 60 changes nothing.
         assert_eq!(
-            control.observe(1_000_000, &auto, 10_000_000, 60, false),
+            control.observe(1_000_000, &auto, 10_000_000, full(60), false),
             None
         );
         // Too little for 60 drops, once it has lasted, to what the rate
         // supports.
         assert_eq!(
-            control.observe(1_100_000, &auto, 2_000_000, 60, false),
+            control.observe(1_100_000, &auto, 2_000_000, full(60), false),
             None
         );
         // A rate that recovers in time changes nothing.
         assert_eq!(
-            control.observe(2_000_000, &auto, 10_000_000, 60, false),
+            control.observe(2_000_000, &auto, 10_000_000, full(60), false),
             None
         );
         assert_eq!(
-            control.observe(2_100_000, &auto, 2_000_000, 60, false),
+            control.observe(2_100_000, &auto, 2_000_000, full(60), false),
             None
         );
         assert_eq!(
             control.observe(
-                2_100_000 + FRAME_RATE_STEP_DOWN_DWELL_US - 1,
+                2_100_000 + SHAPE_STEP_DOWN_DWELL_US - 1,
                 &auto,
                 2_000_000,
-                60,
+                full(60),
                 false
             ),
             None
         );
-        let dropped = 2_100_000 + FRAME_RATE_STEP_DOWN_DWELL_US;
+        let dropped = 2_100_000 + SHAPE_STEP_DOWN_DWELL_US;
         assert_eq!(
-            control.observe(dropped, &auto, 2_000_000, 60, false),
-            Some(20)
+            control.observe(dropped, &auto, 2_000_000, full(60), false),
+            Some(full(20))
         );
-        // Less still waits for the restart spacing.
-        let spaced = dropped + FRAME_RATE_RESTART_SPACING_US;
+        // Less still waits for the restart spacing, then scales down.
+        let spaced = dropped + SHAPE_RESTART_SPACING_US;
         assert_eq!(
             control.observe(
-                spaced - FRAME_RATE_STEP_DOWN_DWELL_US,
+                spaced - SHAPE_STEP_DOWN_DWELL_US,
                 &auto,
                 1_000_000,
-                20,
+                full(20),
                 false
             ),
             None
         );
         assert_eq!(
-            control.observe(spaced - 1, &auto, 1_000_000, 20, false),
+            control.observe(spaced - 1, &auto, 1_000_000, full(20), false),
             None
         );
         assert_eq!(
-            control.observe(spaced, &auto, 1_000_000, 20, false),
-            Some(10)
+            control.observe(spaced, &auto, 1_000_000, full(20), false),
+            Some(shape(15, 75))
         );
 
         // Back up only with headroom, held for the hold.
         let healthy = spaced + 1_000_000;
-        assert_eq!(control.observe(healthy, &auto, 5_000_000, 10, false), None);
+        assert_eq!(
+            control.observe(healthy, &auto, 5_000_000, shape(15, 75), false),
+            None
+        );
         assert_eq!(
             control.observe(
-                healthy + FRAME_RATE_INITIAL_HOLD_US - 1,
+                healthy + SHAPE_INITIAL_HOLD_US - 1,
                 &auto,
                 5_000_000,
-                10,
+                shape(15, 75),
                 false
             ),
             None
@@ -1664,51 +1833,61 @@ mod tests {
         // 5 Mbit/s less a fifth for headroom is enough for 30, not 60.
         assert_eq!(
             control.observe(
-                healthy + FRAME_RATE_INITIAL_HOLD_US,
+                healthy + SHAPE_INITIAL_HOLD_US,
                 &auto,
                 5_000_000,
-                10,
+                shape(15, 75),
                 false
             ),
-            Some(30)
+            Some(full(30))
         );
     }
 
     #[test]
     fn a_failed_step_up_doubles_the_hold_and_recordings_only_step_down() {
         let auto = plan(QualityPreset::Auto, (1920, 1080), None);
-        let mut control = FrameRateControl::default();
-        assert_eq!(control.observe(1, &auto, 1_000_000, 60, false), None);
+        let mut control = ShapeControl::default();
+        let low = shape(10, 50);
+        assert_eq!(control.observe(1, &auto, 100_000, full(60), false), None);
         assert_eq!(
             control.observe(
-                1 + FRAME_RATE_STEP_DOWN_DWELL_US,
+                1 + SHAPE_STEP_DOWN_DWELL_US,
                 &auto,
-                1_000_000,
-                60,
+                100_000,
+                full(60),
                 false
             ),
-            Some(10)
+            Some(low)
         );
         let mut now = 10_000_000;
-        assert_eq!(control.observe(now, &auto, 20_000_000, 10, false), None);
-        now += FRAME_RATE_INITIAL_HOLD_US;
-        assert_eq!(control.observe(now, &auto, 20_000_000, 10, false), Some(60));
+        assert_eq!(control.observe(now, &auto, 20_000_000, low, false), None);
+        now += SHAPE_INITIAL_HOLD_US;
+        assert_eq!(
+            control.observe(now, &auto, 20_000_000, low, false),
+            Some(full(60))
+        );
         // Congested again soon after the step up.
-        now += FRAME_RATE_RESTART_SPACING_US;
-        assert_eq!(control.observe(now, &auto, 1_000_000, 60, false), None);
-        now += FRAME_RATE_STEP_DOWN_DWELL_US;
-        assert_eq!(control.observe(now, &auto, 1_000_000, 60, false), Some(10));
-        assert_eq!(control.hold_us, 2 * FRAME_RATE_INITIAL_HOLD_US);
+        now += SHAPE_RESTART_SPACING_US;
+        assert_eq!(control.observe(now, &auto, 100_000, full(60), false), None);
+        now += SHAPE_STEP_DOWN_DWELL_US;
+        assert_eq!(
+            control.observe(now, &auto, 100_000, full(60), false),
+            Some(low)
+        );
+        assert_eq!(control.hold_us, 2 * SHAPE_INITIAL_HOLD_US);
 
         // A recording never steps up, but steps down.
         now += 60_000_000;
         for _ in 0..100 {
             now += 1_000_000;
-            assert_eq!(control.observe(now, &auto, 20_000_000, 10, true), None);
+            assert_eq!(control.observe(now, &auto, 20_000_000, low, true), None);
         }
-        assert_eq!(control.observe(now, &auto, 1_000_000, 30, true), None);
-        now += FRAME_RATE_STEP_DOWN_DWELL_US;
-        assert_eq!(control.observe(now, &auto, 1_000_000, 30, true), Some(10));
+        assert_eq!(control.observe(now, &auto, 100_000, full(30), true), None);
+        now += SHAPE_STEP_DOWN_DWELL_US;
+        assert_eq!(
+            control.observe(now, &auto, 100_000, full(30), true),
+            Some(low)
+        );
     }
 
     #[test]

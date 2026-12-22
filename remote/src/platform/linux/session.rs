@@ -85,9 +85,11 @@ pub(super) fn attributes(
                 (f64::from(size.height) * 0.85) as i32 - toolbar,
             )
         });
+    // At the picture's full size, which a stream scaled down for a slow
+    // network keeps.
     let (width, height) = video_layout::fit_within(
-        format.width,
-        format.height,
+        format.source_width,
+        format.source_height,
         maximum_width,
         maximum_height.max(1),
     );
@@ -1337,7 +1339,7 @@ impl SessionWindow {
             shared,
             active_display: display,
             displays,
-            video_size: (format.width.max(1), format.height.max(1)),
+            video_size: (format.source_width.max(1), format.source_height.max(1)),
             agent_pointer_display: None,
             cursor_shape: CursorShape::Default,
             held: HeldInput::default(),
@@ -1442,7 +1444,7 @@ impl SessionWindow {
         view.picture_pending = false;
         view.configure_display(display, displays);
         if self.video.picture_size().is_none() {
-            view.video_size = (format.width.max(1), format.height.max(1));
+            view.video_size = (format.source_width.max(1), format.source_height.max(1));
         }
         view.control.set_input_enabled(false);
         view.enable_input();
@@ -1461,7 +1463,7 @@ impl SessionWindow {
             } => {
                 view.configure_display(display, displays);
                 if self.video.picture_size().is_none() {
-                    view.video_size = (format.width.max(1), format.height.max(1));
+                    view.video_size = (format.source_width.max(1), format.source_height.max(1));
                 }
                 let _ = reply.send(Ok(()));
             }

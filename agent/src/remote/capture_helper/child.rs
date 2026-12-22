@@ -49,6 +49,7 @@ pub fn run_child() -> anyhow::Result<()> {
             display_id,
             frames_per_second,
             bitrate_bits_per_second,
+            scale_percent,
             codec,
             pixel_format,
             capture_cursor,
@@ -60,6 +61,7 @@ pub fn run_child() -> anyhow::Result<()> {
             StreamConfig {
                 frames_per_second,
                 bitrate_bits_per_second,
+                scale_percent,
                 codec,
                 pixel_format,
                 capture_cursor,
@@ -429,6 +431,7 @@ impl CaptureStream {
                     display_id,
                     frames_per_second,
                     bitrate_bits_per_second,
+                    scale_percent,
                     codec,
                     pixel_format,
                     capture_cursor,
@@ -440,6 +443,7 @@ impl CaptureStream {
                         config: StreamConfig {
                             frames_per_second,
                             bitrate_bits_per_second,
+                            scale_percent,
                             codec,
                             pixel_format,
                             capture_cursor,

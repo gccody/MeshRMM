@@ -45,6 +45,8 @@ fn format(width: u32, height: u32, codec: Codec, pixel_format: PixelFormat) -> V
     VideoFormat {
         width,
         height,
+        source_width: width,
+        source_height: height,
         frames_per_second: 60,
         codec,
         pixel_format,
