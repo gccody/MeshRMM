@@ -13,8 +13,10 @@ import {
   connectionPath,
   displayChoices,
   disposition,
+  clipboardSyncLabel,
   effective,
   failureText,
+  grantChangeNotice,
   idleLabel,
   parseBootstrap,
   parseSignal,
@@ -25,6 +27,7 @@ import {
   signalProtocols,
   signalSocketUrl,
   typedTextProblem,
+  VIEW_ONLY_GRANT,
 } from "../features/remote/model.ts";
 import { ALL_DISPLAYS_ID } from "../features/remote/protocol.ts";
 
@@ -65,6 +68,7 @@ const BOOTSTRAP = {
   idle_disconnect: { minutes: 30, allow_override: false },
   clear_clipboard_policy: { enabled: true, allow_override: true },
   display_border: false,
+  grant: { control: true, clipboard_to_device: true, clipboard_from_device: false, files_to_device: true, files_from_device: false, background: false },
 };
 
 test("a bootstrap keeps what the browser can use", () => {
@@ -82,7 +86,27 @@ test("a bootstrap without policies gets the defaults", () => {
   assert.deepEqual(bootstrap.clear_clipboard_policy, { enabled: true, allow_override: true });
   assert.deepEqual(bootstrap.idle_disconnect, { minutes: null, allow_override: true });
   assert.equal(bootstrap.display_border, true);
+  // What the server doesn't grant is not granted.
+  assert.deepEqual(bootstrap.grant, VIEW_ONLY_GRANT);
   assert.equal(parseBootstrap({ ...BOOTSTRAP, idle_disconnect: { minutes: 0 } }).idle_disconnect.minutes, null);
+});
+
+test("a role change says what is off now", () => {
+  const full = { control: true, clipboard_to_device: true, clipboard_from_device: true, files_to_device: true, files_from_device: true, background: true };
+  assert.equal(grantChangeNotice(full, { ...full }), null);
+  assert.equal(grantChangeNotice(VIEW_ONLY_GRANT, full), "Your permissions for this device changed.");
+  assert.equal(
+    grantChangeNotice(full, { ...full, control: false, background: false }),
+    "Your permissions for this device changed. Your role lets you view this device, not control it.",
+  );
+});
+
+test("the clipboard setting says which way it works", () => {
+  const both = { ...VIEW_ONLY_GRANT, clipboard_to_device: true, clipboard_from_device: true };
+  assert.equal(clipboardSyncLabel(both), "Sync the clipboard");
+  assert.match(clipboardSyncLabel({ ...both, clipboard_from_device: false }), /to the device only/);
+  assert.match(clipboardSyncLabel({ ...both, clipboard_to_device: false }), /from the device only/);
+  assert.match(clipboardSyncLabel(VIEW_ONLY_GRANT), /not allowed by your role/);
 });
 
 test("an answer with no session isn't a bootstrap", () => {

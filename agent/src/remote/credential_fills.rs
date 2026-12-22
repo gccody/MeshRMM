@@ -12,10 +12,13 @@
 //! does; on macOS and Linux the coordinator hands it to the session's
 //! helper over their socket, which fills it through the accessibility API
 //! (`credential_prompts.rs`). This module only checks that the request is
-//! for the session running here and wipes its own copy of the password.
+//! for the session running here, that the session may control the computer,
+//! and wipes its own copy of the password.
 use std::sync::{Arc, OnceLock};
 
-use meshrmm_protocol::{CredentialFill, RemoteSessionId, ToolErrorCode, ToolReply};
+use meshrmm_protocol::{
+    CredentialFill, RemoteSessionId, SessionCapability, SessionGrant, ToolErrorCode, ToolReply,
+};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
@@ -43,7 +46,7 @@ impl Fills {
         &self,
         request_id: String,
         fill: CredentialFill,
-        active: Option<(&RemoteSessionId, &SessionInput)>,
+        active: Option<(&RemoteSessionId, SessionGrant, &SessionInput)>,
     ) {
         let CredentialFill {
             session_id,
@@ -52,7 +55,11 @@ impl Fills {
         } = fill;
         let password = Zeroizing::new(password);
         let input = match active {
-            Some((active_id, input)) if *active_id == session_id => input.get().cloned(),
+            Some((active_id, grant, _)) if *active_id == session_id && !grant.control => {
+                self.answer(request_id, refused(SessionCapability::Control.denied()));
+                return;
+            }
+            Some((active_id, _, input)) if *active_id == session_id => input.get().cloned(),
             _ => {
                 self.answer(
                     request_id,
@@ -133,11 +140,27 @@ mod tests {
 
         let input: SessionInput = Arc::default();
         let other = RemoteSessionId::new("b");
-        fills.fill("2".into(), request("a"), Some((&other, &input)));
+        fills.fill(
+            "2".into(),
+            request("a"),
+            Some((&other, SessionGrant::FULL, &input)),
+        );
         assert!(refusal(fills.next().await.1).contains("isn't running"));
 
         let active = RemoteSessionId::new("a");
-        fills.fill("3".into(), request("a"), Some((&active, &input)));
+        fills.fill(
+            "3".into(),
+            request("a"),
+            Some((&active, SessionGrant::FULL, &input)),
+        );
         assert!(refusal(fills.next().await.1).contains("still starting"));
+
+        // Nor does one reach a session that may not control the device.
+        let view_only = SessionGrant::default();
+        fills.fill("4".into(), request("a"), Some((&active, view_only, &input)));
+        assert_eq!(
+            refusal(fills.next().await.1),
+            SessionCapability::Control.denied()
+        );
     }
 }

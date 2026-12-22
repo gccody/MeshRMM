@@ -1,4 +1,4 @@
-use meshrmm_protocol::{ChromaMode, DevicePlatform};
+use meshrmm_protocol::{ChromaMode, DevicePlatform, SessionCapability};
 
 use super::{Action, Badge, Icon, Item, State, Tone};
 
@@ -81,8 +81,21 @@ fn push_view_items(items: &mut Vec<Item>, state: &State) {
     items.push(quality);
 }
 
-/// Credentials, Ctrl+Alt+Del, restart and typing the clipboard.
+/// Credentials, Ctrl+Alt+Del, restart and typing the clipboard, or that the
+/// session may do none of it.
 fn push_remote_control_items(items: &mut Vec<Item>, state: &State) {
+    if !state.grant.control {
+        let mut view_only = Item::new(
+            Action::ViewOnly,
+            Icon::Eye,
+            SessionCapability::Control.denied(),
+            2,
+        );
+        view_only.label = Some("View only".into());
+        view_only.enabled = false;
+        items.push(view_only);
+        return;
+    }
     // Credential autofill and passthrough fill sign-in, lock screen and
     // system password prompts on every platform (see the menu).
     let credentials = &state.credentials;
@@ -121,7 +134,7 @@ fn push_remote_control_items(items: &mut Vec<Item>, state: &State) {
         secure_attention.enabled = !state.input_blocked;
         items.push(secure_attention);
     }
-    // Not input: view-only sessions can restart too.
+    // Not input: blocking the technician's own input leaves this.
     let mut power = Item::new(
         Action::Power,
         Icon::Power,
@@ -143,19 +156,22 @@ fn push_remote_control_items(items: &mut Vec<Item>, state: &State) {
         Icon::Clipboard,
         if state.typing {
             "Stop typing the clipboard text"
+        } else if !state.grant.clipboard_to_device {
+            SessionCapability::ClipboardToDevice.denied()
         } else {
             "Type clipboard text into the remote computer"
         },
         2,
     );
-    type_clipboard.enabled = state.typing || !state.input_blocked;
+    type_clipboard.enabled =
+        state.typing || (!state.input_blocked && state.grant.clipboard_to_device);
     type_clipboard.active = state.typing;
     items.push(type_clipboard);
 }
 
 /// Annotation, files, the toolbox and chat.
 fn push_tool_items(items: &mut Vec<Item>, state: &State) {
-    // Not input: view-only sessions annotate too.
+    // Not control: view-only sessions annotate too.
     let mut annotate = Item::new(
         Action::Annotate,
         Icon::Pen,
@@ -172,19 +188,22 @@ fn push_tool_items(items: &mut Vec<Item>, state: &State) {
     annotate.active = state.annotating;
     items.push(annotate);
 
-    items.push(
-        Item::new(
-            Action::Files,
-            Icon::Folder,
-            if state.file_status.is_empty() {
-                "Send or receive files".to_owned()
-            } else {
-                format!("Files: {}", state.file_status)
-            },
-            3,
-        )
-        .with_menu(),
-    );
+    let file_transfers = state.grant.files_to_device || state.grant.files_from_device;
+    let mut files = Item::new(
+        Action::Files,
+        Icon::Folder,
+        if !file_transfers {
+            "Your role doesn't let you send or receive files in this session".to_owned()
+        } else if state.file_status.is_empty() {
+            "Send or receive files".to_owned()
+        } else {
+            format!("Files: {}", state.file_status)
+        },
+        3,
+    )
+    .with_menu();
+    files.enabled = file_transfers;
+    items.push(files);
     let mut toolbox = Item::new(
         Action::Toolbox,
         Icon::Toolbox,

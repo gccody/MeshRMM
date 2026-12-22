@@ -471,6 +471,7 @@ mod tests {
     fn sessions_on_the_user_desktop_are_sent_bare() {
         let request = AgentSessionRequest {
             start_in_background: false,
+            grant: Default::default(),
             idle_policy: Default::default(),
             clear_clipboard_policy: Default::default(),
             blackout_message: String::new(),

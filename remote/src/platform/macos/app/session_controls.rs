@@ -1,5 +1,6 @@
 use super::*;
 use crate::toolbar;
+use meshrmm_protocol::SessionCapability;
 use objc2::ClassType;
 use objc2::runtime::Sel;
 use objc2_app_kit::NSMenu;
@@ -47,15 +48,21 @@ impl RemoteView {
             sel!(toggleTechnicianInput:),
             Some(control.technician_blocked()),
         );
-        view_only.setToolTip(Some(&NSString::from_str(
-            "Stop sending your keyboard and mouse to the remote computer.",
-        )));
+        view_only.setToolTip(Some(&NSString::from_str(if control.may_control() {
+            "Stop sending your keyboard and mouse to the remote computer."
+        } else {
+            SessionCapability::Control.denied()
+        })));
+        view_only.setEnabled(control.may_control());
         menu.addItem(&view_only);
-        menu.addItem(&self.menu_item(
-            "Sync clipboard",
+        let (clipboard_label, clipboard_enabled) = control.clipboard_sync_label();
+        let clipboard = self.menu_item(
+            clipboard_label,
             sel!(toggleClipboardSync:),
-            Some(control.clipboard_sync()),
-        ));
+            Some(clipboard_enabled && control.clipboard_sync()),
+        );
+        clipboard.setEnabled(clipboard_enabled);
+        menu.addItem(&clipboard);
         let idle_minutes = control.idle_disconnect_minutes();
         let idle_choices: Vec<_> = crate::idle_disconnect::choices()
             .map(|choice| {
@@ -87,13 +94,20 @@ impl RemoteView {
     fn add_remote_computer_section(&self, menu: &NSMenu) {
         let control = &self.ivars().control;
         let maintenance = control.maintenance_state();
+        let may_control = control.may_control();
         self.add_menu_header(menu, "Remote computer");
+        if !may_control {
+            let denied = NSMenuItem::new(self.mtm());
+            denied.setTitle(&NSString::from_str(SessionCapability::Control.denied()));
+            denied.setEnabled(false);
+            menu.addItem(&denied);
+        }
         let agent_input = self.menu_item(
             "Block user's keyboard and mouse",
             sel!(toggleAgentInput:),
             Some(control.agent_blocked()),
         );
-        agent_input.setEnabled(maintenance.available && !maintenance.blacked_out);
+        agent_input.setEnabled(control.agent_input_available());
         menu.addItem(&agent_input);
         let blackout = self.menu_item(
             "Black out screens",
@@ -120,11 +134,13 @@ impl RemoteView {
         );
         border.setEnabled(control.display_border_available());
         menu.addItem(&border);
-        menu.addItem(&self.menu_item(
+        let wallpaper = self.menu_item(
             "Hide wallpaper",
             sel!(toggleWallpaper:),
-            Some(control.wallpaper_hidden()),
-        ));
+            Some(may_control && control.wallpaper_hidden()),
+        );
+        wallpaper.setEnabled(may_control);
+        menu.addItem(&wallpaper);
         let headless = crate::preferences::headless_resolution();
         let headless_labels = HeadlessResolution::PRESETS.map(HeadlessResolution::label);
         let headless_item = self.menu_choices(
@@ -185,17 +201,18 @@ impl RemoteView {
             sel!(toggleClearClipboardOnClose:),
             Some(control.clear_clipboard_on_close()),
         );
-        clear_clipboard.setEnabled(control.allow_clear_clipboard_override());
+        clear_clipboard
+            .setEnabled(control.may_control() && control.allow_clear_clipboard_override());
         menu.addItem(&clear_clipboard);
         let close_action = control.session_close_action();
-        menu.addItem(
-            &self.menu_choices(
-                &format!("Remote user: {}", close_action_label(close_action)),
-                SessionCloseAction::ALL
-                    .map(|choice| (close_action_label(choice), choice == close_action)),
-                sel!(selectSessionCloseAction:),
-            ),
+        let remote_user = self.menu_choices(
+            &format!("Remote user: {}", close_action_label(close_action)),
+            SessionCloseAction::ALL
+                .map(|choice| (close_action_label(choice), choice == close_action)),
+            sel!(selectSessionCloseAction:),
         );
+        remote_user.setEnabled(control.may_control());
+        menu.addItem(&remote_user);
     }
 
     /// A session-controls item sending `action` to this view, checkmarked

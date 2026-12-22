@@ -589,7 +589,7 @@ pub(super) unsafe fn pump_window_messages(window: HWND) -> bool {
                 MessageBoxW(
                     Some(window),
                     PCWSTR(text.as_ptr()),
-                    w!("Maintenance control failed"),
+                    w!("Remote session"),
                     MB_OK | MB_ICONERROR,
                 );
             }

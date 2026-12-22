@@ -150,6 +150,7 @@ impl WindowContext {
         let toolbox = self.control.toolbox().snapshot();
         let stored_credentials = self.control.stored_credentials().snapshot();
         toolbar::State {
+            grant: self.control.grant(),
             sessions: sessions.iter().map(|session| session.label()).collect(),
             session: sessions
                 .iter()
@@ -184,7 +185,7 @@ impl WindowContext {
             chat_unread: chat.unread(),
             power: self.control.power_state(),
             device: self.control.device_platform(),
-            file_status: self.control.files().status(),
+            file_status: self.control.file_status(),
             toolbox_available: toolbox.available,
             toolbox_busy: toolbox.busy,
             toolbox_status: toolbox.status,
@@ -475,6 +476,7 @@ impl WindowContext {
                 self.control.set_input_enabled(true);
             }
             Action::Recording => self.control.toggle_recording(),
+            Action::ViewOnly => {}
             Action::Annotate => self.toggle_annotating(),
             Action::SecureAttention => {
                 self.release_input();
@@ -553,8 +555,8 @@ impl WindowContext {
                 self.control.send(SessionMessage::AutofillCredentials);
             }
             Command::ForgetCredentials => self.control.send(SessionMessage::ForgetCredentials),
-            Command::SendFiles => self.control.files().pick(),
-            Command::ReceiveFiles => self.control.files().request_peer_pick(),
+            Command::SendFiles => self.control.pick_files(),
+            Command::ReceiveFiles => self.control.request_files(),
             Command::Restart { safe_mode } => {
                 if self.confirm_restart(safe_mode) {
                     self.control.restart(safe_mode);

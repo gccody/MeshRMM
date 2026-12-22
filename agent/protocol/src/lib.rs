@@ -16,6 +16,9 @@ pub const PROTOCOL_VERSION: u16 = 3;
 mod files;
 pub use files::*;
 
+mod requirements;
+pub use requirements::*;
+
 mod clipboard;
 pub use clipboard::*;
 

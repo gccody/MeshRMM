@@ -1,13 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use meshrmm_protocol::{
-    ChromaMode, Codec, Display, DisplayId, HeadlessResolution, SessionMessage, VideoFormat,
-    VideoProfile, VideoQuality, VideoStreamId,
+    ChromaMode, Codec, Display, DisplayId, HeadlessResolution, SessionGrant, SessionMessage,
+    VideoFormat, VideoProfile, VideoQuality, VideoStreamId,
 };
 use tokio::sync::mpsc;
 use webrtc::data_channel::RTCDataChannel;
 
 use super::control_channel::send_control_message;
+use super::gate::offered_displays;
 use super::{
     CaptureStartup, ControlCommand, VideoPause, capture_cursor_for_session, lock_streamer,
 };
@@ -155,6 +156,7 @@ pub(super) async fn run_capture_control(
     let CaptureStartup {
         encoder_status,
         initial_display,
+        grant,
         session_close,
         video_pause,
     } = startup;
@@ -162,7 +164,10 @@ pub(super) async fn run_capture_control(
     // again; capture control sets the stream's plan once it knows the size.
     let started = lock_streamer(&streamer)?.start(initial_display, stream_id, Arc::clone(&slot));
     let started = match started {
-        Ok(started) => started,
+        Ok(started) => StartedScreen {
+            displays: offered_displays(grant, started.displays),
+            ..started
+        },
         Err(error) => {
             let _ = started_tx.send(Err(initial_start_error(error)));
             return Ok(());
@@ -183,6 +188,7 @@ pub(super) async fn run_capture_control(
         slot,
         control_channel,
         encoder_status,
+        grant,
         stream_id,
         displays: started.displays.clone(),
         active_display: started.active_display.clone(),
@@ -251,7 +257,9 @@ struct CaptureControl {
     slot: Arc<LatestFrameSlot>,
     control_channel: Arc<RTCDataChannel>,
     encoder_status: Arc<EncoderStatus>,
+    grant: SessionGrant,
     stream_id: VideoStreamId,
+    /// The displays the viewer may choose from.
     displays: Vec<Display>,
     active_display: Display,
     format: VideoFormat,
@@ -427,7 +435,7 @@ impl CaptureControl {
     }
 
     fn adopt(&mut self, started: StartedScreen) {
-        self.displays = started.displays;
+        self.displays = offered_displays(self.grant, started.displays);
         self.active_display = started.active_display;
         let profile = started.format.profile();
         // The plan follows the picture's full size; a stream the plan scaled
@@ -891,6 +899,7 @@ impl CaptureControl {
         let Some(displays) = lock_streamer(&self.streamer)?.take_display_catalog() else {
             return Ok(None);
         };
+        let displays = offered_displays(self.grant, displays);
         if !displays
             .iter()
             .any(|display| display.id == self.active_display.id)

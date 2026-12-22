@@ -100,6 +100,7 @@ pub async fn run(
             request.ice_servers.clone(),
             Arc::clone(&streamer),
             session_id.clone(),
+            request.grant,
             request.idle_policy,
             request.start_in_background,
             Arc::clone(&session_close),

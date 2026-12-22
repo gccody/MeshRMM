@@ -16,6 +16,64 @@ export type TogglePolicy = { enabled: boolean; allow_override: boolean };
 // `minutes` null never disconnects.
 export type IdleDisconnectPolicy = { minutes: number | null; allow_override: boolean };
 
+// What the session may do on the device beyond showing it, as the server
+// decided from the technician's roles. The Agent has its own copy from the
+// server and refuses the rest, so this one only explains that.
+export type SessionGrant = {
+  control: boolean;
+  clipboard_to_device: boolean;
+  clipboard_from_device: boolean;
+  files_to_device: boolean;
+  files_from_device: boolean;
+  background: boolean;
+};
+
+export const VIEW_ONLY_GRANT: SessionGrant = {
+  control: false,
+  clipboard_to_device: false,
+  clipboard_from_device: false,
+  files_to_device: false,
+  files_from_device: false,
+  background: false,
+};
+
+// Why something isn't offered, in the Agent's words
+// (crates/protocol-types/src/session_grant.rs).
+export const DENIED: Record<keyof SessionGrant, string> = {
+  control: "Your role lets you view this device, not control it",
+  clipboard_to_device: "Your role doesn’t let you send your clipboard to this device",
+  clipboard_from_device: "Your role doesn’t let you copy from this device",
+  files_to_device: "Your role doesn’t let you send files to this device",
+  files_from_device: "Your role doesn’t let you receive files from this device",
+  background: "Your role doesn’t let you use this device’s background desktop",
+};
+
+const GRANT_PARTS = Object.keys(DENIED) as (keyof SessionGrant)[];
+
+function sessionGrant(value: unknown): SessionGrant {
+  const granted = isRecord(value) ? value : {};
+  const grant = { ...VIEW_ONLY_GRANT };
+  for (const part of GRANT_PARTS) grant[part] = granted[part] === true;
+  return grant;
+}
+
+// What to tell the technician when a role change let the session do more or
+// less than before, or null when it didn't.
+export function grantChangeNotice(before: SessionGrant, after: SessionGrant): string | null {
+  if (GRANT_PARTS.every((part) => before[part] === after[part])) return null;
+  // Only Windows has a background desktop, and the displays list it.
+  const denied = GRANT_PARTS.filter((part) => part !== "background" && !after[part]).map((part) => `${DENIED[part]}.`);
+  return ["Your permissions for this device changed.", ...denied].join(" ");
+}
+
+// The clipboard setting's label, which says when it works one way only.
+export function clipboardSyncLabel(grant: SessionGrant): string {
+  if (grant.clipboard_to_device && grant.clipboard_from_device) return "Sync the clipboard";
+  if (grant.clipboard_to_device) return "Sync the clipboard (to the device only)";
+  if (grant.clipboard_from_device) return "Sync the clipboard (from the device only)";
+  return "Sync the clipboard (not allowed by your role)";
+}
+
 // What redeeming a handoff or resuming a session gives the viewer.
 export type SessionBootstrap = {
   session_id: string;
@@ -27,6 +85,7 @@ export type SessionBootstrap = {
   idle_disconnect: IdleDisconnectPolicy;
   clear_clipboard_policy: TogglePolicy;
   display_border: boolean;
+  grant: SessionGrant;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -65,6 +124,7 @@ export function parseBootstrap(value: unknown): SessionBootstrap {
     idle_disconnect: idleDisconnectPolicy(value.idle_disconnect),
     clear_clipboard_policy: togglePolicy(value.clear_clipboard_policy),
     display_border: value.display_border !== false,
+    grant: sessionGrant(value.grant),
   };
 }
 

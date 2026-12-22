@@ -7,13 +7,14 @@ use std::time::Duration;
 
 use meshrmm_protocol::{
     ClipboardContent, ClipboardReceiver, CursorShape, DisplayId, FileMessage, RemoteInput,
-    SessionMessage,
+    SessionGrant, SessionMessage,
 };
 use meshrmm_session_transport::test_link::TestLink;
 use meshrmm_session_transport::{CHAT_CHANNEL, CLIPBOARD_CHANNEL, FILE_CHANNEL, ServiceChannel};
 use tokio::sync::{Notify, mpsc};
 
 use super::super::platform::ScreenInput;
+use super::gate::Gate;
 use super::service_workers::{spawn_chat_worker, spawn_clipboard_worker, spawn_file_worker};
 
 /// How long the link carries nothing once a worker waits for room: past the old five-second
@@ -190,7 +191,13 @@ async fn file_transfers_carry_on_after_their_channel_has_no_room_for_ten_seconds
     let (device, _events) = Device::new();
     link.cut();
     device.send_files((0..CHUNKS).map(|index| chunk(1, index)));
-    let (_files, mut task) = spawn_file_worker(device.clone(), channels[0].clone(), None).unwrap();
+    let (_files, mut task) = spawn_file_worker(
+        device.clone(),
+        Gate::for_test(SessionGrant::FULL),
+        channels[0].clone(),
+        None,
+    )
+    .unwrap();
     stall(&channels[0]).await;
     link.restore();
     assert_files_arrive(&mut link, (0..CHUNKS).map(|index| chunk(1, index))).await;
@@ -221,7 +228,13 @@ async fn file_worker_waiting_for_room(
     let (device, mut events) = Device::new();
     link.cut();
     device.send_files((0..CHUNKS).map(|index| chunk(1, index)));
-    let (files, task) = spawn_file_worker(device, channels[0].clone(), None).unwrap();
+    let (files, task) = spawn_file_worker(
+        device,
+        Gate::for_test(SessionGrant::FULL),
+        channels[0].clone(),
+        None,
+    )
+    .unwrap();
     stall(&channels[0]).await;
     files.try_send(FileMessage::Ack { id: 1 }).unwrap();
     assert_eq!(within(events.recv()).await, Some("file applied"));
@@ -253,8 +266,13 @@ async fn closing_the_connection_ends_a_worker_waiting_for_room() {
 async fn the_latest_copy_is_sent_once_the_clipboard_channel_has_room_again() {
     let (mut link, channels) = TestLink::connect(&[CLIPBOARD_CHANNEL]).await;
     let (device, mut events) = Device::new();
-    let (_clipboard, mut task) =
-        spawn_clipboard_worker(device.clone(), channels[0].clone(), None).unwrap();
+    let (_clipboard, mut task) = spawn_clipboard_worker(
+        device.clone(),
+        Gate::for_test(SessionGrant::FULL),
+        channels[0].clone(),
+        None,
+    )
+    .unwrap();
     link.cut();
     let earlier = ClipboardContent::from("e".repeat(600 * 1024));
     let earlier_chunks = earlier.messages().unwrap().len();

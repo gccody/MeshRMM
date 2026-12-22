@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use meshrmm_protocol::{
-    CONTROL_CHANNEL_LABEL, ChromaMode, Codec, CursorShape, Display, DisplayId, SessionMessage,
-    VideoFormat, VideoProfile, VideoStreamId,
+    CONTROL_CHANNEL_LABEL, ChromaMode, Codec, CursorShape, Display, DisplayId, FileDestination,
+    FileMessage, SessionMessage, VideoFormat, VideoProfile, VideoStreamId,
 };
 use meshrmm_session_transport::ServiceChannel;
 use tokio::sync::{Notify, mpsc};
@@ -84,6 +84,22 @@ fn send_keyframe_request(
     let _ = outgoing.send(SessionMessage::RequestKeyframe { stream_id });
 }
 
+/// Copied files follow the clipboard setting, and go to the device only when
+/// the session may send it both files and the clipboard. The Agent sends none
+/// the session may not have.
+fn clipboard_files_switch(
+    resume_state: ViewerResumeState,
+) -> meshrmm_file_transfer::ClipboardSwitch {
+    Arc::new(move |direction| {
+        let copied = FileMessage::Begin {
+            id: 0,
+            destination: FileDestination::Clipboard,
+        };
+        crate::preferences::clipboard_sync()
+            && resume_state.grant().check(copied.needs(direction)).is_ok()
+    })
+}
+
 impl ViewerControlQueue {
     pub(super) fn new(
         outgoing: mpsc::UnboundedSender<SessionMessage>,
@@ -111,9 +127,9 @@ impl ViewerControlQueue {
             recording_connection,
             maintenance: Arc::new(Mutex::new(crate::platform::MaintenanceState::default())),
             credentials: Arc::new(Mutex::new(Default::default())),
-            files: meshrmm_file_transfer::TransferSession::viewer(
-                crate::preferences::clipboard_sync,
-            ),
+            files: meshrmm_file_transfer::TransferSession::viewer(clipboard_files_switch(
+                resume_state.clone(),
+            )),
             chat: meshrmm_chat::ChatSession::default(),
             outgoing,
             service_senders: Arc::new(Mutex::new(HashMap::new())),
@@ -157,6 +173,16 @@ impl ViewerControlQueue {
     }
 
     pub(super) fn send(&self, message: SessionMessage) {
+        // The Agent would refuse it. The window says why it offers nothing
+        // that sends one; settings sent on connecting are simply left out.
+        if self
+            .resume_state
+            .grant()
+            .check(message.viewer_needs())
+            .is_err()
+        {
+            return;
+        }
         if let SessionMessage::RequestKeyframe { stream_id } = message {
             self.request_keyframe(stream_id, monotonic_timestamp_us());
             return;
@@ -262,6 +288,7 @@ impl ViewerControlQueue {
         let input_gate = self.clone();
         let resume_state = &self.resume_state;
         ControlSink::new(ControlSinkParts {
+            grant: Arc::clone(&resume_state.grant),
             idle: Arc::clone(&resume_state.idle),
             idle_disconnect: Arc::clone(&resume_state.idle_disconnect),
             clear_clipboard: Arc::clone(&resume_state.clear_clipboard),
@@ -943,7 +970,7 @@ mod tests {
 
     fn active_queue() -> (ViewerControlQueue, mpsc::UnboundedReceiver<SessionMessage>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let queue = ViewerControlQueue::new(tx, ViewerResumeState::default());
+        let queue = ViewerControlQueue::new(tx, ViewerResumeState::unrestricted());
         queue.set_input_enabled(true);
         (queue, rx)
     }
@@ -980,7 +1007,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn technician_block_survives_focus_and_transport_rebuild() {
-        let state = ViewerResumeState::default();
+        let state = ViewerResumeState::unrestricted();
         state.technician_blocked.store(true, Ordering::SeqCst);
         let (tx, mut rx) = mpsc::unbounded_channel();
         let queue = ViewerControlQueue::new(tx, state.clone());
@@ -1004,7 +1031,7 @@ mod tests {
 
     #[test]
     fn annotations_are_not_input_so_view_only_still_sends_them() {
-        let state = ViewerResumeState::default();
+        let state = ViewerResumeState::unrestricted();
         state.technician_blocked.store(true, Ordering::SeqCst);
         let (tx, mut rx) = mpsc::unbounded_channel();
         // Input is also disabled, as it is before the window has focus.
@@ -1017,6 +1044,54 @@ mod tests {
         });
         queue.send(annotation.clone());
         assert_eq!(rx.try_recv().ok(), Some(annotation));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_session_sends_only_what_it_is_granted() {
+        let (queue, mut rx) = active_queue();
+        let grant = |grant| *queue.resume_state.grant.lock().unwrap() = grant;
+        let clipboard = || SessionMessage::Clipboard { text: "a".into() };
+        // Unlike pointer motion, a key goes out at once.
+        let key = || {
+            SessionMessage::Input(RemoteInput::Key {
+                display_id: DisplayId(1),
+                scan_code: 30,
+                extended: false,
+                pressed: true,
+            })
+        };
+        grant(meshrmm_protocol::SessionGrant::default());
+        queue.send(key());
+        queue.send(SessionMessage::SendSecureAttention);
+        queue.send(SessionMessage::Restart { safe_mode: false });
+        queue.send(clipboard());
+        assert!(rx.try_recv().is_err());
+        assert!(queue.control_sink(&Arc::default()).technician_blocked());
+
+        grant(meshrmm_protocol::SessionGrant {
+            control: true,
+            ..Default::default()
+        });
+        queue.send(clipboard());
+        assert!(rx.try_recv().is_err());
+        queue.send(key());
+        assert_eq!(rx.try_recv().ok(), Some(key()));
+    }
+
+    #[test]
+    fn a_refused_action_says_why() {
+        let (queue, mut rx) = active_queue();
+        *queue.resume_state.grant.lock().unwrap() = meshrmm_protocol::SessionGrant {
+            files_from_device: true,
+            ..Default::default()
+        };
+        let sink = queue.control_sink(&Arc::default());
+        sink.pick_files();
+        assert_eq!(
+            sink.maintenance_state().error.as_deref(),
+            Some("Your role doesn't let you send files to this device.")
+        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -1362,7 +1437,7 @@ mod tests {
     #[test]
     fn input_is_discarded_until_the_viewer_is_foreground() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let queue = ViewerControlQueue::new(tx, ViewerResumeState::default());
+        let queue = ViewerControlQueue::new(tx, ViewerResumeState::unrestricted());
         let button = SessionMessage::Input(RemoteInput::PointerButton {
             display_id: DisplayId(1),
             button: PointerButton::Left,
@@ -1383,7 +1458,7 @@ mod tests {
     #[test]
     fn secure_attention_is_sent_while_toolbar_has_keyboard_focus() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let queue = ViewerControlQueue::new(tx, ViewerResumeState::default());
+        let queue = ViewerControlQueue::new(tx, ViewerResumeState::unrestricted());
         // Native toolbar controls can take focus away from the remote desktop.
         queue.set_input_enabled(false);
         queue.send(SessionMessage::SendSecureAttention);
@@ -1404,7 +1479,7 @@ mod tests {
 
     #[test]
     fn display_selection_is_retained_for_a_reconnected_transport() {
-        let resume_state = ViewerResumeState::default();
+        let resume_state = ViewerResumeState::unrestricted();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let queue = ViewerControlQueue::new(tx, resume_state.clone());
 
@@ -1426,7 +1501,7 @@ mod tests {
 
     #[test]
     fn resumed_connections_keep_viewer_choices_and_recording() {
-        let state = ViewerResumeState::default();
+        let state = ViewerResumeState::unrestricted();
         // Hidden is the default until the technician shows the wallpaper.
         assert!(state.wallpaper_hidden.load(Ordering::SeqCst));
         state.wallpaper_hidden.store(false, Ordering::SeqCst);
@@ -1456,7 +1531,7 @@ mod tests {
 
     #[test]
     fn a_recording_asks_for_keyframes_on_the_newest_connection_through_its_limiter() {
-        let state = ViewerResumeState::default();
+        let state = ViewerResumeState::unrestricted();
         let (first_tx, mut first_rx) = mpsc::unbounded_channel();
         let _first = ViewerControlQueue::new(first_tx, state.clone());
         let (second_tx, mut second_rx) = mpsc::unbounded_channel();

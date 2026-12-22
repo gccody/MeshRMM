@@ -10,6 +10,8 @@ mod linux;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use meshrmm_protocol::{SessionCapability, SessionGrant};
+
 /// Audio formats this viewer plays, most preferred first.
 const AUDIO_FORMATS: &[meshrmm_protocol::AudioFormat] = &[
     meshrmm_protocol::AudioFormat::Opus,
@@ -82,6 +84,7 @@ fn type_text_message(
 /// with the native window's foreground state.
 #[derive(Clone)]
 pub struct ControlSink {
+    grant: Arc<Mutex<SessionGrant>>,
     idle: Arc<Mutex<PolicyChoice>>,
     idle_disconnect: Arc<Mutex<crate::idle_disconnect::IdleDisconnect>>,
     clear_clipboard: Arc<Mutex<PolicyChoice>>,
@@ -111,6 +114,8 @@ pub struct ControlSink {
 /// What a [`ControlSink`] is made of: the session state the viewer window
 /// reads and changes, and the transport callbacks it sends through.
 pub struct ControlSinkParts {
+    /// What the session may do.
+    pub grant: Arc<Mutex<SessionGrant>>,
     pub idle: Arc<Mutex<PolicyChoice>>,
     pub idle_disconnect: Arc<Mutex<crate::idle_disconnect::IdleDisconnect>>,
     pub clear_clipboard: Arc<Mutex<PolicyChoice>>,
@@ -145,6 +150,7 @@ pub struct ControlSinkParts {
 impl ControlSink {
     pub fn new(parts: ControlSinkParts) -> Self {
         let ControlSinkParts {
+            grant,
             idle,
             idle_disconnect,
             clear_clipboard,
@@ -171,6 +177,7 @@ impl ControlSink {
             profiles,
         } = parts;
         Self {
+            grant,
             idle,
             idle_disconnect,
             clear_clipboard,
@@ -202,6 +209,31 @@ impl ControlSink {
     /// see [`crate::video_pause`].
     pub fn video_window(&self, shown: bool) -> crate::video_pause::VideoWindow {
         self.video_pause.window(shown)
+    }
+
+    /// What the session may do on the device. The Agent refuses the rest, so
+    /// the window offers none of it and says why.
+    pub fn grant(&self) -> SessionGrant {
+        *self.grant.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the session may act on the device, or only view it.
+    pub fn may_control(&self) -> bool {
+        self.grant().control
+    }
+
+    /// Whether the session may do something that needs `required`; tells the
+    /// technician why when it may not.
+    fn granted(&self, required: &[SessionCapability]) -> bool {
+        match self.grant().check(required) {
+            Ok(()) => true,
+            Err(missing) => {
+                if let Ok(mut state) = self.maintenance.lock() {
+                    state.error = Some(format!("{}.", missing.denied()));
+                }
+                false
+            }
+        }
     }
 
     pub fn credential_state(&self) -> meshrmm_protocol::CredentialState {
@@ -312,7 +344,12 @@ impl ControlSink {
             self.send(meshrmm_protocol::SessionMessage::StopTyping);
             return;
         }
-        if self.technician_blocked() {
+        if self.technician_blocked()
+            || !self.granted(&[
+                SessionCapability::Control,
+                SessionCapability::ClipboardToDevice,
+            ])
+        {
             return;
         }
         let result = (|| -> anyhow::Result<()> {
@@ -351,7 +388,7 @@ impl ControlSink {
 
     /// Restarts the remote computer. The platform asks the technician first.
     pub fn restart(&self, safe_mode: bool) {
-        if self.power_state().is_some() {
+        if self.power_state().is_some() && self.granted(&[SessionCapability::Control]) {
             self.send(meshrmm_protocol::SessionMessage::Restart { safe_mode });
             if let Ok(mut restarting) = self.restarting.lock() {
                 *restarting = Some(safe_mode);
@@ -359,8 +396,48 @@ impl ControlSink {
         }
     }
 
-    pub fn files(&self) -> meshrmm_file_transfer::TransferSession {
-        self.files.clone()
+    /// The latest file transfer's progress or result.
+    pub fn file_status(&self) -> String {
+        self.files.status()
+    }
+
+    /// Lets the technician choose files and sends them to the device's
+    /// Documents folder.
+    pub fn pick_files(&self) {
+        if self.granted(&[SessionCapability::FilesToDevice]) {
+            self.files.pick();
+        }
+    }
+
+    /// Asks the device for files.
+    pub fn request_files(&self) {
+        if self.granted(&[SessionCapability::FilesFromDevice]) {
+            self.files.request_peer_pick();
+        }
+    }
+
+    /// Sends files dropped on the window. A session that may send files but
+    /// not control the device can't drop them on an app there, so they go to
+    /// its Documents folder.
+    pub fn drop_files(
+        &self,
+        paths: Vec<std::path::PathBuf>,
+        destination: meshrmm_protocol::FileDestination,
+    ) {
+        let destination = if self.may_control() {
+            destination
+        } else {
+            meshrmm_protocol::FileDestination::Documents
+        };
+        if self.granted(&[SessionCapability::FilesToDevice]) {
+            self.files.send(paths, destination);
+        }
+    }
+
+    /// Pastes the files copied on this computer into the device's focused
+    /// app. False when there are none to paste, or the session may not.
+    pub fn paste_files(&self, display_id: meshrmm_protocol::DisplayId) -> bool {
+        self.may_control() && self.files.paste_files(display_id)
     }
 
     pub fn chat(&self) -> meshrmm_chat::ChatSession {
@@ -390,7 +467,8 @@ impl ControlSink {
     /// Whether the device can black out its screens. Linux display servers
     /// let no window cover everything else.
     pub fn blackout_available(&self) -> bool {
-        self.maintenance_state().available
+        self.may_control()
+            && self.maintenance_state().available
             && self.device_platform() != Some(meshrmm_protocol::DevicePlatform::Linux)
     }
     pub fn toggle_blackout(&self) {
@@ -401,9 +479,14 @@ impl ControlSink {
             });
         }
     }
+    /// Whether the session can block the device user's input now.
+    pub fn agent_input_available(&self) -> bool {
+        let state = self.maintenance_state();
+        self.may_control() && state.available && !state.blacked_out
+    }
     pub fn toggle_agent_input(&self) {
         let state = self.maintenance_state();
-        if state.available && !state.blacked_out {
+        if self.agent_input_available() {
             self.send(meshrmm_protocol::SessionMessage::SetAgentInputBlocked {
                 blocked: !state.agent_input_blocked,
             });
@@ -413,9 +496,13 @@ impl ControlSink {
         self.maintenance_state().agent_input_blocked
     }
 
+    /// Whether the session only views the device, by the technician's own
+    /// choice or because it may do no more.
     pub fn technician_blocked(&self) -> bool {
-        self.technician_blocked
-            .load(std::sync::atomic::Ordering::SeqCst)
+        !self.may_control()
+            || self
+                .technician_blocked
+                .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn disconnect_confirmation(&self) -> bool {
@@ -479,6 +566,18 @@ impl ControlSink {
 
     pub fn clipboard_sync(&self) -> bool {
         crate::preferences::clipboard_sync()
+    }
+
+    /// The clipboard setting's label, which says when it works one way only,
+    /// or not at all, and whether it can be changed.
+    pub fn clipboard_sync_label(&self) -> (&'static str, bool) {
+        let grant = self.grant();
+        match (grant.clipboard_to_device, grant.clipboard_from_device) {
+            (true, true) => ("Sync clipboard", true),
+            (true, false) => ("Sync clipboard (to the device only)", true),
+            (false, true) => ("Sync clipboard (from the device only)", true),
+            (false, false) => ("Sync clipboard (not allowed by your role)", false),
+        }
     }
 
     pub fn toggle_clipboard_sync(&self) {

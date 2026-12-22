@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use meshrmm_protocol::{
     CursorShape, DesktopSession, Display, DisplayId, FileDestination, HeadlessResolution,
-    PointerButton, RemoteInput, SessionCloseAction, SessionMessage, VideoFormat,
+    PointerButton, RemoteInput, SessionCapability, SessionCloseAction, SessionMessage, VideoFormat,
 };
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -413,7 +413,7 @@ impl View {
             && !event.repeat
             && (scan_code, extended) == keymap::V
             && self.modifiers.control_key()
-            && self.control.files().paste_files(self.active_display.id)
+            && self.control.paste_files(self.active_display.id)
         {
             // The device does not get the V, and Ctrl comes up with it.
             self.release_input();
@@ -603,7 +603,7 @@ impl View {
             self.alert("Session recording", notice);
         }
         if let Some(error) = self.control.take_maintenance_error() {
-            self.alert("Maintenance control failed", error);
+            self.alert("Remote session", error);
         }
         while let Some(event) = self.control.toolbox().take_event() {
             match event {
@@ -622,7 +622,7 @@ impl View {
             self.control.note_activity();
             self.release_input();
             // The desktop does not say where on the video they landed.
-            self.control.files().send(paths, FileDestination::Documents);
+            self.control.drop_files(paths, FileDestination::Documents);
         }
         if self.prompt.is_none()
             && let Some((title, message)) = self.alerts.pop_front()
@@ -661,6 +661,7 @@ impl View {
         let toolbox = control.toolbox().snapshot();
         let stored_credentials = control.stored_credentials().snapshot();
         toolbar::State {
+            grant: control.grant(),
             sessions: sessions.iter().map(|session| session.label()).collect(),
             session: sessions
                 .iter()
@@ -692,7 +693,7 @@ impl View {
             chat_unread: chat.unread(),
             power: control.power_state(),
             device: control.device_platform(),
-            file_status: control.files().status(),
+            file_status: control.file_status(),
             toolbox_available: toolbox.available,
             toolbox_busy: toolbox.busy,
             toolbox_status: toolbox.status,
@@ -722,6 +723,7 @@ impl View {
                 self.toolbox_offer = Some(self.control.toolbox().offer());
             }
             Action::Recording => self.control.toggle_recording(),
+            Action::ViewOnly => {}
             Action::Annotate => self.toggle_annotating(),
             Action::SecureAttention => {
                 self.release_input();
@@ -789,8 +791,8 @@ impl View {
                 self.send(SessionMessage::AutofillCredentials);
             }
             Command::ForgetCredentials => self.send(SessionMessage::ForgetCredentials),
-            Command::SendFiles => self.control.files().pick(),
-            Command::ReceiveFiles => self.control.files().request_peer_pick(),
+            Command::SendFiles => self.control.pick_files(),
+            Command::ReceiveFiles => self.control.request_files(),
             Command::Restart { safe_mode } => self.ask(Prompt::Restart { safe_mode }),
             Command::RunScript { index, run_as } => {
                 self.control.toolbox().run_script(index, run_as);
@@ -883,15 +885,28 @@ impl View {
         if chosen(ui, "Play remote audio", !control.audio_muted(), true) {
             control.toggle_audio();
         }
-        let view_only = menu::row(ui, "View only", Some(control.technician_blocked()), true)
-            .on_hover_text("Stop sending your keyboard and mouse to the remote computer.");
+        let may_control = control.may_control();
+        let view_only = menu::row(
+            ui,
+            "View only",
+            Some(control.technician_blocked()),
+            may_control,
+        )
+        .on_hover_text("Stop sending your keyboard and mouse to the remote computer.")
+        .on_disabled_hover_text(SessionCapability::Control.denied());
         if view_only.clicked() {
             control.note_activity();
             self.release_input();
             control.set_technician_blocked(!control.technician_blocked());
             self.enable_input();
         }
-        if chosen(ui, "Sync clipboard", control.clipboard_sync(), true) {
+        let (clipboard_label, clipboard_enabled) = control.clipboard_sync_label();
+        if chosen(
+            ui,
+            clipboard_label,
+            clipboard_enabled && control.clipboard_sync(),
+            clipboard_enabled,
+        ) {
             control.toggle_clipboard_sync();
         }
         let idle_minutes = control.idle_disconnect_minutes();
@@ -921,12 +936,15 @@ impl View {
 
         ui.separator();
         menu::header(ui, "Remote computer");
+        if !may_control {
+            menu::status(ui, SessionCapability::Control.denied());
+        }
         let maintenance = control.maintenance_state();
         if chosen(
             ui,
             "Block user's keyboard and mouse",
             control.agent_blocked(),
-            maintenance.available && !maintenance.blacked_out,
+            control.agent_input_available(),
         ) {
             self.release_input();
             control.toggle_agent_input();
@@ -960,7 +978,12 @@ impl View {
         ) {
             control.toggle_display_border();
         }
-        if chosen(ui, "Hide wallpaper", control.wallpaper_hidden(), true) {
+        if chosen(
+            ui,
+            "Hide wallpaper",
+            may_control && control.wallpaper_hidden(),
+            may_control,
+        ) {
             control.toggle_wallpaper();
         }
         let headless = crate::preferences::headless_resolution();
@@ -1022,7 +1045,7 @@ impl View {
                 "Clear remote clipboard (company managed)"
             },
             control.clear_clipboard_on_close(),
-            control.allow_clear_clipboard_override(),
+            may_control && control.allow_clear_clipboard_override(),
         ) {
             control.toggle_clear_clipboard_on_close();
         }
@@ -1031,7 +1054,7 @@ impl View {
             ui,
             &format!("Remote user: {}", close_action_label(close_action)),
             true,
-            true,
+            may_control,
             |ui| {
                 for choice in SessionCloseAction::ALL {
                     if chosen(ui, close_action_label(choice), choice == close_action, true) {

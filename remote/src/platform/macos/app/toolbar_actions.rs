@@ -13,6 +13,7 @@ impl RemoteView {
         let toolbox = control.toolbox().snapshot();
         let stored_credentials = control.stored_credentials().snapshot();
         toolbar::State {
+            grant: control.grant(),
             sessions: sessions.iter().map(|session| session.label()).collect(),
             session: sessions
                 .iter()
@@ -45,7 +46,7 @@ impl RemoteView {
             chat_unread: chat.unread(),
             power: control.power_state(),
             device: control.device_platform(),
-            file_status: control.files().status(),
+            file_status: control.file_status(),
             toolbox_available: toolbox.available,
             toolbox_busy: toolbox.busy,
             toolbox_status: toolbox.status,
@@ -104,6 +105,7 @@ impl RemoteView {
                 self.ivars().control.set_input_enabled(true);
             }
             Action::Recording => self.ivars().control.toggle_recording(),
+            Action::ViewOnly => {}
             Action::Annotate => self.toggle_annotating(),
             Action::SecureAttention => {
                 self.release_input();
@@ -192,8 +194,8 @@ impl RemoteView {
                 self.send(SessionMessage::AutofillCredentials);
             }
             Command::ForgetCredentials => self.send(SessionMessage::ForgetCredentials),
-            Command::SendFiles => self.ivars().control.files().pick(),
-            Command::ReceiveFiles => self.ivars().control.files().request_peer_pick(),
+            Command::SendFiles => self.ivars().control.pick_files(),
+            Command::ReceiveFiles => self.ivars().control.request_files(),
             Command::Restart { safe_mode } => {
                 if self.confirm_restart(safe_mode) {
                     self.ivars().control.restart(safe_mode);

@@ -92,6 +92,70 @@ reconnect unless they say otherwise. Capture, encoder, decoder and
 presentation failures end only the session; the Agent goes back to waiting
 and stays available.
 
+## What a session may do
+
+The technician's roles decide what a session may do on the device, for the
+company the device is in (see [users and
+roles](users-and-roles.md#remote-sessions)). The server puts the answer in
+the request it sends the Agent over the Agent's own connection, and the
+Agent refuses everything else, whatever the viewer sends. The viewer gets a
+copy to explain itself: it doesn't offer what the session may not do, and
+says why.
+
+| Permission | What it covers |
+| --- | --- |
+| `sessions.connect` | Seeing the screen: choosing the session, display, quality, resolution without a monitor, remote pointer and monitor border, pausing the video and recording it. Hearing the sound. [Chat](#chat) and [annotations](#annotations). Keeping the device from locking or sleeping, where the company allows the choice. |
+| `sessions.control` | Everything that acts on the device: the mouse, wheel and keyboard, touch and key combinations, **Ctrl+Alt+Del**, [blocking the user's input and blacking out the screens](maintenance-controls.md), hiding the wallpaper, restarting and Safe Mode, [credential prompts and autofill](credential-autofill.md), filling a [stored credential](credential-passthrough.md) (with `credentials.use`), clearing the device's clipboard at the end by choice, and locking the device or signing its user out at the end. |
+| `sessions.clipboard_to_device` | Sending copied text, pictures and files to the device's clipboard. **Type clipboard** and the browser's **Type text**, which also need `sessions.control`. |
+| `sessions.clipboard_from_device` | Receiving text, pictures and files copied on the device. Without it, the Agent doesn't read the device's clipboard. |
+| `sessions.files_to_device` | **Send files…**, and dropping files on the screen. |
+| `sessions.files_from_device` | **Receive files…**. |
+| `sessions.connect_background` | The [background desktop](background-mode.md), started from the website or chosen in the display menu. Also needs `sessions.control`. |
+
+Some actions need more than one:
+
+- Copied files go through both the clipboard and file transfer, so they need
+  both permissions for their direction. Pasting them into an app on the
+  device needs `sessions.control` as well.
+- Dropping files on an app also uses the mouse. With
+  `sessions.files_to_device` but not `sessions.control`, the installed
+  viewers send dropped files to the transfer folder; in a browser, use
+  **Send files…**.
+- A technician with `sessions.control` can still type any text key by key,
+  and read what the screen shows. The clipboard and file permissions stop
+  bulk transfer, not those.
+
+Outside the session's channels, everything keeps its own permission, which
+the server checks: the [toolbox](toolbox.md) in the viewer (`scripts.run`,
+`files.deliver`), and on the website the [terminal](terminal.md)
+(`terminal.*`), the [file browser](files.md) (`files.*`), and the
+process, service and registry [tools](remote-tools.md) (`tools.*`). A role
+that must not control devices or move files needs to go without those too.
+
+A viewer that sends something its session may not do gets the reason back,
+once per connection for each permission; a refused file transfer is
+answered with an error of its own.
+
+### When a role changes
+
+A change to the technician's roles, or to the device's company, reaches a
+running session at once:
+
+- Losing `sessions.connect` ends the session. So does losing
+  `sessions.control` or `sessions.connect_background` when the session was
+  started in the background.
+- Any other change to what the session may do makes the Agent start its side
+  again under the new permissions. Held keys are released, file transfers
+  stop, and blocked input and blacked-out screens are restored. The viewer
+  reconnects by itself in a few seconds and says what changed. The user
+  isn't asked to approve the session again.
+- An Agent that is offline from the server at that moment learns of it as it
+  reconnects. Until then a connection it already has to the viewer goes on
+  as it was.
+
+The `remote.session_create` audit event records what the session was
+granted (`grant`).
+
 ## In a browser
 
 **Connect** on a device has two parts: **MeshRMM Remote app**, which opens
@@ -292,7 +356,8 @@ service-generated secure attention, the Agent allows it for the moment, calls
 leave the override in place; `SendSAS` itself reports nothing.
 
 **View only** stops the viewer's input; see
-[maintenance controls](maintenance-controls.md).
+[maintenance controls](maintenance-controls.md). It is on, and can't be turned
+off, in a session that [may only view](#what-a-session-may-do) the device.
 
 ## Clipboard
 
@@ -305,7 +370,8 @@ image) and sent in paced 60 KiB chunks. RTF-only formatting is not synced.
 **Sync clipboard** (gear menu on macOS and Linux; **Settings →
 Troubleshooting** on Windows) turns the exchange off in both directions, copied files included.
 It is saved per viewer user and is on by default. Turning it back on sends
-only later copies.
+only later copies. Where the session [may](#what-a-session-may-do) use the
+clipboard one way only, or not at all, the setting says so.
 
 **Type clipboard** (clipboard icon) types the viewer's clipboard text as
 keystrokes, for places a paste can't reach. Windows and macOS devices take

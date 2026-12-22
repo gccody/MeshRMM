@@ -24,11 +24,12 @@ Everything else in the competitor research comes after 1.0.
    status and a `restore` command. First, because every upgrade from 1.0 on
    starts with a backup, and today it is done by hand.~~ Done: see
    [backups](self-hosting.md#backups).
-2. **Session permissions**
+2. ~~**Session permissions**
    ([Q3](competitor-research.md#q3-view-only-clipboard-and-file-direction-permissions)):
    view-only versus control, and clipboard and file transfer per direction,
    enforced by the Agent. Before Quick Support and Request help, whose
-   sessions must honour them.
+   sessions must honour them.~~ Done: see [what a session may
+   do](remote-sessions.md#what-a-session-may-do).
 3. ~~**Patch exclusions and restart postponement**
    ([Q5](competitor-research.md#q5-smaller-items)): a blocklist of updates
    per company or tag, approval after N days, and letting the user postpone

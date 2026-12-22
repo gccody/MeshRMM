@@ -108,12 +108,11 @@ Small effort, high payoff.
   RustDesk has one-way clipboard and one-way file transfer options and, since
   1.4.5, per-user control permissions. KasmVNC logs and rate-limits the
   clipboard ([KasmVNC](https://kasm.com/kasmvnc)).
-- **MeshRMM:** only `sessions.connect`, `sessions.connect_background` and
-  `sessions.close_any` (`server/src/rbac.rs:133-135`). View only and
-  clipboard sync are choices in the viewer.
-- **Do:** add `sessions.control`, and clipboard and file permissions or
-  policies per direction (to the device, from it). The Agent enforces them,
-  as it already enforces locked policy defaults.
+- **MeshRMM:** `sessions.connect` alone views a device. `sessions.control`,
+  and clipboard and file permissions per direction (to the device, from it),
+  allow the rest, per company, and the Agent enforces them.
+- **Status:** done; see
+  [what a session may do](remote-sessions.md#what-a-session-may-do).
 
 ### Q4. Latency breakdown in the diagnostics overlay
 

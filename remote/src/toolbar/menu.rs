@@ -1,5 +1,5 @@
 use super::{Action, State, bandwidth_limit_label, bandwidth_limits, quality_label};
-use meshrmm_protocol::{ChromaMode, DevicePlatform, QualityPreset, RunAs};
+use meshrmm_protocol::{ChromaMode, DevicePlatform, QualityPreset, RunAs, SessionCapability};
 
 /// What a menu item does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,10 +167,30 @@ pub fn menu(action: Action, state: &State) -> Vec<MenuEntry> {
             entries
         }
         Action::Files => {
+            let grant = state.grant;
             let mut entries = vec![
-                entry("Send files…", false, true, Command::SendFiles),
-                entry("Receive files…", false, true, Command::ReceiveFiles),
+                entry(
+                    "Send files…",
+                    false,
+                    grant.files_to_device,
+                    Command::SendFiles,
+                ),
+                entry(
+                    "Receive files…",
+                    false,
+                    grant.files_from_device,
+                    Command::ReceiveFiles,
+                ),
             ];
+            entries.extend(
+                [
+                    SessionCapability::FilesToDevice,
+                    SessionCapability::FilesFromDevice,
+                ]
+                .into_iter()
+                .filter(|capability| !grant.allows(*capability))
+                .map(|capability| status(capability.denied())),
+            );
             if !state.file_status.is_empty() {
                 entries.push(MenuEntry::Separator);
                 entries.push(status(state.file_status.clone()));

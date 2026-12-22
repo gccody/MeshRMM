@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 use meshrmm_protocol::{
     CONTROL_CHANNEL_LABEL, CONTROL_CHANNEL_PROTOCOL, ChromaMode, DisplayId, HeadlessResolution,
-    IceServer, RemoteSessionId, SessionState, SignalMessage, VideoProfile, VideoStreamId,
+    IceServer, RemoteSessionId, SessionGrant, SessionState, SignalMessage, VideoProfile,
+    VideoStreamId,
 };
 use meshrmm_session_transport::identity::PeerIdentity;
 use meshrmm_signaling_client::SessionSignaling;
@@ -26,6 +27,7 @@ use super::video::LatestFrameSlot;
 mod audio;
 mod capture_control;
 mod control_channel;
+mod gate;
 mod peer;
 mod sender_loop;
 mod service_channels;
@@ -44,6 +46,7 @@ use capture_control::run_capture_control;
 use control_channel::{
     ControlRouting, spawn_clock_replies, spawn_control_start, wire_control_channel,
 };
+use gate::Gate;
 use peer::create_peer;
 use sender_loop::{Negotiation, SenderEvents, SenderLoop};
 use service_channels::open_service_channels;
@@ -170,6 +173,7 @@ struct VideoPause {
 struct CaptureStartup {
     encoder_status: Arc<EncoderStatus>,
     initial_display: Option<DisplayId>,
+    grant: SessionGrant,
     session_close: Arc<SessionClose>,
     video_pause: Arc<tokio::sync::watch::Sender<VideoPause>>,
 }
@@ -184,6 +188,7 @@ pub async fn run_sender(
     ice_servers: Vec<IceServer>,
     streamer: Arc<Mutex<Box<dyn ScreenStreamer>>>,
     session_id: RemoteSessionId,
+    grant: SessionGrant,
     idle_policy: meshrmm_protocol::TogglePolicy,
     start_in_background: bool,
     session_close: Arc<SessionClose>,
@@ -203,6 +208,7 @@ pub async fn run_sender(
         streamer,
         session_id,
         &mut failure_reported,
+        grant,
         idle_policy,
         start_in_background,
         session_close,
@@ -224,11 +230,16 @@ async fn run_connected_sender(
     streamer: Arc<Mutex<Box<dyn ScreenStreamer>>>,
     session_id: RemoteSessionId,
     failure_reported: &mut bool,
+    grant: SessionGrant,
     idle_policy: meshrmm_protocol::TogglePolicy,
     start_in_background: bool,
     session_close: Arc<SessionClose>,
     progress: &SenderProgress,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !start_in_background || grant.background,
+        "the session starts on the background desktop, which it may not show"
+    );
     // Input has its own synchronized controller so capture startup, encoder
     // recovery, and video teardown never hold the path used by control events.
     let input = lock_streamer(&streamer)?.input_controller();
@@ -262,6 +273,7 @@ async fn run_connected_sender(
         &input,
         &control_tx,
         &session_id,
+        grant,
         idle_policy,
         &session_close,
         &mut cleanup,
@@ -271,6 +283,7 @@ async fn run_connected_sender(
         &streamer,
         &channels.control,
         start_in_background,
+        grant,
         session_close,
         video_failure_tx.clone(),
         &mut cleanup,
@@ -341,11 +354,13 @@ struct SessionChannels {
     decoder_ready: Arc<Notify>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn open_session_channels(
     peer: &RTCPeerConnection,
     input: &Arc<dyn ScreenInput>,
     control_tx: &mpsc::UnboundedSender<ControlCommand>,
     session_id: &RemoteSessionId,
+    grant: SessionGrant,
     idle_policy: meshrmm_protocol::TogglePolicy,
     session_close: &Arc<SessionClose>,
     cleanup: &mut SenderCleanup,
@@ -392,18 +407,21 @@ async fn open_session_channels(
         )
         .await
         .context("failed to create reliable control data channel")?;
+    let gate = Gate::new(grant, control_tx.clone());
     let (workers, service_routes) = spawn_session_workers(
         input,
         &control,
         control_tx,
         session_id,
         idle_policy,
+        &gate,
         cleanup,
     )
     .await?;
     let (clock_probes, clock_replies) = spawn_clock_replies(Arc::clone(&control));
     cleanup.tasks.push(clock_replies.abort_handle());
     let routing = ControlRouting {
+        gate: gate.clone(),
         queues: workers.queues.clone(),
         commands: control_tx.clone(),
         decoder_ready: Arc::clone(&decoder_ready),
@@ -418,7 +436,7 @@ async fn open_session_channels(
         idle_policy,
         routing,
     );
-    open_service_channels(peer, service_routes, &workers.queues, control_tx).await?;
+    open_service_channels(peer, service_routes, &workers.queues, &gate, control_tx).await?;
     let channels = SessionChannels {
         audio,
         video,
@@ -442,6 +460,7 @@ async fn start_capture(
     streamer: &Arc<Mutex<Box<dyn ScreenStreamer>>>,
     control_channel: &Arc<RTCDataChannel>,
     start_in_background: bool,
+    grant: SessionGrant,
     session_close: Arc<SessionClose>,
     capture_failure: mpsc::UnboundedSender<anyhow::Error>,
     cleanup: &mut SenderCleanup,
@@ -459,6 +478,7 @@ async fn start_capture(
         encoder_status: Arc::clone(&encoder_status),
         initial_display: start_in_background
             .then_some(DisplayId(meshrmm_protocol::BACKGROUND_DISPLAY_ID.0)),
+        grant,
         session_close,
         video_pause: Arc::clone(&video_pause),
     };

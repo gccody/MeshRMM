@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use meshrmm_protocol::{
-    CONTROL_CHANNEL_LABEL, ChromaMode, Codec, SessionBootstrap, SessionMessage, SessionState,
-    SignalErrorCode, SignalMessage, VideoProfile,
+    CONTROL_CHANNEL_LABEL, ChromaMode, Codec, SessionBootstrap, SessionCapability, SessionGrant,
+    SessionMessage, SessionState, SignalErrorCode, SignalMessage, VideoProfile,
 };
 use meshrmm_session_transport::ServiceChannel;
 use meshrmm_session_transport::identity::PeerIdentity;
@@ -48,7 +48,7 @@ pub async fn run_receiver(
     bootstrap: SessionBootstrap,
     resume_state: ViewerResumeState,
 ) -> anyhow::Result<()> {
-    apply_bootstrap_policies(&resume_state, &bootstrap);
+    let grant_notice = apply_bootstrap_policies(&resume_state, &bootstrap);
     // Resumes keep the session and its client token.
     resume_state.toolbox.connect(
         &config.server,
@@ -95,6 +95,11 @@ pub async fn run_receiver(
     let control_channel = tokio::sync::watch::channel(None::<ServiceChannel>).0;
     let (viewer_control_tx, viewer_control_rx) = mpsc::unbounded_channel::<SessionMessage>();
     let viewer_control = ViewerControlQueue::new(viewer_control_tx, resume_state.clone());
+    if let Some(notice) = grant_notice
+        && let Ok(mut state) = viewer_control.maintenance.lock()
+    {
+        state.error = Some(notice);
+    }
     let (presentation_failure_tx, presentation_failure_rx) = mpsc::unbounded_channel::<String>();
     let lifecycle = ReceiverLifecycle {
         presentation_failure: presentation_failure_tx,
@@ -160,8 +165,13 @@ pub async fn run_receiver(
 }
 
 /// Applies the session's policies, keeping the technician's choices from
-/// earlier connections where there are any.
-fn apply_bootstrap_policies(resume_state: &ViewerResumeState, bootstrap: &SessionBootstrap) {
+/// earlier connections where there are any. Returns what to tell the
+/// technician when a role change let the session do more or less since the
+/// connection before.
+fn apply_bootstrap_policies(
+    resume_state: &ViewerResumeState,
+    bootstrap: &SessionBootstrap,
+) -> Option<String> {
     resume_state
         .display_border
         .lock()
@@ -182,6 +192,24 @@ fn apply_bootstrap_policies(resume_state: &ViewerResumeState, bootstrap: &Sessio
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .policy = bootstrap.clear_clipboard_policy;
+    let previous = std::mem::replace(
+        &mut *resume_state.grant.lock().unwrap_or_else(|e| e.into_inner()),
+        bootstrap.grant,
+    );
+    (resume_state.ever_presented() && previous != bootstrap.grant)
+        .then(|| grant_change_notice(bootstrap.grant))
+}
+
+/// Says that the technician's permissions changed, and what is off now.
+fn grant_change_notice(grant: SessionGrant) -> String {
+    let mut notice = "Your permissions for this device changed.".to_owned();
+    for capability in SessionCapability::ALL {
+        // Only Windows has a background desktop, and the menu lists it.
+        if capability != SessionCapability::Background && !grant.allows(capability) {
+            notice.push_str(&format!("\n{}.", capability.denied()));
+        }
+    }
+    notice
 }
 
 /// The channels and timers that wake the signaling loop.

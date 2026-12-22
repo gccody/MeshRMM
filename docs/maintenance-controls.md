@@ -32,6 +32,10 @@ Disconnecting, closing the viewer, service shutdown, helper exit, or capture fai
 removes blackout and input hooks. Technician input blocking remains a viewer choice
 for a reconnect, while agent restrictions reset.
 
+All three need `sessions.control`. A session without it is
+[view only](remote-sessions.md#what-a-session-may-do): the Agent refuses its
+input and these controls, and the viewer doesn't offer them.
+
 ## Blackout message
 
 An administrator can edit **Settings → Blackout message**.
@@ -146,7 +150,8 @@ The toolbar's power button, next to **Send Ctrl+Alt+Del**, opens a menu with
 **Restart…** and **Restart in Safe Mode with Networking…**. Each asks for
 confirmation first. Windows then restarts at once and closes applications
 without saving. The button is available once the Agent has connected,
-including in view-only sessions, since restarting is not input.
+including while **Block technician input** is on, since restarting is not input.
+Restarting needs `sessions.control`.
 
 The Agent tells the viewer its operating system when the session starts. A
 Mac offers only **Restart…**: Apple silicon Macs enter Safe Mode only from the

@@ -20,7 +20,7 @@ import type { Agent } from "../agents/types";
 import { requestHandoff } from "../session/use-remote-handoff";
 import { useWorkspace } from "../workspace/workspace-context";
 import { formatDuration } from "./diagnostics";
-import { CURSORS, RECONNECT_TITLES, type SessionBootstrap } from "./model";
+import { CURSORS, DENIED, RECONNECT_TITLES, type SessionBootstrap } from "./model";
 import { RemoteSession, type SessionStatus, redeemHandoff } from "./session";
 import {
   ConfirmDialog,
@@ -113,7 +113,7 @@ function RecordingButton({ session, startedAt }: { session: RemoteSession; start
 
 function SessionScreen({ session, agent, back, onConnectAgain }: { session: RemoteSession; agent: Agent; back: ReactNode; onConnectAgain: () => void }) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const { status, settings, chat, tools, maintenance } = snapshot;
+  const { status, settings, chat, tools, maintenance, grant } = snapshot;
   const screen = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const [focused, setFocused] = useState(false);
@@ -195,7 +195,9 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
               </span>
             )}
             {snapshot.safeMode && <span className="badge badge-warn">Safe Mode</span>}
-            {snapshot.viewOnly && <span className="badge badge-muted" title="Your keyboard and mouse don’t reach the device.">View only</span>}
+            {snapshot.bootstrap && (snapshot.viewOnly || !grant.control) && (
+              <span className="badge badge-muted" title={grant.control ? "Your keyboard and mouse don’t reach the device." : `${DENIED.control}.`}>View only</span>
+            )}
             {maintenance.blackedOut ? (
               <span className="badge badge-warn" title="The device’s screens are black for anyone there.">Screens blacked out</span>
             ) : maintenance.inputBlocked ? (
@@ -206,13 +208,14 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
           {/* Hidden rather than removed while the screen has focus: the toolbar
               keeps its layout, so the screen and the buttons don't move under
               the pointer between pressing and letting go. */}
-          {live && <span className="remote-hint" data-hidden={focused || undefined}>Click the screen to use the keyboard on it.</span>}
+          {live && grant.control && <span className="remote-hint" data-hidden={focused || undefined}>Click the screen to use the keyboard on it.</span>}
           <span className="remote-actions">
             <span className="remote-tools" role="group" aria-label="View">
               <DisplayMenu session={session} snapshot={snapshot} live={live} />
               <QualityMenu session={session} snapshot={snapshot} active={active} />
             </span>
-            <span className="remote-tools" role="group" aria-label="Remote computer">
+            {/* None of it is offered to a session that may only view the device. */}
+            {grant.control && <span className="remote-tools" role="group" aria-label="Remote computer">
               <CredentialsMenu session={session} snapshot={snapshot} live={live} />
               {snapshot.platform === "windows" && (
                 <button type="button" className="remote-tool" disabled={!live || snapshot.viewOnly} onClick={() => session.sendSecureAttention()} title="Send Ctrl+Alt+Del, for the sign-in screen or the security options" aria-label="Send Ctrl+Alt+Del">
@@ -220,8 +223,8 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
                 </button>
               )}
               <PowerMenu session={session} snapshot={snapshot} live={live} />
-              <TypeTextMenu session={session} typing={snapshot.typing} disabled={!live || snapshot.viewOnly} />
-            </span>
+              <TypeTextMenu session={session} typing={snapshot.typing} disabled={!live || snapshot.viewOnly} denied={grant.clipboard_to_device ? null : DENIED.clipboard_to_device} />
+            </span>}
             <span className="remote-tools" role="group" aria-label="Tools">
               <button
                 type="button"
@@ -291,7 +294,7 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
               ref={attach}
               className="remote-screen"
               tabIndex={0}
-              aria-label={`${agent.name}’s screen. Click it to control the device with the mouse and keyboard.`}
+              aria-label={grant.control ? `${agent.name}’s screen. Click it to control the device with the mouse and keyboard.` : `${agent.name}’s screen. ${DENIED.control}.`}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
             />

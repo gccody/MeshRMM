@@ -32,6 +32,8 @@ import {
   QUALITY_LABELS,
   QUALITY_ORDER,
   bandwidthLimitLabel,
+  clipboardSyncLabel,
+  DENIED,
   type SessionBootstrap,
   displayChoices,
   effective,
@@ -271,8 +273,8 @@ export function ConfirmDialog({ id, title, text, confirm, onConfirm, onCancel }:
   );
 }
 
-// Restarting the device, normally or, on Windows, in Safe Mode. A view-only
-// session can restart too.
+// Restarting the device, normally or, on Windows, in Safe Mode. Turning off
+// one's own keyboard and mouse leaves this.
 export function PowerMenu({ session, snapshot, live }: { session: RemoteSession; snapshot: SessionSnapshot; live: boolean }) {
   const [confirming, setConfirming] = useState<keyof typeof RESTART_CONFIRMATIONS | null>(null);
   const { platform, safeMode } = snapshot;
@@ -319,13 +321,15 @@ export function PowerMenu({ session, snapshot, live }: { session: RemoteSession;
 
 // Has the device type text, as if on its keyboard: for fields that don't
 // take a paste, such as a sign-in screen's.
-export function TypeTextMenu({ session, typing, disabled }: { session: RemoteSession; typing: boolean; disabled: boolean }) {
+// `denied` says why the session may not.
+export function TypeTextMenu({ session, typing, disabled, denied }: { session: RemoteSession; typing: boolean; disabled: boolean; denied: string | null }) {
   const { open, setOpen, close, container, trigger } = usePopover();
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const problem = text ? typedTextProblem(text) : null;
   const canRead = typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function";
-  const shown = open && !disabled;
+  const off = disabled || denied !== null;
+  const shown = open && !off;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -356,9 +360,9 @@ export function TypeTextMenu({ session, typing, disabled }: { session: RemoteSes
           ref={trigger}
           type="button"
           className="remote-tool"
-          title="Type text on the device"
-          aria-label="Type text on the device"
-          disabled={disabled}
+          title={denied ?? "Type text on the device"}
+          aria-label={denied ? `Type text on the device: ${denied}` : "Type text on the device"}
+          disabled={off}
           onClick={() => setOpen(!open)}
           aria-expanded={shown}
           aria-controls={shown ? "remote-type-text" : undefined}
@@ -386,7 +390,8 @@ export function TypeTextMenu({ session, typing, disabled }: { session: RemoteSes
 // Sending files and folders to the device's Documents, and asking the
 // device for files, which its user picks.
 export function FilesMenu({ session, snapshot, live }: { session: RemoteSession; snapshot: SessionSnapshot; live: boolean }) {
-  const { transfers } = snapshot;
+  const { transfers, grant } = snapshot;
+  const allowed = grant.files_to_device || grant.files_from_device;
   const filesInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const send = (list: FileList | null) => {
@@ -401,15 +406,15 @@ export function FilesMenu({ session, snapshot, live }: { session: RemoteSession;
       <MenuButton
         id="remote-files"
         icon={<Folder size={15} aria-hidden="true" />}
-        label={transfers.status ? `Files: ${transfers.status}` : "Send or receive files"}
-        disabled={!live}
+        label={!allowed ? "Your role doesn’t let you send or receive files in this session" : transfers.status ? `Files: ${transfers.status}` : "Send or receive files"}
+        disabled={!live || !allowed}
         active={transfers.sending !== null || transfers.receiving !== null || transfers.awaitingPick}
       >
         {(close) => (
           <>
-            <button type="button" disabled={!ready} onClick={() => { close(); filesInput.current?.click(); }}><FileUp size={15} aria-hidden="true" />Send files…</button>
-            <button type="button" disabled={!ready} onClick={() => { close(); folderInput.current?.click(); }}><FolderUp size={15} aria-hidden="true" />Send a folder…</button>
-            <button type="button" disabled={!ready} onClick={() => { close(); void session.receiveFiles(); }}><FileDown size={15} aria-hidden="true" />Receive files…</button>
+            <button type="button" disabled={!ready || !grant.files_to_device} onClick={() => { close(); filesInput.current?.click(); }}><FileUp size={15} aria-hidden="true" />Send files…</button>
+            <button type="button" disabled={!ready || !grant.files_to_device} onClick={() => { close(); folderInput.current?.click(); }}><FolderUp size={15} aria-hidden="true" />Send a folder…</button>
+            <button type="button" disabled={!ready || !grant.files_from_device} onClick={() => { close(); void session.receiveFiles(); }}><FileDown size={15} aria-hidden="true" />Receive files…</button>
             {transfers.sending && <button type="button" onClick={() => { close(); session.stopSending(); }}><Square size={15} aria-hidden="true" />Stop sending</button>}
             {!transfers.available && live && <Status>Waiting for file-transfer support…</Status>}
             {transfers.status && (
@@ -418,7 +423,9 @@ export function FilesMenu({ session, snapshot, live }: { session: RemoteSession;
                 <Status>{transfers.status}</Status>
               </>
             )}
-            <Status>Files you send go to the Documents folder; you can also drop them on the screen, or paste them there.</Status>
+            {!grant.files_to_device && <Status>{DENIED.files_to_device}.</Status>}
+            {!grant.files_from_device && <Status>{DENIED.files_from_device}.</Status>}
+            {grant.files_to_device && <Status>Files you send go to the Documents folder{grant.control ? <>; you can also drop them on the screen{grant.clipboard_to_device ? ", or paste them there" : ""}</> : ""}.</Status>}
           </>
         )}
       </MenuButton>
@@ -546,7 +553,10 @@ function Toggle({ checked, disabled, onChange, children, title }: { checked: boo
 // allows.
 export function SettingsMenu({ session, snapshot, bootstrap }: { session: RemoteSession; snapshot: SessionSnapshot; bootstrap: SessionBootstrap }) {
   const { open, setOpen, container, trigger } = usePopover();
-  const { settings, maintenance, platform } = snapshot;
+  const { settings, maintenance, platform, grant } = snapshot;
+  // Why what acts on the device is off.
+  const denied = grant.control ? undefined : `${DENIED.control}.`;
+  const clipboard = grant.clipboard_to_device || grant.clipboard_from_device;
   const idle = bootstrap.idle_disconnect;
   const managed = !idle.allow_override || !bootstrap.idle_policy.allow_override || !bootstrap.clear_clipboard_policy.allow_override;
   const headless = HEADLESS_PRESETS.some((preset) => resolutionKey(preset) === resolutionKey(settings.headless))
@@ -581,8 +591,8 @@ export function SettingsMenu({ session, snapshot, bootstrap }: { session: Remote
           >
             Play the device’s sound
           </Toggle>
-          <Toggle checked={snapshot.viewOnly} title="Stop sending your keyboard and mouse to the remote computer." onChange={(on) => session.setViewOnly(on)}>View only</Toggle>
-          <Toggle checked={settings.syncClipboard} title="Copy on either computer, paste on the other. The browser may ask first." onChange={(on) => session.setClipboardSync(on)}>Sync the clipboard</Toggle>
+          <Toggle checked={snapshot.viewOnly || !grant.control} disabled={!grant.control} title={denied ?? "Stop sending your keyboard and mouse to the remote computer."} onChange={(on) => session.setViewOnly(on)}>View only</Toggle>
+          <Toggle checked={settings.syncClipboard && clipboard} disabled={!clipboard} title={clipboard ? "Copy on one computer, paste on the other. The browser may ask first." : undefined} onChange={(on) => session.setClipboardSync(on)}>{clipboardSyncLabel(grant)}</Toggle>
           <label>Disconnect when I’m idle for
             <select value={snapshot.idleMinutes ?? "never"} disabled={!idle.allow_override} onChange={(event) => session.setIdleMinutes(event.target.value === "never" ? null : Number(event.target.value))}>
               <option value="never">{idleLabel(null)}</option>
@@ -594,8 +604,8 @@ export function SettingsMenu({ session, snapshot, bootstrap }: { session: Remote
           <p className="menu-label">Remote computer</p>
           <Toggle
             checked={maintenance.inputBlocked}
-            disabled={!maintenance.available || maintenance.blackedOut}
-            title="Only your keyboard and mouse work on the device."
+            disabled={!grant.control || !maintenance.available || maintenance.blackedOut}
+            title={denied ?? "Only your keyboard and mouse work on the device."}
             onChange={(on) => session.setAgentInputBlocked(on)}
           >
             Block the user’s keyboard and mouse
@@ -603,8 +613,8 @@ export function SettingsMenu({ session, snapshot, bootstrap }: { session: Remote
           {platform !== "linux" && (
             <Toggle
               checked={maintenance.blackedOut}
-              disabled={!maintenance.available}
-              title="The device’s screens go black for anyone there, and its keyboard and mouse stop working; you still see them."
+              disabled={!grant.control || !maintenance.available}
+              title={denied ?? "The device’s screens go black for anyone there, and its keyboard and mouse stop working; you still see them."}
               onChange={(on) => session.setBlackout(on)}
             >
               Black out the screens
@@ -622,7 +632,7 @@ export function SettingsMenu({ session, snapshot, bootstrap }: { session: Remote
               Highlight the monitor I’m viewing
             </Toggle>
           )}
-          <Toggle checked={settings.wallpaperHidden} onChange={(on) => session.setWallpaperHidden(on)}>Hide the wallpaper</Toggle>
+          <Toggle checked={settings.wallpaperHidden && grant.control} disabled={!grant.control} title={denied} onChange={(on) => session.setWallpaperHidden(on)}>Hide the wallpaper</Toggle>
           <label>Size without a monitor
             <select
               value={resolutionKey(settings.headless)}
@@ -650,18 +660,20 @@ export function SettingsMenu({ session, snapshot, bootstrap }: { session: Remote
           <p className="menu-label">When the session ends</p>
           <Toggle checked={settings.confirmDisconnect} onChange={(on) => session.setConfirmDisconnect(on)}>Ask before disconnecting</Toggle>
           <Toggle
-            checked={effective(bootstrap.clear_clipboard_policy, settings.clearClipboard)}
-            disabled={!bootstrap.clear_clipboard_policy.allow_override}
+            checked={effective(bootstrap.clear_clipboard_policy, grant.control ? settings.clearClipboard : null)}
+            disabled={!grant.control || !bootstrap.clear_clipboard_policy.allow_override}
+            title={denied}
             onChange={(on) => session.setClearClipboard(on)}
           >
             Empty the device’s clipboard
           </Toggle>
           <label>Then
-            <select value={settings.closeAction} onChange={(event) => session.setCloseAction(event.target.value as SessionCloseAction)}>
+            <select value={grant.control ? settings.closeAction : "no_action"} disabled={!grant.control} title={denied} onChange={(event) => session.setCloseAction(event.target.value as SessionCloseAction)}>
               {(Object.keys(CLOSE_ACTIONS) as SessionCloseAction[]).map((action) => <option key={action} value={action}>{CLOSE_ACTIONS[action]}</option>)}
             </select>
           </label>
           {managed && <p className="meta-text">Your company sets the settings you can’t change.</p>}
+          {denied && <p className="meta-text">{denied} That leaves out the settings that act on it.</p>}
         </div>
       )}
     </div>

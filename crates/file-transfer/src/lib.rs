@@ -1,6 +1,6 @@
 //! Native, session-scoped file copying. File data never passes through signaling.
 use anyhow::{bail, ensure};
-use meshrmm_protocol::{FileDestination, FileMessage};
+use meshrmm_protocol::{Direction, FileDestination, FileMessage};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -89,7 +89,7 @@ const PEER_PICK_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// The ID of the agent's [`FileMessage::Error`] saying a requested pick sent nothing, which closes
 /// the viewer's request. Transfer IDs are timestamps, so none is 0, and earlier viewers ignore
 /// errors for transfers they do not know.
-const PEER_PICK_ID: u64 = 0;
+pub const PEER_PICK_ID: u64 = 0;
 /// Transfer messages, mostly [`FILE_CHUNK_BYTES`] chunks, a sender keeps
 /// unacknowledged. The file channel holds at most 64 KiB unacknowledged by
 /// SCTP (see `meshrmm_session_transport::ServiceChannel::writable`), so this
@@ -110,6 +110,9 @@ const KEPT_CLIPBOARD_BATCHES: usize = 2;
 /// Receipts sweep the cache at most this often, since walking it can take a while and batches
 /// only expire after [`CACHE_BATCH_AGE`].
 const CACHE_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Whether files copied to the clipboard go along in a direction now.
+pub type ClipboardSwitch = Arc<dyn Fn(Direction) -> bool + Send + Sync>;
 
 /// Which end of a session a worker serves. The agent follows the viewer's
 /// requests. The viewer never opens its own picker for the peer and saves to
@@ -150,24 +153,29 @@ pub struct TransferSession {
     rx: Arc<Mutex<mpsc::Receiver<FileMessage>>>,
     status: Arc<Mutex<String>>,
     ready: Arc<tokio::sync::Notify>,
-    clipboard_enabled: fn() -> bool,
+    clipboard_enabled: ClipboardSwitch,
 }
 impl TransferSession {
     /// The endpoint's worker, which answers the viewer's pick requests,
     /// presses `paste` for files the viewer pasted and hands files the viewer
     /// dropped to `drop_files`.
     pub fn agent(paste: PasteShortcut, drop_files: DropFiles) -> Self {
-        Self::spawn(Role::Agent, || true, Some(paste), Some(drop_files))
+        Self::spawn(
+            Role::Agent,
+            Arc::new(|_| true),
+            Some(paste),
+            Some(drop_files),
+        )
     }
     /// The technician's worker. Clipboard file copies are skipped, not sent,
-    /// and rejected on receipt while `clipboard_enabled` returns false; other
-    /// transfers are unaffected.
-    pub fn viewer(clipboard_enabled: fn() -> bool) -> Self {
+    /// and rejected on receipt while `clipboard_enabled` returns false for
+    /// that direction; other transfers are unaffected.
+    pub fn viewer(clipboard_enabled: ClipboardSwitch) -> Self {
         Self::spawn(Role::Viewer, clipboard_enabled, None, None)
     }
     fn spawn(
         role: Role,
-        clipboard_enabled: fn() -> bool,
+        clipboard_enabled: ClipboardSwitch,
         paste: Option<PasteShortcut>,
         drop_files: Option<DropFiles>,
     ) -> Self {
@@ -180,13 +188,14 @@ impl TransferSession {
         };
         let status = Arc::new(Mutex::new("Waiting for file-transfer support…".into()));
         let worker_status = status.clone();
+        let worker_clipboard = clipboard_enabled.clone();
         std::thread::spawn(move || {
             worker::run(
                 role,
                 commands,
                 out,
                 worker_status,
-                clipboard_enabled,
+                worker_clipboard,
                 paste,
                 drop_files,
             )
@@ -220,7 +229,7 @@ impl TransferSession {
             rx: Arc::new(Mutex::new(rx)),
             status: status.clone(),
             ready,
-            clipboard_enabled: || true,
+            clipboard_enabled: Arc::new(|_| true),
         };
         let transport = std::thread::spawn(move || client(session));
         worker::run(
@@ -228,7 +237,7 @@ impl TransferSession {
             commands,
             out,
             status,
-            || true,
+            Arc::new(|_| true),
             Some(paste),
             Some(drop_files),
         );
@@ -246,7 +255,7 @@ impl TransferSession {
         self.command(Command::Send(paths, destination));
     }
     pub fn paste_files(&self, display_id: meshrmm_protocol::DisplayId) -> bool {
-        if !(self.clipboard_enabled)() {
+        if !(self.clipboard_enabled)(Direction::ToDevice) {
             return false;
         }
         let paths = native::clipboard_files().unwrap_or_default();

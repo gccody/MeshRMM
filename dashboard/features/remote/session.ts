@@ -32,6 +32,7 @@ import { Latency } from "./latency.ts";
 import {
   Backoff,
   type ConnectionPath,
+  DENIED,
   type Failure,
   IdleDisconnect,
   type OutgoingSignal,
@@ -41,7 +42,9 @@ import {
   STABLE_CONNECTION_MS,
   SUPERSEDED_CLOSE_CODE,
   type SessionBootstrap,
+  type SessionGrant,
   type Signal,
+  VIEW_ONLY_GRANT,
   candidateInit,
   candidateSignal,
   connectionPath,
@@ -49,6 +52,7 @@ import {
   displayChoices,
   effective,
   failureText,
+  grantChangeNotice,
   parseBootstrap,
   parseSignal,
   reconnectReason,
@@ -161,6 +165,8 @@ const problemNotice = (text: string): Notice => ({ text, problem: true });
 export type SessionSnapshot = {
   status: SessionStatus;
   bootstrap: SessionBootstrap | null;
+  // What the session may do; a role change changes it as the session goes.
+  grant: SessionGrant;
   platform: DevicePlatform | null;
   safeMode: boolean;
   displays: Display[];
@@ -374,6 +380,7 @@ export class RemoteSession {
   #snapshot: SessionSnapshot = {
     status: { state: "starting" },
     bootstrap: null,
+    grant: VIEW_ONLY_GRANT,
     platform: null,
     safeMode: false,
     displays: [],
@@ -490,17 +497,18 @@ export class RemoteSession {
     this.#detachInput = attachInput(canvas, {
       displayId: () => (this.#attempt?.presentedAt != null ? this.#snapshot.activeDisplayId : null),
       videoSize: () => this.#snapshot.videoSize,
-      viewOnly: () => this.#snapshot.viewOnly,
+      viewOnly: () => this.#snapshot.viewOnly || !this.#snapshot.grant.control,
       annotating: () => this.#snapshot.annotating,
       platform: () => this.#snapshot.platform,
       send: (input, automatic) => this.#input(input, automatic),
       move: (displayId, x, y) => this.#move(displayId, x, y),
       annotate: (annotation) => this.annotate(annotation),
-      takesPaste: () => this.#snapshot.settings.syncClipboard,
+      takesPaste: () => this.#sendsClipboard(),
       paste: (data, displayId) => this.#paste(data, displayId),
       drop: (data, displayId, x, y) => this.#drop(data, displayId, x, y),
       dragging: (files) => {
-        if (files !== this.#snapshot.dragging) this.#update({ dragging: files });
+        const dragging = files && this.#snapshot.grant.files_to_device;
+        if (dragging !== this.#snapshot.dragging) this.#update({ dragging });
       },
       gesture: () => this.#onGesture(),
       shortcut: (code) => this.#shortcut(code),
@@ -778,6 +786,10 @@ export class RemoteSession {
   #queueFiles(picked: Picked, destination: Parameters<FileTransfers["enqueue"]>[1]) {
     const attempt = this.#attempt;
     if (!attempt) return;
+    if (!this.#snapshot.grant.files_to_device) {
+      this.#update({ notice: problemNotice(`${DENIED.files_to_device}.`) });
+      return;
+    }
     this.#idle?.noteActivity(Date.now());
     try {
       attempt.transfers.enqueue(sendEntries(picked.files, picked.folders), destination);
@@ -894,7 +906,7 @@ export class RemoteSession {
       const minutes = idle.expired(Date.now());
       if (minutes !== null) this.#stop({ kind: "idle", minutes });
     }, 1_000);
-    this.#update({ bootstrap, idleMinutes: idle.minutes, status: { state: "connecting" } });
+    this.#update({ bootstrap, grant: bootstrap.grant, idleMinutes: idle.minutes, status: { state: "connecting" } });
     this.#startupStarted = performance.now();
     while (!this.#ended) {
       const failure = await this.#connect(bootstrap);
@@ -922,6 +934,7 @@ export class RemoteSession {
       if ("bootstrap" in resumed) {
         bootstrap = resumed.bootstrap;
         this.#bootstrap = resumed.bootstrap;
+        this.#grantChanged(resumed.bootstrap.grant);
       } else if (resumed.reason) {
         reconnecting = { ...reconnecting, title: RECONNECT_TITLES[resumed.reason] };
       }
@@ -929,6 +942,29 @@ export class RemoteSession {
       await this.#sleep(delay);
       if (!this.#ended) this.#update({ status: { ...reconnecting, retryAt: null } });
     }
+  }
+
+  // A role change let the session do more or less.
+  #grantChanged(grant: SessionGrant) {
+    const notice = grantChangeNotice(this.#snapshot.grant, grant);
+    if (notice === null) return;
+    this.#update({ grant, notice: { text: notice, problem: false } });
+    // Lets go of anything held, and of a copy that may no longer go.
+    this.#attachInput();
+    if (!grant.clipboard_from_device) {
+      this.#clipboardPending = null;
+      this.#update({ clipboardWaiting: false });
+    }
+  }
+
+  // Whether what is copied on this computer goes to the device, and what is
+  // copied there comes here.
+  #sendsClipboard() {
+    return this.#snapshot.settings.syncClipboard && this.#snapshot.grant.clipboard_to_device;
+  }
+
+  #takesClipboard() {
+    return this.#snapshot.settings.syncClipboard && this.#snapshot.grant.clipboard_from_device;
   }
 
   #sleep(ms: number) {
@@ -986,7 +1022,7 @@ export class RemoteSession {
           send: (message) => {
             this.#sendService(attempt, FILE_CHANNEL, { FileTransfer: message });
           },
-          clipboardSync: () => this.#snapshot.settings.syncClipboard,
+          clipboardSync: () => this.#takesClipboard(),
           onChange: (transfers) => {
             if (this.#attempt === attempt) this.#update({ transfers });
           },
@@ -1410,11 +1446,16 @@ export class RemoteSession {
     const policy = attempt.bootstrap;
     const messages: SessionMessage[] = [
       { SetPreventIdleLock: { enabled: effective(policy.idle_policy, settings.preventIdleLock) } },
-      { SetSessionCloseAction: { action: settings.closeAction } },
-      { SetClearClipboardOnClose: { enabled: effective(policy.clear_clipboard_policy, settings.clearClipboard) } },
+      // What acts on the device, only when the session may.
+      ...(policy.grant.control
+        ? [
+            { SetSessionCloseAction: { action: settings.closeAction } },
+            { SetClearClipboardOnClose: { enabled: effective(policy.clear_clipboard_policy, settings.clearClipboard) } },
+            { SetWallpaperHidden: { hidden: settings.wallpaperHidden } },
+          ]
+        : []),
       // Linux display servers can't draw the border.
       ...(platform === "linux" ? [] : [{ SetDisplayBorder: { enabled: settings.displayBorder ?? policy.display_border } }]),
-      { SetWallpaperHidden: { hidden: settings.wallpaperHidden } },
       { SetRecording: { enabled: this.#recorder.active } },
       { SetCursorCapture: { enabled: settings.remoteCursor } },
       // Before the capabilities, so the Agent never starts audio for a
@@ -1514,7 +1555,7 @@ export class RemoteSession {
 
   // The device copied something: it goes on this computer's clipboard.
   #deviceCopied(content: ClipboardContent) {
-    if (!this.#snapshot.settings.syncClipboard) return;
+    if (!this.#takesClipboard()) return;
     const problem = leftOutProblem(content);
     if (problem) this.#update({ notice: problemNotice(`The device’s copy didn’t all arrive: ${problem}.`) });
     if (!hasFormats(content)) return;
@@ -1548,7 +1589,7 @@ export class RemoteSession {
   // without asking, and sends what changed.
   async #readClipboard() {
     const attempt = this.#attempt;
-    if (!attempt || attempt.finished || !this.#snapshot.settings.syncClipboard || !document.hasFocus()) return;
+    if (!attempt || attempt.finished || !this.#sendsClipboard() || !document.hasFocus()) return;
     if (!(await clipboardReadGranted())) return;
     let content: ClipboardContent | null;
     try {

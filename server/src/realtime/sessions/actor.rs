@@ -1,17 +1,18 @@
 use std::time::{Duration, Instant};
 
-use meshrmm_protocol_types::{AgentCommand, RemoteSessionId, SessionBootstrap, SignalMessage};
+use meshrmm_protocol_types::{
+    AgentCommand, RemoteSessionId, SessionBootstrap, SessionGrant, SignalMessage,
+};
 use sea_query::{Expr, ExprTrait, Query};
 use tokio::sync::mpsc;
 
 use super::{
     Identity, Message, PeerOut, Record, Refusal, Role, Sessions, delete, device_offline, ended,
-    token_matches, unauthorized, unix_ms,
+    required_permissions, token_matches, unauthorized, unix_ms,
 };
 use crate::{
     db::tables::RemoteSessions,
     http::{ApiError, AppState},
-    rbac::Permission,
     realtime::{ToAgent, Unsent},
     secrets::new_token,
     time::now_ms,
@@ -72,13 +73,16 @@ impl SessionActor {
                     Some(message) => self.handle(message).await,
                     None => Next::Stop,
                 },
-                // A user or role changed: the technician may have lost access.
-                Ok(()) = access.changed() => match self.still_allowed().await {
-                    Ok(Some(reason)) => {
+                // A user or role changed: the technician may have lost
+                // access, or the session may do more or less than before.
+                Ok(()) = access.changed() => match self.current_grant().await {
+                    Ok(Ok(grant)) if grant == self.record.agent_request.grant => Next::Continue,
+                    Ok(Ok(grant)) => self.change_grant(grant).await,
+                    Ok(Err(reason)) => {
                         self.expire(reason).await;
                         Next::Stop
                     }
-                    Ok(None) | Err(_) => Next::Continue,
+                    Err(_) => Next::Continue,
                 },
                 () = tokio::time::sleep_until((Instant::now() + remaining).into()) => {
                     self.expire("the session was idle for too long").await;
@@ -308,14 +312,14 @@ impl SessionActor {
             self.expire("the session was idle for too long").await;
             return (Err(ended()), Next::Stop);
         }
-        match self.still_allowed().await {
-            Ok(None) => {}
-            Ok(Some(reason)) => {
+        let grant = match self.current_grant().await {
+            Ok(Ok(grant)) => grant,
+            Ok(Err(reason)) => {
                 self.expire(reason).await;
                 return (Err(ended()), Next::Stop);
             }
             Err(error) => return (Err(error), Next::Continue),
-        }
+        };
         // A place for the new request is held before the Agent's side is
         // replaced, so an Agent too far behind to take it now keeps the
         // session as it was. An offline one gets it when it reconnects.
@@ -325,7 +329,38 @@ impl SessionActor {
             Err(Unsent::Full) => return (Err(ApiError::device_busy()), Next::Continue),
         };
         let expires_at = now_ms() + self.record.idle_timeout_ms;
+        match self.renew_request(grant, expires_at).await {
+            Ok(true) => {}
+            Ok(false) => {
+                // Its row is gone, so it no longer holds the device.
+                self.expire("the session was replaced").await;
+                return (Err(ended()), Next::Stop);
+            }
+            Err(error) => return (Err(error.into()), Next::Continue),
+        }
+        let request = ToAgent::Session(self.record.agent_request.clone());
+        if !place.is_some_and(|place| place.send(request)) {
+            // The Agent gets the new request when it reconnects.
+            return (Err(device_offline()), Next::Continue);
+        }
+        tracing::info!(
+            session_id = self.record.session_id,
+            "remote session resumed"
+        );
+        (Ok(self.record.bootstrap(&self.state.turn)), Next::Continue)
+    }
+
+    /// Replaces the Agent's request with one for `grant`, its token and ICE
+    /// servers new, and stores it. The Agent restarts its side once it gets
+    /// it, and its old side can no longer signal. Returns false, changing
+    /// nothing, when the session's row is gone.
+    async fn renew_request(
+        &mut self,
+        grant: SessionGrant,
+        expires_at: i64,
+    ) -> crate::db::Result<bool> {
         let mut record = self.record.clone();
+        record.agent_request.grant = grant;
         record.agent_request.expires_at_unix_ms = unix_ms(expires_at);
         record.agent_request.ice_servers = self.state.turn.ice_servers(&record.session_id);
         // The Agent ignores a request that only moves the deadline. A new
@@ -343,39 +378,63 @@ impl SessionActor {
                     .and_where(Expr::col(RemoteSessions::Id).eq(record.session_id.as_str()))
                     .to_owned(),
             )
-            .await;
-        match stored {
-            Ok(0) => {
-                // Its row is gone, so it no longer holds the device.
-                self.expire("the session was replaced").await;
-                return (Err(ended()), Next::Stop);
-            }
-            Ok(_) => {}
-            Err(error) => return (Err(error.into()), Next::Continue),
+            .await?;
+        if stored == 0 {
+            return Ok(false);
         }
         self.record = record;
         self.expires_at = expires_at;
         self.close_peer(Role::Agent, 4000, "superseded peer connection");
-        let request = ToAgent::Session(self.record.agent_request.clone());
-        if !place.is_some_and(|place| place.send(request)) {
-            // The Agent gets the new request when it reconnects.
-            return (Err(device_offline()), Next::Continue);
+        Ok(true)
+    }
+
+    /// The technician's roles now let the session do more or less. The Agent
+    /// drops its side at once and starts it again under the new grant; the
+    /// viewer reconnects by itself and is told the new grant as it resumes.
+    /// A session whose Agent can't be told ends instead of going on with
+    /// what it was granted before.
+    async fn change_grant(&mut self, grant: SessionGrant) -> Next {
+        let place = match self.state.agents.reserve(&self.record.device_id) {
+            Ok(place) => Some(place),
+            // It gets the new request when it reconnects.
+            Err(Unsent::Offline) => None,
+            Err(Unsent::Full) => {
+                self.expire("the technician's permissions changed").await;
+                return Next::Stop;
+            }
+        };
+        match self.renew_request(grant, self.expires_at).await {
+            Ok(true) => {}
+            Ok(false) => {
+                self.expire("the session was replaced").await;
+                return Next::Stop;
+            }
+            Err(error) => {
+                tracing::warn!(session_id = self.record.session_id, %error, "could not store a remote session's new permissions; ending it");
+                self.expire("the technician's permissions changed").await;
+                return Next::Stop;
+            }
+        }
+        if let Some(place) = place {
+            place.send(ToAgent::Session(self.record.agent_request.clone()));
         }
         tracing::info!(
             session_id = self.record.session_id,
-            "remote session resumed"
+            ?grant,
+            "remote session's permissions changed"
         );
-        (Ok(self.record.bootstrap(&self.state.turn)), Next::Continue)
+        Next::Continue
     }
 
-    /// Why the session may no longer continue, if it can't: its device was
-    /// removed, or its technician disabled or no longer allowed to connect.
-    async fn still_allowed(&self) -> Result<Option<&'static str>, ApiError> {
+    /// What the session may do now, or why it may no longer continue: its
+    /// device was removed, or its technician disabled or no longer allowed
+    /// to connect.
+    async fn current_grant(&self) -> Result<Result<SessionGrant, &'static str>, ApiError> {
         let mut database = &self.state.database;
         let Some(company_id) =
             crate::access::device_company(&mut database, &self.record.device_id).await?
         else {
-            return Ok(Some("the device was removed"));
+            return Ok(Err("the device was removed"));
         };
         // This runs after an access change, which made every cached account
         // stale, so the user is read afresh (once for all their sessions).
@@ -386,20 +445,16 @@ impl SessionActor {
             .await?
             .filter(|account| !account.user.disabled)
         else {
-            return Ok(Some("the technician's account was disabled"));
+            return Ok(Err("the technician's account was disabled"));
         };
-        let mut required = vec![Permission::SessionsConnect];
-        if self.record.agent_request.start_in_background {
-            required.push(Permission::SessionsConnectBackground);
-        }
         // Moving the device out of the technician's companies ends it too.
-        if !required
+        if !required_permissions(self.record.agent_request.start_in_background)
             .iter()
             .all(|permission| account.access.covers(*permission, company_id.as_deref()))
         {
-            return Ok(Some("the technician may no longer connect"));
+            return Ok(Err("the technician may no longer connect"));
         }
-        Ok(None)
+        Ok(Ok(account.access.session_grant(company_id.as_deref())))
     }
 
     /// Ends the session: its row, its TURN relays, both sockets, and the

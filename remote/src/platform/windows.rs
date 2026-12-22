@@ -866,11 +866,12 @@ fn test_sink(
     chat: meshrmm_chat::ChatSession,
 ) -> ControlSink {
     ControlSink::new(super::ControlSinkParts {
+        grant: Arc::new(Mutex::new(meshrmm_protocol::SessionGrant::FULL)),
         idle: Default::default(),
         idle_disconnect: Default::default(),
         clear_clipboard: Default::default(),
         display_border: Default::default(),
-        files: meshrmm_file_transfer::TransferSession::viewer(|| false),
+        files: meshrmm_file_transfer::TransferSession::viewer(Arc::new(|_| false)),
         chat,
         audio: Default::default(),
         recording: crate::recording::Recorder::with_activity_callback(|_| {}),

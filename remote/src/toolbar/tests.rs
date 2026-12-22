@@ -8,6 +8,7 @@ fn measure(text: &str) -> f64 {
 
 fn state() -> State {
     State {
+        grant: SessionGrant::FULL,
         sessions: vec!["Console".into(), "probe (RDP 2)".into()],
         session: 0,
         displays: vec!["Display 1".into(), "Display 2".into()],
@@ -103,6 +104,63 @@ fn items_follow_the_session_state() {
         Icon::Restore
     );
     assert!(find(&items_for(|state| state.caption = None), Action::Close).is_none());
+}
+
+#[test]
+fn a_view_only_session_offers_nothing_that_acts_on_the_device() {
+    let items = items_for(|state| {
+        state.grant = SessionGrant::default();
+        state.power = Some(false);
+    });
+    let view_only = find(&items, Action::ViewOnly).unwrap();
+    assert_eq!(view_only.label.as_deref(), Some("View only"));
+    assert_eq!(
+        view_only.tooltip,
+        "Your role lets you view this device, not control it"
+    );
+    assert!(!view_only.enabled);
+    for action in [
+        Action::Credentials,
+        Action::SecureAttention,
+        Action::Power,
+        Action::TypeClipboard,
+    ] {
+        assert!(find(&items, action).is_none(), "{action:?}");
+    }
+    let files = find(&items, Action::Files).unwrap();
+    assert!(!files.enabled);
+    assert!(files.tooltip.starts_with("Your role doesn't let you"));
+    assert!(find(&items, Action::Annotate).unwrap().enabled);
+    assert!(find(&items_for(|_| {}), Action::ViewOnly).is_none());
+}
+
+#[test]
+fn the_clipboard_and_files_go_only_the_granted_way() {
+    let grant = SessionGrant {
+        clipboard_to_device: false,
+        files_to_device: false,
+        ..SessionGrant::FULL
+    };
+    let items = items_for(|state| state.grant = grant);
+    let type_clipboard = find(&items, Action::TypeClipboard).unwrap();
+    assert!(!type_clipboard.enabled);
+    assert_eq!(
+        type_clipboard.tooltip,
+        "Your role doesn't let you send your clipboard to this device"
+    );
+    assert!(find(&items, Action::Files).unwrap().enabled);
+    let entries = menu(Action::Files, &State { grant, ..state() });
+    let enabled = |wanted| {
+        entries.iter().any(|entry| {
+            matches!(entry, MenuEntry::Item { command: Some(command), enabled: true, .. } if *command == wanted)
+        })
+    };
+    assert!(!enabled(Command::SendFiles) && enabled(Command::ReceiveFiles));
+    assert!(entries.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Item { label, command: None, .. }
+            if label == "Your role doesn't let you send files to this device"
+    )));
 }
 
 #[test]
@@ -277,6 +335,7 @@ fn icons_stay_inside_the_grid() {
         Icon::Display,
         Icon::Quality,
         Icon::Record,
+        Icon::Eye,
         Icon::Key,
         Icon::Keyboard,
         Icon::Clipboard,

@@ -81,6 +81,14 @@ impl SessionClose {
         state.clear_clipboard = state.clear_clipboard_policy.effective(Some(enabled));
     }
 
+    /// Goes back to the company's defaults, for a session that may no longer
+    /// act on the computer.
+    pub fn forget_choices(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.action = SessionCloseAction::default();
+        state.clear_clipboard = state.clear_clipboard_policy.enabled;
+    }
+
     /// Records the Windows session currently shown to the viewer and the user
     /// signed in to it. Resolving the user queries Terminal Services, which can
     /// stall during a sign-in, so the periodic check of an unchanged session runs
@@ -677,6 +685,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_session_that_may_no_longer_act_leaves_only_the_company_defaults() {
+        let now = Instant::now();
+        let close = SessionClose::new(OFF_BY_DEFAULT);
+        view(&close, &DesktopSession::Console, now, Some(logon(1, 10)));
+        close.set_action(SessionCloseAction::Logout);
+        close.set_clear_clipboard(true);
+        close.forget_choices();
+        assert_eq!(close.take(), None);
     }
 
     #[test]
