@@ -1204,6 +1204,99 @@ async fn runs_the_agent_never_reports_are_lost() {
     }
 }
 
+/// Asks the device to install every pending update, and returns the run.
+async fn install_all(admin: &mut Browser, device_id: &str) -> String {
+    let started = admin
+        .post(
+            &format!("/v1/agents/{device_id}/updates/install"),
+            json!({ "reboot": "never" }),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{:?}", started.body);
+    started.body["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn an_install_a_restarted_device_no_longer_has_ends_at_once() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let desk = app.enroll(&mut admin, "Desk").await;
+        let mut control = desk.connect(&server).await.unwrap();
+        report_scan(
+            &mut control,
+            &[],
+            scan("apt", vec![update("openssl", "security")], false),
+        )
+        .await;
+        eventually(&mut admin, &desk.device_id, |updates| {
+            updates["status"]["received_at"].is_number()
+        })
+        .await;
+        let created = admin
+            .post(
+                "/v1/alert-rules",
+                json!({ "name": "Install failed", "severity": "critical", "condition": "update_install_failed" }),
+            )
+            .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+        // Asked for as the device was shutting down.
+        let run_id = install_all(&mut admin, &desk.device_id).await;
+        common::run_sql(
+            &app,
+            vec!["UPDATE update_runs SET created_at = created_at - 60000".into()],
+        )
+        .await;
+        drop(control);
+
+        // An Agent that reconnects with the install still going on keeps it.
+        let mut control = desk.connect(&server).await.unwrap();
+        send_json(
+            &mut control,
+            json!({ "type": "update_activity", "run_ids": [run_id] }),
+        )
+        .await;
+        // Reports are handled in order: once this shows, so has the above.
+        send_json(
+            &mut control,
+            json!({ "type": "update_progress", "run_id": run_id, "message": "Installing" }),
+        )
+        .await;
+        run_where(&mut admin, &run_id, |run| run["progress"] == "Installing").await;
+        assert_eq!(
+            run(&mut admin, &run_id).await["status"],
+            "pending",
+            "{name}"
+        );
+        drop(control);
+
+        // One that restarted doesn't have it any more.
+        let mut control = desk.connect(&server).await.unwrap();
+        send_json(&mut control, json!({ "type": "update_activity" })).await;
+        let lost = run_where(&mut admin, &run_id, |run| run["status"] != "pending").await;
+        assert_eq!(lost["status"], "lost", "{name}");
+        assert_eq!(
+            lost["error"],
+            meshrmm_server::applications::runs::INTERRUPTED,
+            "{name}"
+        );
+        assert_eq!(lost["progress"], Value::Null, "{name}");
+        let shown = device_updates(&mut admin, &desk.device_id).await;
+        assert_eq!(shown["status"]["last_install"]["status"], "lost", "{name}");
+        for _ in 0..100 {
+            if !alerts_of(&mut admin).await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(alerts_of(&mut admin).await.len(), 1, "{name}");
+        // The device is free for the next, which this connection has.
+        install_all(&mut admin, &desk.device_id).await;
+        app.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn agents_are_told_the_scan_schedule_and_asked_only_for_scans_people_want() {
     for app in apps().await {

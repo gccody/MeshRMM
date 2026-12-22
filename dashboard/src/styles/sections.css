@@ -48,7 +48,7 @@
 .settings-save-error { margin: 0; color: var(--danger-text); font-size: 13px; }
 
 /* ── A device's sections: notes, fields, credentials, its password ── */
-.device-section { min-width: 0; display: grid; gap: 8px; align-content: start; }
+.device-section { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; }
 
 /* Sections shown as cards: in one column (card-stack), or in as many as fit
    (card-grid). A list or table in a card runs to its edges. */
@@ -84,7 +84,7 @@
 .status-line .secondary-button, .status-line .link-button { min-height: 28px; }
 
 /* A device's tabs: what it reported, with a bar of state and actions. */
-.system-info { display: grid; gap: 14px; }
+.system-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .system-info .panel + .panel { margin-top: 0; }
 .system-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .system-notice { flex: 1 0 100%; margin: 0; color: var(--warn-text); font-size: 13px; }
@@ -140,7 +140,7 @@ button.outcome-chip:hover { color: var(--text); background: var(--hover); }
 .install-progress progress::-moz-progress-bar { background: var(--accent); }
 .install-progress progress:indeterminate { background: linear-gradient(90deg, var(--surface-3) 0%, var(--accent) 50%, var(--surface-3) 100%) 0 0 / 200% 100%; animation: progress-sweep 1.6s linear infinite; }
 .install-progress progress:indeterminate::-webkit-progress-bar { background: transparent; }
-.updates-tab { display: grid; gap: 12px; }
+.updates-tab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .updates-tab .error-banner, .updates-tab .notice-banner { margin: 0; }
 .updates-tab .table-toolbar .selection-actions { margin-left: 0; }
 .status-line .update-manager { margin-left: 0; }

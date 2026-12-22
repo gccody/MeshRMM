@@ -7,8 +7,8 @@ The upstream Rust sources, normalized/original Cargo manifests, README, and
 MIT/Apache licenses are retained. The examples and benchmark are not, and their
 targets are removed from the normalized manifest.
 
-Both changes from upstream are in `src/server/request.rs`, and each has a unit
-test in `src/server/request/request_test.rs`.
+The first two changes from upstream are in `src/server/request.rs`, and each has
+a unit test in `src/server/request/request_test.rs`.
 
 ## Stateless nonces
 
@@ -40,6 +40,18 @@ The test is `test_stateless_nonces`.
 
 The test is `test_channel_bind_refuses_numbers_channel_data_cannot_carry`.
 
+## Ended sessions in the log
+
+- `Server::read_loop` in `src/server/mod.rs` logs a datagram that finds no
+  allocation or no such user at debug level. Other failures stay errors.
+- Upstream logs both as errors. MeshRMM deletes a session's allocations and
+  refuses its credentials the moment the session ends, while its peers still
+  send, so every relayed session left errors in the server's log that meant
+  nothing.
+
+The test is `datagrams_after_a_session_ended_are_not_logged_as_errors` in
+`server/tests/integration/remote_sessions.rs`.
+
 ## Testing and upgrading
 
 Only the server half changes. The Agent and viewer use this crate's TURN client
@@ -50,6 +62,6 @@ The crate is outside the workspace, so run its tests directly:
 `server/tests/remote_sessions.rs` exercises the patched authentication end to
 end through the MeshRMM server.
 
-When upgrading WebRTC/TURN, check whether upstream still keeps issued nonces
-and still binds any channel number. Reapply the patches it still needs, and
+When upgrading WebRTC/TURN, check whether upstream still keeps issued nonces,
+still binds any channel number and still logs those datagrams as errors. Reapply the patches it still needs, and
 remove the vendor override once it needs none.

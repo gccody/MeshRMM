@@ -37,6 +37,13 @@ use crate::{
 /// to apply: open event sockets and terminals check their user's access this
 /// often, and a kept account lasts this long.
 pub const ACCESS_RECHECK: Duration = Duration::from_secs(30);
+/// How long a session, terminal or event socket goes on after a change that
+/// may have taken its user's access away while the database can't say
+/// whether it did. Then it ends: nobody keeps more than they are known to
+/// have. Long enough for a database that restarts.
+const UNCONFIRMED_LIMIT: Duration = Duration::from_secs(10);
+/// How soon a check the database didn't answer is made again.
+const UNCONFIRMED_RETRY: Duration = Duration::from_millis(500);
 /// An instance has few users; past this many, the oldest entries go.
 const MAX_ENTRIES: usize = 1000;
 
@@ -69,6 +76,64 @@ impl Account {
             roles,
             second_factors,
         }))
+    }
+}
+
+/// A check of someone's access that a change made due, until the database
+/// answers it. A failed check is made again shortly, and the access has to
+/// end once [`Self::overdue`].
+#[derive(Debug, Default)]
+pub struct DueCheck {
+    due: Option<Due>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Due {
+    next: Instant,
+    until: Instant,
+}
+
+impl DueCheck {
+    /// A change was signalled. One during an earlier check gets no more time.
+    pub fn begin(&mut self) {
+        let now = Instant::now();
+        let until = self.due.map_or(now + UNCONFIRMED_LIMIT, |due| due.until);
+        self.due = Some(Due { next: now, until });
+    }
+
+    /// The database answered. Returns whether a change had made the check
+    /// due.
+    pub fn answered(&mut self) -> bool {
+        self.due.take().is_some()
+    }
+
+    /// The database didn't answer.
+    pub fn failed(&mut self) {
+        if let Some(due) = &mut self.due {
+            due.next = Ord::min(Instant::now() + UNCONFIRMED_RETRY, due.until);
+        }
+    }
+
+    /// Whether the check has gone unanswered for as long as it may.
+    pub fn overdue(&self) -> bool {
+        self.due.is_some_and(|due| Instant::now() >= due.until)
+    }
+
+    /// Returns when the check is to be made, never if none is due. Cancel
+    /// safe.
+    pub async fn wait(&self) {
+        match self.due {
+            Some(due) => tokio::time::sleep_until(due.next.into()).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// What `check` finds, or `None` if a due one takes longer than it may.
+    pub async fn within<T>(&self, check: impl Future<Output = T>) -> Option<T> {
+        match self.due {
+            Some(due) => tokio::time::timeout_at(due.until.into(), check).await.ok(),
+            None => Some(check.await),
+        }
     }
 }
 
@@ -195,6 +260,37 @@ mod tests {
             access: Access::default(),
             second_factors: SecondFactors::default(),
         })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_due_check_is_retried_until_its_limit() {
+        let mut check = DueCheck::default();
+        assert!(!check.overdue());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), check.wait())
+                .await
+                .is_err(),
+            "nothing is due"
+        );
+        check.begin();
+        check.wait().await;
+        check.failed();
+        assert!(!check.overdue());
+        let until = check.due.unwrap().until;
+        // A later change doesn't extend it.
+        check.begin();
+        assert_eq!(check.due.unwrap().until, until);
+        check.due.as_mut().unwrap().until = Instant::now();
+        assert!(check.overdue());
+        assert_eq!(
+            check.within(std::future::pending::<()>()).await,
+            None,
+            "a database that hangs doesn't hold it up"
+        );
+        assert!(check.answered());
+        assert!(!check.answered());
+        assert!(!check.overdue());
+        assert_eq!(check.within(async { 1 }).await, Some(1));
     }
 
     #[test]

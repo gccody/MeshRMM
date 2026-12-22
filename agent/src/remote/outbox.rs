@@ -402,10 +402,19 @@ impl Outbox {
     /// The application runs whose results are kept, which the Agent still
     /// owes the server.
     pub(crate) fn application_runs(&self) -> Vec<String> {
+        self.held("application-runs")
+    }
+
+    /// Likewise the update installs.
+    pub(crate) fn update_installs(&self) -> Vec<String> {
+        self.held("update-runs")
+    }
+
+    fn held(&self, collection: &str) -> Vec<String> {
         self.lock()
             .queue
             .iter()
-            .filter(|entry| entry.collection == "application-runs")
+            .filter(|entry| entry.collection == collection)
             .map(|entry| entry.id.clone())
             .collect()
     }

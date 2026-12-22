@@ -85,7 +85,7 @@ pub async fn sweep(state: &AppState, now: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The device's Agent connected at `connected_at` and said which of the
+/// The device's Agent, connected since `connected_at`, says which of the
 /// server's scans and runs it still has: the device's other pending ones
 /// from before then are lost at once, rather than when their report window
 /// closes, so the device is free for the next.
@@ -95,20 +95,21 @@ pub async fn activity_reported(
     run_ids: &[String],
     connected_at: i64,
 ) {
+    let now = now_ms();
+    let before = runs::handed_over_before(connected_at, now);
     // One transaction, so nobody sees some of them settled and not others.
     let settle = async {
         // Most Agents have none to settle: looking first keeps their connect
         // from taking SQLite's write lock. The transaction looks again, for
         // runs that finished meanwhile.
-        if runs::unknown(&mut &state.database, device_id, run_ids, connected_at)
+        if runs::unknown(&mut &state.database, device_id, run_ids, before)
             .await?
             .is_empty()
         {
             return anyhow::Ok(Vec::new());
         }
         let mut transaction = state.database.begin().await?;
-        let lost =
-            runs::interrupted(&mut transaction, device_id, run_ids, connected_at, now_ms()).await?;
+        let lost = runs::interrupted(&mut transaction, device_id, run_ids, before, now).await?;
         transaction.commit().await?;
         anyhow::Ok(lost)
     };

@@ -76,7 +76,11 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::{
     access::CompanySet,
     alerts::{AlertEvent, store},
-    auth::{Authorized, SignedIn, accounts::ACCESS_RECHECK, session},
+    auth::{
+        Authorized, SignedIn,
+        accounts::{ACCESS_RECHECK, DueCheck},
+        session,
+    },
     automation::jobs::Viewer,
     http::{ApiError, AppState, client_ip::ClientIp},
     rbac::Permission,
@@ -182,6 +186,7 @@ async fn serve(
     else {
         return;
     };
+    let mut due = DueCheck::default();
     let mut recheck = tokio::time::interval(ACCESS_RECHECK);
     let mut ping = tokio::time::interval(PING_INTERVAL);
     // Both fire at once; the socket was just authorized.
@@ -325,23 +330,36 @@ async fn serve(
                 }
             }
             changed = access.changed() => {
-                let current = allowed.clone();
-                let Some(now_allowed) = changed.ok().and(still_allowed(&state, &token, ip, current).await) else {
-                    send(&mut socket, close_frame(4001, "sign in again")).await;
+                if changed.is_err() {
                     return;
-                };
-                job_reach.clear();
-                match reallow(&state, &mut socket, &mut allowed, now_allowed, &mut filter, &mut usage).await {
-                    Reallowed::Same => {}
-                    Reallowed::Snapshot(sent) => revision = sent,
-                    Reallowed::Failed => return,
                 }
+                due.begin();
             }
-            _ = recheck.tick() => {
-                let current = allowed.clone();
-                let Some(now_allowed) = still_allowed(&state, &token, ip, current).await else {
-                    send(&mut socket, close_frame(4001, "sign in again")).await;
-                    return;
+            // Made by a change, or by the timer, which looks for those
+            // nothing signals.
+            () = async { tokio::select! { () = due.wait() => {} _ = recheck.tick() => {} } } => {
+                let now_allowed = match due.within(still_allowed(&state, &token, ip)).await {
+                    Some(Allows::Now(now_allowed)) => {
+                        if due.answered() {
+                            job_reach.clear();
+                        }
+                        now_allowed
+                    }
+                    Some(Allows::Nothing) => {
+                        send(&mut socket, close_frame(4001, "sign in again")).await;
+                        return;
+                    }
+                    // The browser connects again, once the database lets it.
+                    Some(Allows::Unknown) | None if due.overdue() => {
+                        send(&mut socket, close_frame(1011, "could not check your permissions")).await;
+                        return;
+                    }
+                    // A database outage doesn't sign anyone out, or change
+                    // their access, unless a change just before it may have.
+                    Some(Allows::Unknown) | None => {
+                        due.failed();
+                        continue;
+                    }
                 };
                 match reallow(&state, &mut socket, &mut allowed, now_allowed, &mut filter, &mut usage).await {
                     Reallowed::Same => {}
@@ -615,23 +633,28 @@ async fn reallow(
     Reallowed::Same
 }
 
+/// What a check of the socket's user found.
+enum Allows {
+    Now(Allowed),
+    /// They are signed out, or may no longer see devices.
+    Nothing,
+    /// The database didn't say.
+    Unknown,
+}
+
 /// Whether the socket's session is live and its user may still see devices,
 /// and what else they may see. Checking doesn't count as the user's
 /// activity.
-async fn still_allowed(
-    state: &AppState,
-    token: &str,
-    ip: IpAddr,
-    current: Allowed,
-) -> Option<Allowed> {
+async fn still_allowed(state: &AppState, token: &str, ip: IpAddr) -> Allows {
     match session::load(state, token, ip, false).await {
         Ok(signed_in) => Authorized::new(signed_in)
             .ok()
             .filter(|authorized| authorized.has(Permission::DevicesView))
-            .map(|authorized| Allowed::of(&authorized)),
-        // A database outage doesn't sign anyone out, or change their access.
-        Err(error) if error.status().is_server_error() => Some(current),
-        Err(_) => None,
+            .map_or(Allows::Nothing, |authorized| {
+                Allows::Now(Allowed::of(&authorized))
+            }),
+        Err(error) if error.status().is_server_error() => Allows::Unknown,
+        Err(_) => Allows::Nothing,
     }
 }
 

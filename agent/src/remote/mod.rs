@@ -471,6 +471,12 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
     }
 }
 
+/// How long after connecting the Agent says again which runs it has. A run asked for just before
+/// the connection may be handed over just after the Agent first said so, or never; by then it has
+/// been, so the server knows.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+const ACTIVITY_AGAIN: Duration = Duration::from_secs(60);
+
 /// The Agent's connection to the server, and the remote session it runs.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Coordinator {
@@ -612,10 +618,11 @@ impl Coordinator {
         // A report still being written when the connection ended goes first
         // on the next, unless it got through.
         use futures_util::FutureExt;
-        if let Some(mut writing) = self.writing_update.take()
-            && !matches!((&mut writing.written).now_or_never(), Some(Ok(())))
-        {
-            self.updates.unsent(writing.report);
+        if let Some(mut writing) = self.writing_update.take() {
+            match (&mut writing.written).now_or_never() {
+                Some(Ok(())) => self.updates.delivered(&writing.report.message),
+                _ => self.updates.unsent(writing.report),
+            }
         }
         if let Some(mut writing) = self.writing_application.take() {
             match (&mut writing.written).now_or_never() {
@@ -628,14 +635,13 @@ impl Coordinator {
 
     async fn serve_messages(&mut self, socket: &mut SignalingConnection) -> anyhow::Result<bool> {
         // Before anything the server sends on this connection, so the
-        // server knows which application runs from before it ended. That
-        // includes those whose results are in the outbox, so their runs are
-        // not counted as interrupted before the results arrive.
-        let activity = serde_json::to_string(&self.applications.activity())?;
-        socket
-            .send(Message::Text(activity.into()))
-            .await
-            .context("could not send the application activity")?;
+        // server knows which update and application runs from before it
+        // ended. That includes those whose results are in the outbox, so
+        // their runs are not counted as interrupted before the results
+        // arrive.
+        self.report_activity(socket).await?;
+        let mut activity_again = std::pin::pin!(sleep(ACTIVITY_AGAIN));
+        let mut activity_repeated = false;
         // The server is back: results waiting for a retry go now.
         self.outbox.connected();
         self.monitors.connected();
@@ -680,6 +686,10 @@ impl Coordinator {
                         _ => {}
                     }
                 }
+                () = &mut activity_again, if !activity_repeated => {
+                    activity_repeated = true;
+                    self.report_activity(socket).await?;
+                }
                 () = self.thumbnails.due() => self.thumbnails.refresh(&self.config),
                 report = self.metrics.next() => {
                     let queued = report_metrics(socket, &report);
@@ -714,12 +724,12 @@ impl Coordinator {
                     self.writing_update = Some(Writing::start(socket, report));
                 }
                 result = written(&mut self.writing_update) => {
-                    let writing = self.writing_update.take();
-                    if let Err(error) = result {
-                        if let Some(writing) = writing {
+                    if let Some(writing) = self.writing_update.take() {
+                        if let Err(error) = result {
                             self.updates.unsent(writing.report);
+                            return Err(error).context("could not send an update report");
                         }
-                        return Err(error).context("could not send an update report");
+                        self.updates.delivered(&writing.report.message);
                     }
                 }
                 report = self.applications.next(), if self.writing_application.is_none() => {
@@ -746,6 +756,18 @@ impl Coordinator {
                 }
             }
         }
+    }
+
+    /// Tells the server which of its update and application runs this Agent still has.
+    async fn report_activity(&self, socket: &SignalingConnection) -> anyhow::Result<()> {
+        for activity in [self.updates.activity(), self.applications.activity()] {
+            let activity = serde_json::to_string(&activity)?;
+            socket
+                .send(Message::Text(activity.into()))
+                .await
+                .context("could not send the Agent's activity")?;
+        }
+        Ok(())
     }
 
     /// Breaks, with whether the Agent is stopping, when the connection must end.

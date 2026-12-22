@@ -6,9 +6,10 @@ use tokio::sync::mpsc;
 
 use super::{
     Identity, Message, PeerOut, Record, Refusal, Role, Sessions, delete, device_offline, ended,
-    token_matches, unauthorized, unix_ms,
+    ended_because, token_matches, unauthorized, unix_ms,
 };
 use crate::{
+    auth::accounts::DueCheck,
     db::tables::RemoteSessions,
     http::{ApiError, AppState},
     realtime::Unsent,
@@ -34,7 +35,24 @@ pub(super) struct SessionActor {
     /// An error a peer reported before the other end connected, kept for it:
     /// the Agent can fail, or its user decline, before the viewer is there.
     pending_terminal: Option<(Role, String)>,
+    /// Whether the grant still stands, after a change that may have altered
+    /// it.
+    check: DueCheck,
+    /// Why the session ended.
+    ended: Option<&'static str>,
+    /// Whether nothing is left of the session in the database, once it has
+    /// ended.
+    removed: bool,
 }
+
+/// How long ending a session waits for the database.
+const REMOVE_WAIT: Duration = Duration::from_secs(2);
+/// How long until the row of a session that ended is removed again, when the
+/// database didn't take it.
+const REMOVE_AGAIN: Duration = Duration::from_secs(5);
+/// How long a session that ended still tells its viewer why. The viewer can
+/// lose the device first, and learns of the end only as it resumes.
+const TELL_WHY: Duration = Duration::from_secs(2 * 60);
 
 /// Whether the actor keeps running.
 enum Next {
@@ -49,7 +67,13 @@ impl SessionActor {
         id: u64,
         record: Record,
         expires_at: i64,
+        stored: bool,
     ) -> Self {
+        let mut check = DueCheck::default();
+        // Nobody saw to its grant while it had no actor.
+        if stored {
+            check.begin();
+        }
         Self {
             state,
             sessions,
@@ -59,6 +83,9 @@ impl SessionActor {
             peers: [None, None],
             next_peer: 0,
             pending_terminal: None,
+            check,
+            ended: None,
+            removed: true,
         }
     }
 
@@ -67,20 +94,18 @@ impl SessionActor {
         loop {
             let remaining = Duration::from_millis(unix_ms(self.expires_at - now_ms()));
             let next = tokio::select! {
+                // The grant is settled before anything is done under it.
+                biased;
+                // A user or role changed: the technician may have lost
+                // access, or the session may do more or less than before.
+                Ok(()) = access.changed() => {
+                    self.check.begin();
+                    Next::Continue
+                }
+                () = self.check.wait() => self.check_grant().await,
                 message = inbox.recv() => match message {
                     Some(message) => self.handle(message).await,
                     None => Next::Stop,
-                },
-                // A user or role changed: the technician may have lost
-                // access, or the session may do more or less than before.
-                Ok(()) = access.changed() => match self.current_grant().await {
-                    Ok(Ok(grant)) if grant == self.record.agent_request.grant => Next::Continue,
-                    Ok(Ok(grant)) => self.change_grant(grant).await,
-                    Ok(Err(reason)) => {
-                        self.expire(reason).await;
-                        Next::Stop
-                    }
-                    Err(_) => Next::Continue,
                 },
                 () = tokio::time::sleep_until((Instant::now() + remaining).into()) => {
                     self.expire("the session was idle for too long").await;
@@ -91,7 +116,74 @@ impl SessionActor {
                 break;
             }
         }
+        self.linger(&mut inbox).await;
         self.sessions.forget(&self.record.session_id, self.id).await;
+    }
+
+    /// Stays for a while after the session ended, to tell its viewer why. A
+    /// row left with a future deadline would let the session be used again
+    /// under its old grant, so the actor also stays until that is gone.
+    /// Everyone else is told only that the session ended, as their message
+    /// is dropped.
+    async fn linger(&mut self, inbox: &mut mpsc::Receiver<Message>) {
+        let done = tokio::time::Instant::now() + TELL_WHY;
+        loop {
+            let now = tokio::time::Instant::now();
+            let until = if self.removed {
+                done
+            } else {
+                now + REMOVE_AGAIN
+            };
+            if self.removed && now >= done {
+                return;
+            }
+            while let Ok(message) = tokio::time::timeout_at(until, inbox.recv()).await {
+                match message {
+                    Some(Message::Resume { token, reply })
+                        if token_matches(&token, &self.record.client_token) =>
+                    {
+                        let _ = reply.send(Err(self.ended()));
+                    }
+                    Some(_) => {}
+                    None => return,
+                }
+            }
+            if !self.removed {
+                self.removed = delete(&self.state, &self.record.session_id).await;
+            }
+        }
+    }
+
+    /// That the session ended, and why.
+    fn ended(&self) -> ApiError {
+        self.ended.map_or_else(ended, ended_because)
+    }
+
+    /// Settles what the session may do after a change. While the database
+    /// doesn't say, the session goes on as it was, but not for long.
+    async fn check_grant(&mut self) -> Next {
+        match self.check.within(self.current_grant()).await {
+            Some(Ok(current)) => {
+                self.check.answered();
+                match current {
+                    Ok(grant) if grant == self.record.agent_request.grant => Next::Continue,
+                    Ok(grant) => self.change_grant(grant).await,
+                    Err(reason) => {
+                        self.expire(reason).await;
+                        Next::Stop
+                    }
+                }
+            }
+            Some(Err(_)) | None if self.check.overdue() => {
+                self.expire("the technician's permissions could not be checked")
+                    .await;
+                Next::Stop
+            }
+            Some(Err(_)) | None => {
+                self.check.failed();
+                Next::Continue
+            }
+        }
     }
 
     fn live(&self) -> bool {
@@ -308,13 +400,13 @@ impl SessionActor {
         }
         if !self.live() {
             self.expire("the session was idle for too long").await;
-            return (Err(ended()), Next::Stop);
+            return (Err(self.ended()), Next::Stop);
         }
         let grant = match self.current_grant().await {
             Ok(Ok(grant)) => grant,
             Ok(Err(reason)) => {
                 self.expire(reason).await;
-                return (Err(ended()), Next::Stop);
+                return (Err(self.ended()), Next::Stop);
             }
             Err(error) => return (Err(error), Next::Continue),
         };
@@ -332,7 +424,7 @@ impl SessionActor {
             Ok(false) => {
                 // Its row is gone, so it no longer holds the device.
                 self.expire("the session was replaced").await;
-                return (Err(ended()), Next::Stop);
+                return (Err(self.ended()), Next::Stop);
             }
             Err(error) => return (Err(error.into()), Next::Continue),
         }
@@ -475,13 +567,18 @@ impl SessionActor {
     /// Agent's side.
     async fn expire(&mut self, reason: &'static str) {
         self.expires_at = 0;
-        delete(&self.state, &self.record.session_id).await;
+        self.ended = Some(reason);
+        // Bounded, so a database that hangs doesn't keep the session going.
+        let removal = delete(&self.state, &self.record.session_id);
+        self.removed = tokio::time::timeout(REMOVE_WAIT, removal)
+            .await
+            .unwrap_or(false);
         self.state.turn.session_ended(&self.record.session_id).await;
         for role in [Role::Client, Role::Agent] {
             self.close_peer(role, 4001, reason);
         }
-        // Only sooner: the Agent's socket was closed above and the session's
-        // row is gone, so its side, refused when it tries to reconnect, ends
+        // Only sooner: the Agent's socket was closed above and nobody can use
+        // the session any more, so its side, refused when it tries to reconnect, ends
         // itself even if this isn't queued.
         self.record.remote.end_session(
             &self.state,

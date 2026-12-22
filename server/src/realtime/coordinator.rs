@@ -38,8 +38,8 @@ pub async fn serve(
         return;
     }
     let mut socket = socket;
-    // Commands sent from here on reach this connection; application runs
-    // asked for before it are the ones its Agent may not have.
+    // Commands sent from here on reach this connection; update and
+    // application runs asked for before it are the ones its Agent may not have.
     let connected_at = crate::time::now_ms();
     let mut connection = state.agents.connect(&device_id);
     // How often the Agent reports and refreshes its thumbnail follows
@@ -138,6 +138,11 @@ pub async fn serve(
                         Ok(AgentStatusMessage::ApplicationActivity { run_ids }) => {
                             if state.agents.is_current(&device_id, connection.id) {
                                 crate::applications::activity_reported(&state, &device_id, &run_ids, connected_at).await;
+                            }
+                        }
+                        Ok(AgentStatusMessage::UpdateActivity { run_ids }) => {
+                            if state.agents.is_current(&device_id, connection.id) {
+                                updates::activity_reported(&state, &device_id, &run_ids, connected_at).await;
                             }
                         }
                         Ok(AgentStatusMessage::ApplicationScan { run_ids, scan }) => {

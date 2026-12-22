@@ -224,6 +224,8 @@ pub struct Updates {
     shared: Arc<Shared>,
     /// The restart its user may postpone; none in tests.
     restarts: Option<Arc<Restarts>>,
+    /// The server's scans this Agent has yet to report.
+    owed: Vec<String>,
 }
 
 impl Updates {
@@ -255,6 +257,7 @@ impl Updates {
     ) -> Self {
         Self {
             restarts: None,
+            owed: Vec::new(),
             receiver,
             unsent: Unsent::default(),
             shared: Arc::new(Shared {
@@ -273,6 +276,7 @@ impl Updates {
     /// `activity` keeps the Agent from updating until the scan is reported;
     /// a scan or install already running holds its own.
     pub fn scan(&mut self, run_id: Option<String>, activity: ActivityGuard) {
+        self.owed.extend(run_id.clone());
         let mut waiting = lock(&self.shared.waiting);
         if let Some((_, runs)) = &mut waiting.install {
             runs.extend(run_id);
@@ -331,6 +335,34 @@ impl Updates {
         }
     }
 
+    /// What each connection starts by telling the server: the scans and the
+    /// install it still gets reports for, including an install whose result
+    /// the outbox holds from before the Agent restarted. One the server
+    /// waits for that isn't there won't be reported, because the Agent
+    /// restarted or never got it.
+    pub fn activity(&self) -> AgentStatusMessage {
+        let mut run_ids = self.owed.clone();
+        // The install going on before the outbox: a result is stored before
+        // the install is cleared, so it is always in one or the other.
+        let running = lock(&self.shared.waiting)
+            .install
+            .as_ref()
+            .map(|(id, _)| id.clone());
+        run_ids.extend(running);
+        run_ids.extend(self.shared.outbox.update_installs());
+        let mut seen = std::collections::HashSet::new();
+        run_ids.retain(|id| seen.insert(id.clone()));
+        AgentStatusMessage::UpdateActivity { run_ids }
+    }
+
+    /// `report` reached the connection, so the server has the scans it
+    /// answers, or was given up on, so it never will.
+    pub fn delivered(&mut self, report: &AgentStatusMessage) {
+        if let AgentStatusMessage::UpdateScan { run_ids, .. } = report {
+            self.owed.retain(|id| !run_ids.contains(id));
+        }
+    }
+
     /// The server accepted a connection.
     pub fn connected(&self) {
         if let Some(restarts) = &self.restarts {
@@ -358,6 +390,7 @@ impl Updates {
             return;
         }
         if let Some(message) = self.unsent.failed(report) {
+            self.delivered(&message);
             let run_ids = match &message {
                 AgentStatusMessage::UpdateScan { run_ids, .. } => run_ids.clone(),
                 _ => Vec::new(),
@@ -1081,6 +1114,33 @@ mod tests {
         assert!(run_ids.is_empty());
         // The stuck install's own result, when it came, wasn't reported.
         assert!(quiet(&mut updates));
+    }
+
+    #[test]
+    fn connections_start_with_the_runs_still_owed() {
+        fn owed(updates: &Updates) -> Vec<String> {
+            match updates.activity() {
+                AgentStatusMessage::UpdateActivity { run_ids } => run_ids,
+                other => panic!("not the activity: {other:?}"),
+            }
+        }
+        let fake = Arc::new(Fake {
+            hanging_installs: 1,
+            ..Default::default()
+        });
+        let mut updates = updates(&fake);
+        assert!(owed(&updates).is_empty(), "a new Agent owes nothing");
+        updates.install(install_of("install"), activity());
+        updates.scan(Some("scan".into()), activity());
+        assert_eq!(owed(&updates), ["scan", "install"]);
+        fake.let_go();
+        // Its result waits in the outbox, and the scan's until it is sent.
+        let scan = next_report(&mut updates);
+        assert_eq!(owed(&updates), ["scan", "install"]);
+        updates.delivered(&scan);
+        assert_eq!(owed(&updates), ["install"]);
+        next_install(&updates);
+        assert!(owed(&updates).is_empty());
     }
 
     #[test]

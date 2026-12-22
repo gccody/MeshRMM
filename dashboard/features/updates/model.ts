@@ -318,7 +318,7 @@ export function runTone(status: RunStatus): RunTone {
 // "3 installed · 1 failed", or what happened instead.
 export function runSummary(run: Pick<UpdateRun, "kind" | "status" | "installed" | "failed" | "held" | "error">) {
   if (run.status === "pending") return run.kind === "scan" ? "Scanning" : "Installing";
-  if (run.status === "lost") return "The device never reported back";
+  if (run.status === "lost") return run.error ?? "The device never reported back";
   if (run.kind === "scan") return run.status === "succeeded" ? "Scanned" : run.error ?? "The scan failed";
   const parts = [];
   if (run.installed) parts.push(`${run.installed} installed`);

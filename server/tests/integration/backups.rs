@@ -17,7 +17,7 @@ use axum::{
 };
 use meshrmm_server::{
     backups::{
-        self,
+        self, Request, Trigger,
         destination::{self, ALWAYS_KEPT, Name},
         restore,
     },
@@ -153,6 +153,13 @@ async fn a_backup_restores_the_server_on_another_machine() {
         fs::create_dir_all(&toolbox).unwrap();
         fs::write(toolbox.join("installer"), "contents").unwrap();
 
+        // A backup is due, as when the schedule makes one.
+        backups::step(&app.state, now_ms()).await.unwrap();
+        common::run_sql(
+            &app,
+            vec!["UPDATE backup_settings SET next_run_at = 1, active_since = 1".into()],
+        )
+        .await;
         let page = back_up_now(&mut admin).await;
         assert_eq!(page["standing"], "ok", "{name}: {page}");
         let run = &page["runs"][0];
@@ -190,6 +197,25 @@ async fn a_backup_restores_the_server_on_another_machine() {
         let mut browser = new.browser();
         sign_in(&mut browser).await;
         assert_eq!(company_names(&mut browser).await, ["Contoso"], "{name}");
+        // It lists the backup it came from, and isn't due for another.
+        let page = browser.get("/v1/backups").await.body;
+        assert_eq!(page["runs"].as_array().unwrap().len(), 1, "{name}: {page}");
+        for field in [
+            "name",
+            "size_bytes",
+            "trigger",
+            "requested_by",
+            "started_at",
+        ] {
+            assert_eq!(page["runs"][0][field], run[field], "{name}: {field}");
+        }
+        assert_eq!(page["last_success"]["name"], backup.as_str(), "{name}");
+        assert!(
+            page["runs"][0]["finished_at"].as_i64() >= run["started_at"].as_i64(),
+            "{name}: {page}"
+        );
+        let next = page["settings"]["next_run_at"].as_i64().unwrap();
+        assert!(next > now_ms(), "{name}: {page}");
         let (id, sealed): (String, Vec<u8>) = new
             .state
             .database
@@ -432,8 +458,20 @@ async fn a_backup_the_server_crashed_during_is_recorded_as_failed() {
         backups::step(&app.state, now_ms()).await.unwrap();
         assert!(!backups::recover(&app.state, now_ms()).await.unwrap());
         let staging = app.state.config.data_dir.join("backup-staging");
-        fs::create_dir(&staging).unwrap();
-        fs::write(staging.join("database"), "half").unwrap();
+        // Cut short by `request`, a scheduled one unless a person asked.
+        let crash = |request: &Request| {
+            fs::create_dir(&staging).unwrap();
+            fs::write(staging.join("database"), "half").unwrap();
+            let request = serde_json::to_vec(request).unwrap();
+            fs::write(staging.join("request.json"), request).unwrap();
+        };
+        let started_at = now_ms() - 5000;
+        crash(&Request {
+            trigger: Trigger::Schedule,
+            requested_by: "backup schedule".into(),
+            user_id: None,
+            started_at,
+        });
         let due = admin.get("/v1/backups").await.body["settings"]["next_run_at"]
             .as_i64()
             .unwrap();
@@ -443,6 +481,39 @@ async fn a_backup_the_server_crashed_during_is_recorded_as_failed() {
         assert_eq!(page["standing"], "failed", "{page}");
         // Not at once again: what crashed the server might again.
         assert_eq!(page["settings"]["next_run_at"], due + DAY_MS);
+        assert_eq!(page["runs"][0]["trigger"], "schedule");
+        assert_eq!(page["runs"][0]["started_at"], started_at);
+
+        // One a person asked for is listed as theirs, and leaves the
+        // scheduled one due.
+        crash(&Request {
+            trigger: Trigger::Manual,
+            requested_by: ADMIN_EMAIL.into(),
+            user_id: Some("their id".into()),
+            started_at,
+        });
+        let next = due + DAY_MS;
+        assert!(backups::recover(&app.state, next).await.unwrap());
+        assert!(!staging.exists());
+        let page = admin.get("/v1/backups").await.body;
+        assert_eq!(page["runs"].as_array().unwrap().len(), 2, "{page}");
+        let manual = page["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["trigger"] == "manual")
+            .unwrap_or_else(|| panic!("{page}"));
+        assert_eq!(manual["status"], "failed", "{page}");
+        assert_eq!(manual["requested_by"], ADMIN_EMAIL);
+        assert_eq!(page["settings"]["next_run_at"], next);
+        let failed = audit_events(&app, "backup.fail").await;
+        assert!(
+            failed
+                .iter()
+                .any(|event| event.actor_label == ADMIN_EMAIL
+                    && event.metadata["trigger"] == "manual"),
+            "{failed:?}"
+        );
         app.finish().await;
     }
 }

@@ -16,7 +16,10 @@
 //! Rules block updates or approve them early; every install carries those
 //! that cover its device, and the Agent holds back what they block.
 //!
-//! The engine's task marks runs whose Agent never reported as lost.
+//! An Agent says as it connects which runs it still has, and the others from
+//! before are lost at once ([`activity_reported`]): the device restarted, or
+//! never got them. The engine's task marks those of a device that stays away
+//! as lost when their time is up.
 pub mod rules;
 pub mod runs;
 pub mod store;
@@ -32,6 +35,7 @@ use tokio::sync::broadcast;
 
 use self::{runs::Run, store::DeviceSummary};
 use crate::{
+    applications::runs::{INTERRUPTED, handed_over_before},
     db,
     http::AppState,
     realtime::{Serializations, Shared},
@@ -128,14 +132,69 @@ pub async fn sweep(state: &AppState, now: i64) -> anyhow::Result<()> {
     let lost = runs::sweep_lost(&state.database, now).await?;
     for (run_id, device_id, kind) in &lost {
         tracing::info!(run_id, device_id, "an update run never reported");
-        state.automation.device_changed(device_id);
-        publish_run(state, run_id).await;
-        publish_device(state, device_id).await;
-        if *kind == runs::Kind::Install {
-            crate::alerts::update_install_finished(state, run_id).await;
-        }
+        run_lost(state, run_id, device_id, *kind).await;
     }
     Ok(())
+}
+
+/// The device's Agent, connected since `connected_at`, says which of the
+/// server's scans and installs it still has: see
+/// [`crate::applications::activity_reported`], which does the same for
+/// applications.
+pub async fn activity_reported(
+    state: &AppState,
+    device_id: &str,
+    run_ids: &[String],
+    connected_at: i64,
+) {
+    let now = now_ms();
+    let before = handed_over_before(connected_at, now);
+    let settle = async {
+        // Most Agents have none to settle: looking first keeps their connect
+        // from taking SQLite's write lock.
+        let database = &mut &state.database;
+        let unknown = runs::unknown(database, device_id, run_ids, before).await?;
+        if unknown.is_empty() {
+            return anyhow::Ok(Vec::new());
+        }
+        let mut lost = Vec::new();
+        let mut transaction = state.database.begin().await?;
+        for (run_id, kind) in unknown {
+            if runs::mark_lost(
+                &mut transaction,
+                (&run_id, device_id, kind),
+                INTERRUPTED,
+                now,
+            )
+            .await?
+            {
+                lost.push((run_id, kind));
+            }
+        }
+        transaction.commit().await?;
+        anyhow::Ok(lost)
+    };
+    match settle.await {
+        Ok(lost) => {
+            for (run_id, kind) in &lost {
+                tracing::info!(run_id, device_id, "an update run was interrupted");
+                run_lost(state, run_id, device_id, *kind).await;
+            }
+        }
+        Err(error) => {
+            tracing::warn!(device_id, %error, "could not settle a device's interrupted update runs");
+        }
+    }
+}
+
+/// Tells the website, the alerts and the run's job that it is lost.
+async fn run_lost(state: &AppState, run_id: &str, device_id: &str, kind: runs::Kind) {
+    state.automation.device_changed(device_id);
+    publish_run(state, run_id).await;
+    publish_device(state, device_id).await;
+    if kind == runs::Kind::Install {
+        crate::alerts::update_install_finished(state, run_id).await;
+    }
 }
 
 /// The instance's scan interval in hours, or `None` when devices scan only

@@ -685,6 +685,43 @@ async fn terminals_end_when_idle_unanswered_or_no_longer_allowed() {
 }
 
 #[tokio::test]
+async fn a_change_the_database_cannot_confirm_ends_the_terminal() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let (agent, mut control) = enrolled(&app, &mut admin, &server, "linux").await;
+        let mut terminal = start(
+            &server,
+            &mut admin,
+            &agent,
+            &mut control,
+            request("bash", "system"),
+        )
+        .await;
+
+        // A short outage ends nothing.
+        common::hide_table(&app, "users", true).await;
+        app.state.presence.recheck_access();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        common::hide_table(&app, "users", false).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        send(&mut terminal.browser, Message::Binary("ls\n".into())).await;
+        assert_eq!(next(&mut terminal.agent).await.into_data(), "ls\n");
+
+        common::hide_table(&app, "users", true).await;
+        app.state.presence.recheck_access();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let (code, reason) = closed(&mut terminal.browser).await;
+        assert_eq!(code, 4503, "{name}: {reason}");
+        common::hide_table(&app, "users", false).await;
+        let ended = wait_for_audit(&app, "terminal.close", 1).await;
+        assert_eq!(ended[0].metadata["reason"], "access_unknown", "{name}");
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn idle_time_is_a_setting() {
     for app in apps().await {
         let mut admin = set_up(&app).await;

@@ -32,7 +32,9 @@ p.panel-footer { margin: 0; }
 .data-table tbody tr:last-child td, .run-table tbody tr:last-child td { border-bottom: 0; }
 .data-table tbody tr:hover, .run-table tbody tr:hover { background: var(--hover); }
 .data-table td > strong, .run-table td strong { display: block; font-weight: 580; }
-.data-table td > span:not(.badge):not(.tag-chips):not(.severity):not(.run-pill), .run-table td > span:not(.run-pill) { display: block; margin-top: 1px; color: var(--text-subtle); font-size: 12px; }
+/* A line of detail in a cell. A class of the line's own wins over it, so
+   :where keeps this weaker than any class. */
+:where(.data-table, .run-table) td > span:where(:not(.badge, .tag-chips, .severity, .run-pill)) { display: block; margin-top: 1px; color: var(--text-subtle); font-size: 12px; }
 .data-table td > strong a, .company-table td > strong a { color: inherit; text-decoration: none; }
 .data-table td > strong a:hover, .company-table td > strong a:hover { color: var(--accent-text); text-decoration: underline; }
 .data-table td.numeric, .data-table th.numeric { font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -58,8 +60,9 @@ td.row-actions > * + * { margin-left: 4px; }
 .nested-table { border: 1px solid var(--border); border-radius: var(--radius); border-collapse: separate; border-spacing: 0; overflow: hidden; background: var(--surface); }
 .nested-table th, .nested-table td { padding: 7px 10px; }
 .data-table td > strong.numeric-strong { display: inline; margin-right: 4px; font-variant-numeric: tabular-nums; }
+.data-table td > span.form-error { margin-top: 6px; }
 .data-table td > span.stale-text { color: var(--warn-text); }
-.data-table td > span.error-text { max-width: 280px; overflow: hidden; color: var(--danger-text); text-overflow: ellipsis; white-space: nowrap; }
+.data-table td > span.error-text { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .data-table td > span.mono-detail, .mono-detail { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
 /* Badges, pills and chips in a cell keep their own colors and sit inline. */
 .data-table td > .badge { margin: 3px 6px 0 0; }
@@ -288,8 +291,9 @@ td.row-actions > * + * { margin-left: 4px; }
 
 @media (max-width: 720px) {
   /* Tables stay tables, with their headings, and scroll sideways when
-     their columns need more room than the screen has. */
-  .data-table, .run-table { display: block; overflow-x: auto; overscroll-behavior-x: contain; }
+     their columns need more room than the screen has. Positioned, so that
+     headings for screen readers scroll with them and don't widen the page. */
+  .data-table, .run-table { position: relative; display: block; overflow-x: auto; overscroll-behavior-x: contain; }
   .data-table th, .run-table th, .data-table td > strong, .data-table td > a, .data-table td > strong > a { white-space: nowrap; }
   .settings-page { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .settings-categories { position: static; display: flex; overflow-x: auto; border-bottom: 1px solid var(--border); gap: 2px; }

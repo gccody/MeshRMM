@@ -156,6 +156,7 @@ test("runs summarize their result", () => {
   assert.equal(runSummary(run("a", { installed: 3, failed: 1, status: "partial" })), "3 installed · 1 failed");
   assert.equal(runSummary(run("a", { status: "pending" })), "Installing");
   assert.equal(runSummary(run("a", { status: "lost" })), "The device never reported back");
+  assert.equal(runSummary(run("a", { status: "lost", error: "The device restarted" })), "The device restarted");
   assert.equal(runSummary(run("a", { status: "failed", error: "dpkg is locked" })), "dpkg is locked");
   assert.equal(runSummary(run("a")), "Nothing was pending");
   assert.equal(runSummary(run("a", { kind: "scan", status: "succeeded" })), "Scanned");

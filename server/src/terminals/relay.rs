@@ -20,6 +20,7 @@
 //! | 4004 | The device is offline or didn't open the terminal in time |
 //! | 4008 | Nobody typed for the company's idle time |
 //! | 4009 | The device's socket ended, or the device stopped answering |
+//! | 4503 | The device is connected but too busy, or the server couldn't check the user's access |
 //!
 //! [`TERMINAL_WINDOW_BYTES`]: meshrmm_protocol_types::TERMINAL_WINDOW_BYTES
 use std::{
@@ -43,7 +44,11 @@ use tokio::sync::oneshot;
 use super::{Claim, Requested, permission};
 use crate::{
     audit::{self, Target},
-    auth::{Authorized, accounts::ACCESS_RECHECK, session},
+    auth::{
+        Authorized,
+        accounts::{ACCESS_RECHECK, DueCheck},
+        session,
+    },
     http::AppState,
     realtime::{SEND_TIMEOUT, Unsent},
     settings,
@@ -74,6 +79,9 @@ enum End {
     Idle(Duration),
     SignedOut,
     PermissionRemoved,
+    /// Something changed that may have taken the permission away, and the
+    /// database couldn't say whether it did.
+    AccessUnknown,
 }
 
 impl End {
@@ -93,6 +101,7 @@ impl End {
             Self::Idle(_) => "idle",
             Self::SignedOut => "signed_out",
             Self::PermissionRemoved => "permission_removed",
+            Self::AccessUnknown => "access_unknown",
         }
     }
 
@@ -118,6 +127,10 @@ impl End {
             ),
             Self::SignedOut => (4001, "sign in again".into()),
             Self::PermissionRemoved => (4003, "you may no longer open this terminal".into()),
+            Self::AccessUnknown => (
+                4503,
+                "the server couldn't check your permissions; try again in a moment".into(),
+            ),
         })
     }
 }
@@ -574,38 +587,47 @@ async fn access(
     let mut changes = state.presence.access_changes();
     let mut recheck = tokio::time::interval(ACCESS_RECHECK);
     recheck.tick().await;
+    let mut due = DueCheck::default();
     loop {
         tokio::select! {
-            changed = changes.changed() => {
-                if changed.is_err() {
-                    // The server is shutting down; the timer still checks.
-                    std::future::pending::<()>().await;
-                }
-            }
+            // The sender lives in the state, so this never fails.
+            Ok(()) = changes.changed() => due.begin(),
+            () = due.wait() => {}
             _ = recheck.tick() => {}
         }
         let typed = shared.typed.swap(false, Ordering::Relaxed);
-        match session::load(state, token, ip, typed).await {
-            Ok(signed_in) => match Authorized::new(signed_in) {
-                Ok(authorized) if authorized.has(needed) => {
-                    // The device may have moved out of the user's companies.
-                    if !authorized.everywhere(needed) {
-                        match authorized
-                            .require_device(&mut &state.database, needed, &requested.device_id)
-                            .await
-                        {
-                            Ok(()) => {}
-                            Err(error) if error.status().is_server_error() => {}
-                            Err(_) => return End::PermissionRemoved,
-                        }
-                    }
-                }
-                Ok(_) => return End::PermissionRemoved,
-                Err(_) => return End::SignedOut,
-            },
-            // A database outage doesn't sign anyone out.
-            Err(error) if error.status().is_server_error() => {}
-            Err(_) => return End::SignedOut,
+        let allowed = async {
+            let signed_in = session::load(state, token, ip, typed).await;
+            let authorized = match signed_in {
+                Ok(signed_in) => Authorized::new(signed_in).map_err(|_| End::SignedOut)?,
+                Err(error) if error.status().is_server_error() => return Ok(false),
+                Err(_) => return Err(End::SignedOut),
+            };
+            if !authorized.has(needed) {
+                return Err(End::PermissionRemoved);
+            }
+            if authorized.everywhere(needed) {
+                return Ok(true);
+            }
+            // The device may have moved out of the user's companies.
+            match authorized
+                .require_device(&mut &state.database, needed, &requested.device_id)
+                .await
+            {
+                Ok(()) => Ok(true),
+                Err(error) if error.status().is_server_error() => Ok(false),
+                Err(_) => Err(End::PermissionRemoved),
+            }
+        };
+        match due.within(allowed).await {
+            Some(Ok(true)) => {
+                due.answered();
+            }
+            // A database outage doesn't sign anyone out, unless a change
+            // just before it may have.
+            Some(Ok(false)) | None if due.overdue() => return End::AccessUnknown,
+            Some(Ok(false)) | None => due.failed(),
+            Some(Err(end)) => return end,
         }
     }
 }
@@ -666,6 +688,7 @@ mod tests {
             End::Idle(Duration::from_secs(1800)),
             End::SignedOut,
             End::PermissionRemoved,
+            End::AccessUnknown,
         ] {
             let (code, reason) = end.browser_close().unwrap();
             assert!(code == 1000 || code == 1003 || (4000..5000).contains(&code));

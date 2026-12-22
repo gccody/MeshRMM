@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use super::{
-    Outcome, STAGING, Staging, Trigger,
+    Outcome, Request, Staging, Trigger,
     archive::{self, Manifest},
     back_up,
     database::{self, Postgres},
@@ -87,12 +87,12 @@ pub async fn create(config: &Config, output: Option<&Path>) -> anyhow::Result<St
             config.data_dir.display()
         );
     }
-    let started_at = now_ms();
+    let request = Request::new(Trigger::Cli, &Actor::cli(), now_ms());
     let lock = lock_backups(&config.data_dir)?.context(BUSY)?;
     let database = open_database(config).await?;
     let result = match output {
-        Some(output) => create_file(config, &database, output, started_at).await,
-        None => create_stored(config, &database, started_at, &lock).await,
+        Some(output) => create_file(config, &database, output, &request).await,
+        None => create_stored(config, &database, &request, &lock).await,
     };
     database.close().await;
     result
@@ -101,14 +101,13 @@ pub async fn create(config: &Config, output: Option<&Path>) -> anyhow::Result<St
 async fn create_stored(
     config: &Config,
     database: &Database,
-    started_at: i64,
+    request: &Request,
     lock: &super::Lock,
 ) -> anyhow::Result<String> {
     let retention_days = super::load_schedule(&mut &*database).await?.retention_days;
-    let outcome = back_up(config, backups(config)?, database, retention_days, lock).await;
-    if let Err(error) =
-        super::record(database, Trigger::Cli, &Actor::cli(), started_at, &outcome).await
-    {
+    let backups = backups(config)?;
+    let outcome = back_up(config, backups, database, retention_days, request, lock).await;
+    if let Err(error) = super::record(database, request, &Actor::cli(), &outcome).await {
         tracing::warn!(%error, "could not record the backup in the database");
     }
     match outcome {
@@ -129,7 +128,7 @@ async fn create_file(
     config: &Config,
     database: &Database,
     output: &Path,
-    at_ms: i64,
+    request: &Request,
 ) -> anyhow::Result<String> {
     let output = std::path::absolute(output)?;
     let directory = output.parent().context("the output needs a file name")?;
@@ -144,8 +143,9 @@ async fn create_file(
         bail!("{} already exists", output.display());
     }
     let passphrase = passphrase(config, None)?;
-    let staging = Staging::create(&config.data_dir, STAGING)?;
-    let (file, bytes) = super::make(config, passphrase, database, &staging, at_ms).await?;
+    let staging = Staging::for_backup(&config.data_dir, request)?;
+    let at_ms = request.started_at;
+    let (file, bytes) = super::make(config, passphrase, database, &staging, request, at_ms).await?;
     destination::copy_into(directory, name, &file)?;
     let recorded = audit::record(
         &mut &*database,
@@ -179,11 +179,17 @@ pub async fn list(config: &Config) -> anyhow::Result<String> {
 }
 
 /// Finds `source` (a file, `latest`, or the name of a backup in one of the
-/// destinations) and returns its file, copied into `staging` from a bucket.
-async fn find(config: &Config, source: &str, staging: &Staging) -> anyhow::Result<PathBuf> {
+/// destinations) and returns its name and its file, copied into `staging`
+/// from a bucket.
+async fn find(
+    config: &Config,
+    source: &str,
+    staging: &Staging,
+) -> anyhow::Result<(String, PathBuf)> {
     let path = Path::new(source);
     if path.is_file() {
-        return Ok(path.to_owned());
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Ok((name.into_owned(), path.to_owned()));
     }
     let wanted = Name::parse(source);
     if source != "latest" && wanted.is_none() {
@@ -235,18 +241,23 @@ async fn find(config: &Config, source: &str, staging: &Staging) -> anyhow::Resul
         );
     };
     eprintln!("Reading {} from {destination}.", stored.name);
+    let name = stored.name.to_string();
     if let Destination::Directory(directory) = &destination {
-        return Ok(directory.join(stored.name.to_string()));
+        let path = directory.join(&name);
+        return Ok((name, path));
     }
     let into = staging.join("backup");
     destination.fetch(&stored, &into).await?;
-    Ok(into)
+    Ok((name, into))
 }
 
 /// A backup unpacked and checked, ready to be put in place.
 struct Checked {
     manifest: Manifest,
     unpacked: PathBuf,
+    /// The backup's own name and size.
+    name: String,
+    size_bytes: u64,
 }
 
 async fn check(
@@ -255,13 +266,16 @@ async fn check(
     passphrase: SecretString,
     staging: &Staging,
 ) -> anyhow::Result<Checked> {
-    let file = find(config, source, staging).await?;
+    let (name, file) = find(config, source, staging).await?;
+    let size_bytes = fs::metadata(&file)
+        .with_context(|| format!("could not read {}", file.display()))?
+        .len();
     let unpacked = staging.join("unpacked");
     secrets::ensure_data_dir(&unpacked)?;
     let (from, into) = (file.clone(), unpacked.clone());
     let manifest =
         tokio::task::spawn_blocking(move || archive::unpack(&from, &passphrase, &into)).await??;
-    if file.starts_with(&staging.0) {
+    if file.starts_with(&staging.path) {
         fs::remove_file(&file).context("could not remove the downloaded file")?;
     }
     InstanceKey::read(&unpacked.join(archive::INSTANCE_KEY))
@@ -269,7 +283,12 @@ async fn check(
     if manifest.backend == Backend::Sqlite {
         database::check_sqlite(&unpacked.join(archive::DATABASE)).await?;
     }
-    Ok(Checked { manifest, unpacked })
+    Ok(Checked {
+        manifest,
+        unpacked,
+        name,
+        size_bytes,
+    })
 }
 
 /// Decrypts and checks a whole backup, changing nothing.
@@ -293,7 +312,9 @@ pub async fn verify(
             &format!("meshrmm-{VERIFY_STAGING}-{}", std::process::id()),
         )?
     };
-    let Checked { manifest, unpacked } = check(config, source, passphrase, &staging).await?;
+    let Checked {
+        manifest, unpacked, ..
+    } = check(config, source, passphrase, &staging).await?;
     let mut notes = String::new();
     if manifest.backend == Backend::Postgres {
         let bin_dir = config
@@ -407,7 +428,12 @@ pub async fn restore(
     }
 
     let staging = Staging::create(data_dir, RESTORE_STAGING)?;
-    let Checked { manifest, unpacked } = check(config, source, passphrase, &staging).await?;
+    let Checked {
+        manifest,
+        unpacked,
+        name,
+        size_bytes,
+    } = check(config, source, passphrase, &staging).await?;
     let backend = if sqlite.is_some() {
         Backend::Sqlite
     } else {
@@ -482,7 +508,7 @@ pub async fn restore(
     #[cfg(unix)]
     give_to_owner(data_dir, sqlite.as_deref())
         .context("could not give the restored files to the data directory's owner")?;
-    note_restore(config, &manifest).await;
+    note_restore(config, &manifest, &name, size_bytes).await;
     fs::remove_file(&incomplete).context("could not finish the restore")?;
     sync_directory(data_dir)?;
     drop(staging);
@@ -608,12 +634,14 @@ fn give_to_owner(data_dir: &Path, sqlite: Option<&Path>) -> io::Result<()> {
     Ok(())
 }
 
-/// Leaves the restore in the restored server's audit log.
-async fn note_restore(config: &Config, manifest: &Manifest) {
-    let noted = async {
-        let database = open_database(config).await?;
-        let recorded = audit::record(
-            &mut &database,
+/// Leaves the restore in the restored server's audit log, and the backup in
+/// its list of them.
+async fn note_restore(config: &Config, manifest: &Manifest, name: &str, size_bytes: u64) {
+    let note = async |database: &Database| {
+        let mut transaction = database.begin().await?;
+        super::resume_after_restore(&mut transaction, manifest, name, size_bytes, now_ms()).await?;
+        audit::record(
+            &mut transaction,
             &Actor::cli(),
             "backup.restore",
             Target::backup(&utc(manifest.created_at)),
@@ -623,15 +651,21 @@ async fn note_restore(config: &Config, manifest: &Manifest) {
                 "public_url": manifest.public_url,
             }),
         )
-        .await;
+        .await?;
+        transaction.commit().await?;
+        anyhow::Ok(())
+    };
+    let noted = async {
+        let database = open_database(config).await?;
+        let noted = note(&database).await;
         database.close().await;
-        anyhow::Ok(recorded?)
+        noted
     }
     .await;
     if let Err(error) = noted {
         tracing::warn!(
             error = format!("{error:#}"),
-            "could not record the restore in the audit log"
+            "could not record the restore in the restored server"
         );
     }
 }

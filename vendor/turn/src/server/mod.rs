@@ -203,8 +203,15 @@ impl Server {
                 channel_bind_timeout,
             };
 
-            if let Err(err) = r.handle_request().await {
-                log::error!("error when handling datagram: {err}");
+            match r.handle_request().await {
+                Ok(()) => {}
+                // MeshRMM: a session that ends deletes its allocations and
+                // refuses its credentials, so the last datagrams its peers
+                // send find neither.
+                Err(err @ (Error::ErrNoAllocationFound | Error::ErrNoSuchUser)) => {
+                    log::debug!("dropped a datagram from {addr}: {err}");
+                }
+                Err(err) => log::error!("error when handling datagram: {err}"),
             }
         }
 

@@ -117,9 +117,11 @@ pub fn verdict(message: SessionMessage) -> Verdict {
 
 fn judge(message: SessionMessage, question_open: bool) -> Verdict {
     match message {
-        SessionMessage::SetBlackout { enabled: true }
-        | SessionMessage::SetAgentInputBlocked { blocked: true } => Verdict::Refuse(
-            "Not in a support session: the person there must see and be able to stop what happens",
+        SessionMessage::SetBlackout { enabled: true } => Verdict::Refuse(
+            "The screen can't be blacked out in a support session: the person there must see what happens",
+        ),
+        SessionMessage::SetAgentInputBlocked { blocked: true } => Verdict::Refuse(
+            "Local input can't be blocked in a support session: the person there must be able to stop what happens",
         ),
         SessionMessage::Restart { .. } => Verdict::Refuse(
             "A restart would end the support session, so ask the person to restart the computer and give them a new code",

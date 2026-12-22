@@ -396,6 +396,28 @@ async fn a_technician_connects_to_the_guest_and_either_side_ends_it() {
         assert_eq!(receive_json(&mut again).await["type"], "end");
         assert_eq!(receive_close(&mut client).await, 4001);
         assert_eq!(listed(&mut admin).await.len(), 0);
+        // One that lost the computer first hears why as it resumes; nobody
+        // else does.
+        for (token, answer) in [
+            (
+                &viewer["signaling_token"],
+                "The person at the computer ended the support session.",
+            ),
+            (&request["signaling_token"], "the remote session has ended"),
+        ] {
+            let resumed = bearer(
+                &app,
+                Method::POST,
+                &format!("/v1/remote/sessions/{session_id}/resume"),
+                token.as_str().unwrap(),
+                "198.51.100.1",
+                None,
+            )
+            .await;
+            assert_eq!(resumed.status, 410, "{:?}", resumed.body);
+            assert_eq!(resumed.code(), "session_ended");
+            assert_eq!(resumed.body["error"], answer, "{}", app.name);
+        }
         let ended = &audit_events(&app, "quick_support.end").await[0];
         assert_eq!(ended.actor_label, "Quick Support guest");
         assert_eq!(

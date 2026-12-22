@@ -12,8 +12,9 @@
 //! command line, under [`lock_backups`]. It is put together in a folder of
 //! the data directory, and only a finished file is stored under its name. A
 //! scheduled one the server was stopped during runs again when it starts;
-//! one that crash cut short is recorded as failed instead, so that a backup
-//! that kills the server doesn't do so over and over.
+//! one that a crash cut short is recorded as failed instead, so that a backup
+//! that kills the server doesn't do so over and over. One a person asked the
+//! server for is recorded as failed either way, since nothing makes it again.
 pub mod archive;
 pub mod database;
 pub mod destination;
@@ -21,6 +22,7 @@ pub mod restore;
 
 use std::{
     fs::{self, File, TryLockError},
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -60,6 +62,8 @@ use crate::{
 };
 
 const STAGING: &str = "backup-staging";
+/// In [`STAGING`]: the [`Request`] of the backup being made there.
+const REQUEST: &str = "request.json";
 /// A shorter passphrase is refused: whoever gets hold of a backup can guess
 /// at it for as long as they like.
 const MIN_PASSPHRASE_CHARS: usize = 12;
@@ -130,24 +134,50 @@ pub fn lock_backups(data_dir: &Path) -> anyhow::Result<Option<Lock>> {
 /// A folder in the data directory for a backup being made or restored,
 /// readable by the server's user only. It is on the disk the server's data
 /// is on, since it holds the same secrets, and is removed when dropped.
-struct Staging(PathBuf);
+struct Staging {
+    path: PathBuf,
+    /// Left in the folder if it is dropped before the backup is done.
+    unfinished: Option<Request>,
+}
 
 impl Staging {
     fn create(data_dir: &Path, name: &str) -> anyhow::Result<Self> {
         let path = data_dir.join(name);
         remove_dir(&path)?;
         secrets::ensure_data_dir(&path)?;
-        Ok(Self(path))
+        Ok(Self {
+            path,
+            unfinished: None,
+        })
+    }
+
+    /// The folder for the backup `request` asks for, which it names for
+    /// [`recover`].
+    fn for_backup(data_dir: &Path, request: &Request) -> anyhow::Result<Self> {
+        let mut staging = Self::create(data_dir, STAGING)?;
+        request.note(&staging.path)?;
+        if request.trigger == Trigger::Manual {
+            staging.unfinished = Some(request.clone());
+        }
+        Ok(staging)
     }
 
     fn join(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.path.join(name)
     }
 }
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if let Err(error) = remove_dir(&self.0) {
+        let removed = remove_dir(&self.path).and_then(|_| match &self.unfinished {
+            // The server is stopping, and records it when it starts.
+            Some(request) => {
+                secrets::ensure_data_dir(&self.path)?;
+                request.note(&self.path)
+            }
+            None => Ok(()),
+        });
+        if let Err(error) = removed {
             tracing::warn!(
                 error = format!("{error:#}"),
                 "could not remove a backup's temporary files"
@@ -180,6 +210,7 @@ async fn make(
     passphrase: SecretString,
     database: &Database,
     staging: &Staging,
+    request: &Request,
     at_ms: i64,
 ) -> anyhow::Result<(PathBuf, u64)> {
     let url = config.database_url();
@@ -217,6 +248,7 @@ async fn make(
         database.backend(),
         postgres_version,
         migrations,
+        request.clone(),
     );
     let file = staging.join("backup");
     let data_dir = config.data_dir.clone();
@@ -237,9 +269,10 @@ pub async fn back_up(
     backups: &BackupsConfig,
     database: &Database,
     retention_days: i64,
+    request: &Request,
     _lock: &Lock,
 ) -> Outcome {
-    match store(config, backups, database, retention_days).await {
+    match store(config, backups, database, retention_days, request).await {
         Ok(outcome) => outcome,
         Err(error) => Outcome {
             error: Some(format!("{error:#}")),
@@ -253,11 +286,27 @@ async fn store(
     backups: &BackupsConfig,
     database: &Database,
     retention_days: i64,
+    request: &Request,
+) -> anyhow::Result<Outcome> {
+    let mut staging = Staging::for_backup(&config.data_dir, request)?;
+    let outcome = store_from(config, backups, database, retention_days, request, &staging).await;
+    // However it went, it is recorded now.
+    staging.unfinished = None;
+    outcome
+}
+
+async fn store_from(
+    config: &Config,
+    backups: &BackupsConfig,
+    database: &Database,
+    retention_days: i64,
+    request: &Request,
+    staging: &Staging,
 ) -> anyhow::Result<Outcome> {
     let passphrase = read_passphrase(&backups.passphrase_file)?;
     let name = Name::new(&config.public_url, now_ms());
-    let staging = Staging::create(&config.data_dir, STAGING)?;
-    let (file, size_bytes) = make(config, passphrase, database, &staging, name.at_ms).await?;
+    let (file, size_bytes) =
+        make(config, passphrase, database, staging, request, name.at_ms).await?;
     let mut outcome = Outcome::default();
     let mut errors = Vec::new();
     for (label, destination) in destination::all(backups) {
@@ -295,7 +344,8 @@ async fn store(
 }
 
 /// What asked for a backup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Trigger {
     Schedule,
     Manual,
@@ -309,6 +359,45 @@ impl Trigger {
             Self::Manual => "manual",
             Self::Cli => "cli",
         }
+    }
+}
+
+/// Who or what asked for a backup, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub trigger: Trigger,
+    /// In words, as [`Actor::label`].
+    pub requested_by: String,
+    pub user_id: Option<String>,
+    pub started_at: i64,
+}
+
+impl Request {
+    pub fn new(trigger: Trigger, actor: &Actor, started_at: i64) -> Self {
+        Self {
+            trigger,
+            requested_by: actor.label.clone(),
+            user_id: actor.user_id.clone(),
+            started_at,
+        }
+    }
+
+    /// Writes it to `directory`, safe from a crash right after.
+    fn note(&self, directory: &Path) -> anyhow::Result<()> {
+        let path = directory.join(REQUEST);
+        (|| {
+            let mut file = crate::storage::create_private(&path)?;
+            file.write_all(&serde_json::to_vec(self)?)?;
+            file.sync_all()?;
+            destination::sync_directory(directory)
+        })()
+        .with_context(|| format!("could not write {}", path.display()))
+    }
+
+    /// The one a backup that never finished left in `directory`.
+    fn noted(directory: &Path) -> Option<Self> {
+        let noted = fs::read(directory.join(REQUEST)).ok()?;
+        serde_json::from_slice(&noted).ok()
     }
 }
 
@@ -370,21 +459,23 @@ pub async fn last_success(executor: &mut impl Executor) -> db::Result<Option<Run
         .await
 }
 
-/// Records a finished backup, for the website and in the audit log, and
-/// forgets those from long ago.
-pub async fn record(
-    database: &Database,
-    trigger: Trigger,
-    actor: &Actor,
-    started_at: i64,
+/// Lists a backup that `request` asked for and that finished at
+/// `finished_at`.
+async fn insert(
+    executor: &mut impl Executor,
+    request: &Request,
     outcome: &Outcome,
+    finished_at: i64,
 ) -> db::Result<()> {
-    let now = now_ms();
     let size_bytes = outcome
         .size_bytes
         .map(|size| i64::try_from(size).unwrap_or(i64::MAX));
-    let mut transaction = database.begin().await?;
-    transaction
+    let status = if outcome.error.is_some() {
+        "failed"
+    } else {
+        "succeeded"
+    };
+    executor
         .execute(
             &Query::insert()
                 .into_table(BackupRuns::Table)
@@ -401,23 +492,32 @@ pub async fn record(
                 ])
                 .values_panic([
                     new_id().into(),
-                    trigger.as_str().into(),
-                    actor.label.as_str().into(),
-                    if outcome.error.is_some() {
-                        "failed"
-                    } else {
-                        "succeeded"
-                    }
-                    .into(),
+                    request.trigger.as_str().into(),
+                    request.requested_by.as_str().into(),
+                    status.into(),
                     outcome.name.clone().into(),
                     size_bytes.into(),
                     outcome.error.clone().into(),
-                    started_at.into(),
-                    now.into(),
+                    request.started_at.into(),
+                    finished_at.into(),
                 ])
                 .to_owned(),
         )
-        .await?;
+        .await
+        .map(|_| ())
+}
+
+/// Records a finished backup, for the website and in the audit log, and
+/// forgets those from long ago.
+pub async fn record(
+    database: &Database,
+    request: &Request,
+    actor: &Actor,
+    outcome: &Outcome,
+) -> db::Result<()> {
+    let now = now_ms();
+    let mut transaction = database.begin().await?;
+    insert(&mut transaction, request, outcome, now).await?;
     transaction
         .execute(
             &Query::delete()
@@ -436,8 +536,8 @@ pub async fn record(
         },
         Target::backup(outcome.name.as_deref().unwrap_or("none")),
         json!({
-            "trigger": trigger.as_str(),
-            "size_bytes": size_bytes,
+            "trigger": request.trigger,
+            "size_bytes": outcome.size_bytes,
             "error": outcome.error,
         }),
     )
@@ -731,9 +831,8 @@ impl Engine {
 pub struct Ready {
     state: AppState,
     backups: BackupsConfig,
-    trigger: Trigger,
+    request: Request,
     actor: Actor,
-    started_at: i64,
     lock: Lock,
 }
 
@@ -747,17 +846,16 @@ pub fn begin(state: &AppState, trigger: Trigger, actor: Actor) -> anyhow::Result
     let Some(lock) = lock_backups(&state.config.data_dir)? else {
         return Ok(None);
     };
-    let started_at = now_ms();
+    let request = Request::new(trigger, &actor, now_ms());
     *state.backups.running_mut() = Some(Running {
-        started_at,
-        requested_by: actor.label.clone(),
+        started_at: request.started_at,
+        requested_by: request.requested_by.clone(),
     });
     Ok(Some(Ready {
         state: state.clone(),
         backups,
-        trigger,
+        request,
         actor,
-        started_at,
         lock,
     }))
 }
@@ -775,23 +873,20 @@ impl Ready {
         let mut database = &state.database;
         let schedule = load_schedule(&mut database).await?;
         let before = runs(&mut database, 1).await?.pop();
-        tracing::info!(trigger = self.trigger.as_str(), "backing up the server");
+        tracing::info!(
+            trigger = self.request.trigger.as_str(),
+            "backing up the server"
+        );
         let outcome = back_up(
             &state.config,
             &self.backups,
             &state.database,
             schedule.retention_days,
+            &self.request,
             &self.lock,
         )
         .await;
-        record(
-            &state.database,
-            self.trigger,
-            &self.actor,
-            self.started_at,
-            &outcome,
-        )
-        .await?;
+        record(&state.database, &self.request, &self.actor, &outcome).await?;
         match &outcome.error {
             None => {
                 tracing::info!(
@@ -846,7 +941,7 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Removes what a backup left when the server or the command line crashed
+/// Removes what a backup left when the server or the command line stopped
 /// during it, and records it as failed. Returns whether there was one.
 pub async fn recover(state: &AppState, now: i64) -> anyhow::Result<bool> {
     let Some(_lock) = lock_backups(&state.config.data_dir)? else {
@@ -856,23 +951,26 @@ pub async fn recover(state: &AppState, now: i64) -> anyhow::Result<bool> {
     for name in [restore::VERIFY_STAGING, restore::RESTORE_STAGING] {
         remove_dir(&state.config.data_dir.join(name))?;
     }
-    if !remove_dir(&state.config.data_dir.join(STAGING))? {
+    let staging = state.config.data_dir.join(STAGING);
+    let request = Request::noted(&staging);
+    remove_dir(&staging)?;
+    // Without a note nothing of a backup had been made yet.
+    let Some(request) = request else {
         return Ok(false);
-    }
+    };
     let outcome = Outcome {
         error: Some("the server stopped before the backup finished".to_owned()),
         ..Outcome::default()
     };
-    record(
-        &state.database,
-        Trigger::Schedule,
-        &Actor::server(SCHEDULE_LABEL),
-        now,
-        &outcome,
-    )
-    .await?;
+    let actor = Actor {
+        user_id: request.user_id.clone(),
+        ..Actor::server(&request.requested_by)
+    };
+    record(&state.database, &request, &actor, &outcome).await?;
     let schedule = load_schedule(&mut &state.database).await?;
-    if schedule.next_run_at.is_some_and(|next| next <= now) {
+    // Any other leaves a scheduled one that is due for the next step.
+    if request.trigger == Trigger::Schedule && schedule.next_run_at.is_some_and(|next| next <= now)
+    {
         advance(state, &schedule, now).await?;
     }
     notify(state, &schedule, failed(state, &outcome).await?).await;
@@ -880,6 +978,48 @@ pub async fn recover(state: &AppState, now: i64) -> anyhow::Result<bool> {
 }
 
 const SCHEDULE_LABEL: &str = "backup schedule";
+
+/// Brings a restored database's record of backups up to date: it was copied
+/// before the backup it came from, `name` of `size_bytes`, was finished, so
+/// it doesn't list that one and has it still due. The schedule goes on from
+/// `now`.
+async fn resume_after_restore(
+    executor: &mut impl Executor,
+    manifest: &Manifest,
+    name: &str,
+    size_bytes: u64,
+    now: i64,
+) -> anyhow::Result<()> {
+    let outcome = Outcome {
+        name: Some(name.to_owned()),
+        size_bytes: Some(size_bytes),
+        error: None,
+    };
+    // The backup's own time is in whole seconds, so it can come out before
+    // the moment it was asked for.
+    let finished_at = Ord::max(manifest.created_at, manifest.request.started_at);
+    insert(executor, &manifest.request, &outcome, finished_at).await?;
+    let schedule = load_schedule(executor).await?;
+    // Before the server's first look at the schedule there is nothing due.
+    if schedule.enabled && schedule.next_run_at.is_some() {
+        executor
+            .execute(
+                &Query::update()
+                    .table(BackupSettings::Table)
+                    .values([
+                        (BackupSettings::ActiveSince, Some(now).into()),
+                        (
+                            BackupSettings::NextRunAt,
+                            schedule.when.next_after(now).into(),
+                        ),
+                        (BackupSettings::StaleNotifiedAt, Option::<i64>::None.into()),
+                    ])
+                    .to_owned(),
+            )
+            .await?;
+    }
+    Ok(())
+}
 
 async fn advance(state: &AppState, schedule: &Schedule, now: i64) -> db::Result<()> {
     set(
