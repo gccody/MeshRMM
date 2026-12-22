@@ -394,7 +394,11 @@ impl Database {
     pub async fn close(&self) {
         match &self.pool {
             Pool::Sqlite { writer, readers } => {
-                tokio::join!(writer.close(), readers.close());
+                // One after the other: SQLite merges and removes the
+                // write-ahead log as the last connection closes, and leaves
+                // it behind if two close at once.
+                readers.close().await;
+                writer.close().await;
             }
             Pool::Postgres(pool) => pool.close().await,
         }
@@ -611,6 +615,22 @@ mod tests {
             .await
             .unwrap();
         count
+    }
+
+    #[tokio::test]
+    async fn closing_leaves_no_write_ahead_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("test.db").display());
+        // The files stayed behind about every other time when both pools
+        // closed at once.
+        for _ in 0..20 {
+            let database = Database::connect_with(&url, patient(2)).await.unwrap();
+            database.migrate().await.unwrap();
+            database.close().await;
+            for suffix in ["-wal", "-shm"] {
+                assert!(!dir.path().join(format!("test.db{suffix}")).exists());
+            }
+        }
     }
 
     #[tokio::test]
