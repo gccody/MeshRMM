@@ -680,6 +680,22 @@ async fn end_on_signal() {
     std::process::exit(1);
 }
 
+/// Lets the desktop end the viewer directly again once dropped. Tokio's
+/// handlers outlive the runtime that heard them, so the viewer would ignore
+/// these signals while it shows why the session ended.
+#[cfg(target_os = "linux")]
+struct SignalsUntilDropped;
+
+#[cfg(target_os = "linux")]
+impl Drop for SignalsUntilDropped {
+    fn drop(&mut self) {
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: the default action is no handler of this process.
+            unsafe { libc::signal(signal, libc::SIG_DFL) };
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
     if third_party_notices_requested() {
@@ -703,6 +719,8 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         let mut config = initialize(None)?;
+        // Declared first, so it is dropped after the runtime.
+        let _signals = SignalsUntilDropped;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()

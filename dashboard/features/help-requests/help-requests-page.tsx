@@ -206,7 +206,7 @@ function RequestDialog({ id, returnFocus, onClose, onConnect }: {
             <div className="detail-row"><dt>State</dt><dd><span><RequestState request={request} /></span>{request.ended_at !== null && <span>{formatDateTime(request.ended_at)}</span>}</dd></div>
           </dl>
           {request.has_screenshot && <Screenshot request={request} />}
-          {given !== "none" && (
+          {given !== "none" && can("sessions.connect") && (
             <p className="field-help">{given === "given"
               ? `${request.user_name} is not asked again when you connect, until ${formatDateTime(request.approval_until)}, they sign out or the request closes. They see that you are connected.`
               : "They asked more than 8 hours ago, so connecting follows the device’s approval setting again."}</p>

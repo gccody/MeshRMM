@@ -310,7 +310,7 @@ export function failureText(failure: Failure): string {
     case "agent_left":
       return "The device left the session.";
     case "ended":
-      return failure.reason.trim() ? `The session ended: ${failure.reason.trim()}.` : "The session has ended.";
+      return failure.reason.trim() ? `The session ended: ${failure.reason.trim().replace(/\.$/, "")}.` : "The session has ended.";
     case "superseded":
       return "The session was opened somewhere else.";
     case "signaling_lost":

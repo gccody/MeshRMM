@@ -61,7 +61,8 @@ enum Cause<'a> {
     Unreachable,
     LocalNetworkRefused,
     Identity,
-    Ended,
+    /// The server ended the session, for this reason.
+    Ended(&'a str),
     Explained(&'a str),
     Session(&'a FailureKind),
     Other,
@@ -103,11 +104,8 @@ fn cause(error: &anyhow::Error) -> Cause<'_> {
         {
             return Cause::Identity;
         }
-        if cause
-            .downcast_ref::<meshrmm_signaling_client::TerminalClose>()
-            .is_some()
-        {
-            return Cause::Ended;
+        if let Some(ended) = cause.downcast_ref::<meshrmm_signaling_client::TerminalClose>() {
+            return Cause::Ended(ended.0.trim());
         }
     }
     Cause::Other
@@ -127,7 +125,13 @@ pub fn user_message(error: &anyhow::Error) -> String {
         Cause::Status(409) => {
             "The device is offline or already has an active remote session. If you just closed a session to it, wait a moment and try again."
         }
-        Cause::Status(410) | Cause::Ended => "This remote session was ended.",
+        Cause::Ended(reason) if !reason.is_empty() => {
+            return format!(
+                "This remote session was ended: {}.",
+                reason.trim_end_matches('.')
+            );
+        }
+        Cause::Status(410) | Cause::Ended(_) => "This remote session was ended.",
         Cause::Status(429) => "Too many connection attempts. Wait a minute and try again.",
         Cause::Status(status) if status >= 500 => {
             "The MeshRMM service is temporarily unavailable. Try again in a moment."
@@ -223,6 +227,25 @@ mod tests {
         let error =
             anyhow::Error::new(tokio_tungstenite::tungstenite::Error::Http(response.into()));
         assert!(user_message(&error).contains("was ended"));
+    }
+
+    #[test]
+    fn a_session_the_server_ended_says_why() {
+        for (reason, expected) in [
+            (
+                "the help request was closed",
+                "This remote session was ended: the help request was closed.",
+            ),
+            (
+                "The technician ended the support session.",
+                "This remote session was ended: The technician ended the support session.",
+            ),
+            ("", "This remote session was ended."),
+        ] {
+            let error = anyhow::Error::new(meshrmm_signaling_client::TerminalClose(reason.into()))
+                .context("remote viewer session can no longer be resumed");
+            assert_eq!(user_message(&error), expected);
+        }
     }
 
     #[test]
