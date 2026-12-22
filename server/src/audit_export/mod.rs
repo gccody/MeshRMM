@@ -314,16 +314,22 @@ impl Exports {
         if self.0.is_empty() {
             return Ok(Vec::new());
         }
-        let last = last_sequence(database).await?;
-        let (unnumbered,): (i64,) = database
+        // Read at once: events numbered between two reads would be in neither.
+        let (last, unnumbered): (Option<i64>, i64) = database
             .fetch_one(
                 &Query::select()
-                    .expr(Expr::cust("CAST(COUNT(*) AS BIGINT)"))
-                    .from(AuditEvents::Table)
-                    .and_where(Expr::col(AuditEvents::Sequence).is_null())
+                    .expr(select_last_sequence())
+                    .expr(
+                        Query::select()
+                            .expr(Expr::cust("CAST(COUNT(*) AS BIGINT)"))
+                            .from(AuditEvents::Table)
+                            .and_where(Expr::col(AuditEvents::Sequence).is_null())
+                            .to_owned(),
+                    )
                     .to_owned(),
             )
             .await?;
+        let last = last.unwrap_or(0);
         let mut statuses = Vec::new();
         for (name, output) in self.0.iter() {
             let position = position(database, name).await?;
