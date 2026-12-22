@@ -714,10 +714,10 @@ fn the_toolbox_menu_explains_an_empty_or_missing_toolbox() {
         lines,
         [
             "Run a script (status)",
-            "No scripts yet. Add them in the dashboard's Toolbox. (status)",
+            "No scripts you can run on this device. (status)",
             "-",
             "Send a file to Documents (status)",
-            "No files yet. Upload them in the dashboard's Toolbox. (status)",
+            "No library files you can send. (status)",
             "-",
             "Refresh the toolbox",
         ]

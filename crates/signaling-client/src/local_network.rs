@@ -3,24 +3,21 @@
 //! MeshRMM server or a remote computer on the same LAN. The first such
 //! connection shows the system's prompt and fails at once with "No route to
 //! host" while the prompt is open; once the user allows it, connections
-//! succeed. The viewer waits for that answer instead of failing, and says
+//! succeed. The programs wait for that answer instead of failing, and say
 //! where to turn the permission on when it was refused.
 use std::time::Duration;
 
-/// How long the viewer waits for the user to answer macOS's prompt.
+/// How long to wait for the user to answer macOS's prompt.
 pub const WAIT: Duration = Duration::from_secs(120);
 
-/// How often it tries again while it waits.
+/// How often to try again while waiting.
 pub const RETRY: Duration = Duration::from_secs(1);
-
-/// What to tell a user whose Mac refuses the viewer the local network.
-pub const REFUSED: &str = "macOS isn't letting MeshRMM Remote reach your local network. Turn on MeshRMM Remote in System Settings → Privacy & Security → Local Network, then connect again.";
 
 /// macOS's `EHOSTUNREACH`, which a connection refused by Local Network
 /// privacy fails with.
 const EHOSTUNREACH: i32 = 65;
 
-/// Whether `error` is macOS refusing the viewer the local network.
+/// Whether `error` is macOS refusing this program the local network.
 pub fn refused(error: &anyhow::Error) -> bool {
     cfg!(target_os = "macos") && unreachable_host(error)
 }

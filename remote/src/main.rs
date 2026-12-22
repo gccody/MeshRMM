@@ -15,7 +15,6 @@ mod input;
 mod install;
 mod latency;
 mod launch_status;
-mod local_network;
 mod matroska;
 mod platform;
 mod preferences;

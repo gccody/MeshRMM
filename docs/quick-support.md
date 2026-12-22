@@ -133,7 +133,9 @@ program to sign or update. It needs no installation and no administrator.
   shows a Terminal command instead. It downloads the app, checks its
   signature, runs it, and removes it when it closes
   (`support-macos.sh`). macOS asks the person to allow Screen Recording and
-  Accessibility for **MeshRMM Agent** first, and the program says how.
+  Accessibility for **MeshRMM Agent** first, and the program says how. With a
+  server on the local network it also asks about that, once the person
+  connects; the program waits two minutes for the answer.
 
 ### What it leaves behind
 
@@ -146,7 +148,7 @@ way out it survives:
 | Windows, the program, its files and log | Deleted | Deleted by the process that waits for the window's; if both are killed, by Windows at the person's next sign-in (`RunOnce`) | At the person's next sign-in |
 | Windows, the administrator service and its files | Removed | It ends with the window and removes itself; Windows restarts it if it crashed, and it then only removes itself | It starts once, without connecting, and removes itself |
 | Linux | The download is deleted as soon as it runs; its files are in `$XDG_RUNTIME_DIR` | Deleted by the waiting process; if both are killed, a folder with a log stays until logout | Gone, `$XDG_RUNTIME_DIR` is in memory |
-| macOS | Removed by the command, with the permissions macOS stored | The same | A folder stays in the user's temporary items, which macOS clears; the permissions stay listed |
+| macOS | Removed by the command, with the permissions macOS stored, but for its Local Network entry, which only the person can turn off | The same | A folder stays in the user's `Library/Caches` until the command is run again a day later; the permissions stay listed |
 
 These stay, on purpose or because they aren't the program's to change: files
 the technician sent to Documents, whatever the technician changed, the

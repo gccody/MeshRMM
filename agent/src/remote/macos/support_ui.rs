@@ -518,7 +518,10 @@ fn show(
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
         NSPanel::alloc(mtm),
         frame,
-        NSWindowStyleMask::Titled,
+        // Takes the keyboard without making the Agent the active app, which
+        // macOS refuses a program the user isn't in: what the user types
+        // would then go to the app behind the panel.
+        NSWindowStyleMask::Titled | NSWindowStyleMask::NonactivatingPanel,
         NSBackingStoreType::Buffered,
         false,
     );
@@ -570,7 +573,7 @@ fn show(
         }
     }
     PANEL.with(|shown| *shown.borrow_mut() = Some(target.clone()));
-    NSApplication::sharedApplication(mtm).activate();
-    panel.makeKeyAndOrderFront(None);
+    panel.orderFrontRegardless();
+    panel.makeKeyWindow();
     target
 }

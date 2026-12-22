@@ -482,7 +482,7 @@ export function ToolboxMenu({ session, snapshot, live }: { session: RemoteSessio
           ) : (
             <>
               <p className="menu-label">Run a script</p>
-              {listing.scripts.length === 0 && <Status>No scripts yet. Add them in the website’s Toolbox.</Status>}
+              {listing.scripts.length === 0 && <Status>No scripts you can run on this device.</Status>}
               {byFolder(listing.scripts).map(([folder, scripts]) => (
                 <Fragment key={folder}>
                   <FolderHeading folder={folder} />
@@ -497,7 +497,7 @@ export function ToolboxMenu({ session, snapshot, live }: { session: RemoteSessio
               ))}
               <hr />
               <p className="menu-label">Send a file to {background ? "Public Documents" : "Documents"}</p>
-              {listing.files.length === 0 && <Status>No files yet. Upload them in the website’s Toolbox.</Status>}
+              {listing.files.length === 0 && <Status>No library files you can send.</Status>}
               {byFolder(listing.files).map(([folder, files]) => (
                 <Fragment key={folder}>
                   <FolderHeading folder={folder} />
