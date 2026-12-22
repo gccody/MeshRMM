@@ -371,6 +371,36 @@ pub async fn alert_groups(
         .collect())
 }
 
+/// How many of the report's alerts raised in `start..end` each rule raised
+/// with each severity: a script check's exit codes stand for several.
+pub async fn alert_severities(
+    database: &Database,
+    scope: &Scope,
+    (start, end): (i64, i64),
+) -> db::Result<Vec<(String, String, i64)>> {
+    use crate::alerts::store::severity;
+    database
+        .fetch_all(
+            &Query::select()
+                .column((Alerts::Table, Alerts::RuleId))
+                .expr(severity())
+                .expr(count())
+                .from(Alerts::Table)
+                .inner_join(
+                    AlertRules::Table,
+                    Expr::col((AlertRules::Table, AlertRules::Id))
+                        .equals((Alerts::Table, Alerts::RuleId)),
+                )
+                .and_where(Expr::col((Alerts::Table, Alerts::RaisedAt)).gte(start))
+                .and_where(Expr::col((Alerts::Table, Alerts::RaisedAt)).lt(end))
+                .and_where(scope.covers((Alerts::Table, Alerts::DeviceId)))
+                .group_by_col((Alerts::Table, Alerts::RuleId))
+                .add_group_by([severity()])
+                .to_owned(),
+        )
+        .await
+}
+
 /// How many of the report's alerts are open now, whenever they were raised.
 pub async fn open_alerts(database: &Database, scope: &Scope) -> db::Result<i64> {
     let (open,): (i64,) = database
@@ -391,7 +421,6 @@ pub async fn open_alerts(database: &Database, scope: &Scope) -> db::Result<i64> 
 pub struct Rule {
     pub id: String,
     pub name: String,
-    pub severity: String,
     pub condition: String,
 }
 
@@ -399,12 +428,7 @@ pub async fn rules(database: &Database) -> db::Result<HashMap<String, Rule>> {
     let rules: Vec<Rule> = database
         .fetch_all(
             &Query::select()
-                .columns([
-                    AlertRules::Id,
-                    AlertRules::Name,
-                    AlertRules::Severity,
-                    AlertRules::Condition,
-                ])
+                .columns([AlertRules::Id, AlertRules::Name, AlertRules::Condition])
                 .from(AlertRules::Table)
                 .to_owned(),
         )
@@ -420,6 +444,7 @@ pub async fn rules(database: &Database) -> db::Result<HashMap<String, Rule>> {
 pub struct AlertRow {
     pub raised_at: i64,
     pub rule_id: String,
+    pub severity: String,
     pub device_id: String,
     pub subject: String,
     pub detail: String,
@@ -438,22 +463,31 @@ pub async fn alerts(
     database
         .fetch_all(
             &Query::select()
-                .columns([
-                    Alerts::RaisedAt,
-                    Alerts::RuleId,
-                    Alerts::DeviceId,
-                    Alerts::Subject,
-                    Alerts::Detail,
-                    Alerts::State,
-                    Alerts::ResolvedAt,
-                    Alerts::Resolution,
-                ])
+                .columns(
+                    [
+                        Alerts::RaisedAt,
+                        Alerts::RuleId,
+                        Alerts::DeviceId,
+                        Alerts::Subject,
+                        Alerts::Detail,
+                        Alerts::State,
+                        Alerts::ResolvedAt,
+                        Alerts::Resolution,
+                    ]
+                    .map(|column| (Alerts::Table, column)),
+                )
+                .expr_as(crate::alerts::store::severity(), "severity")
                 .from(Alerts::Table)
-                .and_where(Expr::col(Alerts::RaisedAt).gte(start))
-                .and_where(Expr::col(Alerts::RaisedAt).lt(end))
-                .and_where(scope.covers(Alerts::DeviceId))
-                .order_by(Alerts::RaisedAt, Order::Desc)
-                .order_by(Alerts::Id, Order::Asc)
+                .inner_join(
+                    AlertRules::Table,
+                    Expr::col((AlertRules::Table, AlertRules::Id))
+                        .equals((Alerts::Table, Alerts::RuleId)),
+                )
+                .and_where(Expr::col((Alerts::Table, Alerts::RaisedAt)).gte(start))
+                .and_where(Expr::col((Alerts::Table, Alerts::RaisedAt)).lt(end))
+                .and_where(scope.covers((Alerts::Table, Alerts::DeviceId)))
+                .order_by((Alerts::Table, Alerts::RaisedAt), Order::Desc)
+                .order_by((Alerts::Table, Alerts::Id), Order::Asc)
                 .limit(limit)
                 .to_owned(),
         )

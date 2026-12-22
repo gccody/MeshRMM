@@ -543,6 +543,7 @@ pub async fn evaluate(state: &AppState, now: i64) -> anyhow::Result<()> {
             rule_id: &rule.id,
             device_id,
             subject: &breach.subject,
+            severity: None,
             value: Some(breach.value),
             detail: &breach.detail,
             script_run_id: None,
@@ -635,6 +636,18 @@ pub(crate) enum Notice {
     Resolved,
     /// Self-healing gave up on it, for a rule that waits for that.
     RemediationFailed,
+    /// Its severity changed from this one: a script check exited with
+    /// another code.
+    SeverityChanged(Severity),
+}
+
+/// What the channels are told when an unresolved alert's severity becomes
+/// `severity`, if they heard of the alert: a rise always, and a fall, like a
+/// resolution, if the rule asks.
+pub(crate) fn severity_notice(rule: &Rule, alert: &Alert, severity: Severity) -> Option<Notice> {
+    let previous = Severity::parse(&alert.severity)?;
+    let tell = severity > previous || (severity < previous && rule.notify_on_resolve);
+    (alert.notified && tell).then_some(Notice::SeverityChanged(previous))
 }
 
 /// Tells event sockets about the alert, and its rule's channels `notice`.
@@ -718,8 +731,9 @@ pub async fn device_removed(state: &AppState, device_id: &str) {
     }
 }
 
-/// The email and webhook for a raised or resolved alert. `last` is the
-/// last self-healing attempt, for a notice that self-healing failed.
+/// The email and webhook for an alert that was raised, changed or resolved.
+/// `last` is the last self-healing attempt, for a notice that self-healing
+/// failed.
 fn notification(
     alert: &Alert,
     rule: &Rule,
@@ -728,6 +742,7 @@ fn notification(
     instance_name: &str,
     origin: &str,
 ) -> Notification {
+    let severity = Severity::parse(&alert.severity).unwrap_or(rule.severity);
     let device = match &alert.company_name {
         Some(company) => format!("{} ({company})", alert.device_name),
         None => alert.device_name.clone(),
@@ -736,13 +751,20 @@ fn notification(
         Notice::Resolved => format!("Resolved: {} on {}", alert.rule_name, alert.device_name),
         Notice::Raised => format!(
             "{}: {} on {}",
-            rule.severity.label(),
+            severity.label(),
             alert.rule_name,
             alert.device_name
         ),
+        Notice::SeverityChanged(previous) => format!(
+            "{}: {} on {} (was {})",
+            severity.label(),
+            alert.rule_name,
+            alert.device_name,
+            previous.as_str()
+        ),
         Notice::RemediationFailed => format!(
             "{}: {} on {} (self-healing failed)",
-            rule.severity.label(),
+            severity.label(),
             alert.rule_name,
             alert.device_name
         ),
@@ -759,17 +781,23 @@ fn notification(
             }
         ),
         Notice::Raised => format!(
-            "{instance_name} raised a {} alert on {device}.\n\n",
-            rule.severity.as_str()
+            "{instance_name} raised {} alert on {device}.\n\n",
+            with_article(severity)
+        ),
+        Notice::SeverityChanged(previous) => format!(
+            "The alert \"{}\" on {device} went from {} to {}.\n\n",
+            alert.rule_name,
+            previous.as_str(),
+            severity.as_str()
         ),
         Notice::RemediationFailed => match last.and_then(|last| last.skipped_because()) {
             Some(why) => format!(
-                "{instance_name} raised a {} alert on {device}, and self-healing stopped. {why}.\n\n",
-                rule.severity.as_str(),
+                "{instance_name} raised {} alert on {device}, and self-healing stopped. {why}.\n\n",
+                with_article(severity),
             ),
             None => format!(
-                "{instance_name} raised a {} alert on {device}, and self-healing didn't fix it after {}.\n\n",
-                rule.severity.as_str(),
+                "{instance_name} raised {} alert on {device}, and self-healing didn't fix it after {}.\n\n",
+                with_article(severity),
                 rules::plural(alert.remediation_attempts, "attempt")
             ),
         },
@@ -795,6 +823,9 @@ fn notification(
         "alert".into(),
         serde_json::to_value(alert).unwrap_or(Value::Null),
     );
+    if let Notice::SeverityChanged(previous) = notice {
+        data.insert("previous_severity".into(), previous.as_str().into());
+    }
     if let Some(last) = last.filter(|_| notice == Notice::RemediationFailed) {
         if let Some(why) = last.skipped_because() {
             data.insert("remediation_stopped".into(), Value::String(why.to_owned()));
@@ -809,10 +840,11 @@ fn notification(
             Notice::Raised => "alert.raised",
             Notice::Resolved => "alert.resolved",
             Notice::RemediationFailed => "alert.remediation_failed",
+            Notice::SeverityChanged(_) => "alert.severity_changed",
         },
         summary,
         body,
-        tone: match (notice, rule.severity) {
+        tone: match (notice, severity) {
             (Notice::Resolved, _) => Tone::Resolved,
             (_, Severity::Info) => Tone::Info,
             (_, Severity::Warning) => Tone::Warning,
@@ -824,6 +856,16 @@ fn notification(
         }),
         data,
     }
+}
+
+/// "an info", "a warning" or "a critical".
+fn with_article(severity: Severity) -> String {
+    let article = if severity == Severity::Info {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {}", severity.as_str())
 }
 
 pub fn format_time(unix_ms: i64) -> String {
@@ -933,6 +975,7 @@ async fn check_run(state: &AppState, run_id: &str, now: i64) -> anyhow::Result<(
             rule_id: &rule.id,
             device_id: &run.device_id,
             subject: "",
+            severity: None,
             value,
             detail: &detail,
             script_run_id: Some(run_id),
@@ -1039,6 +1082,7 @@ async fn check_install(state: &AppState, run_id: &str, now: i64) -> anyhow::Resu
             rule_id: &rule.id,
             device_id: &install.device_id,
             subject: "",
+            severity: None,
             value: Some(install.failed as f64),
             detail: &detail,
             script_run_id: None,

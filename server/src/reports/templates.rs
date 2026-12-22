@@ -1,7 +1,7 @@
 //! What each template's sections hold, made from [`super::queries`].
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use meshrmm_protocol_types::SystemInfo;
+use meshrmm_protocol_types::{Severity, SystemInfo};
 
 use super::{
     Template,
@@ -1268,14 +1268,20 @@ async fn alerts(
     for (_, counts) in &resolved_in {
         resolved_total.add(counts);
     }
+    // The severities of each rule's alerts, the most severe first.
+    let mut severities: HashMap<String, Vec<Severity>> = HashMap::new();
     let mut critical = 0;
-    for (rule_id, counts) in &by_rule {
-        if rules
-            .get(rule_id)
-            .is_some_and(|rule| rule.severity == "critical")
-        {
-            critical += counts.alerts;
+    for (rule_id, severity, count) in queries::alert_severities(database, scope, range).await? {
+        let Some(severity) = Severity::parse(&severity) else {
+            continue;
+        };
+        if severity == Severity::Critical {
+            critical += count;
         }
+        severities.entry(rule_id).or_default().push(severity);
+    }
+    for raised in severities.values_mut() {
+        raised.sort_unstable_by(|left, right| right.cmp(left));
     }
     let summary = Section::new("summary", "Summary")
         .figure("Raised", format_count(total.alerts), Tone::warn_if(total.alerts))
@@ -1372,7 +1378,10 @@ async fn alerts(
             Some(count_cells(
                 vec![
                     Cell::from(rule.name.as_str()),
-                    Cell::from(severity_title(&rule.severity)),
+                    Cell::from(severities.get(rule_id).map(|raised| {
+                        let labels = raised.iter().map(|severity| severity.label());
+                        labels.collect::<Vec<_>>().join(", ")
+                    })),
                     Cell::from(condition_label(&rule.condition)),
                 ],
                 counts,
@@ -1435,7 +1444,9 @@ async fn alerts(
             vec![
                 Cell::Int(alert.raised_at),
                 Cell::from(rule.map(|rule| rule.name.clone())),
-                Cell::from(rule.map(|rule| severity_title(&rule.severity))),
+                Cell::from(
+                    Severity::parse(&alert.severity).map(|severity| severity.label().to_owned()),
+                ),
                 Cell::from(
                     names
                         .get(alert.device_id.as_str())
@@ -1465,16 +1476,6 @@ async fn alerts(
         devices_section,
         list_section,
     ])
-}
-
-fn severity_title(severity: &str) -> String {
-    match severity {
-        "info" => "Info",
-        "warning" => "Warning",
-        "critical" => "Critical",
-        other => other,
-    }
-    .to_owned()
 }
 
 fn state_label(state: &str) -> &str {

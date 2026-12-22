@@ -782,6 +782,7 @@ fn monitor_result(rule_id: &str, passing: bool) -> meshrmm_protocol_types::Monit
         monitor_id: rule_id.to_owned(),
         checked_at_unix_ms: now_ms() as u64,
         passing,
+        severity: None,
         failures: u32::from(!passing),
         value: None,
         detail: if passing { "up" } else { "down" }.to_owned(),

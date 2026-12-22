@@ -36,7 +36,10 @@ A rule has a name, a severity (info, warning or critical), a condition, and
 covers every device, the devices of chosen companies, or the devices with
 any (or all) of chosen [tags](devices.md#tags). Its devices are worked out
 each time it is judged, so a device tagged after the rule was saved is
-covered at once. It can be turned off.
+covered at once. It can be turned off. Its alerts have its severity, also
+the open ones after it changes, except those a
+[script check](monitors.md#script-check-exit-codes)'s exit code gave
+another.
 Its condition can't change after it's created.
 
 | Condition | Raises an alert when | Resolves itself when |
@@ -105,6 +108,28 @@ alert also keeps the latest failure's `output`. An acknowledged alert still
 resolves itself when its condition passes. A person can resolve any alert,
 but if its condition still holds the rule raises a new one at the next
 evaluation.
+
+### When the severity changes
+
+A script check's exit code sets how severe its alert is, so an open alert
+can become more or less severe with each check. It stays one alert, with the
+severity, sentence and output of the latest failure; the website, its
+filters and counts follow it.
+
+- **More severe** (a warning becomes critical): the rule's channels hear of
+  it as `alert.severity_changed`. If someone had acknowledged the alert, it
+  is open again, since what they took on has got worse.
+- **Less severe** (critical becomes a warning): the channels hear only if
+  the rule also notifies when alerts resolve, as this is good news too. An
+  acknowledged alert stays so.
+- **The same severity**, even with another exit code, notifies nobody.
+- **A check that passes** resolves the alert, whatever its severity was. It
+  keeps the last one, which [reports](reports.md) count it by.
+
+Channels that haven't heard of the alert, because the rule waits for
+self-healing to fail, don't hear of the change either; the later notice has
+the severity of that time. Changing a rule's own severity changes its open
+alerts without notifying, as for any rule.
 
 Resolved alerts are kept for 90 days (`alerts::RESOLVED_RETENTION_MS`), then
 the maintenance task deletes them.
@@ -212,8 +237,10 @@ to 1,024 characters, Discord to 4,096), so longer details are cut short with
 an ellipsis.
 
 A rule notifies its chosen channels when it raises an alert, or only once
-its self-healing has failed if it says so, and also when the alert is
-resolved if the rule says so and its channels heard about the alert. An
+its self-healing has failed if it says so, when the alert
+[becomes more severe](#when-the-severity-changes), and also when the alert
+is resolved or becomes less severe if the rule says so and its channels
+heard about the alert. An
 [automation policy](automation.md#failure-notifications) notifies its
 channels when one of its jobs finishes with failures. A failed webhook or
 service delivery (no answer, a 5xx, 408 or 429) is tried again after 10
@@ -240,12 +267,25 @@ A webhook's body:
 }
 ```
 
-`event` is `alert.raised`, `alert.resolved`, `alert.remediation_failed` or
-`test`, and is also in the
+`event` is `alert.raised`, `alert.severity_changed`, `alert.resolved`,
+`alert.remediation_failed` or `test`, and is also in the
 `X-MeshRMM-Event` header, as `delivery_id` is in `X-MeshRMM-Delivery`. `text`
 repeats the summary for chat services that show that field, such as
 Mattermost's incoming webhooks. `url` is where to see more in the website:
 the device's alerts, or a failed job.
+
+An `alert.severity_changed` also carries the severity the alert had, as
+`previous_severity`; the alert's own is the new one, which sets the color or
+priority in the services too.
+
+```json
+{
+  "event": "alert.severity_changed",
+  "summary": "Critical: Disk health on FILESRV-01 (was warning)",
+  "alert": { "id": "…", "rule_name": "Disk health", "severity": "critical", "condition": "script_check", "value": 2.0, "…": "…" },
+  "previous_severity": "warning"
+}
+```
 
 An `alert.remediation_failed` also carries the alert's last self-healing
 attempt as `last_attempt` (how it ended in `status`, `detail` and

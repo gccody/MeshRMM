@@ -1113,6 +1113,9 @@ CREATE TABLE alerts (
   device_id TEXT NOT NULL,
   subject TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'acknowledged', 'resolved')),
+  -- What a script check's latest exit code stands for; NULL for the rule's
+  -- own severity, as every other alert has.
+  severity TEXT CHECK (severity IS NULL OR severity IN ('info', 'warning', 'critical')),
   -- What tripped the rule: a percentage, gigabytes or minutes, and in words.
   value DOUBLE PRECISION,
   detail TEXT NOT NULL,
@@ -1647,6 +1650,9 @@ CREATE TABLE monitor_states (
   checked_at BIGINT NOT NULL,
   received_at BIGINT NOT NULL,
   passing BOOLEAN NOT NULL,
+  -- What a script check's exit code stands for; NULL when it passed, or
+  -- failed with the rule's own severity.
+  severity TEXT CHECK (severity IS NULL OR severity IN ('info', 'warning', 'critical')),
   -- Failed checks in a row, counting the latest.
   failures BIGINT NOT NULL,
   value DOUBLE PRECISION,

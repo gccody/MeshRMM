@@ -151,6 +151,7 @@ async fn check(state: &AppState, run_id: &str, now: i64) -> anyhow::Result<()> {
                 rule_id: &rule.id,
                 device_id: &run.device_id,
                 subject,
+                severity: None,
                 value: Some(run.failed as f64),
                 detail,
                 script_run_id: None,

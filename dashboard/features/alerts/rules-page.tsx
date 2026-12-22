@@ -7,7 +7,7 @@ import { useWorkspace } from "../workspace/workspace-context";
 import { useCompanies, useTags } from "../agents/use-devices";
 import { deleteRule, fetchChannels, fetchRules } from "./alerts-api";
 import { SeverityBadge } from "./alert-table";
-import { type AlertRule, type ChannelList, scopeLabel } from "./model";
+import { type AlertRule, type ChannelList, ruleSeverities, scopeLabel } from "./model";
 import { RuleEditor } from "./rule-editor";
 
 const byName = (left: AlertRule, right: AlertRule) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
@@ -103,7 +103,7 @@ export function RulesPage() {
                     {rule.remediation_description && <span>Self-healing: {rule.remediation_description}{rule.owner ? `, with ${rule.owner}’s access` : ""}</span>}
                     {rule.problem && <span className="form-error"><CircleAlert size={14} aria-hidden="true" /> {rule.problem}</span>}
                   </td>
-                  <td><SeverityBadge severity={rule.severity} /></td>
+                  <td><div className="rule-severities">{ruleSeverities(rule).map((severity) => <SeverityBadge key={severity} severity={severity} />)}</div></td>
                   <td>{scopeLabel(rule, companyNames, tags)}</td>
                   <td>{notifies(rule)}{rule.channel_ids.length > 0 && rule.notify_when === "remediation_failed" && <span>Only if self-healing fails</span>}{rule.channel_ids.length > 0 && rule.notify_on_resolve && <span>Also when resolved</span>}</td>
                   <td className="row-actions">

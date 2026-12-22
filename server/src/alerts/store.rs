@@ -87,7 +87,10 @@ pub struct Alert {
     pub id: String,
     pub rule_id: String,
     pub rule_name: String,
+    /// What a script check's latest exit code stands for, else the rule's.
     pub severity: String,
+    #[serde(skip)]
+    pub rule_severity: String,
     pub condition: String,
     pub device_id: String,
     pub device_name: String,
@@ -121,6 +124,15 @@ pub struct Alert {
     pub resolution: Option<String>,
 }
 
+/// An alert's own severity, else its rule's.
+pub fn severity() -> sea_query::SimpleExpr {
+    Func::coalesce([
+        Expr::col((Alerts::Table, Alerts::Severity)),
+        Expr::col((AlertRules::Table, AlertRules::Severity)),
+    ])
+    .into()
+}
+
 fn select() -> sea_query::SelectStatement {
     Query::select()
         .column((Alerts::Table, Alerts::Id))
@@ -129,7 +141,11 @@ fn select() -> sea_query::SelectStatement {
             Expr::col((AlertRules::Table, AlertRules::Name)),
             "rule_name",
         )
-        .column((AlertRules::Table, AlertRules::Severity))
+        .expr_as(severity(), "severity")
+        .expr_as(
+            Expr::col((AlertRules::Table, AlertRules::Severity)),
+            "rule_severity",
+        )
         .column((AlertRules::Table, AlertRules::Condition))
         .column((Alerts::Table, Alerts::DeviceId))
         .expr_as(Expr::col((Agents::Table, Agents::Name)), "device_name")
@@ -218,9 +234,8 @@ pub async fn list(
                 .is_in(filter.states.iter().map(|state| state.as_str())),
         );
     }
-    if let Some(severity) = filter.severity {
-        select
-            .and_where(Expr::col((AlertRules::Table, AlertRules::Severity)).eq(severity.as_str()));
+    if let Some(wanted) = filter.severity {
+        select.and_where(severity().eq(wanted.as_str()));
     }
     match &filter.company_id {
         Some(Some(company_id)) => {
@@ -280,7 +295,7 @@ pub async fn counts_within(
         .fetch_all(
             &select
                 .column((Alerts::Table, Alerts::State))
-                .column((AlertRules::Table, AlertRules::Severity))
+                .expr(severity())
                 .expr(Func::count(Expr::col((Alerts::Table, Alerts::Id))))
                 .from(Alerts::Table)
                 .inner_join(
@@ -290,7 +305,7 @@ pub async fn counts_within(
                 )
                 .and_where(Expr::col((Alerts::Table, Alerts::State)).ne(State::Resolved.as_str()))
                 .group_by_col((Alerts::Table, Alerts::State))
-                .group_by_col((AlertRules::Table, AlertRules::Severity))
+                .add_group_by([severity()])
                 .to_owned(),
         )
         .await?;
@@ -343,6 +358,9 @@ pub struct Raise<'a> {
     pub rule_id: &'a str,
     pub device_id: &'a str,
     pub subject: &'a str,
+    /// What a script check's exit code stands for; `None` for the rule's
+    /// severity.
+    pub severity: Option<Severity>,
     pub value: Option<f64>,
     pub detail: &'a str,
     pub script_run_id: Option<&'a str>,
@@ -369,6 +387,7 @@ pub async fn raise(
                     Alerts::DeviceId,
                     Alerts::Subject,
                     Alerts::State,
+                    Alerts::Severity,
                     Alerts::Value,
                     Alerts::Detail,
                     Alerts::ScriptRunId,
@@ -383,6 +402,7 @@ pub async fn raise(
                     raise.device_id.into(),
                     raise.subject.into(),
                     State::Open.as_str().into(),
+                    raise.severity.map(Severity::as_str).into(),
                     raise.value.into(),
                     raise.detail.into(),
                     raise.script_run_id.into(),
@@ -487,30 +507,35 @@ pub async fn unresolved_of_rules(
         .await
 }
 
-/// Makes an unresolved alert describe the latest failed check, without
-/// counting another occurrence. Returns whether it was unresolved.
+/// Makes an unresolved alert describe the latest failed check (`latest`),
+/// without counting another occurrence, and opens it again if someone
+/// acknowledged it and `reopen` says that no longer holds. Returns whether
+/// it was unresolved.
 pub async fn refresh(
     executor: &mut impl Executor,
     id: &str,
-    value: Option<f64>,
-    detail: &str,
-    output: &str,
+    latest: &Raise<'_>,
+    reopen: bool,
     now: i64,
 ) -> db::Result<bool> {
-    let updated = executor
-        .execute(
-            &Query::update()
-                .table(Alerts::Table)
-                .value(Alerts::Value, value)
-                .value(Alerts::Detail, detail)
-                .value(Alerts::Output, output)
-                .value(Alerts::LastOccurredAt, now)
-                .and_where(Expr::col(Alerts::Id).eq(id))
-                .and_where(Expr::col(Alerts::State).ne(State::Resolved.as_str()))
-                .to_owned(),
-        )
-        .await?;
-    Ok(updated == 1)
+    let mut update = Query::update();
+    update
+        .table(Alerts::Table)
+        .value(Alerts::Severity, latest.severity.map(Severity::as_str))
+        .value(Alerts::Value, latest.value)
+        .value(Alerts::Detail, latest.detail)
+        .value(Alerts::Output, latest.output)
+        .value(Alerts::LastOccurredAt, now)
+        .and_where(Expr::col(Alerts::Id).eq(id))
+        .and_where(Expr::col(Alerts::State).ne(State::Resolved.as_str()));
+    if reopen {
+        update
+            .value(Alerts::State, State::Open.as_str())
+            .value(Alerts::AcknowledgedAt, Option::<i64>::None)
+            .value(Alerts::AcknowledgedByUserId, Option::<String>::None)
+            .value(Alerts::AcknowledgedByLabel, Option::<String>::None);
+    }
+    Ok(executor.execute(&update).await? == 1)
 }
 
 /// Records that the rule's channels were told about the alert. Returns

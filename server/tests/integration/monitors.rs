@@ -10,6 +10,7 @@ use common::{
 };
 use meshrmm_protocol_types::{
     AgentCommand, MonitorActionResult, MonitorCheck, MonitorResult, RemediationAction, RunAs,
+    Severity,
 };
 use meshrmm_server::{
     alerts, monitors,
@@ -105,6 +106,7 @@ fn result(rule_id: &str, passing: bool, failures: u32, detail: &str) -> MonitorR
         monitor_id: rule_id.to_owned(),
         checked_at_unix_ms: now_ms() as u64,
         passing,
+        severity: None,
         failures,
         value: None,
         detail: detail.to_owned(),
@@ -350,7 +352,7 @@ async fn monitors_follow_their_targets_and_platforms() {
         .await;
         assert_eq!(
             check["description"],
-            "\u{201c}Backups fresh\u{201d} fails or times out"
+            "\u{201c}Backups fresh\u{201d} fails or times out (exit codes: 1 warning; 2 critical)"
         );
         assert_eq!(
             check["monitor"]["check"].get("body"),
@@ -2479,6 +2481,298 @@ async fn a_reconnecting_agent_is_told_what_the_server_holds() {
         );
         assert_eq!(greeting_cost(&app, &device).await, (0, 0), "{name}");
         drop(socket);
+        app.finish().await;
+    }
+}
+
+/// A script check with a rule severity of `severity`, whose exit code 10 is
+/// info besides the usual 1 and 2.
+fn script_rule(name: &str, severity: &str, script: &str, extra: Value) -> Value {
+    let mut rule = json!({
+        "name": name, "severity": severity, "condition": "script_check",
+        "monitor": {
+            "interval_seconds": 60, "timeout_seconds": 30,
+            "check": {
+                "kind": "script_check", "script_id": script, "run_as": "system",
+                "exit_codes": { "info": [10], "warning": [1], "critical": [2] },
+            },
+        },
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        rule[key] = value.clone();
+    }
+    rule
+}
+
+/// A failed script check as the Agent reports it: the exit code's severity,
+/// or none for the rule's.
+fn exited(rule_id: &str, failures: u32, severity: Option<Severity>, detail: &str) -> MonitorResult {
+    MonitorResult {
+        severity,
+        ..result(rule_id, false, failures, detail)
+    }
+}
+
+#[tokio::test]
+async fn a_script_checks_exit_code_sets_its_alerts_severity() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll_on(&mut admin, "Web", "linux").await;
+        let device = agent.device_id.as_str();
+        let mut connection = app.state.agents.connect(device);
+        let mut hook = Webhook::start().await;
+        let channel = create_webhook(&mut admin, &hook.url).await;
+        let script = create_script(&mut admin, "Disk health", true).await;
+
+        // Without a mapping a rule gets the usual one, and says so.
+        let usual = create_rule(
+            &mut admin,
+            json!({
+                "name": "Usual", "severity": "info", "condition": "script_check", "enabled": false,
+                "monitor": { "check": { "kind": "script_check", "script_id": script, "run_as": "system" } },
+            }),
+        )
+        .await;
+        assert_eq!(
+            usual["monitor"]["check"]["exit_codes"],
+            json!({ "ok": [], "info": [], "warning": [1], "critical": [2] }),
+            "{name}"
+        );
+        assert_eq!(
+            usual["description"],
+            "\u{201c}Disk health\u{201d} fails or times out (exit codes: 1 warning; 2 critical)"
+        );
+        // A code means one thing, 0 passes, and severities are the alerts'.
+        for exit_codes in [
+            json!({ "warning": [3], "critical": [3] }),
+            json!({ "critical": [0] }),
+            json!({ "error": [1] }),
+            json!({ "warning": ["1"] }),
+        ] {
+            let mut rule = script_rule("Wrong", "warning", &script, json!({}));
+            rule["monitor"]["check"]["exit_codes"] = exit_codes.clone();
+            let refused = admin.post("/v1/alert-rules", rule).await;
+            assert!(refused.status.is_client_error(), "{name}: {exit_codes}");
+        }
+
+        let rule = create_rule(
+            &mut admin,
+            script_rule(
+                "Disk",
+                "critical",
+                &script,
+                json!({ "channel_ids": [channel] }),
+            ),
+        )
+        .await;
+        let rule_id = rule["id"].as_str().unwrap().to_owned();
+        monitors::sync(&app.state).await.unwrap();
+        let sent = loop {
+            if let AgentCommand::SetMonitors { monitors, .. } =
+                common::next_command(&mut connection).await.unwrap()
+                && let Some(monitor) = monitors.into_iter().find(|monitor| monitor.id == rule_id)
+            {
+                break monitor;
+            }
+        };
+        assert!(
+            matches!(&sent.check, MonitorCheck::ScriptCheck { exit_codes, .. } if exit_codes.info == [10]),
+            "{name}: the Agent judges the exit code"
+        );
+
+        let report = async |result: MonitorResult| {
+            monitors::reported(&app.state, device, vec![result]).await;
+        };
+        let monitors_path = format!("/v1/agents/{device}/monitors");
+
+        // An info result raises an info alert.
+        report(exited(&rule_id, 1, Some(Severity::Info), "code 10")).await;
+        let open = alerts_until(&mut admin, "?severity=info", 1).await;
+        let alert_id = open[0]["id"].as_str().unwrap().to_owned();
+        assert!(
+            alerts_until(&mut admin, "?severity=critical", 0)
+                .await
+                .is_empty()
+        );
+        let raised = hook.next().await;
+        assert_eq!(raised["event"], "alert.raised");
+        assert_eq!(raised["summary"], "Info: Disk on Web", "{name}");
+        assert_eq!(raised["alert"]["severity"], "info");
+        let counts = admin.get("/v1/alerts/counts").await.body;
+        assert_eq!(
+            (&counts["open_info"], &counts["open_critical"]),
+            (&json!(1), &json!(0))
+        );
+        let listed = admin.get(&monitors_path).await.body;
+        let monitor = alert_of(listed.as_array().unwrap(), &rule_id);
+        assert_eq!(monitor["severity"], "critical", "the rule's own");
+        assert_eq!(monitor["state"]["severity"], "info");
+
+        // Someone takes it on; it getting worse opens the same alert again
+        // and tells the channels.
+        let path = format!("/v1/alerts/{alert_id}/acknowledge");
+        assert_eq!(admin.post(&path, json!({})).await.status, StatusCode::OK);
+        report(exited(&rule_id, 2, Some(Severity::Warning), "code 1")).await;
+        let open = alerts_until(&mut admin, "?state=open", 1).await;
+        assert_eq!(open[0]["id"], alert_id.as_str(), "{name}: no second alert");
+        assert_eq!(open[0]["severity"], "warning");
+        assert_eq!(open[0]["detail"], "code 1");
+        assert_eq!(open[0]["acknowledged_by"], Value::Null);
+        assert_eq!(open[0].get("rule_severity"), None);
+        let changed = hook.next().await;
+        assert_eq!(changed["event"], "alert.severity_changed");
+        assert_eq!(changed["summary"], "Warning: Disk on Web (was info)");
+        assert_eq!(changed["previous_severity"], "info");
+        assert_eq!(changed["alert"]["severity"], "warning");
+
+        // The same severity again says nothing, whatever the code.
+        report(exited(&rule_id, 3, Some(Severity::Warning), "code 5")).await;
+        hook.quiet().await;
+        assert_eq!(admin.post(&path, json!({})).await.status, StatusCode::OK);
+
+        // A timeout has no code, so it takes the rule's severity.
+        report(exited(&rule_id, 4, None, "timed out")).await;
+        assert_eq!(
+            hook.next().await["summary"],
+            "Critical: Disk on Web (was warning)"
+        );
+        let open = alerts_until(&mut admin, "?severity=critical&state=open", 1).await;
+        assert_eq!(open[0]["detail"], "timed out");
+        // The code for critical is as severe: nothing changes.
+        report(exited(&rule_id, 5, Some(Severity::Critical), "code 2")).await;
+        hook.quiet().await;
+        let states = admin
+            .get(&format!("/v1/monitor-states?rule={rule_id}"))
+            .await
+            .body;
+        assert_eq!(states["states"][0]["severity"], "critical");
+
+        // Getting less severe is good news, which this rule doesn't send,
+        // and leaves an acknowledgement as it was.
+        assert_eq!(admin.post(&path, json!({})).await.status, StatusCode::OK);
+        report(exited(&rule_id, 6, Some(Severity::Warning), "code 1")).await;
+        let open = alerts_until(&mut admin, "?state=acknowledged", 1).await;
+        assert_eq!(open[0]["severity"], "warning", "{name}");
+        hook.quiet().await;
+
+        // Passing resolves it, and its severity stays on it.
+        report(result(&rule_id, true, 0, "code 0")).await;
+        let resolved = alerts_until(&mut admin, "?state=resolved", 1).await;
+        assert_eq!(resolved[0]["id"], alert_id.as_str());
+        assert_eq!(resolved[0]["severity"], "warning");
+        hook.quiet().await;
+        let listed = admin.get(&monitors_path).await.body;
+        let monitor = alert_of(listed.as_array().unwrap(), &rule_id);
+        assert_eq!(monitor["state"]["severity"], Value::Null);
+
+        // A rule that notifies of resolutions tells of falls too.
+        let mut both = script_rule(
+            "Disk",
+            "critical",
+            &script,
+            json!({ "channel_ids": [channel], "notify_on_resolve": true }),
+        );
+        both["monitor"]["failures"] = 2.into();
+        let saved = admin.put(&format!("/v1/alert-rules/{rule_id}"), both).await;
+        assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
+        // Failures of any severity count towards the threshold, and the
+        // alert has the latest's.
+        report(exited(&rule_id, 1, Some(Severity::Critical), "code 2")).await;
+        assert!(alerts_until(&mut admin, "", 0).await.is_empty(), "{name}");
+        report(exited(&rule_id, 2, Some(Severity::Info), "code 10")).await;
+        assert_eq!(hook.next().await["summary"], "Info: Disk on Web");
+        // An alert already open follows a check that failed once, such as
+        // the first after the Agent restarted.
+        report(exited(&rule_id, 1, Some(Severity::Critical), "code 2")).await;
+        assert_eq!(
+            hook.next().await["summary"],
+            "Critical: Disk on Web (was info)"
+        );
+        report(exited(&rule_id, 2, Some(Severity::Warning), "code 1")).await;
+        let changed = hook.next().await;
+        assert_eq!(changed["summary"], "Warning: Disk on Web (was critical)");
+        assert_eq!(changed["previous_severity"], "critical");
+        report(result(&rule_id, true, 0, "code 0")).await;
+        assert_eq!(hook.next().await["event"], "alert.resolved");
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn only_exit_codes_set_a_severity_and_quiet_rules_stay_quiet() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll_on(&mut admin, "Web", "linux").await;
+        let device = agent.device_id.as_str();
+        let mut connection = app.state.agents.connect(device);
+        let mut hook = Webhook::start().await;
+        let channel = create_webhook(&mut admin, &hook.url).await;
+        let script = create_script(&mut admin, "Disk health", true).await;
+
+        // Another check's alert has its rule's severity, whatever an Agent
+        // claims, and follows the rule.
+        let service = create_rule(&mut admin, service_rule("Web server", json!({}))).await;
+        let service_id = service["id"].as_str().unwrap().to_owned();
+        monitors::reported(
+            &app.state,
+            device,
+            vec![exited(&service_id, 1, Some(Severity::Info), "down")],
+        )
+        .await;
+        let open = alerts_until(&mut admin, "?severity=critical", 1).await;
+        assert_eq!(open[0]["rule_id"], service_id.as_str(), "{name}");
+        let saved = admin
+            .put(
+                &format!("/v1/alert-rules/{service_id}"),
+                service_rule("Web server", json!({ "severity": "warning" })),
+            )
+            .await;
+        assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
+        alerts_until(&mut admin, "?severity=warning", 1).await;
+
+        // A rule that tells its channels only once self-healing failed says
+        // nothing of a change before, and then has the latest severity.
+        let quiet = create_rule(
+            &mut admin,
+            script_rule(
+                "Disk",
+                "warning",
+                &script,
+                json!({
+                    "channel_ids": [channel], "notify_when": "remediation_failed",
+                    "remediation": { "action": "script", "script_id": script, "attempts": 1, "retry_minutes": 1 },
+                }),
+            ),
+        )
+        .await;
+        let quiet_id = quiet["id"].as_str().unwrap().to_owned();
+        let report = async |result: MonitorResult| {
+            monitors::reported(&app.state, device, vec![result]).await;
+        };
+        report(exited(&quiet_id, 1, Some(Severity::Info), "code 10")).await;
+        let run = match next_action(&mut connection).await {
+            AgentCommand::RunScript { run } => run,
+            other => panic!("expected a script run, got {other:?}"),
+        };
+        report(exited(&quiet_id, 2, Some(Severity::Critical), "code 2")).await;
+        hook.quiet().await;
+        // The change starts no other attempt.
+        no_action(&mut connection).await;
+        alerts::evaluate(&app.state, now_ms() + 10 * MINUTE_MS)
+            .await
+            .unwrap();
+        alerts::evaluate(&app.state, now_ms() + 20 * MINUTE_MS)
+            .await
+            .unwrap();
+        assert!(!run.run_id.is_empty());
+        let failed = hook.next().await;
+        assert_eq!(failed["event"], "alert.remediation_failed", "{failed}");
+        assert_eq!(
+            failed["summary"],
+            "Critical: Disk on Web (self-healing failed)"
+        );
         app.finish().await;
     }
 }

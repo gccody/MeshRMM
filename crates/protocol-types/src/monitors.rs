@@ -48,6 +48,8 @@ pub const MAX_MONITOR_URL_CHARS: usize = 2048;
 pub const MAX_EVENT_IDS: usize = 32;
 /// The most days ahead a certificate check looks.
 pub const MAX_CERTIFICATE_DAYS: u32 = 365;
+/// The most exit codes a script check gives a severity or lets pass.
+pub const MAX_EXIT_CODES: usize = 256;
 /// The longest a process's load must last before it counts.
 pub const MAX_PROCESS_MINUTES: u32 = 24 * 60;
 pub const MAX_PROCESS_MEGABYTES: u64 = 1024 * 1024;
@@ -154,6 +156,130 @@ impl EventLevel {
     }
 }
 
+/// How severe an alert is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Warning,
+    Critical,
+}
+
+impl Severity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Critical => "critical",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "info" => Some(Self::Info),
+            "warning" => Some(Self::Warning),
+            "critical" => Some(Self::Critical),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Info => "Info",
+            Self::Warning => "Warning",
+            Self::Critical => "Critical",
+        }
+    }
+}
+
+/// What a script check's exit codes mean. 0 always passes and isn't listed.
+/// A code that isn't listed fails with the rule's own severity, as a script
+/// that times out, is stopped by a signal or can't run does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExitCodes {
+    /// Codes besides 0 that pass.
+    #[serde(default)]
+    pub ok: Vec<i32>,
+    #[serde(default)]
+    pub info: Vec<i32>,
+    #[serde(default)]
+    pub warning: Vec<i32>,
+    #[serde(default)]
+    pub critical: Vec<i32>,
+}
+
+/// The codes monitoring plugins (Nagios, Icinga, Checkmk) exit with: 1 for
+/// a warning and 2 for critical.
+impl Default for ExitCodes {
+    fn default() -> Self {
+        Self {
+            ok: Vec::new(),
+            info: Vec::new(),
+            warning: vec![1],
+            critical: vec![2],
+        }
+    }
+}
+
+/// What a script's exit code says of its check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitVerdict {
+    Passes,
+    /// With this severity, or the rule's own.
+    Fails(Option<Severity>),
+}
+
+impl ExitCodes {
+    pub fn judge(&self, code: i32) -> ExitVerdict {
+        if code == 0 || self.ok.contains(&code) {
+            ExitVerdict::Passes
+        } else {
+            ExitVerdict::Fails(
+                self.by_severity()
+                    .into_iter()
+                    .find(|(_, codes)| codes.contains(&code))
+                    .map(|(severity, _)| severity),
+            )
+        }
+    }
+
+    /// The codes of each severity, the least severe first.
+    pub fn by_severity(&self) -> [(Severity, &[i32]); 3] {
+        [
+            (Severity::Info, &self.info),
+            (Severity::Warning, &self.warning),
+            (Severity::Critical, &self.critical),
+        ]
+    }
+
+    /// Sorts the codes, and checks that each has one meaning.
+    fn validate(&mut self) -> Result<(), String> {
+        let mut meanings = std::collections::HashMap::new();
+        for (meaning, codes) in [
+            ("ok", &mut self.ok),
+            ("info", &mut self.info),
+            ("warning", &mut self.warning),
+            ("critical", &mut self.critical),
+        ] {
+            codes.sort_unstable();
+            codes.dedup();
+            for code in codes {
+                if *code == 0 {
+                    return Err("exit code 0 always passes, so don't list it".into());
+                }
+                if let Some(other) = meanings.insert(*code, meaning) {
+                    return Err(format!("exit code {code} is both {other} and {meaning}"));
+                }
+            }
+        }
+        if meanings.len() > MAX_EXIT_CODES {
+            return Err(format!("list at most {MAX_EXIT_CODES} exit codes"));
+        }
+        Ok(())
+    }
+}
+
 /// What a monitor checks. Its kind is its alert rule's condition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -217,14 +343,17 @@ pub enum MonitorCheck {
         port: u16,
         days: u32,
     },
-    /// A shared toolbox script exits with 0 within the timeout. The rule
-    /// keeps `script_id` and the values it gives the script's `parameters`;
+    /// A shared toolbox script exits within the timeout with a code that
+    /// passes ([`ExitCodes`]). The rule keeps `script_id`, `exit_codes` and
+    /// the values it gives the script's `parameters`;
     /// the server fills in the script's `language` and `body`, and the
     /// parameter values checked against the script with its defaults
     /// (`values`), when it sends the monitor.
     ScriptCheck {
         script_id: String,
         run_as: RunAs,
+        #[serde(default)]
+        exit_codes: ExitCodes,
         #[serde(default, skip_serializing_if = "crate::ParameterValues::is_empty")]
         parameters: crate::ParameterValues,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,7 +517,11 @@ impl MonitorCheck {
                 }
                 Ok(())
             }
-            Self::ScriptCheck { script_id, .. } => {
+            Self::ScriptCheck {
+                script_id,
+                exit_codes,
+                ..
+            } => {
                 if script_id.is_empty()
                     || script_id.len() > 64
                     || !script_id
@@ -397,7 +530,7 @@ impl MonitorCheck {
                 {
                     return Err("choose a script".into());
                 }
-                Ok(())
+                exit_codes.validate()
             }
         }
     }
@@ -537,7 +670,13 @@ pub struct MonitorResult {
     pub monitor_id: String,
     pub checked_at_unix_ms: u64,
     pub passing: bool,
-    /// Consecutive failed checks, counting this one; 0 when it passed.
+    /// The severity a script check's exit code stands for. `None` when it
+    /// passed, or failed with the rule's own severity, as every other check
+    /// does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
+    /// Consecutive failed checks of any severity, counting this one; 0 when
+    /// it passed.
     pub failures: u32,
     /// What was measured: milliseconds for network checks, days left for a
     /// certificate, a percentage or megabytes for a process, matching events
@@ -559,6 +698,8 @@ pub struct KnownMonitorResult {
     pub monitor_id: String,
     pub checked_at_unix_ms: u64,
     pub passing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
     pub failures: u32,
 }
 
@@ -634,6 +775,7 @@ mod tests {
         let script = MonitorCheck::ScriptCheck {
             script_id: "s".into(),
             run_as: RunAs::System,
+            exit_codes: ExitCodes::default(),
             parameters: crate::ParameterValues::new(),
             language: None,
             body: String::new(),
@@ -641,7 +783,16 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(&script).unwrap(),
-            serde_json::json!({ "kind": "script_check", "script_id": "s", "run_as": "system" })
+            serde_json::json!({
+                "kind": "script_check",
+                "script_id": "s",
+                "run_as": "system",
+                "exit_codes": { "ok": [], "info": [], "warning": [1], "critical": [2] },
+            })
+        );
+        assert_eq!(
+            check(r#"{"kind":"script_check","script_id":"s","run_as":"system"}"#),
+            script
         );
         assert!(!script.runs_on(DevicePlatform::Windows));
     }
@@ -754,6 +905,47 @@ mod tests {
             check(r#"{"kind":"certificate","host":"x","days":0}"#)
                 .validate()
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn exit_codes_pass_or_fail_with_a_severity() {
+        use ExitVerdict::{Fails, Passes};
+        let usual = ExitCodes::default();
+        assert_eq!(usual.judge(0), Passes);
+        assert_eq!(usual.judge(1), Fails(Some(Severity::Warning)));
+        assert_eq!(usual.judge(2), Fails(Some(Severity::Critical)));
+        assert_eq!(usual.judge(3), Fails(None));
+        assert_eq!(usual.judge(-1_073_741_819), Fails(None));
+
+        let codes = |codes: &str| {
+            let mut check = check(&format!(
+                r#"{{"kind":"script_check","script_id":"s","run_as":"system","exit_codes":{codes}}}"#
+            ));
+            check.validate().map(|()| match check {
+                MonitorCheck::ScriptCheck { exit_codes, .. } => exit_codes,
+                _ => unreachable!(),
+            })
+        };
+        // A severity left out has no codes, rather than the usual ones.
+        let robocopy = codes(r#"{"ok":[3,1,2,1],"critical":[16,-1]}"#).unwrap();
+        assert_eq!(robocopy.ok, [1, 2, 3]);
+        assert_eq!(robocopy.critical, [-1, 16]);
+        assert_eq!(robocopy.judge(1), Passes);
+        assert_eq!(robocopy.judge(-1), Fails(Some(Severity::Critical)));
+        assert_eq!(robocopy.judge(8), Fails(None));
+        assert_eq!(codes("{}").unwrap().judge(1), Fails(None));
+
+        assert_eq!(
+            codes(r#"{"warning":[4],"critical":[2,4]}"#).unwrap_err(),
+            "exit code 4 is both warning and critical"
+        );
+        assert!(codes(r#"{"warning":[0]}"#).is_err(), "0 always passes");
+        let many = (1..=257).collect::<Vec<i32>>();
+        assert!(codes(&format!(r#"{{"info":{many:?}}}"#)).is_err());
+        assert!(
+            serde_json::from_str::<ExitCodes>(r#"{"error":[1]}"#).is_err(),
+            "no other severities"
         );
     }
 

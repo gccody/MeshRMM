@@ -2,8 +2,8 @@
 use std::time::Duration;
 
 use meshrmm_protocol::{
-    MAX_MONITOR_OUTPUT_BYTES, MonitorCheck, ProcessAlert, RemediationAction, RunAs, ScriptLanguage,
-    ScriptRunRequest, ScriptRunStatus,
+    ExitCodes, ExitVerdict, MAX_MONITOR_OUTPUT_BYTES, MonitorCheck, ProcessAlert,
+    RemediationAction, RunAs, ScriptLanguage, ScriptRunReport, ScriptRunRequest, ScriptRunStatus,
 };
 
 use super::parse::{self, EventFilter, LogEvent, LogRead, LogWindow, ProcessSample, ServiceStatus};
@@ -62,11 +62,12 @@ pub(super) fn run(check: &MonitorCheck, context: &Context, memory: &mut Memory) 
         }
         MonitorCheck::ScriptCheck {
             run_as,
+            exit_codes,
             language,
             body,
             values,
             ..
-        } => script(*language, body, values, *run_as, context),
+        } => script(*language, body, values, *run_as, exit_codes, context),
     }
 }
 
@@ -410,6 +411,7 @@ fn script(
     body: &str,
     parameters: &[meshrmm_protocol::ScriptParameterValue],
     run_as: RunAs,
+    exit_codes: &ExitCodes,
     context: &Context,
 ) -> Outcome {
     let Some(language) = language else {
@@ -425,7 +427,16 @@ fn script(
         parameters: parameters.to_vec(),
         device: None,
     };
-    let report = crate::remote::toolbox::run_check(context.mode, &run);
+    judge_script(
+        crate::remote::toolbox::run_check(context.mode, &run),
+        exit_codes,
+    )
+}
+
+/// Passes or fails, with a severity, as `exit_codes` says of the code the
+/// script exited with. A script that timed out, was stopped by a signal or
+/// couldn't run has no code of its own, and fails with the rule's severity.
+pub(super) fn judge_script(report: ScriptRunReport, exit_codes: &ExitCodes) -> Outcome {
     let mut output = report.stdout;
     if !report.stderr.is_empty() {
         if !output.is_empty() && !output.ends_with('\n') {
@@ -433,27 +444,32 @@ fn script(
         }
         output.push_str(&report.stderr);
     }
-    let outcome = match (report.status, report.exit_code) {
-        (ScriptRunStatus::Completed, Some(0)) => Outcome::passing(format!(
-            "The script exited with code 0 as {}.",
+    match (report.status, report.exit_code) {
+        (ScriptRunStatus::Completed, Some(code)) => {
+            let verdict = exit_codes.judge(code);
+            let mut outcome = Outcome::when(
+                verdict == ExitVerdict::Passes,
+                format!("The script exited with code {code} as {}.", report.ran_as),
+            )
+            .value(code.into());
+            if let ExitVerdict::Fails(severity) = verdict {
+                outcome.severity = severity;
+            }
+            outcome
+        }
+        (ScriptRunStatus::Completed, None) => Outcome::failing(format!(
+            "A signal stopped the script, which ran as {}.",
             report.ran_as
         )),
-        (ScriptRunStatus::Completed, Some(code)) => Outcome::failing(format!(
-            "The script exited with code {code} as {}.",
-            report.ran_as
-        )),
+        // Windows gives a script stopped at its time limit an exit code,
+        // which isn't the script's.
         _ => Outcome::failing(
             report
                 .error
                 .unwrap_or_else(|| "The script didn't finish.".to_owned()),
         ),
-    };
-    let value = report.exit_code.map(f64::from);
-    let outcome = outcome.output(output);
-    match value {
-        Some(value) => outcome.value(value),
-        None => outcome,
     }
+    .output(output)
 }
 
 /// How long a restarted service must keep running for the restart to count.
@@ -510,7 +526,7 @@ pub(super) fn act(action: &RemediationAction) -> anyhow::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use meshrmm_protocol::EventLevel;
+    use meshrmm_protocol::{EventLevel, Severity};
 
     use super::*;
 
@@ -521,6 +537,74 @@ mod tests {
             cpu_ms,
             memory_bytes,
         }
+    }
+
+    #[test]
+    fn a_script_fails_with_its_exit_codes_severity() {
+        let report = |status, exit_code, error: Option<&str>| ScriptRunReport {
+            status,
+            ran_as: "root".into(),
+            exit_code,
+            stdout: "42% used".into(),
+            stderr: "slow".into(),
+            output_truncated: false,
+            error: error.map(str::to_owned),
+        };
+        let codes = ExitCodes {
+            ok: vec![3],
+            info: vec![10],
+            ..ExitCodes::default()
+        };
+        let judge = |status, exit_code, error| {
+            let outcome = judge_script(report(status, exit_code, error), &codes);
+            assert_eq!(outcome.output, "42% used\nslow");
+            (
+                outcome.passing,
+                outcome.severity,
+                outcome.value,
+                outcome.detail,
+            )
+        };
+        for (code, passing, severity) in [
+            (0, true, None),
+            (3, true, None),
+            (10, false, Some(Severity::Info)),
+            (1, false, Some(Severity::Warning)),
+            (2, false, Some(Severity::Critical)),
+            // The rule's own severity.
+            (7, false, None),
+            (-1_073_741_819, false, None),
+        ] {
+            assert_eq!(
+                judge(ScriptRunStatus::Completed, Some(code), None),
+                (
+                    passing,
+                    severity,
+                    Some(f64::from(code)),
+                    format!("The script exited with code {code} as root.")
+                )
+            );
+        }
+        // Without a code of its own it gets the rule's severity, whatever
+        // Windows says a stopped script exited with.
+        let stopped = "The script was stopped after 10 seconds.";
+        assert_eq!(
+            judge(ScriptRunStatus::TimedOut, Some(1), Some(stopped)),
+            (false, None, None, stopped.to_owned())
+        );
+        assert_eq!(
+            judge(ScriptRunStatus::Failed, None, Some("no shell")),
+            (false, None, None, "no shell".to_owned())
+        );
+        assert_eq!(
+            judge(ScriptRunStatus::Completed, None, None),
+            (
+                false,
+                None,
+                None,
+                "A signal stopped the script, which ran as root.".to_owned()
+            )
+        );
     }
 
     #[test]

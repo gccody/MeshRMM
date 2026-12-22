@@ -227,6 +227,13 @@ export const SEVERITY_LABELS: Record<Severity, string> = {
   critical: "Critical",
 };
 
+// The severities a rule's alerts can have, the most severe first: its own,
+// and those a script check gives exit codes.
+export function ruleSeverities(rule: Pick<AlertRule, "severity" | "monitor">): Severity[] {
+  const check = rule.monitor?.check;
+  return SEVERITIES.filter((severity) => severity === rule.severity || (check?.kind === "script_check" && check.exit_codes[severity].length > 0));
+}
+
 export const CONDITION_LABELS: Record<Condition, string> = {
   device_offline: "Device offline",
   disk_space: "Low disk space",

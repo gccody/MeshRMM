@@ -797,6 +797,12 @@ async fn take_results(
             checked_at,
             received_at: now,
             passing: result.passing,
+            // Only a script's exit code can stand for another severity than
+            // the rule's.
+            severity: result
+                .severity
+                .filter(|_| !result.passing && rule.condition == Condition::ScriptCheck)
+                .map(|severity| severity.as_str().to_owned()),
             failures: i64::from(result.failures),
             value: result.value.filter(|value| value.is_finite()),
             detail,
@@ -826,7 +832,10 @@ async fn take_results(
     }
     state.alerts.publish(AlertEvent::MonitorUpdate {
         device_id: device_id.to_owned(),
-        states,
+        states: judged
+            .into_iter()
+            .map(|(rule, monitor_state)| monitor_state.shown(rule.severity))
+            .collect(),
     });
     Ok(())
 }
@@ -871,10 +880,13 @@ pub async fn maintenance_ended(state: &AppState, device_id: &str, now: i64) -> a
     judge_all(state, device_id, &judged, now).await
 }
 
-/// Raises the rule's alert once enough checks in a row failed, keeps its
-/// unresolved alert (`open`) describing the latest failure, and resolves it
-/// once a check passes. A pass, or a failure below the threshold, with no
-/// alert open costs nothing.
+/// Raises the rule's alert once enough checks in a row failed, whatever
+/// their severities, keeps its unresolved alert (`open`) describing the
+/// latest failure, with its severity, and resolves it once a check passes. A
+/// pass, or a failure below the threshold, with no alert open costs nothing.
+///
+/// An alert that gets more severe opens again if someone acknowledged it:
+/// they took on a lesser problem.
 async fn judge(
     state: &AppState,
     rule: &Rule,
@@ -884,19 +896,21 @@ async fn judge(
 ) -> anyhow::Result<()> {
     let threshold = rule.monitor.as_ref().map_or(1, |monitor| monitor.failures);
     let alerting = !result.passing && result.failures >= i64::from(threshold);
+    let own_severity = result.severity.as_deref().and_then(Severity::parse);
+    let raise = Raise {
+        rule_id: &rule.id,
+        device_id: &result.device_id,
+        subject: "",
+        severity: own_severity,
+        value: result.value,
+        detail: &result.detail,
+        script_run_id: None,
+        update_run_id: None,
+        output: &result.output,
+    };
     let mut database = &state.database;
     match open {
         None if alerting => {
-            let raise = Raise {
-                rule_id: &rule.id,
-                device_id: &result.device_id,
-                subject: "",
-                value: result.value,
-                detail: &result.detail,
-                script_run_id: None,
-                update_run_id: None,
-                output: &result.output,
-            };
             if let Some(id) = alert_store::raise(&mut database, &raise, now).await? {
                 tracing::info!(
                     rule_id = rule.id,
@@ -907,27 +921,33 @@ async fn judge(
                 alerts::raised(state, rule, &id, now).await?;
             }
         }
-        Some(alert) if alerting => {
-            if (alert.detail != result.detail
-                || alert.output != result.output
-                || alert.value != result.value)
-                && alert_store::refresh(
-                    &mut database,
-                    &alert.id,
-                    result.value,
-                    &result.detail,
-                    &result.output,
-                    now,
-                )
-                .await?
-            {
-                alerts::announce(state, rule, &alert.id, None).await?;
-            }
-        }
         Some(alert) if result.passing => {
             alerts::resolve(state, &alert.id, rule, Resolution::Cleared, None, now).await?;
         }
-        _ => {}
+        Some(alert) => {
+            let parsed = |text| Severity::parse(text).unwrap_or(rule.severity);
+            let previous = parsed(&alert.severity);
+            let severity = own_severity.unwrap_or_else(|| parsed(&alert.rule_severity));
+            if (alert.detail != result.detail
+                || alert.output != result.output
+                || alert.value != result.value
+                || severity != previous)
+                && alert_store::refresh(&mut database, &alert.id, &raise, severity > previous, now)
+                    .await?
+            {
+                if severity != previous {
+                    tracing::info!(
+                        alert_id = alert.id,
+                        from = previous.as_str(),
+                        to = severity.as_str(),
+                        "an alert's severity changed"
+                    );
+                }
+                let notice = alerts::severity_notice(rule, &alert, severity);
+                alerts::announce(state, rule, &alert.id, notice).await?;
+            }
+        }
+        None => {}
     }
     Ok(())
 }
@@ -949,6 +969,8 @@ pub struct DeviceMonitor {
     pub rule_id: String,
     pub rule_name: String,
     pub condition: Condition,
+    /// The rule's; a script check's exit code may stand for another, which
+    /// `state` then has.
     pub severity: Severity,
     /// What it alerts on, in words.
     pub description: String,
@@ -989,7 +1011,9 @@ pub async fn for_device(state: &AppState, device_id: &str) -> db::Result<Vec<Dev
             failures_before_alert: monitor.map_or(1, |monitor| monitor.failures),
             remediation: rule.describe_remediation(),
             problem: definition.err(),
-            state: states.remove(&rule.id),
+            state: states
+                .remove(&rule.id)
+                .map(|state| state.shown(rule.severity)),
             alert_id: alert.as_ref().map(|alert| alert.id.clone()),
             alert_state: alert.as_ref().map(|alert| alert.state.clone()),
             remediation_state: alert.and_then(|alert| alert.remediation_state),

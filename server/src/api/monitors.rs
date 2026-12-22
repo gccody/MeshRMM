@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::{
     agents::parse_id,
-    alerts::store as alert_store,
+    alerts::{rules, store as alert_store},
     audit::{self, Target},
     auth::Authorized,
     http::{ApiError, AppState, JsonBody},
@@ -111,13 +111,21 @@ pub async fn rule_states(
 ) -> Result<Json<RuleStates>, ApiError> {
     actor.require(Permission::AlertsView)?;
     let rule_id = parse_id(&parameters.rule, "rule")?;
+    let mut database = &state.database;
+    let Some(rule) = rules::by_id(&mut database, &rule_id).await? else {
+        return Ok(Json(RuleStates { states: Vec::new() }));
+    };
+    let states = monitors::store::for_rule(
+        &mut database,
+        &rule_id,
+        &actor.companies(Permission::AlertsView),
+    )
+    .await?;
     Ok(Json(RuleStates {
-        states: monitors::store::for_rule(
-            &mut &state.database,
-            &rule_id,
-            &actor.companies(Permission::AlertsView),
-        )
-        .await?,
+        states: states
+            .into_iter()
+            .map(|state| state.shown(rule.severity))
+            .collect(),
     }))
 }
 
