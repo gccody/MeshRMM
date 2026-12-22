@@ -167,6 +167,7 @@ permissions! {
     UsersManage = "users.manage", Instance: "Invite, disable and remove users and assign their roles.",
     RolesManage = "roles.manage", Instance: "Create, edit and delete roles.",
     SettingsManage = "settings.manage", Instance: "Change the instance name, remote session policy and how new Agent releases roll out to devices.",
+    BackupsManage = "backups.manage", Instance: "See the server's own backups, back it up now, and choose when backups run, how long they are kept and who is told when they fail.",
     AuthenticationManage = "authentication.manage", Instance: "Change the sign-in policy: two-factor requirement, password length, session lifetime and whether API tokens work.",
     ApiTokensManage = "api_tokens.manage", Instance: "See and revoke every user's API tokens.",
     AuditView = "audit.view", Instance: "Read the audit log.",

@@ -145,6 +145,34 @@ relay_port_max = 24023
 # addresses, and listen's port on any address, are always refused.
 # blocked_peers = ["10.0.0.0/8"]
 
+# Backups of the server itself: its database, instance key and files, encrypted
+# into one file that `meshrmm-server restore` makes a working server from. When
+# they run and how long they are kept is set in the website, under Backups;
+# every day at 03:00 UTC and 30 days until it is changed. See
+# docs/self-hosting.md, "Backups".
+# [backups]
+# A file holding only the passphrase that encrypts backups, at least 12
+# characters. Keep a copy of it elsewhere: without it no backup can be opened.
+# passphrase_file = "/etc/meshrmm/backup-passphrase"
+# A directory to keep backups in, which must exist and be writable to the
+# server. It should be on another disk.
+# directory = "/mnt/backup/meshrmm"
+# Where pg_dump, pg_restore and psql are, if the right ones aren't on PATH. A
+# PostgreSQL database needs them, at least as new as its server.
+# postgres_bin_dir = "/usr/lib/postgresql/17/bin"
+#
+# An S3-compatible bucket, besides the directory or instead of it.
+# [backups.s3]
+# bucket = "acme-backups"
+# region = "us-east-1"
+# The service's address, for one other than Amazon S3.
+# endpoint = "https://s3.example.com"
+# A folder in the bucket.
+# prefix = "meshrmm"
+# access_key_id = "AKIA..."
+# A file holding only the access key's secret.
+# secret_access_key_file = "/etc/meshrmm/s3-secret"
+
 [log]
 # A tracing filter, e.g. "info" or "meshrmm_server=debug,info".
 level = "info"

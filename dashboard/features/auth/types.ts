@@ -69,6 +69,7 @@ export type Permission =
   | "users.manage"
   | "roles.manage"
   | "settings.manage"
+  | "backups.manage"
   | "authentication.manage"
   | "api_tokens.manage"
   | "audit.view";

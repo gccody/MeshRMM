@@ -242,7 +242,9 @@ its self-healing has failed if it says so, when the alert
 is resolved or becomes less severe if the rule says so and its channels
 heard about the alert. An
 [automation policy](automation.md#failure-notifications) notifies its
-channels when one of its jobs finishes with failures. A failed webhook or
+channels when one of its jobs finishes with failures, and the server the
+channels chosen for its [backups](self-hosting.md#backups) when those fail or
+are overdue. A failed webhook or
 service delivery (no answer, a 5xx, 408 or 429) is tried again after 10
 seconds, a minute and five minutes, or after as long as the receiver asks
 in `Retry-After` if that's longer (up to five minutes); retries waiting when
@@ -268,11 +270,13 @@ A webhook's body:
 ```
 
 `event` is `alert.raised`, `alert.severity_changed`, `alert.resolved`,
-`alert.remediation_failed` or `test`, and is also in the
+`alert.remediation_failed`, `job.failed`, `backup.failed`, `backup.overdue`,
+`backup.recovered` or `test`, and is also in the
 `X-MeshRMM-Event` header, as `delivery_id` is in `X-MeshRMM-Delivery`. `text`
 repeats the summary for chat services that show that field, such as
 Mattermost's incoming webhooks. `url` is where to see more in the website:
-the device's alerts, or a failed job.
+the device's alerts, a failed job, or the server's backups, whose events
+carry a `backup` object instead of `alert`.
 
 An `alert.severity_changed` also carries the severity the alert had, as
 `previous_severity`; the alert's own is the new one, which sets the color or

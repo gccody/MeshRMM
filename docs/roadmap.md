@@ -18,11 +18,12 @@ Everything else in the competitor research comes after 1.0.
 
 ## Before 1.0
 
-1. **Scheduled server backups**
+1. ~~**Scheduled server backups**
    ([Q5](competitor-research.md#q5-smaller-items)): encrypted backups of the
    database and instance key on a schedule, with retention, a last-backup
    status and a `restore` command. First, because every upgrade from 1.0 on
-   starts with a backup, and today it is done by hand.
+   starts with a backup, and today it is done by hand.~~ Done: see
+   [backups](self-hosting.md#backups).
 2. **Session permissions**
    ([Q3](competitor-research.md#q3-view-only-clipboard-and-file-direction-permissions)):
    view-only versus control, and clipboard and file transfer per direction,

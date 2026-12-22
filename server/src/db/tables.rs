@@ -9,6 +9,7 @@ pub enum SqlxMigrations {
     Table,
     Version,
     Success,
+    Checksum,
 }
 
 #[derive(Iden)]
@@ -974,6 +975,43 @@ pub enum ReportSchedules {
     LastReportId,
     CreatedAt,
     UpdatedAt,
+}
+
+#[derive(Iden)]
+pub enum BackupSettings {
+    Table,
+    Id,
+    Enabled,
+    Frequency,
+    TimeOfDay,
+    Weekday,
+    DayOfMonth,
+    TimeZone,
+    RetentionDays,
+    ActiveSince,
+    NextRunAt,
+    StaleNotifiedAt,
+    UpdatedAt,
+}
+
+#[derive(Iden)]
+pub enum BackupChannels {
+    Table,
+    ChannelId,
+}
+
+#[derive(Iden)]
+pub enum BackupRuns {
+    Table,
+    Id,
+    Trigger,
+    RequestedBy,
+    Status,
+    Name,
+    SizeBytes,
+    Error,
+    StartedAt,
+    FinishedAt,
 }
 
 #[derive(Iden)]

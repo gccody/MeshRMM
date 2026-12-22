@@ -76,6 +76,13 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# Likewise scrypt, which every test backup's passphrase goes through.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
 # Panics still report their file and line; only RUST_BACKTRACE frames lose
 # their function names. A third of the Agent was its symbol table.
 [profile.release]

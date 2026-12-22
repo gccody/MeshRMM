@@ -51,6 +51,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "toolbox",
     "remote",
     "turn",
+    "backups",
     "log",
     "audit_export",
 ];
@@ -77,6 +78,8 @@ pub struct Config {
     pub remote: RemoteConfig,
     #[serde(default)]
     pub turn: TurnConfig,
+    /// Where the server backs itself up to. Without it, it makes no backups.
+    pub backups: Option<BackupsConfig>,
     #[serde(default)]
     pub log: LogConfig,
     /// Where audit events go besides the database, by names of the operator's
@@ -424,6 +427,80 @@ impl Default for TurnConfig {
     }
 }
 
+/// Where backups go and the passphrase that encrypts them. When they run is
+/// set in the website, which shows where they go but never the passphrase.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupsConfig {
+    /// A file holding only the passphrase that encrypts and restores
+    /// backups. A backup can't be read without it.
+    pub passphrase_file: PathBuf,
+    /// A directory to keep backups in.
+    pub directory: Option<PathBuf>,
+    /// An S3-compatible bucket to keep backups in, besides or instead of
+    /// `directory`.
+    pub s3: Option<S3Config>,
+    /// Where PostgreSQL's `pg_dump`, `pg_restore` and `psql` are, if not on
+    /// `PATH`. They must be at least as new as the PostgreSQL server.
+    pub postgres_bin_dir: Option<PathBuf>,
+}
+
+/// A bucket in Amazon S3, or in another service that speaks its API.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct S3Config {
+    pub bucket: String,
+    /// The bucket's region; services other than Amazon mostly ignore it.
+    #[serde(default = "default_s3_region")]
+    pub region: String,
+    /// The service's address, such as `https://s3.example.com`, without the
+    /// bucket. Defaults to Amazon S3 in `region`.
+    pub endpoint: Option<Url>,
+    /// A folder in the bucket to keep backups in.
+    #[serde(default)]
+    pub prefix: String,
+    pub access_key_id: String,
+    /// A file holding only the access key's secret.
+    pub secret_access_key_file: PathBuf,
+}
+
+impl BackupsConfig {
+    fn validate(&self) -> anyhow::Result<()> {
+        if self.directory.is_none() && self.s3.is_none() {
+            bail!("backups needs a directory, an s3 bucket, or both");
+        }
+        for (name, path) in [
+            ("passphrase_file", Some(&self.passphrase_file)),
+            ("directory", self.directory.as_ref()),
+            ("postgres_bin_dir", self.postgres_bin_dir.as_ref()),
+            (
+                "s3.secret_access_key_file",
+                self.s3.as_ref().map(|s3| &s3.secret_access_key_file),
+            ),
+        ] {
+            if path.is_some_and(|path| !path.is_absolute()) {
+                bail!("backups.{name} must be an absolute path");
+            }
+        }
+        if let Some(s3) = &self.s3 {
+            if s3.bucket.is_empty() || s3.bucket.contains('/') {
+                bail!("backups.s3.bucket must be a bucket's name");
+            }
+            if let Some(endpoint) = &s3.endpoint
+                && (!matches!(endpoint.scheme(), "http" | "https")
+                    || !endpoint.has_host()
+                    || endpoint.path() != "/"
+                    || endpoint.query().is_some())
+            {
+                bail!(
+                    "backups.s3.endpoint must be the service's http:// or https:// address, without the bucket"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogConfig {
@@ -532,6 +609,10 @@ fn default_relay_port_max() -> u16 {
     24023
 }
 
+fn default_s3_region() -> String {
+    "us-east-1".to_owned()
+}
+
 fn default_log_level() -> String {
     "info".to_owned()
 }
@@ -614,6 +695,9 @@ impl Config {
             signing.validate()?;
         }
         self.validate_audit_export()?;
+        if let Some(backups) = &self.backups {
+            backups.validate()?;
+        }
         self.validate_turn()
     }
 

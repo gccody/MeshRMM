@@ -67,6 +67,13 @@ impl InstanceKey {
         Ok(Self(key))
     }
 
+    /// Reads the key in the file at `path`.
+    pub fn read(path: &Path) -> anyhow::Result<Self> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("could not read {}", path.display()))?;
+        Self::parse(text.trim()).with_context(|| format!("{} is corrupt", path.display()))
+    }
+
     /// Encrypts a secret for storage with AES-256-GCM. `context` names what
     /// the secret is and whose (for example `totp:<user id>`), so a stored
     /// value copied to another row or column no longer decrypts.

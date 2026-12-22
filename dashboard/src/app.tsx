@@ -9,6 +9,7 @@ import { ApplicationsPage } from "../features/applications/applications-page";
 import { JobPage } from "../features/automation/job-page";
 import { JobsPage } from "../features/automation/jobs-page";
 import { PoliciesPage } from "../features/automation/policies-page";
+import { BackupsPage } from "../features/backups/backups-page";
 import { DevicePage } from "../features/metrics/device-page";
 import { CompaniesPanel } from "../features/companies/companies-panel";
 import { CompanyPage } from "../features/companies/company-page";
@@ -73,6 +74,7 @@ const PAGE_CONTENT: Record<View, ReactNode> = {
   roles: <RolesPanel />,
   authentication: <AuthenticationPanel />,
   settings: <SettingsPanel />,
+  backups: <BackupsPage />,
   audit: <AuditPanel />,
   account: <AccountPanel />,
 };

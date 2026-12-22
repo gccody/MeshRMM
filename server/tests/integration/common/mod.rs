@@ -175,6 +175,16 @@ pub struct Restarted {
 }
 
 impl Restarted {
+    /// A server started on data that is there already.
+    pub async fn on(name: &'static str, config: Config) -> Self {
+        let state = meshrmm_server::prepare(config).await.unwrap();
+        Self {
+            name,
+            router: meshrmm_server::http::router(state.clone()),
+            state,
+        }
+    }
+
     pub fn browser(&self) -> Browser {
         Browser {
             router: self.router.clone(),

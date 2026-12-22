@@ -250,6 +250,10 @@ input.
 - `reports`: report templates, the aggregate queries they read, the HTML page
   and CSV files rendered from each stored report, and the schedules that make
   and email them. See [reports](reports.md).
+- `backups`: the server's own backups. `archive` writes and reads the
+  encrypted file, `database` takes and restores the snapshot, `destination`
+  keeps files in a directory or a bucket, and `restore` holds the commands.
+  See [backups](self-hosting.md#backups).
 - `monitors`: monitor rules' settings, sending each Agent the monitors that
   apply to it, taking in their results, and self-healing (`remediation`).
   See [monitors and self-healing](monitors.md).
@@ -359,6 +363,11 @@ task.
 - **Reports**: the report task makes queued reports one at a time on the
   readers, outside transactions, fires due schedules (claiming each run with a
   conditional update) and emails finished reports. See [reports](reports.md).
+- **Backups**: the backup task looks at the schedule every 30 seconds, makes
+  the backup that is due and says once when backups are overdue. A lock on
+  the instance key's file keeps the server and the command line from making
+  two at once; another, on the data directory, keeps a restore from running
+  beside a server.
 - **Monitors**: the engine's task sends each connected Agent its monitors
   when they change, comparing what each was last sent: for the devices a
   presence change names, and for every connected device on rule changes,
@@ -476,7 +485,7 @@ Roles are built from these permissions (`server/src/rbac.rs`):
 `files.browse`, `files.manage`, `files.system`,
 `jobs.run_wide`, `automation.manage`, `updates.view`, `updates.install`,
 `applications.view`, `applications.deploy`, `applications.manage`,
-`alerts.view`, `alerts.respond`, `alerts.manage`, `reports.view`, `reports.manage`, `users.manage`, `roles.manage`, `settings.manage`, `authentication.manage`,
+`alerts.view`, `alerts.respond`, `alerts.manage`, `reports.view`, `reports.manage`, `users.manage`, `roles.manage`, `settings.manage`, `backups.manage`, `authentication.manage`,
 `api_tokens.manage`, `audit.view`.
 
 Each role covers every company or only chosen ones. `server/src/access.rs`

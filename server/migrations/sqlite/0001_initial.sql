@@ -1798,6 +1798,55 @@ CREATE INDEX idx_reports_delivery ON reports (delivery);
 -- only some companies lists.
 CREATE INDEX idx_reports_requester ON reports (requested_by_user_id, created_at);
 
+-- When the server backs itself up and how long backups are kept. Where they
+-- go, and the passphrase that encrypts them, are in server.toml's [backups],
+-- out of the website's reach; without it nothing runs. See
+-- docs/self-hosting.md, "Backups".
+CREATE TABLE backup_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  frequency TEXT NOT NULL DEFAULT 'daily' CHECK (frequency IN ('daily', 'weekly', 'monthly')),
+  time_of_day TEXT NOT NULL DEFAULT '03:00',
+  weekday INTEGER CHECK (weekday IS NULL OR weekday BETWEEN 1 AND 7),
+  day_of_month INTEGER CHECK (day_of_month IS NULL OR day_of_month BETWEEN 1 AND 28),
+  time_zone TEXT NOT NULL DEFAULT 'UTC',
+  retention_days INTEGER NOT NULL DEFAULT 30 CHECK (retention_days BETWEEN 1 AND 3650),
+  -- Since when backups have been due, which says when one is overdue if none
+  -- was ever made; NULL while the schedule is off or [backups] isn't set.
+  active_since INTEGER,
+  next_run_at INTEGER,
+  -- When the administrators were told that backups are overdue.
+  stale_notified_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+
+INSERT INTO backup_settings (id, updated_at) VALUES (1, 0);
+
+-- Who is told when backups fail or are overdue: these channels, or every
+-- administrator by email when there are none.
+CREATE TABLE backup_channels (
+  channel_id TEXT NOT NULL PRIMARY KEY REFERENCES notification_channels (id) ON DELETE CASCADE
+);
+
+-- Finished backups, kept for a while. One in progress has no row, so a
+-- restored database doesn't list its own backup as unfinished.
+CREATE TABLE backup_runs (
+  id TEXT NOT NULL PRIMARY KEY,
+  trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'cli')),
+  -- Who or what asked for it, in words.
+  requested_by TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('succeeded', 'failed')),
+  -- The file's name and size; a failed one has them if it reached one of
+  -- its destinations.
+  name TEXT,
+  size_bytes INTEGER,
+  error TEXT,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_backup_runs_finished ON backup_runs (finished_at);
+
 -- Maintenance windows: a device in one raises no alerts, and its scheduled
 -- automation skips it as automation says ('skip' everything, 'scans' all
 -- but update scans, 'run' nothing). It is in force from starts_at until

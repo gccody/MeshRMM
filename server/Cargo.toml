@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 aes-gcm = "0.10.3"
+# Backups are encrypted in the age format, which the age tool also reads.
+age = { version = "0.13.0", default-features = false }
 anyhow.workspace = true
 argon2 = "0.5.3"
 async-trait = "0.1.92"
@@ -23,6 +25,7 @@ chrono = { version = "0.4.42", default-features = false, features = ["std"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 clap.workspace = true
 figment = { version = "0.10.19", features = ["env", "toml"] }
+flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
 futures-util.workspace = true
 getrandom = "0.3"
 hmac = "0.12.1"
@@ -36,10 +39,12 @@ meshrmm-protocol-types.workspace = true
 meshrmm-authenticode.workspace = true
 meshrmm-self-update.workspace = true
 meshrmm-turn-stream.workspace = true
+object_store = { version = "0.14.3", default-features = false, features = ["aws-base", "reqwest", "ring"] }
 openidconnect = { version = "4.0.1", default-features = false, features = ["accept-string-booleans"] }
 # webauthn-rs verifies with OpenSSL; building it from source keeps the server
 # free of a system OpenSSL, as the static Linux builds need.
 openssl = { version = "0.10.75", features = ["vendored"] }
+percent-encoding = "2.3"
 rust-embed = "8.13.0"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
 rustls.workspace = true
@@ -54,6 +59,7 @@ sha2.workspace = true
 socket2 = { version = "0.6.5", features = ["all"] }
 sqlx = { version = "0.9.0", default-features = false, features = ["derive", "macros", "migrate", "postgres", "runtime-tokio", "sqlite", "tls-rustls-ring-native-roots"] }
 subtle = "2.6.1"
+tar = { version = "0.4.47", default-features = false }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }
 # The TLS streams of certificate files (axum-server's) and of ACME
@@ -76,7 +82,7 @@ webrtc-util = { version = "0.12.0", default-features = false, features = ["conn"
 zip = { version = "9.5.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.4", features = ["process"] }
+rustix = { version = "1.1.4", features = ["fs", "process"] }
 
 [dev-dependencies]
 brotli-decompressor = "6.0.1"

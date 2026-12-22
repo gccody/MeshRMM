@@ -7,6 +7,7 @@ mod api_tokens;
 mod applications;
 mod audit_log;
 mod automation;
+mod backups;
 mod companies;
 mod credentials;
 mod custom_fields;
@@ -92,6 +93,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(automation_routes())
         .merge(application_routes())
         .merge(report_routes())
+        .merge(backup_routes())
         .merge(maintenance_window_routes())
         .merge(custom_field_routes())
         .merge(credential_routes())
@@ -633,6 +635,13 @@ fn report_routes() -> Router<AppState> {
             put(reports::update_schedule).delete(reports::delete_schedule),
         )
         .route("/report-schedules/{id}/run", post(reports::run_schedule))
+}
+
+fn backup_routes() -> Router<AppState> {
+    Router::new()
+        .route("/backups", get(backups::get))
+        .route("/backups/settings", put(backups::put_settings))
+        .route("/backups/run", post(backups::run))
 }
 
 fn maintenance_window_routes() -> Router<AppState> {

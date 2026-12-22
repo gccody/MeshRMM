@@ -210,8 +210,8 @@ the setting's path in capitals with `__` between levels, such as
 Environment variables override the file.
 
 `meshrmm-server check-config` loads the configuration, the certificate files,
-the downloads and the database, says what it found, and exits without changing
-anything. It also prints the address TURN relays will use.
+the downloads, the backup destinations and the database, says what it found,
+and exits without changing anything. It also prints the address TURN relays will use.
 
 `public_url` is the address everyone reaches the server at, and must be HTTPS.
 The server accepts changes and live connections only from pages on that
@@ -860,87 +860,194 @@ for example); signing in with the link applies it at once, and the sessions
 
 ## Backups
 
-Back up two things, taken at the same time:
+The server backs itself up: its database and everything in the data
+directory a restore needs, in one encrypted file, to a directory, an
+S3-compatible bucket or both. One command restores a working server from
+that file on a new machine.
 
-1. **The database.**
-2. **The data directory** (`data_dir`, `/var/lib/meshrmm` by default). It
-   holds:
-   - `instance.key`, which encrypts the secrets in the database (two-factor
-     secrets, the SSO client secret, the SMTP password) and signs TURN
-     credentials. **A database backup is useless without it.** Keep it as
-     safe as the database: anyone with both can read those secrets.
-   - `toolbox/`: the toolbox library's files.
-   - `thumbnails/`: device screen thumbnails, which Agents replace anyway.
-   - `acme/`: the Let's Encrypt account and certificate, which the server
-     requests again if they're missing.
-   - `meshrmm.db` (and its `-wal` and `-shm` files) with SQLite in the
-     default place. Back it up as below, not by copying these files while
-     the server runs.
+### Turn backups on
 
-The Agent and viewer builds come with the release, so they don't need a
-backup.
+1. Make a passphrase, and **keep a copy somewhere other than this server**,
+   such as a password manager. A backup can't be opened without it, by
+   anyone, and a server that is gone can't tell you what it was:
 
-### SQLite
+   ```sh
+   openssl rand -base64 32 | sudo tee /etc/meshrmm/backup-passphrase
+   sudo chown meshrmm /etc/meshrmm/backup-passphrase
+   sudo chmod 0400 /etc/meshrmm/backup-passphrase
+   ```
 
-Copy the database while the server runs with SQLite's backup command:
+2. Say where backups go, in `server.toml`. A directory should be on another
+   disk or a network mount, or the backup is lost along with the server:
 
-```sh
-sqlite3 /var/lib/meshrmm/meshrmm.db ".backup '/backup/meshrmm.db'"
-```
+   ```toml
+   [backups]
+   passphrase_file = "/etc/meshrmm/backup-passphrase"
+   directory = "/mnt/backup/meshrmm"
 
-In Docker the image has no `sqlite3`. Run it from another container that
-mounts the same volume:
+   # A bucket, besides the directory or instead of it.
+   [backups.s3]
+   bucket = "acme-backups"
+   region = "eu-west-1"
+   # For a service other than Amazon S3:
+   # endpoint = "https://s3.example.com"
+   prefix = "meshrmm"
+   access_key_id = "AKIA..."
+   secret_access_key_file = "/etc/meshrmm/s3-secret"
+   ```
 
-```sh
-docker run --rm -v meshrmm-data:/data:ro -v "$PWD":/backup alpine \
-  sh -c 'apk add -q sqlite && sqlite3 "file:/data/meshrmm.db?mode=ro" ".backup /backup/meshrmm.db"'
-```
+   The directory must exist and belong to the server's user. The server
+   never creates it, so that a disk that isn't mounted is a failed backup
+   and not one on the wrong disk. The systemd unit keeps the file system
+   read-only, so allow writing there with `sudo systemctl edit
+   meshrmm-server`:
 
-Then copy the rest of the data directory:
+   ```ini
+   [Service]
+   ReadWritePaths=/mnt/backup/meshrmm
+   ```
 
-```sh
-tar -C /var/lib/meshrmm -czf /backup/meshrmm-data.tar.gz \
-  --exclude='meshrmm.db*' .
-```
+   The access key must be able to list the bucket and to read, write and
+   delete objects in it.
 
-In Docker:
+3. Run `meshrmm-server check-config`, which reads the passphrase and lists
+   each destination, then restart the server.
 
-```sh
-docker run --rm -v meshrmm-data:/data:ro -v "$PWD":/backup alpine \
-  tar -C /data -czf /backup/meshrmm-data.tar.gz --exclude='meshrmm.db*' .
-```
+From then on it makes a backup every day at 03:00 UTC and keeps them for 30
+days. **Backups**, under Administration in the website, shows the last one
+that worked, its size, the latest failures and why, and **Back up now**. The
+schedule, how long backups are kept, and who hears of failures are set
+there, by users with the `backups.manage` permission. Where backups go and
+the passphrase are only in `server.toml`: the website shows the first and
+never the second.
+
+Take a copy of `server.toml` and the files it names, such as the TLS
+certificate, too. They aren't in the backup.
+
+### What to expect
+
+- **Failures are heard of.** When a backup fails, or none has succeeded for a
+  day longer than the schedule allows, the server tells the [notification
+  channels](alerts.md#notification-channels) chosen on the Backups page. With
+  none chosen it emails every administrator, which needs email set up. It
+  says so again when backups work again, and the website shows a warning on
+  every page meanwhile.
+- **Old backups are deleted** once they are older than the days set, after a
+  backup that succeeded. The newest three always stay, whatever their age,
+  and only files named like this server's own backups are touched, so
+  several servers can share a bucket or directory.
+- **No half backups.** A backup is put together in the data directory, which
+  needs free space for the database and the finished file, and gets its name
+  at the destination only once it is whole. One that is cut short, or that
+  would leave less than 64 MB free, fails and is cleaned up. A file that was
+  damaged later doesn't restore.
+- **One at a time**, whether the schedule, the website or the command line
+  asks.
+- The file, `meshrmm-<host>-<time>.tar.gz.age`, is a compressed tar archive
+  in the [age](https://age-encryption.org) format: ChaCha20-Poly1305 under a
+  key scrypt derives from the passphrase. It holds the database, the
+  instance key, the toolbox library, generated reports and the Let's Encrypt
+  account and certificate. Screen thumbnails, which Agents send again, and
+  signed copies of the Agent and viewer builds, which the server makes
+  again, are left out. Without MeshRMM, `age -d <file> | tar xz` opens it.
+- Whoever holds a backup **and** the passphrase has every secret the server
+  stores. Whoever controls the server can delete its backups, so for
+  protection against that, turn on versioning or object lock in the bucket.
+- An upload the server was stopped during can leave parts in the bucket
+  that cost money and aren't listed. A lifecycle rule that aborts incomplete
+  multipart uploads after a day or two removes them.
 
 ### PostgreSQL
 
-```sh
-pg_dump --format=custom --file=/backup/meshrmm.dump "postgres://meshrmm@db.internal/meshrmm"
-tar -C /var/lib/meshrmm -czf /backup/meshrmm-data.tar.gz .
+Backing up and restoring a PostgreSQL database runs `pg_dump`, `pg_restore`
+and `psql`, which must be at least as new as the PostgreSQL server. The
+Docker image has version 18's. Otherwise install them, on Debian and Ubuntu
+the `postgresql-client-<version>` package from PostgreSQL's own
+repository, and if the right version isn't first on the server's `PATH`:
+
+```toml
+[backups]
+postgres_bin_dir = "/usr/lib/postgresql/17/bin"
 ```
+
+A backup that can't find them, or finds ones that are too old, fails and
+says so, as does `meshrmm-server check-config`.
+
+### Docker
+
+Mount the backup directory and the passphrase, readable by the server's user
+(UID 65532 unless the container runs as root):
+
+```sh
+docker run ... \
+  -v /mnt/backup/meshrmm:/backup \
+  -v /etc/meshrmm/backup-passphrase:/run/secrets/backup-passphrase:ro \
+  -e MESHRMM_BACKUPS__PASSPHRASE_FILE=/run/secrets/backup-passphrase \
+  -e MESHRMM_BACKUPS__DIRECTORY=/backup \
+  ghcr.io/gccody/meshrmm-server:<version>
+```
+
+### From the command line
+
+These use the server's configuration and work whether or not it runs. With
+systemd, run them as the `meshrmm` user (`sudo -u meshrmm meshrmm-server
+...`); with Docker, use `docker exec meshrmm meshrmm-server ...`.
+
+```sh
+meshrmm-server backup create                          # to the configured destinations
+meshrmm-server backup create --output /tmp/now.age    # only to this new file
+meshrmm-server backup list                            # what the destinations hold
+meshrmm-server backup verify latest                   # decrypts and checks all of it
+```
+
+`backup create` exits with an error if any destination failed. Verify a
+backup now and then, and try a restore on a spare machine: a backup nobody
+has restored is a guess. Remove `[backups]` from the configuration of such a
+trial server, or it adds its own backups to the real ones, and keep Agents
+from reaching it.
 
 ### Restore
 
-1. Stop the server.
-2. Restore the data directory, including `instance.key`, owned by the
-   server's user (`meshrmm`, or in Docker UID 65532 unless the container runs
-   as root) with mode `0700` on the directory and `0600` on the key.
-3. Restore the database: copy the SQLite file to its path (removing any
-   `meshrmm.db-wal` and `meshrmm.db-shm` left there), or for PostgreSQL
-   create an empty database and run
-   `pg_restore --no-owner --role=meshrmm --dbname=<url> /backup/meshrmm.dump`.
-4. Run `meshrmm-server check-config`, then start the server with the same
-   release or a newer one.
+On the new machine:
 
-In Docker, restore into a new volume:
+1. Install the server ([Docker](#install-with-docker) or the
+   [tarball](#install-from-the-tarball)), the same release as the backup's or a
+   newer one, but don't start it.
+2. Put `server.toml` back with the same `public_url`, since Agents, passkeys
+   and links know the server by it. With PostgreSQL, create an empty
+   database and point `database.url` at it. A backup restores into the kind
+   of database it was made from.
+3. Restore, naming a backup's file, its name at a configured destination, or
+   `latest`:
 
-```sh
-docker volume create meshrmm-data
-docker run --rm -v meshrmm-data:/data -v "$PWD":/backup:ro alpine sh -c '
-  tar -C /data -xzf /backup/meshrmm-data.tar.gz &&
-  cp /backup/meshrmm.db /data/ &&
-  chown -R 65532:65532 /data && chmod 700 /data && chmod 600 /data/instance.key'
-```
+   ```sh
+   sudo -u meshrmm meshrmm-server restore latest
+   sudo -u meshrmm meshrmm-server restore /tmp/meshrmm-rmm.example.com-20261221T030000Z.tar.gz.age \
+     --passphrase-file /tmp/passphrase
+   ```
 
-(Leave out the `cp` line with PostgreSQL.)
+   In Docker, with the same mounts and variables as the server:
+
+   ```sh
+   docker run --rm ... ghcr.io/gccody/meshrmm-server:<version> restore latest
+   ```
+
+4. Start the server. Users sign in as before, and Agents connect by
+   themselves once the server's name points at the new machine.
+
+Everything is decrypted and checked before anything is changed: a wrong
+passphrase, or a file that is damaged or cut short, changes nothing. A
+restore refuses to run while the server does, and refuses to replace a
+server that already has data unless told to with `--replace`. Then the old
+instance key, files and SQLite database are kept in a `replaced-<time>`
+folder beside the new ones, to delete once the server works. The tables of a
+PostgreSQL database are replaced, all or none, in one transaction; back it
+up first if you may want them again. If a restore is cut off while it puts
+things in place, the server refuses to start until it is run again with
+`--replace`.
+
+The restored server goes on from the moment of the backup: jobs that were
+waiting or scheduled then may run again.
 
 Devices enrolled after the backup was taken, and Agents whose credentials
 were rotated since, can't sign in with the restored database, and the server
@@ -977,7 +1084,8 @@ empty database:
 
 From 1.0.0 on, each release migrates the database of the one before it.
 
-1. Back up the database and data directory.
+1. Back up: **Back up now** on the website's Backups page, or
+   `meshrmm-server backup create` ([backups](#backups)).
 2. Install the new release:
    - Docker: `docker pull ghcr.io/gccody/meshrmm-server:<version>`, then
      recreate the container with the new image (`docker compose up -d` with

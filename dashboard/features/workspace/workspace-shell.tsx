@@ -17,6 +17,7 @@ import type { Agent } from "../agents/types";
 import { loginPath } from "../auth/next-path";
 import { type LockReason, useDocumentTitle, useSession } from "../auth/session";
 import type { Account, Permission } from "../auth/types";
+import { BackupWarning } from "../backups/backup-warning";
 import { formatIdleTimeout } from "../session/idle-session";
 import { useIdleSession } from "../session/use-idle-session";
 import { useRemoteHandoff } from "../session/use-remote-handoff";
@@ -233,6 +234,7 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
           <AccountMenu account={account} active={view === "account"} onSignOut={() => { resetInventory(); void signOut(); }} />
         </>}
       >
+        {canView(account, "backups") && !enrolling && view !== "backups" && <BackupWarning authorizedFetch={authorizedFetch} to={VIEW_PATHS.backups} />}
         <PageHeading title={title} view={view} slot={setHeaderSlot} />
         {canView(account, view) && <SectionTabs account={account} view={view} />}
         {canView(account, view) ? <Outlet /> : <NoAccessPanel />}

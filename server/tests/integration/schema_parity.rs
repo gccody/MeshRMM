@@ -99,7 +99,7 @@ async fn sqlite_and_postgres_schemas_match() {
     let (postgres_columns, postgres_indexes) = postgres_schema(&postgres.url).await;
 
     // SQLite reports an INTEGER PRIMARY KEY as nullable; PostgreSQL does not.
-    for table in ["settings", "oidc_provider"] {
+    for table in ["settings", "oidc_provider", "backup_settings"] {
         if sqlite_columns.remove(&(table.to_owned(), "id".to_owned(), true)) {
             sqlite_columns.insert((table.to_owned(), "id".to_owned(), false));
         }
