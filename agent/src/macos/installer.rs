@@ -108,8 +108,13 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
         );
     }
 
+    // What is refused leaves the installed Agent running.
+    let staged = stage_app()?;
     stop_services();
-    install_app()?;
+    match staged {
+        Some(staged) => replace_app(&staged)?,
+        None => secure_bundle(Path::new(APP))?,
+    }
     replace_file(&config_path, &serde_json::to_vec_pretty(&config)?)?;
     let executable = Path::new(APP).join(EXECUTABLE);
     write_root_file(
@@ -287,39 +292,64 @@ fn write_root_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Copies the running app bundle into place, or wraps a bare development
-/// binary in a minimal one. The bundle is copied from its path, so the copy is
-/// checked to be the one that runs.
-fn install_app() -> anyhow::Result<()> {
+/// Copies the running app bundle beside where it is installed, or wraps a bare
+/// development binary in a minimal one. It is copied from its path, so the copy
+/// is checked to be the one that runs. The installed copy needs none.
+fn stage_app() -> anyhow::Result<Option<PathBuf>> {
     let executable = std::fs::canonicalize(std::env::current_exe()?)?;
-    let staged = Path::new(SUPPORT_DIRECTORY).join("MeshRMM Agent.app.new");
-    let _ = std::fs::remove_dir_all(&staged);
     let bundle = executable.ancestors().nth(3).filter(|bundle| {
         bundle
             .extension()
             .is_some_and(|extension| extension == "app")
     });
-    match bundle {
-        Some(bundle) if bundle != Path::new(APP) => {
-            copy_bundle(bundle, &staged)?;
-            verify_unchanged(&staged, bundle)?;
-        }
-        // Reinstalling from the installed copy keeps it.
-        Some(_) => return secure_bundle(Path::new(APP)),
-        None => {
-            let contents = staged.join("Contents");
-            create_directory(&contents.join("MacOS"), 0o755)?;
-            std::fs::copy(&executable, staged.join(EXECUTABLE))?;
-            std::fs::write(contents.join("Info.plist"), info_plist())?;
-            verify_unchanged(&staged.join(EXECUTABLE), &executable)?;
-        }
+    if bundle == Some(Path::new(APP)) {
+        return Ok(None);
     }
-    secure_bundle(&staged)?;
-    if let Err(error) = forget_lost_permissions(Path::new(APP), &staged) {
+    let staged = Path::new(SUPPORT_DIRECTORY).join("MeshRMM Agent.app.new");
+    let _ = std::fs::remove_dir_all(&staged);
+    let copied = match bundle {
+        Some(bundle) => {
+            copy_bundle(bundle, &staged).and_then(|()| verify_unchanged(&staged, bundle))
+        }
+        None => wrap_executable(&executable, &staged),
+    }
+    .and_then(|()| secure_bundle(&staged));
+    if let Err(error) = copied {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(error);
+    }
+    Ok(Some(staged))
+}
+
+/// Makes a minimal app of a bare development binary.
+fn wrap_executable(executable: &Path, app: &Path) -> anyhow::Result<()> {
+    let contents = app.join("Contents");
+    create_directory(&contents.join("MacOS"), 0o755)?;
+    // Checked outside the app: inside, `codesign` takes the binary's signature
+    // for the app's and refuses it. Written, as a copy could keep its owner.
+    let copy = Path::new(SUPPORT_DIRECTORY).join("meshrmm-agent.new");
+    let _ = std::fs::remove_file(&copy);
+    let checked = std::fs::read(executable)
+        .and_then(|program| std::fs::write(&copy, program))
+        .with_context(|| format!("could not copy {}", executable.display()))
+        .and_then(|()| verify_unchanged(&copy, executable));
+    if let Err(error) = checked {
+        let _ = std::fs::remove_file(&copy);
+        return Err(error);
+    }
+    std::fs::set_permissions(&copy, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    std::fs::rename(&copy, app.join(EXECUTABLE))?;
+    std::fs::write(contents.join("Info.plist"), info_plist())?;
+    Ok(())
+}
+
+/// Puts the app [`stage_app`] made where the installed one is.
+fn replace_app(staged: &Path) -> anyhow::Result<()> {
+    if let Err(error) = forget_lost_permissions(Path::new(APP), staged) {
         eprintln!("{error:#}");
     }
     let _ = std::fs::remove_dir_all(APP);
-    std::fs::rename(&staged, APP).with_context(|| format!("could not install {APP}"))
+    std::fs::rename(staged, APP).with_context(|| format!("could not install {APP}"))
 }
 
 /// Checks that `copy` is the program that runs, so nothing the user's other

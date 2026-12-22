@@ -117,7 +117,7 @@ program to sign or update. It needs no installation and no administrator.
   temporary service and deletes itself, as malware does too. Microsoft
   Defender has, in one test, removed a new build as `Trojan:Win32/Bearfoos.A!ml`,
   a guess of its machine learning; in another (signatures 1.467.125.0, cloud
-  protection high, sample submission off) it reported nothing for an unsigned
+  protection on, sample submission off) it reported nothing for an unsigned
   build or one signed by a certificate no authority had issued. Try each new
   build on a computer of your own first, and send Microsoft a file it gets
   wrong ([submission](https://www.microsoft.com/wdsi/filesubmission)).
