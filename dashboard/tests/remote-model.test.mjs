@@ -230,6 +230,7 @@ test("failures explain themselves, with network advice where it can help", () =>
   assert.match(failureText({ kind: "no_video", offerReceived: false, connected: false }), /didn’t answer/);
   assert.equal(failureText({ kind: "no_video", offerReceived: true, connected: true }), "The device’s video didn’t start.");
   assert.equal(failureText({ kind: "ended", reason: " ended by an administrator " }), "The session ended: ended by an administrator.");
+  assert.equal(failureText({ kind: "ended", reason: "The technician ended the support session." }), "The session ended: The technician ended the support session.");
   assert.equal(failureText({ kind: "ended", reason: "" }), "The session has ended.");
   assert.equal(failureText({ kind: "idle", minutes: 60 }), "The session was disconnected after 1 hour of inactivity.");
   assert.equal(failureText({ kind: "video_failed", message: "Decoding failed." }), "Decoding failed.");

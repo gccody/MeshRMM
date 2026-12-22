@@ -137,7 +137,7 @@ impl DebugInfo {
     pub fn set_data_channel(&self, label: &str, state: &str) {
         if let Ok(mut debug) = self.state.lock() {
             match label {
-                "meshrmm-control-v1" => debug.control_channel = state.into(),
+                meshrmm_protocol::CONTROL_CHANNEL_LABEL => debug.control_channel = state.into(),
                 "meshrmm-video-v1" => debug.video_channel = state.into(),
                 _ => {}
             }

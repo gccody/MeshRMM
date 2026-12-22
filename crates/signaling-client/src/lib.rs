@@ -259,6 +259,10 @@ mod tests {
             reason: "expired".into(),
         }));
         assert!(is_terminal_websocket_error(&revoked));
+        assert_eq!(
+            revoked.downcast_ref::<TerminalClose>().unwrap().0,
+            "expired"
+        );
         assert!(!is_terminal_websocket_error(&signaling_close_error(None)));
     }
 
@@ -331,12 +335,13 @@ mod tests {
     }
 }
 
-/// The server closed signaling because the session was ended or revoked.
+/// The server closed signaling because the session was ended or revoked, and
+/// why, as the server says it.
 #[derive(Debug)]
-pub struct TerminalClose;
+pub struct TerminalClose(pub String);
 impl std::fmt::Display for TerminalClose {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "remote session was ended or revoked")
+        write!(f, "remote session was ended or revoked: {}", self.0)
     }
 }
 impl std::error::Error for TerminalClose {}
@@ -355,9 +360,11 @@ impl std::error::Error for SupersededClose {}
 pub fn signaling_close_error(
     frame: Option<tokio_tungstenite::tungstenite::protocol::CloseFrame>,
 ) -> anyhow::Error {
-    match frame.as_ref().map(|frame| u16::from(frame.code)) {
-        Some(1008 | 4001) => TerminalClose.into(),
-        Some(4000) => SupersededClose.into(),
+    match &frame {
+        Some(frame) if matches!(u16::from(frame.code), 1008 | 4001) => {
+            TerminalClose(frame.reason.to_string()).into()
+        }
+        Some(frame) if u16::from(frame.code) == 4000 => SupersededClose.into(),
         _ => anyhow::anyhow!("signaling connection closed: {frame:?}"),
     }
 }
