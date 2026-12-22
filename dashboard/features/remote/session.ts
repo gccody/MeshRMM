@@ -28,6 +28,7 @@ import {
 import { decodableProfiles, supportsChroma } from "./codec.ts";
 import { diagnosticsLines, networkStats, Rate, type NetworkStats } from "./diagnostics.ts";
 import { viewerCertificate } from "./identity.ts";
+import { Latency } from "./latency.ts";
 import {
   Backoff,
   type ConnectionPath,
@@ -105,6 +106,8 @@ const VIDEO_TIMEOUT_MS = 30_000;
 // How early the once-a-second health check may run: the connection's stats
 // are fetched every check while the diagnostics show, every other one else.
 const HEALTH_SLACK_MS = 250;
+// How often the Agent is asked for its clock, for the latency estimates.
+const CLOCK_PROBE_INTERVAL_MS = 1_000;
 // The most ICE candidates kept until the offer arrives.
 const MAX_PENDING_CANDIDATES = 256;
 // Pointer moves wait while more than this is waiting to be sent.
@@ -201,7 +204,6 @@ export type SessionSnapshot = {
 
 type AttemptStats = {
   framesReceived: number;
-  encodeMs: number | null;
   receiveRate: Rate;
   decodeRate: Rate;
   drawRate: Rate;
@@ -225,6 +227,7 @@ type Attempt = {
   receiver: VideoReceiver;
   keyframes: KeyframeRequests;
   presenter: VideoPresenter;
+  latency: Latency;
   // Each stream's format, by its ID.
   streams: Map<number, VideoFormat>;
   transfers: FileTransfers;
@@ -968,6 +971,7 @@ export class RemoteSession {
         keyframes: new KeyframeRequests(),
         presenter: new VideoPresenter({
           onSize: (width, height) => this.#presented(attempt, width, height),
+          onDrawn: (timing) => attempt.latency.frameDrawn(timing),
           onNeedKeyframe: () => {
             attempt.receiver.markLoss();
             this.#requestKeyframe(attempt);
@@ -976,6 +980,7 @@ export class RemoteSession {
           onUnsupported: (message) => this.#fail(attempt, { kind: "unsupported", message }),
           onFailed: (message) => this.#fail(attempt, { kind: "video_failed", message }),
         }),
+        latency: new Latency(),
         streams: new Map(),
         transfers: new FileTransfers({
           send: (message) => {
@@ -1004,7 +1009,7 @@ export class RemoteSession {
         signalRetry: null,
         signalBackoff: new Backoff(),
         statsDue: 0,
-        stats: { framesReceived: 0, encodeMs: null, receiveRate: new Rate(), decodeRate: new Rate(), drawRate: new Rate(), bytesRate: new Rate(), network: null },
+        stats: { framesReceived: 0, receiveRate: new Rate(), decodeRate: new Rate(), drawRate: new Rate(), bytesRate: new Rate(), network: null },
         finished: false,
         finish: resolve,
       };
@@ -1029,6 +1034,7 @@ export class RemoteSession {
       attempt.timers.push(
         window.setInterval(() => this.#pollVideo(attempt), 50),
         window.setInterval(() => this.#checkHealth(attempt), 1_000),
+        window.setInterval(() => this.#send(attempt, { ClockSync: { Probe: { sent_us: Math.floor(nowUs()) } } }), CLOCK_PROBE_INTERVAL_MS),
         window.setInterval(() => this.#signal(attempt, { type: "activity" }), ACTIVITY_INTERVAL_MS),
         window.setInterval(() => {
           if (!attempt.connected) this.#signal(attempt, { type: "ready" });
@@ -1232,7 +1238,7 @@ export class RemoteSession {
         frames: { received: stats.framesReceived, drawn: presenter.stats.drawn },
         drops: { incomplete: assembler.incompleteDropped, stale: assembler.stalePackets, restarts: presenter.stats.restarts },
         packets: { duplicate: assembler.duplicatePackets, invalid: assembler.invalidPackets },
-        encodeMs: stats.encodeMs,
+        latency: attempt.latency.report(nowUs()),
         audio: !this.#snapshot.audio || !audio
           ? "off"
           : `${audio.format ?? "waiting"}, ${audio.leadMs.toFixed(0)} ms buffered (target ${audio.targetMs.toFixed(0)} ms), underruns=${audio.underruns} dropped=${audio.dropped}`,
@@ -1337,6 +1343,7 @@ export class RemoteSession {
   }
 
   #onControl(attempt: Attempt, data: unknown) {
+    const receivedUs = nowUs();
     if (attempt.finished || !(data instanceof ArrayBuffer)) return;
     let message: SessionMessage | null;
     try {
@@ -1347,7 +1354,9 @@ export class RemoteSession {
     }
     if (!message || this.#onService(attempt, message) || typeof message !== "object") return;
     if ("DisplayConfiguration" in message) this.#configure(attempt, message.DisplayConfiguration);
-    else if ("DisplayCatalog" in message) this.#update({ displays: message.DisplayCatalog.displays });
+    else if ("ClockSync" in message) {
+      if ("Reply" in message.ClockSync) attempt.latency.clockReply(message.ClockSync.Reply, receivedUs);
+    } else if ("DisplayCatalog" in message) this.#update({ displays: message.DisplayCatalog.displays });
     else if ("CursorShape" in message) this.#update({ cursor: message.CursorShape.shape });
     else if ("DeviceState" in message) this.#update({ platform: message.DeviceState.platform, safeMode: message.DeviceState.safe_mode });
     else if ("Typing" in message) this.#update({ typing: message.Typing.active });
@@ -1432,7 +1441,6 @@ export class RemoteSession {
       attempt.receiver.assembler.stats.invalidPackets += 1;
       return;
     }
-    if (packet.index === 0) attempt.stats.encodeMs = Math.max(0, (packet.encodedUs - packet.captureUs) / 1000);
     const received = attempt.receiver.receive(packet, nowUs());
     this.#decode(attempt, received.frames, received.requestKeyframe);
   }

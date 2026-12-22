@@ -15,6 +15,7 @@ import {
   sameContent,
 } from "../features/remote/clipboard.ts";
 import { Rate, candidateLabel, diagnosticsLines, formatBytes, formatDuration, networkStats } from "../features/remote/diagnostics.ts";
+import { Latency } from "../features/remote/latency.ts";
 import { isFinal, pollInterval, runOutcome } from "../features/remote/session-tools.ts";
 import { isPasteShortcut, pasteChord } from "../features/remote/viewer-input.ts";
 
@@ -161,14 +162,15 @@ test("diagnostics describe the route WebRTC chose", () => {
     frames: { received: 100, drawn: 98 },
     drops: { incomplete: 1, stale: 2, restarts: 0 },
     packets: { duplicate: 0, invalid: 0 },
-    encodeMs: 4.25,
+    latency: new Latency().report(0),
     audio: "off",
   });
   assert.equal(lines[0], "Session: s1  Uptime: 00:01:05");
   assert.equal(lines[2], "Local: relay via TURN over TLS 203.0.113.4:443");
-  assert.equal(lines[5], "RTT: 42.5 ms  Bandwidth: receive=4.00 Mbps available=5.00 Mbps");
+  assert.equal(lines[5], "ICE RTT: 42.5 ms  Bandwidth: receive=4.00 Mbps available=5.00 Mbps");
   assert.equal(lines[9], "FPS: receive=30.0 decode=29.5 present=--");
-  assert.equal(lines.at(-2), "Latest remote encode: 4.3 ms");
+  assert.ok(lines.includes("  Capture to drawn: -- (waiting to compare the clocks)"));
+  assert.equal(lines.at(-1), "Audio: off");
 });
 
 test("the toolbox follows runs quickly at first, and stops on a final answer", () => {

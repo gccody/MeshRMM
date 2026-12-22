@@ -3,7 +3,8 @@ use std::sync::Arc;
 use anyhow::Context;
 use bytes::Bytes;
 use meshrmm_protocol::{
-    Display, DisplayId, RemoteInput, RemoteSessionId, SessionMessage, TogglePolicy, VideoStreamId,
+    ClockSync, Display, DisplayId, RemoteInput, RemoteSessionId, SessionMessage, TogglePolicy,
+    VideoStreamId,
 };
 use meshrmm_session_transport::ServiceChannel;
 use tokio::sync::{Notify, mpsc, watch};
@@ -14,6 +15,7 @@ use super::audio::apply_audio_event;
 use super::service_workers::WorkerQueues;
 use super::typing::InputCommand;
 use crate::remote::audio_mode::{AudioEvent, AudioMode};
+use crate::remote::platform::monotonic_timestamp_us;
 use crate::remote::session_close::SessionClose;
 
 /// Decides the audio mode for viewers that never send `ViewerCapabilities`.
@@ -76,6 +78,33 @@ pub(super) async fn send_control_message(
     Ok(())
 }
 
+/// A viewer's clock probe, and when it arrived.
+pub(super) struct ClockProbe {
+    viewer_sent_us: u64,
+    received_us: u64,
+}
+
+/// Answers the viewer's clock probes. A task of its own, since a send can
+/// wait behind the video and input must not wait with it.
+pub(super) fn spawn_clock_replies(
+    channel: Arc<RTCDataChannel>,
+) -> (mpsc::Sender<ClockProbe>, tokio::task::JoinHandle<()>) {
+    let (probes, mut pending) = mpsc::channel::<ClockProbe>(1);
+    let task = tokio::spawn(async move {
+        while let Some(probe) = pending.recv().await {
+            let reply = SessionMessage::ClockSync(ClockSync::Reply {
+                probe_sent_us: probe.viewer_sent_us,
+                received_us: probe.received_us,
+                sent_us: monotonic_timestamp_us(),
+            });
+            if let Err(error) = send_control_message(&channel, reply).await {
+                tracing::debug!(%error, "failed to answer a clock probe");
+            }
+        }
+    });
+    (probes, task)
+}
+
 /// Everything a control-channel message can be routed to.
 #[derive(Clone)]
 pub(super) struct ControlRouting {
@@ -84,6 +113,7 @@ pub(super) struct ControlRouting {
     pub(super) decoder_ready: Arc<Notify>,
     pub(super) session_close: Arc<SessionClose>,
     pub(super) audio_mode: Arc<watch::Sender<AudioMode>>,
+    pub(super) clock_probes: mpsc::Sender<ClockProbe>,
 }
 
 pub(super) fn wire_control_channel(
@@ -194,6 +224,14 @@ impl ControlRouting {
             }
             SessionMessage::SetVideoPaused { paused } => Some(ControlCommand::VideoPaused(paused)),
             SessionMessage::Stop { .. } => Some(ControlCommand::Stop),
+            SessionMessage::ClockSync(ClockSync::Probe { sent_us }) => {
+                // While one waits to be answered, the next would only wait too.
+                let _ = self.clock_probes.try_send(ClockProbe {
+                    viewer_sent_us: sent_us,
+                    received_us: monotonic_timestamp_us(),
+                });
+                None
+            }
             message => self.enqueue(message),
         }
     }

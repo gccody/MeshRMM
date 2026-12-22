@@ -28,7 +28,8 @@ use super::{keymap, menu, toolbar as bar};
 use crate::annotation::Annotator;
 use crate::debug::DebugInfo;
 use crate::input::HeldInput;
-use crate::platform::ControlSink;
+use crate::latency::FrameTiming;
+use crate::platform::{ControlSink, monotonic_timestamp_us};
 use crate::reconnect::ReconnectStatus;
 use crate::shortcuts::{ShortcutKey, ViewerShortcut};
 use crate::toolbar::{self, Action, Command};
@@ -169,7 +170,7 @@ struct View {
     shows_video: crate::video_pause::VideoWindow,
     statistics: Statistics,
     /// The picture uploaded last has not reached the screen yet.
-    picture_pending: bool,
+    picture_pending: Option<FrameTiming>,
     closed: bool,
 }
 
@@ -1369,7 +1370,7 @@ impl SessionWindow {
                 presented_since: 0,
                 presented: 0,
             },
-            picture_pending: false,
+            picture_pending: None,
             closed: false,
             window,
         };
@@ -1441,7 +1442,7 @@ impl SessionWindow {
         view.reconnect = None;
         view.toolbox_offer = None;
         view.stored_credentials_offer = None;
-        view.picture_pending = false;
+        view.picture_pending = None;
         view.configure_display(display, displays);
         if self.video.picture_size().is_none() {
             view.video_size = (format.source_width.max(1), format.source_height.max(1));
@@ -1503,7 +1504,7 @@ impl SessionWindow {
         if VideoRenderer::fits(gpu, picture.width, picture.height) {
             self.video.upload(gpu, &picture);
             self.view.video_size = (picture.width, picture.height);
-            self.view.picture_pending = true;
+            self.view.picture_pending = Some(picture.timing);
         } else {
             shared.fail(format!(
                 "this computer's GPU cannot show a {}x{} picture; its largest is {} pixels a side",
@@ -1631,7 +1632,12 @@ impl SessionWindow {
             });
             view.control_buttons.clear();
         }
-        if painted.presented && std::mem::take(&mut view.picture_pending) {
+        if painted.presented
+            && let Some(timing) = view.picture_pending.take()
+        {
+            view.debug
+                .latency
+                .frame_presented(&timing, monotonic_timestamp_us());
             view.shared.first_presented.get_or_init(Instant::now);
             view.statistics.presented += 1;
             view.statistics.presented_since += 1;

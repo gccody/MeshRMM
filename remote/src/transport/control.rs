@@ -412,6 +412,7 @@ struct Configuration {
 
 impl ControlHandler {
     async fn handle(&self, data: &[u8]) {
+        let received_at_us = monotonic_timestamp_us();
         match SessionMessage::decode(data) {
             Ok(SessionMessage::DisplayConfiguration {
                 displays,
@@ -481,6 +482,9 @@ impl ControlHandler {
                     state.platform = Some(platform);
                 }
                 self.refresh_controls();
+            }
+            Ok(SessionMessage::ClockSync(reply)) => {
+                self.debug.latency.clock_reply(reply, received_at_us);
             }
             Ok(SessionMessage::Stop { reason }) => tracing::info!(reason, "Agent stopped stream"),
             Ok(SessionMessage::DisplayCatalog { displays }) => {
@@ -1504,7 +1508,7 @@ mod tests {
             SessionMessage::SetBitrate {
                 bits_per_second: 4_000_000,
             },
-            SessionMessage::Stats(Default::default()),
+            SessionMessage::ClockSync(meshrmm_protocol::ClockSync::Probe { sent_us: 1 }),
             SessionMessage::Clipboard {
                 text: "copied on the device".into(),
             },

@@ -216,7 +216,6 @@ impl Composite {
 struct State {
     encoder: Encoder,
     last_frame: Option<CFRetained<CVPixelBuffer>>,
-    last_capture_us: u64,
     last_encoded: Instant,
     frame_interval: Duration,
     keyframe_requested: bool,
@@ -250,7 +249,6 @@ impl State {
         composite.changed = false;
         self.encode(&picture, capture_us)?;
         self.last_frame = Some(picture);
-        self.last_capture_us = capture_us;
         Ok(())
     }
 }
@@ -310,7 +308,6 @@ impl Shared {
             return;
         }
         state.last_frame = Some(frame);
-        state.last_capture_us = capture_us;
     }
 
     /// Draws the All displays picture when a display changed sooner than the
@@ -339,8 +336,8 @@ impl Shared {
             return;
         };
         let refining = !state.keyframe_requested;
-        let capture_us = state.last_capture_us;
-        if let Err(error) = state.encode(&frame, capture_us) {
+        // The display has not changed since: this is how it looks now.
+        if let Err(error) = state.encode(&frame, super::monotonic_timestamp_us()) {
             drop(state);
             self.fail(format!("{error:#}"));
             return;
@@ -488,7 +485,6 @@ impl Capture {
             state: Mutex::new(State {
                 encoder,
                 last_frame: None,
-                last_capture_us: 0,
                 last_encoded: Instant::now(),
                 frame_interval,
                 keyframe_requested: false,

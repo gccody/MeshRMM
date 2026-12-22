@@ -1,5 +1,6 @@
 use super::app::{RemoteView, VideoHostView, activate_application};
 use super::*;
+use crate::latency::FrameTiming;
 use crate::reconnect::ReconnectStatus;
 use dispatch2::DispatchTime;
 use std::sync::OnceLock;
@@ -752,7 +753,10 @@ impl MacUi {
             queued.frame.frame_id,
             self.frames_per_second,
         )?;
+        let mut timing = FrameTiming::new(&queued.frame, queued.received_at_us);
+        timing.decode_started_us = monotonic_timestamp_us();
         unsafe { self.layer.enqueueSampleBuffer(&sample) };
+        self.debug.latency.frame_handed_over(&timing);
         self.frames_submitted += 1;
         self.total_frames_submitted += 1;
         self.input_view.refresh_debug(false);

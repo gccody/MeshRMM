@@ -262,11 +262,7 @@ impl VideoOutput {
             if frame.keyframe {
                 self.viewer_control.keyframe_arrived(frame.stream_id);
             }
-            let encode_us = frame
-                .encode_complete_timestamp_us
-                .saturating_sub(frame.capture_timestamp_us);
             self.debug.record_received_frame(
-                encode_us,
                 stats.completed_frames,
                 stats.incomplete_frames_dropped,
                 stats.stale_packets_dropped,
@@ -284,11 +280,7 @@ impl VideoOutput {
                 );
                 active.presenter.publish(frame, now_us);
             }
-            tracing::trace!(
-                encode_us,
-                received_at_us = now_us,
-                "encoded frame reassembled"
-            );
+            tracing::trace!(received_at_us = now_us, "encoded frame reassembled");
         }
         if log_statistics {
             tracing::info!(

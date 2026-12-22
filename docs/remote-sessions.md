@@ -518,11 +518,13 @@ signed-in user; logout uses `WTSLogoffSession`.
 - The viewer logs to `%LOCALAPPDATA%\MeshRMM\remote.log` on Windows,
   `~/Library/Logs/MeshRMM/remote.log` on macOS and
   `~/.local/state/meshrmm-remote/remote.log` on Linux (under
-  `$XDG_STATE_HOME`), rotated at 10 MiB with three older files kept. Connection and video statistics are logged every 30
-  seconds, and ICE logs say whether the connection is `direct`, `turn`, or
-  `turn over https` when the network blocks UDP and the relay goes through
-  the server's HTTPS port. The overlay says so too.
-- The diagnostics overlay (F12) updates every two seconds.
+  `$XDG_STATE_HOME`), rotated at 10 MiB with three older files kept.
+  Connection, video and latency statistics are logged every 30 seconds, and
+  ICE logs say whether the connection is `direct`, `turn`, or `turn over
+  https` when the network blocks UDP and the relay goes through the server's
+  HTTPS port. The overlay says so too.
+- The diagnostics overlay (F12) updates every two seconds. It shows
+  [where a frame's delay comes from](video.md#latency), stage by stage.
 - Viewer preferences are in `MeshRMM/viewer-preferences.json` under
   Application Support (macOS) or `%APPDATA%` (Windows), and in
   `~/.config/meshrmm-remote/viewer-preferences.json` on Linux (under

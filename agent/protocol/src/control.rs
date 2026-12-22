@@ -39,7 +39,8 @@ pub enum SessionMessage {
     SetBitrate {
         bits_per_second: u32,
     },
-    Stats(ConnectionStats),
+    /// Compares the two computers' clocks; see [`ClockSync`].
+    ClockSync(ClockSync),
     Stop {
         reason: String,
     },
@@ -535,32 +536,25 @@ impl VideoFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-pub struct ConnectionStats {
-    pub capture_fps: f32,
-    pub stream_fps: f32,
-    pub bitrate_bits_per_second: u64,
-    pub rtt_ms: f32,
-    pub packet_loss_percent: f32,
-    pub encode_ms: f32,
-    pub decode_ms: f32,
-    pub render_ms: f32,
-    pub frames_encoded: u64,
-    pub frames_sent: u64,
-    pub frames_received: u64,
-    pub frames_decoded: u64,
-    pub frames_presented: u64,
-    pub frames_dropped: u64,
-    pub incomplete_frames_dropped: u64,
-    pub connection_path: ConnectionPath,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ConnectionPath {
-    Direct,
-    Turn,
-    #[default]
-    Unknown,
+/// Lets the viewer place the Agent's timestamps, such as a frame's in its
+/// [`VideoPacket`](crate::VideoPacket)s, on its own clock. The viewer sends a
+/// `Probe` about once a second, and the Agent answers each at once. What the
+/// round trip leaves open is how it divides between the two directions, so
+/// one exchange fixes the difference between the clocks to within half of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClockSync {
+    Probe {
+        /// Monotonic microseconds in the viewer's clock.
+        sent_us: u64,
+    },
+    Reply {
+        /// The probe's `sent_us`.
+        probe_sent_us: u64,
+        /// When the probe arrived, in the clock video timestamps use.
+        received_us: u64,
+        /// When this left, in the same clock.
+        sent_us: u64,
+    },
 }
 
 #[cfg(test)]

@@ -28,7 +28,10 @@ export type VideoPacket = {
 export type EncodedFrame = {
   streamId: number;
   frameId: number;
+  // On the device's clock.
   captureUs: number;
+  encodedUs: number;
+  sentUs: number;
   keyframe: boolean;
   data: Uint8Array;
 };
@@ -94,6 +97,7 @@ type Pending = {
   complete: false;
   captureUs: number;
   encodedUs: number;
+  sentUs: number;
   keyframe: boolean;
   lastPacketUs: number;
   bytes: number;
@@ -203,6 +207,7 @@ export class FrameAssembler {
         complete: false,
         captureUs: packet.captureUs,
         encodedUs: packet.encodedUs,
+        sentUs: packet.sentUs,
         keyframe: packet.keyframe,
         lastPacketUs: receivedUs,
         bytes: 0,
@@ -259,7 +264,15 @@ export class FrameAssembler {
     }
     this.#held.set(packet.frameId, {
       complete: true,
-      frame: { streamId: packet.streamId, frameId: packet.frameId, captureUs: pending.captureUs, keyframe: pending.keyframe, data },
+      frame: {
+        streamId: packet.streamId,
+        frameId: packet.frameId,
+        captureUs: pending.captureUs,
+        encodedUs: pending.encodedUs,
+        sentUs: pending.sentUs,
+        keyframe: pending.keyframe,
+        data,
+      },
       completedUs: receivedUs,
     });
     this.stats.completed += 1;

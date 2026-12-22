@@ -36,6 +36,7 @@ use super::{ActivePresenter, ReceiverLifecycle, ViewerResumeState};
 use crate::config::Config;
 use crate::debug::DebugInfo;
 use crate::launch_status::{self, LaunchStatus};
+use crate::platform::monotonic_timestamp_us;
 use crate::signaling::{session_relay_url, session_signal_url};
 
 const SESSION_ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -420,13 +421,11 @@ impl SignalingLoop<'_> {
             .into());
         }
         self.check_video_arrived()?;
-        update_network_stats(
-            self.peer,
-            self.debug,
-            self.tunneled,
-            self.statistics_log.due(),
-        )
-        .await;
+        let log = self.statistics_log.due();
+        update_network_stats(self.peer, self.debug, self.tunneled, log).await;
+        if log {
+            self.debug.latency.log(monotonic_timestamp_us());
+        }
         self.poll_presenter_end()
     }
 

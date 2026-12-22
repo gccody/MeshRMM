@@ -509,11 +509,11 @@ impl RemoteView {
         debug_label.setFrame(NSRect {
             origin: NSPoint {
                 x: 12.0,
-                y: (frame.size.height - VIEWER_TOOLBAR_HEIGHT - 312.0).max(12.0),
+                y: (frame.size.height - VIEWER_TOOLBAR_HEIGHT - 392.0).max(12.0),
             },
             size: NSSize {
                 width: (frame.size.width - 24.0).clamp(300.0, 640.0),
-                height: 300.0,
+                height: 380.0,
             },
         });
         debug_label.setAutoresizingMask(

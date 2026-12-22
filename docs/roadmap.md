@@ -40,10 +40,11 @@ Everything else in the competitor research comes after 1.0.
 5. ~~**Audit log export** ([Q5](competitor-research.md#q5-smaller-items)): to
    syslog or a JSON-lines file, besides the API.~~ Done: see
    [audit log export](audit-log-export.md).
-6. **Latency breakdown**
+6. ~~**Latency breakdown**
    ([Q4](competitor-research.md#q4-latency-breakdown-in-the-diagnostics-overlay)):
    round trip, decode, queue wait, present time and capture-to-present in
-   the diagnostics overlay, to measure and tune video before the release.
+   the diagnostics overlay, to measure and tune video before the release.~~
+   Done; see [latency](video.md#latency).
 7. **Request help in the tray**
    ([B4](competitor-research.md#b4-request-help-and-self-service-in-the-tray-menu)):
    help requests into a queue technicians claim, approved scripts and apps

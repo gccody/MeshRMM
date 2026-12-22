@@ -182,6 +182,15 @@ export type ClipboardContent = {
   left_out: { bytes: number; image: [number, number] | null } | null;
 };
 
+// Lets the viewer place the Agent's timestamps, such as a frame's, on its
+// own clock: it sends a probe about once a second, and the Agent answers
+// each at once. In microseconds.
+export type ClockSync =
+  // `sent_us` is on the viewer's clock.
+  | { Probe: { sent_us: number } }
+  // `received_us` and `sent_us` are on the clock video timestamps use.
+  | { Reply: { probe_sent_us: number; received_us: number; sent_us: number } };
+
 export type SessionMessage =
   // From the Agent.
   | { DeviceState: { platform: DevicePlatform; safe_mode: boolean } }
@@ -202,6 +211,7 @@ export type SessionMessage =
   | "ChatAvailable"
   | { FileTransfer: FileMessage }
   | "ServiceChannelReady"
+  | { ClockSync: ClockSync }
   // From the viewer.
   | { ViewerCapabilities: { profiles: VideoProfile[]; quality: VideoQuality; chroma: ChromaMode; headless_resolution: HeadlessResolution } }
   | { SetAudio: { enabled: boolean; formats: AudioFormat[] } }
@@ -303,9 +313,15 @@ const annotation = variants<Annotation>({ Start: [0, point], Extend: [1, point],
 const videoProfile = struct<VideoProfile>({ codec: videoCodec, chroma: chromaMode });
 const videoQuality = struct<VideoQuality>({ preset: units(QUALITY_PRESETS), bandwidth_limit_bits_per_second: option(u32) });
 
+const clockSync = variants<ClockSync>({
+  Probe: [0, struct({ sent_us: u64 })],
+  Reply: [1, struct({ probe_sent_us: u64, received_us: u64, sent_us: u64 })],
+});
+
 // Each message's index in `SessionMessage`, which postcard writes first.
 const sessionMessage: Codec<SessionMessage> = variants<SessionMessage>({
   RequestKeyframe: [4, struct({ stream_id: u32 })],
+  ClockSync: [6, clockSync],
   Stop: [7, struct({ reason: string })],
   DisplayConfiguration: [8, struct({ displays: vec(display), active_display_id: u32, stream_id: u32, format: videoFormat })],
   SelectDisplay: [9, struct({ display_id: u32 })],

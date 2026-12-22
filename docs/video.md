@@ -348,5 +348,53 @@ rate-limited frames, `frames_encoder_busy`, `mean_encode_us`, and `switch_ms`
 for a capture reconfiguration. The hardware tests and the capture benchmark
 are listed under [development](development.md#hardware-and-desktop-tests).
 
+### Latency
+
+Each viewer's diagnostics overlay (F12) shows where a frame's delay comes
+from. Every line gives two numbers in milliseconds, over the frames shown in
+the last ten seconds: the typical one (the median) and the 95th percentile. A
+still screen keeps the numbers of its last frames, and `--` means not known.
+The native viewers also log them every 30 seconds, as `video latency
+statistics`.
+
+| Stage | From | To |
+|---|---|---|
+| Capture and encode | the Agent has the picture from the desktop | it is encoded |
+| Send queue | it is encoded | the Agent starts to send it |
+| Network, one way | the Agent starts to send it | its last packet arrived |
+| Round trip | a clock probe leaves the viewer | its answer arrived, less the time the device took |
+| Queue | its last packet arrived | the decoder is given it |
+| Decode | the decoder is given it | the picture is out |
+| Present | the picture is out | it was handed to the desktop, or drawn |
+| Capture to present | the Agent has the picture | it was handed to the desktop, or drawn |
+
+The network's one-way time and the total start on the device's clock and end
+on the viewer's, so they are **estimates**. Once a second the viewer sends its
+clock on the control channel (`ClockSync`) and the Agent answers with its own.
+A message can't arrive before it was sent, which bounds how far apart the
+clocks are; the exchanges with the least delay bound it closest, and the
+bounds widen by 200 µs a second for drift. The overlay shows how wrong the
+middle of them can be ("within 0.4"). Until the first answer both are `--`.
+The clocks are each computer's monotonic ones, so setting the time of day
+changes nothing, and a computer that slept starts the estimate over.
+
+A frame's time on the network includes sending all of it, so a large frame on
+a slow link takes longer than half the round trip. The probes share the
+connection with the video, so the round trip includes the wait behind it.
+
+Not measured:
+
+- What happens before the Agent has the picture (the device's desktop drawing
+  it and handing it over) and after the viewer hands it to its desktop (the
+  compositor and the monitor). A camera pointed at both screens would show
+  more than the total here.
+- **macOS viewer:** decoding and presenting. The system does both in one
+  step and doesn't say when, so the total ends when the frame is handed to
+  it: "Capture to decoder".
+- **Browser viewer:** the wait for the decoder apart from decoding, and when
+  the browser shows what it drew. `requestVideoFrameCallback` reports that
+  only for video elements, and the viewer draws on a canvas, so its total is
+  "Capture to drawn". The browser's own round trip is shown as ICE RTT.
+
 Compiling proves the API calls fit together. It says nothing about a real
 GPU, a two-machine ICE path or TURN; don't infer performance from a build.
