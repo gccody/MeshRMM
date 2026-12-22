@@ -305,9 +305,16 @@ High value, medium or large effort.
   retransmissions once in place. On NVENC, report the last good frame and
   invalidate later references instead of forcing a keyframe. Try Media
   Foundation's long-term reference properties on Windows (vendor support
-  unverified). Also consider a delay-based congestion signal: the viewer
-  reports the one-way delay trend from `send_timestamp_us`, since
-  `bitrate.rs` sees only the sender's own buffer.
+  unverified).
+- **Not needed:** a delay-based congestion signal from the viewer. The
+  queue `bitrate.rs` judges by (`MeteredChannel::queued`,
+  `crates/session-transport/src/queue.rs`) already counts video waiting in
+  the network: it times acknowledgements, takes the quickest as the round
+  trip, and treats what is unacknowledged beyond one round trip of delivery
+  as queued. Viewer arrival reports were tried in December 2026: on the
+  simulated link they changed nothing in two of four cases and little in
+  the other two. Only revisit if a real throttled link shows the queue
+  missing something.
 
 ### B9. Touch and phones in the browser viewer
 
