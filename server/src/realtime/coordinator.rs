@@ -376,6 +376,7 @@ mod tests {
     fn request(token: &str) -> AgentSessionRequest {
         AgentSessionRequest {
             start_in_background: false,
+            grant: Default::default(),
             idle_policy: Default::default(),
             clear_clipboard_policy: Default::default(),
             blackout_message: String::new(),

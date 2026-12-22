@@ -334,6 +334,7 @@ mod tests {
 
     fn request(session_id: &str) -> AgentSessionRequest {
         AgentSessionRequest {
+            grant: Default::default(),
             start_in_background: false,
             idle_policy: Default::default(),
             clear_clipboard_policy: Default::default(),

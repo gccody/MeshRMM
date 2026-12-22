@@ -728,6 +728,208 @@ async fn removing_the_device_or_the_technician_ends_the_session() {
     }
 }
 
+/// The session's grant with only `granted` allowed.
+fn grant_of(granted: &[&str]) -> Value {
+    let mut grant = json!({});
+    for part in [
+        "control",
+        "clipboard_to_device",
+        "clipboard_from_device",
+        "files_to_device",
+        "files_from_device",
+        "background",
+    ] {
+        grant[part] = json!(granted.contains(&part));
+    }
+    grant
+}
+
+#[tokio::test]
+async fn a_session_is_granted_what_its_technicians_roles_allow() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let mut company = async |name: &str| -> String {
+            let created = admin.post("/v1/companies", json!({ "name": name })).await;
+            created.body["id"].as_str().unwrap().to_owned()
+        };
+        let acme = company("Acme").await;
+        let globex = company("Globex").await;
+        let desk = app.enroll(&mut admin, "Desk").await;
+        let lab = app.enroll(&mut admin, "Lab").await;
+        for (device, company) in [(&desk, &acme), (&lab, &globex)] {
+            let moved = admin
+                .put(
+                    &format!("/v1/agents/{}/company", device.device_id),
+                    json!({ "company_id": company }),
+                )
+                .await;
+            assert_eq!(moved.status, 204, "{name}: {:?}", moved.body);
+        }
+        let mut desk_control = desk.connect(&server).await.unwrap();
+        let mut lab_control = lab.connect(&server).await.unwrap();
+
+        // The Agent and the viewer are told the same.
+        let live = start(&app, &mut admin, &desk, &mut desk_control).await;
+        let everything = grant_of(&[
+            "control",
+            "clipboard_to_device",
+            "clipboard_from_device",
+            "files_to_device",
+            "files_from_device",
+            "background",
+        ]);
+        assert_eq!(live.request["grant"], everything, "{name}");
+        assert_eq!(live.bootstrap["grant"], everything, "{name}");
+        assert_eq!(live.post(&mut app.browser(), "end").await.status, 204);
+        assert_eq!(receive_json(&mut desk_control).await, live.ended());
+
+        // Connecting alone only views the device, and each permission holds
+        // in its role's companies.
+        let views =
+            common::add_role(&mut admin, "Views", &["devices.view", "sessions.connect"]).await;
+        let works = admin
+            .post(
+                "/v1/roles",
+                json!({
+                    "name": "Works at Acme",
+                    "permissions": ["sessions.control", "sessions.clipboard_from_device", "sessions.files_to_device"],
+                    "all_companies": false,
+                    "company_ids": [acme],
+                }),
+            )
+            .await;
+        assert_eq!(works.status, 201, "{name}: {:?}", works.body);
+        let works = works.body["id"].as_str().unwrap().to_owned();
+        let (mut tech, _) =
+            common::add_user(&app, &mut admin, "tech@example.com", &[&views, &works]).await;
+        let at_acme = start(&app, &mut tech, &desk, &mut desk_control).await;
+        let granted = grant_of(&["control", "clipboard_from_device", "files_to_device"]);
+        assert_eq!(at_acme.request["grant"], granted, "{name}");
+        assert_eq!(at_acme.bootstrap["grant"], granted, "{name}");
+        let at_globex = start(&app, &mut tech, &lab, &mut lab_control).await;
+        assert_eq!(at_globex.request["grant"], grant_of(&[]), "{name}");
+        assert_eq!(
+            audit_events(&app, "remote.session_create").await[0].metadata["grant"],
+            grant_of(&[]),
+            "{name}"
+        );
+
+        // The background desktop is there to be worked on.
+        let (mut background, _) = user_with(
+            &app,
+            &mut admin,
+            "background@example.com",
+            &[
+                "devices.view",
+                "sessions.connect",
+                "sessions.connect_background",
+            ],
+        )
+        .await;
+        let refused = background
+            .post(
+                "/v1/remote/handoffs",
+                json!({ "device_id": desk.device_id, "start_in_background": true, "reason": "" }),
+            )
+            .await;
+        assert_eq!(refused.status, 403, "{name}: {:?}", refused.body);
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_role_change_reaches_the_running_session() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let (mut tech, tech_id) = user_with(
+            &app,
+            &mut admin,
+            "tech@example.com",
+            &["devices.view", "sessions.connect", "sessions.control"],
+        )
+        .await;
+        let role = admin.get(&format!("/v1/users/{tech_id}")).await.body["roles"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut allow = async |permissions: &[&str]| {
+            let changed = admin
+                .patch(
+                    &format!("/v1/roles/{role}"),
+                    json!({ "permissions": permissions }),
+                )
+                .await;
+            assert_eq!(changed.status, 200, "{:?}", changed.body);
+        };
+        let live = start(&app, &mut tech, &agent, &mut control).await;
+        assert_eq!(live.request["grant"], grant_of(&["control"]), "{name}");
+        let mut old_side = live.agent(&server).await;
+
+        // The Agent is told at once, and its old side can't signal any more.
+        allow(&[
+            "devices.view",
+            "sessions.connect",
+            "sessions.clipboard_to_device",
+        ])
+        .await;
+        let renewed = receive_json(&mut control).await;
+        let granted = grant_of(&["clipboard_to_device"]);
+        assert_eq!(renewed["session_id"], live.id.as_str(), "{name}");
+        assert_eq!(renewed["grant"], granted, "{name}");
+        assert_ne!(renewed["signaling_token"], live.agent_token.as_str());
+        assert_eq!(receive_close(&mut old_side).await, 4000, "{name}");
+        assert_eq!(
+            signal(&server, &live.id, "agent", &live.agent_token)
+                .await
+                .unwrap_err(),
+            401,
+            "{name}"
+        );
+        // The viewer hears as it reconnects.
+        let resumed = live.post(&mut app.browser(), "resume").await;
+        assert_eq!(resumed.status, 200, "{name}: {:?}", resumed.body);
+        assert_eq!(resumed.body["grant"], granted, "{name}");
+        assert_eq!(receive_json(&mut control).await["grant"], granted);
+
+        // A change that means nothing to the session leaves it alone.
+        allow(&[
+            "devices.view",
+            "sessions.connect",
+            "sessions.clipboard_to_device",
+            "scripts.run",
+        ])
+        .await;
+        quiet(&mut control, Duration::from_millis(300)).await;
+
+        // An Agent that was offline learns it as it reconnects.
+        drop(control);
+        for _ in 0..100 {
+            if !app.state.agents.is_connected(&agent.device_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        allow(&["devices.view", "sessions.connect"]).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut control = agent.connect(&server).await.unwrap();
+        assert_eq!(
+            receive_json(&mut control).await["grant"],
+            grant_of(&[]),
+            "{name}"
+        );
+
+        allow(&["devices.view"]).await;
+        assert_eq!(receive_json(&mut control).await, live.ended(), "{name}");
+        app.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn sessions_survive_a_restart() {
     for app in apps().await {

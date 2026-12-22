@@ -60,7 +60,7 @@ export function DevicesPanel() {
   // The same object until the account changes, so the tiles don't redraw.
   const allowed = useMemo<DeviceActions>(() => ({
     connect: can("sessions.connect"),
-    connectBackground: can("sessions.connect_background"),
+    connectBackground: can("sessions.connect") && can("sessions.control") && can("sessions.connect_background"),
     closeSession: can("sessions.connect") || can("sessions.close_any"),
     runScripts: can("scripts.run"),
     terminal: can("terminal.connect") || can("terminal.connect_system"),

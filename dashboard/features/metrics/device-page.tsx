@@ -215,7 +215,7 @@ function DeviceActionsBar({ agent }: { agent: Agent }) {
   const online = agent.connected && inventory.connection !== "offline";
   const busy = remote.connectingId === agent.id || remote.closingId === agent.id || deletingId === agent.id;
   const canConsole = can("sessions.connect");
-  const canBackground = can("sessions.connect_background") && hasBackgroundDesktop(agent);
+  const canBackground = canConsole && can("sessions.control") && can("sessions.connect_background") && hasBackgroundDesktop(agent);
   const canTerminal = can("terminal.connect") || can("terminal.connect_system");
   const tools = TOOLS.filter((tool) => canViewTool(can, tool));
 

@@ -111,6 +111,8 @@ macro_rules! permissions {
 // its companies' devices and sees only the reports it made. Schedules
 // (`reports.manage`, `Instance`) run on any device and email anyone, so only
 // roles over every company manage them.
+// The `sessions.*` permissions beyond `sessions.connect` make up a session's
+// grant ([`crate::access::Access::session_grant`]), which the Agent enforces.
 // `credentials.manage` and `credentials.use` are `Company`: a credential
 // belongs to a company or a device and is judged by that company.
 // `recovery_keys.reveal` is `Company`: a recovery key is one device's.
@@ -130,8 +132,13 @@ permissions! {
     CustomFieldsReveal = "custom_fields.reveal", Company: "Reveal the values of secret custom fields. Each reveal is recorded in the audit log.",
     RecoveryKeysReveal = "recovery_keys.reveal", Company: "Reveal the disk encryption recovery keys devices reported, such as BitLocker recovery passwords. Each reveal is recorded in the audit log.",
     TagsManage = "tags.manage", Instance: "Create, rename, recolor and delete tags.",
-    SessionsConnect = "sessions.connect", Company: "Start remote sessions.",
-    SessionsConnectBackground = "sessions.connect_background", Company: "Start remote sessions in the background, without the user seeing them.",
+    SessionsConnect = "sessions.connect", Company: "View devices in remote sessions: see the screen, hear the sound, chat and draw over the screen.",
+    SessionsControl = "sessions.control", Company: "Control devices in remote sessions: use the mouse and keyboard, restart them, block their input and blank their screens.",
+    SessionsClipboardToDevice = "sessions.clipboard_to_device", Company: "Send what you copy to devices' clipboards in remote sessions, and type it there.",
+    SessionsClipboardFromDevice = "sessions.clipboard_from_device", Company: "Receive what is copied on devices in remote sessions.",
+    SessionsFilesToDevice = "sessions.files_to_device", Company: "Send files to devices in remote sessions.",
+    SessionsFilesFromDevice = "sessions.files_from_device", Company: "Receive files from devices in remote sessions.",
+    SessionsConnectBackground = "sessions.connect_background", Company: "Use devices' background desktops in remote sessions, without the user seeing it. Needs sessions.control.",
     SessionsCloseAny = "sessions.close_any", Company: "End other users' remote sessions.",
     CredentialsManage = "credentials.manage", Company: "Add, change and delete the stored credentials of devices and companies for credential passthrough. Passwords are never shown.",
     CredentialsUse = "credentials.use", Company: "Fill stored credentials into Windows sign-in and UAC prompts in remote sessions, without seeing the passwords. Each fill is recorded in the audit log.",

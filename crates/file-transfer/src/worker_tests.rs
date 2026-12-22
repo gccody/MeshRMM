@@ -70,7 +70,7 @@ fn worker_as(
         ready: Arc::default(),
     };
     let status = Arc::new(Mutex::new(String::new()));
-    let mut worker = Worker::new(role, out, status.clone(), || true, None, desktop);
+    let mut worker = Worker::new(role, out, status.clone(), Arc::new(|_| true), None, desktop);
     worker.available = true;
     (worker, outgoing, status)
 }
@@ -357,7 +357,14 @@ fn serving(
             ready: Arc::default(),
         };
         let desktop = desktop(&documents, &documents, None, picker);
-        let mut worker = Worker::new(Role::Agent, out, Arc::default(), || true, None, desktop);
+        let mut worker = Worker::new(
+            Role::Agent,
+            out,
+            Arc::default(),
+            Arc::new(|_| true),
+            None,
+            desktop,
+        );
         worker.available = true;
         serve(received, worker);
         let _ = finished.send(());

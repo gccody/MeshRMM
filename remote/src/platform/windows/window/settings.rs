@@ -141,10 +141,12 @@ impl WindowContext {
     fn settings_view(&self) -> SettingsView {
         let control = &self.control;
         let maintenance = control.maintenance_state();
+        let may_control = control.may_control();
+        let (_, clipboard_enabled) = control.clipboard_sync_label();
         let border_available = control.display_border_available();
         let close_action = control.session_close_action();
         let [no_action, lock, logout] =
-            SETTINGS_CLOSE_ACTION_IDS.map(|(id, action)| (id, action == close_action, true));
+            SETTINGS_CLOSE_ACTION_IDS.map(|(id, action)| (id, action == close_action, may_control));
         let shortcut = |id, shortcut| {
             let key = control.shortcut_key(shortcut);
             (
@@ -186,13 +188,21 @@ impl WindowContext {
                     border_available && control.display_border(),
                     border_available,
                 ),
-                (SETTINGS_WALLPAPER_ID, control.wallpaper_hidden(), true),
+                (
+                    SETTINGS_WALLPAPER_ID,
+                    may_control && control.wallpaper_hidden(),
+                    may_control,
+                ),
                 (SETTINGS_AUDIO_ID, control.audio_muted(), true),
-                (SETTINGS_CLIPBOARD_ID, control.clipboard_sync(), true),
+                (
+                    SETTINGS_CLIPBOARD_ID,
+                    clipboard_enabled && control.clipboard_sync(),
+                    clipboard_enabled,
+                ),
                 (
                     SETTINGS_CLEAR_CLIPBOARD_ID,
                     control.clear_clipboard_on_close(),
-                    control.allow_clear_clipboard_override(),
+                    may_control && control.allow_clear_clipboard_override(),
                 ),
                 (
                     SETTINGS_REMOTE_CURSOR_ID,
@@ -202,7 +212,7 @@ impl WindowContext {
                 (
                     SETTINGS_TECHNICIAN_INPUT_ID,
                     control.technician_blocked(),
-                    true,
+                    may_control,
                 ),
                 (
                     SETTINGS_WINDOWS_SHORTCUTS_ID,
@@ -217,7 +227,7 @@ impl WindowContext {
                 (
                     SETTINGS_AGENT_INPUT_ID,
                     control.agent_blocked(),
-                    maintenance.available && !maintenance.blacked_out,
+                    control.agent_input_available(),
                 ),
                 no_action,
                 lock,
@@ -289,6 +299,7 @@ impl WindowContext {
             };
             let _ = unsafe { SetWindowTextW(button, text) };
         }
+        let clipboard_label = HSTRING::from(self.control.clipboard_sync_label().0);
         for (index, (id, checked, enabled)) in view.buttons.into_iter().enumerate() {
             if !seen.changed(shown, &view, |view| view.buttons[index]) {
                 continue;
@@ -300,9 +311,15 @@ impl WindowContext {
                 (SETTINGS_IDLE_ID, true) => Some(w!("Prevent idle lock")),
                 (SETTINGS_IDLE_ID, false) => Some(w!("Prevent idle lock (company managed)")),
                 (SETTINGS_CLEAR_CLIPBOARD_ID, true) => Some(w!("Clear clipboard on session close")),
+                (SETTINGS_CLEAR_CLIPBOARD_ID, false) if !self.control.may_control() => {
+                    Some(w!("Clear clipboard on close (not allowed by your role)"))
+                }
                 (SETTINGS_CLEAR_CLIPBOARD_ID, false) => {
                     Some(w!("Clear clipboard on close (company managed)"))
                 }
+                (SETTINGS_TECHNICIAN_INPUT_ID, true) => Some(w!("Block technician input")),
+                (SETTINGS_TECHNICIAN_INPUT_ID, false) => Some(w!("View only (set by your role)")),
+                (SETTINGS_CLIPBOARD_ID, _) => Some(PCWSTR(clipboard_label.as_ptr())),
                 _ => None,
             };
             unsafe {

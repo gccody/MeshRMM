@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use meshrmm_protocol::{Annotation, FileMessage, RemoteSessionId, SessionMessage, TogglePolicy};
+use meshrmm_protocol::{
+    Annotation, FileMessage, RemoteSessionId, SessionCapability, SessionMessage, TogglePolicy,
+};
 use meshrmm_session_transport::{
     CHAT_CHANNEL, CLIPBOARD_CHANNEL, FILE_CHANNEL, ServiceChannel, ServiceRoute,
 };
@@ -10,6 +12,7 @@ use webrtc::data_channel::RTCDataChannel;
 use webrtc::data_channel::data_channel_state::RTCDataChannelState;
 
 use super::control_channel::send_control_message;
+use super::gate::{FileRefusals, Gate, Outgoing};
 use super::typing::{InputCommand, InputWorker};
 use super::{ControlCommand, SenderCleanup};
 use crate::remote::native_task::{NativeTask, command_worker};
@@ -37,6 +40,7 @@ pub(super) async fn spawn_session_workers(
     control_tx: &mpsc::UnboundedSender<ControlCommand>,
     session_id: &RemoteSessionId,
     idle_policy: TogglePolicy,
+    gate: &Gate,
     cleanup: &mut SenderCleanup,
 ) -> anyhow::Result<(SessionWorkers, [(&'static str, Arc<ServiceRoute>); 3])> {
     let (input_tx, input_task) = spawn_input_worker(
@@ -61,6 +65,7 @@ pub(super) async fn spawn_session_workers(
     let chat_route = Arc::new(ServiceRoute::default());
     let (clipboard_tx, clipboard_task) = spawn_clipboard_worker(
         Arc::clone(input),
+        gate.clone(),
         control_service.clone(),
         Some(clipboard_route.clone()),
     )?;
@@ -73,6 +78,7 @@ pub(super) async fn spawn_session_workers(
     cleanup.workers.push(chat_task);
     let (files_tx, files_task) = spawn_file_worker(
         Arc::clone(input),
+        gate.clone(),
         control_service.clone(),
         Some(file_route.clone()),
     )?;
@@ -183,6 +189,7 @@ fn spawn_annotation_worker(
 
 pub(super) fn spawn_file_worker(
     input: Arc<dyn crate::remote::platform::ScreenInput>,
+    gate: Gate,
     channel: ServiceChannel,
     route: Option<Arc<ServiceRoute>>,
 ) -> anyhow::Result<(
@@ -201,6 +208,7 @@ pub(super) fn spawn_file_worker(
             let ready = input.files_ready();
             let mut pending = true;
             let mut sending = Sending::default();
+            let mut refusals = FileRefusals::new(gate);
             // A transfer the channel holds up is not ended here: the file helper fails it when
             // the peer has not acknowledged it for its own limit, and reports that through
             // this worker like any other message.
@@ -213,16 +221,28 @@ pub(super) fn spawn_file_worker(
                     () = channel.closed() => break,
                     message = commands.recv() => {
                         let Some(message) = message else { break; };
-                        if let Err(error) = input.apply_files(message) { tracing::warn!(%error, "file helper unavailable"); }
+                        if let Some(message) = refusals.incoming(message)
+                            && let Err(error) = input.apply_files(message)
+                        {
+                            tracing::warn!(%error, "file helper unavailable");
+                        }
                     }
                     _ = ready.notified() => pending = true,
                     sent = sending.finished(), if sending.busy() => {
                         if let Err(error) = sent { tracing::warn!(%error, "file-transfer send failed"); break; }
                     }
-                    capacity = channel.writable(), if !sending.busy() && pending && channel.ready_state() == RTCDataChannelState::Open => {
+                    capacity = channel.writable(), if !sending.busy() && (pending || refusals.waiting()) && channel.ready_state() == RTCDataChannelState::Open => {
                         if let Err(error) = capacity { tracing::warn!(%error, "file channel unavailable"); break; }
-                        if let Some(message) = input.poll_files() {
-                            sending.start(&channel, SessionMessage::FileTransfer(message));
+                        if let Some(answer) = refusals.answer() {
+                            sending.start(&channel, SessionMessage::FileTransfer(answer));
+                        } else if let Some(message) = input.poll_files() {
+                            match refusals.outgoing(message) {
+                                Outgoing::Send(message) => sending.start(&channel, SessionMessage::FileTransfer(message)),
+                                Outgoing::Refuse(error) => if let Err(error) = input.apply_files(error) {
+                                    tracing::warn!(%error, "file helper unavailable");
+                                },
+                                Outgoing::Drop => {}
+                            }
                         } else { pending = false; }
                     }
                 }
@@ -300,6 +320,7 @@ pub(super) fn spawn_chat_worker(
 
 pub(super) fn spawn_clipboard_worker(
     input: Arc<dyn crate::remote::platform::ScreenInput>,
+    gate: Gate,
     channel: ServiceChannel,
     route: Option<Arc<ServiceRoute>>,
 ) -> anyhow::Result<(
@@ -316,6 +337,8 @@ pub(super) fn spawn_clipboard_worker(
                 channel
             };
             let ready = input.clipboard_ready();
+            // Copies made on the device are not even read otherwise.
+            let sends = gate.allows(SessionCapability::ClipboardFromDevice);
             let mut receiver = meshrmm_protocol::ClipboardReceiver::default();
             // The rest of the latest copy only: a newer copy, or one from the viewer, replaces
             // it, so a channel without room holds at most one copy and one chunk in a send.
@@ -345,7 +368,7 @@ pub(super) fn spawn_clipboard_worker(
                     _ = async {
                         if let Some(ready) = &ready { ready.notified().await; }
                         else { poll.tick().await; }
-                    }, if channel.ready_state() == RTCDataChannelState::Open => {
+                    }, if sends && channel.ready_state() == RTCDataChannelState::Open => {
                         if let Some(Some(messages)) = poll_failures.check(input.poll_clipboard().and_then(|content| Ok(content.map(|c| c.messages()).transpose()?))) {
                             outgoing = messages.into();
                         }

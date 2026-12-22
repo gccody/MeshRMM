@@ -248,6 +248,11 @@ impl ServiceWorker {
         } else {
             None
         };
+        // The grant holds for the connection; a changed one starts another.
+        let sends = viewer
+            .resume_state
+            .grant()
+            .allows(meshrmm_protocol::SessionCapability::ClipboardToDevice);
         let mut receiver = meshrmm_protocol::ClipboardReceiver::default();
         let mut outgoing = std::collections::VecDeque::new();
         let chat_ready = viewer.chat.outgoing_ready();
@@ -314,7 +319,7 @@ impl ServiceWorker {
                         clipboard = if enabled { ClipboardSync::new(false).ok() } else { None };
                     }
                     let open = control.borrow().as_ref().is_some_and(|c| c.ready_state() == RTCDataChannelState::Open);
-                    if !open { continue; }
+                    if !open || !sends { continue; }
                     if let Some(clipboard) = clipboard.as_mut() {
                         match clipboard.poll() {
                             Ok(Some(content)) => {

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{FileDeliveryRequest, RemoteSessionId, ScriptRunRequest};
+use crate::{FileDeliveryRequest, RemoteSessionId, ScriptRunRequest, SessionGrant};
 
 /// How often the Agent refreshes the device's screen thumbnail while a
 /// website tab shows the device ([`AgentCommand::SetThumbnailInterval`]).
@@ -25,6 +25,9 @@ pub struct IceServer {
 pub struct SessionBootstrap {
     #[serde(default)]
     pub start_in_background: bool,
+    /// What the session may do, for the viewer to offer nothing else.
+    #[serde(default)]
+    pub grant: SessionGrant,
     #[serde(default)]
     pub idle_policy: TogglePolicy,
     #[serde(default)]
@@ -43,6 +46,10 @@ pub struct SessionBootstrap {
 pub struct AgentSessionRequest {
     #[serde(default)]
     pub start_in_background: bool,
+    /// What the session may do. Only the server sets it, and the Agent
+    /// refuses anything else, whatever the viewer sends.
+    #[serde(default)]
+    pub grant: SessionGrant,
     #[serde(default)]
     pub idle_policy: TogglePolicy,
     /// Company policy for emptying the viewed session's clipboard when the

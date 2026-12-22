@@ -1,8 +1,9 @@
-use meshrmm_protocol::SessionMessage;
+use meshrmm_protocol::{SessionGrant, SessionMessage};
 use meshrmm_session_transport::ServiceChannel;
 use webrtc::data_channel::RTCDataChannel;
 
 use super::super::platform::ScreenInput;
+use super::gate::Gate;
 use super::service_workers::{
     spawn_chat_worker, spawn_clipboard_worker, spawn_file_worker, spawn_input_worker,
 };
@@ -118,6 +119,7 @@ async fn stalled_file_operation_does_not_delay_input_chat_or_clipboard() {
     let (errors, _) = mpsc::unbounded_channel();
     let (files, mut file_task) = spawn_file_worker(
         input.clone(),
+        Gate::for_test(SessionGrant::FULL),
         ServiceChannel::new(channel.clone()).await,
         None,
     )
@@ -130,8 +132,13 @@ async fn stalled_file_operation_does_not_delay_input_chat_or_clipboard() {
         None,
     )
     .unwrap();
-    let (clipboard, mut clipboard_task) =
-        spawn_clipboard_worker(input, ServiceChannel::new(channel).await, None).unwrap();
+    let (clipboard, mut clipboard_task) = spawn_clipboard_worker(
+        input,
+        Gate::for_test(SessionGrant::FULL),
+        ServiceChannel::new(channel).await,
+        None,
+    )
+    .unwrap();
     files.try_send(FileMessage::Pick).unwrap();
     assert_eq!(received.recv().await, Some("file blocked"));
     keys.try_send(super::typing::InputCommand::Input(

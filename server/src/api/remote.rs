@@ -11,9 +11,9 @@ use axum::{
 };
 use meshrmm_protocol_types::{
     CredentialFill, CredentialOwner, DevicePlatform, FileDelivery, FileDeliveryDestination,
-    RemoteSessionId, ScriptRun, SessionBootstrap, SessionCredential, SessionCredentials,
-    StartFileDelivery, StartScriptRun, ToolOperation, ToolReply, ToolboxFile, ToolboxListing,
-    ToolboxScript,
+    RemoteSessionId, ScriptRun, SessionBootstrap, SessionCapability, SessionCredential,
+    SessionCredentials, StartFileDelivery, StartScriptRun, ToolOperation, ToolReply, ToolboxFile,
+    ToolboxListing, ToolboxScript,
 };
 use sea_query::{Expr, ExprTrait, Query};
 use serde::Deserialize;
@@ -31,7 +31,8 @@ use crate::{
     local_admin,
     rbac::Permission,
     realtime::sessions::{
-        self, MAX_SIGNAL_BYTES, NewSession, Refusal, Role, SessionHandle, ended, user_access,
+        self, MAX_SIGNAL_BYTES, NewSession, Refusal, Role, SessionHandle, ended,
+        required_permissions, user_access,
     },
     secrets::token_hash,
     time::now_ms,
@@ -117,10 +118,7 @@ pub async fn redeem(
     // The website checked when it made the handoff; roles may have changed
     // since.
     let access = user_access(&mut database, &user.id).await?;
-    let mut required = vec![Permission::SessionsConnect];
-    if handoff.start_in_background {
-        required.push(Permission::SessionsConnectBackground);
-    }
+    let required = required_permissions(handoff.start_in_background);
     if let Some(missing) = required
         .iter()
         .find(|permission| !access.holds(**permission))
@@ -145,6 +143,7 @@ pub async fn redeem(
                 device_id: &handoff.device_id,
                 user: &user,
                 start_in_background: handoff.start_in_background,
+                grant: access.session_grant(company_id.as_deref()),
                 reason: &handoff.reason,
                 actor: Actor::user(&user.id, &user.email, Some(ip)),
             },
@@ -504,11 +503,12 @@ pub async fn session_file_delivery(
 
 /// Why the session's technician can't fill stored credentials on its
 /// device, if they can't: passthrough is off, or they lack
-/// `credentials.use` for the device's company.
+/// `credentials.use` or `sessions.control` for the device's company.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unavailable {
     Disabled,
     NoPermission,
+    NoControl,
 }
 
 impl Unavailable {
@@ -518,6 +518,7 @@ impl Unavailable {
             Self::NoPermission => {
                 "You don't have permission to use stored credentials on this device."
             }
+            Self::NoControl => SessionCapability::Control.denied(),
         }
     }
 
@@ -529,6 +530,10 @@ impl Unavailable {
                 ApiError::forbidden("you don't have the credentials.use permission for this device")
                     .with_code("permission_denied")
             }
+            Self::NoControl => ApiError::forbidden(
+                "you don't have the sessions.control permission for this device",
+            )
+            .with_code("permission_denied"),
         }
     }
 }
@@ -558,6 +563,11 @@ async fn passthrough(
         .covers(Permission::CredentialsUse, company_id.as_deref())
     {
         Some(Unavailable::NoPermission)
+    } else if !user
+        .access
+        .covers(Permission::SessionsControl, company_id.as_deref())
+    {
+        Some(Unavailable::NoControl)
     } else {
         None
     };

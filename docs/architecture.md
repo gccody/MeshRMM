@@ -64,7 +64,10 @@ One Cargo workspace. `cargo build` builds the Agent and the viewer
    per-session TURN credentials. The viewer redeems before it checks for an
    update, and carries the session through an update relaunch.
 3. **Request.** The server sends the session request to the Agent over the
-   control WebSocket the Agent already holds. An Agent accepts one session at
+   control WebSocket the Agent already holds. It carries what the
+   technician's roles let the session do (`SessionGrant`), which the Agent
+   enforces; the viewer gets a copy only to explain itself (see [what a
+   session may do](remote-sessions.md#what-a-session-may-do)). An Agent accepts one session at
    a time; a second viewer gets a busy response.
 4. **Signaling.** Both peers connect to the session's signaling WebSocket and
    exchange SDP and ICE candidates through the server. A browser can't set a
@@ -476,7 +479,9 @@ Roles are built from these permissions (`server/src/rbac.rs`):
 `devices.rotate_credentials`, `devices.wake`, `devices.maintenance`,
 `companies.manage`,
 `tags.manage`, `custom_fields.manage`, `custom_fields.reveal`,
-`recovery_keys.reveal`, `sessions.connect`,
+`recovery_keys.reveal`, `sessions.connect`, `sessions.control`,
+`sessions.clipboard_to_device`, `sessions.clipboard_from_device`,
+`sessions.files_to_device`, `sessions.files_from_device`,
 `sessions.connect_background`, `sessions.close_any`, `credentials.manage`,
 `credentials.use`, `local_admin_passwords.reveal`,
 `local_admin_passwords.manage`, `terminal.connect`,

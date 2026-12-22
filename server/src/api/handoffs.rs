@@ -12,7 +12,7 @@ use crate::{
     auth::Authorized,
     db::tables::RemoteHandoffs,
     http::{ApiError, AppState, JsonBody},
-    rbac::Permission,
+    realtime::sessions::required_permissions,
     secrets::{new_token, token_hash},
     time::{MINUTE_MS, now_ms},
 };
@@ -47,9 +47,9 @@ pub async fn create(
     actor: Authorized,
     JsonBody(request): JsonBody<HandoffRequest>,
 ) -> Result<Json<Handoff>, ApiError> {
-    actor.require(Permission::SessionsConnect)?;
-    if request.start_in_background {
-        actor.require(Permission::SessionsConnectBackground)?;
+    let required = required_permissions(request.start_in_background);
+    for permission in required {
+        actor.require(*permission)?;
     }
     let device_id = parse_id(&request.device_id, "device")?;
     if !valid_connection_reason(&request.reason) {
@@ -62,16 +62,9 @@ pub async fn create(
     let now = now_ms();
     let expires_at = now + HANDOFF_TTL_MS;
     let mut transaction = state.database.begin().await?;
-    actor
-        .require_device(&mut transaction, Permission::SessionsConnect, &device_id)
-        .await?;
-    if request.start_in_background {
+    for permission in required {
         actor
-            .require_device(
-                &mut transaction,
-                Permission::SessionsConnectBackground,
-                &device_id,
-            )
+            .require_device(&mut transaction, *permission, &device_id)
             .await?;
     }
     let platform = agents::active_platform(&mut transaction, &device_id)

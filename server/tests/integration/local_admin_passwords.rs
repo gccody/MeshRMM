@@ -1001,7 +1001,12 @@ async fn sessions_fill_the_managed_password_and_it_rotates_after() {
             &app,
             &mut admin,
             "tech@example.com",
-            &["devices.view", "sessions.connect", "credentials.use"],
+            &[
+                "devices.view",
+                "sessions.connect",
+                "sessions.control",
+                "credentials.use",
+            ],
         )
         .await;
         let created = technician

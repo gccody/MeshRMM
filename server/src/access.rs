@@ -23,6 +23,7 @@
 //!   socket does.
 use std::collections::{BTreeMap, BTreeSet};
 
+use meshrmm_protocol_types::SessionGrant;
 use sea_query::{Expr, ExprTrait, IntoColumnRef, Query, SimpleExpr};
 
 use crate::{
@@ -189,6 +190,22 @@ impl Access {
     /// Whether `permission` reaches every company.
     pub fn everywhere(&self, permission: Permission) -> bool {
         self.grants.get(&permission).is_some_and(CompanySet::is_all)
+    }
+
+    /// What a remote session with a device in `company_id` may do. The
+    /// background desktop is there to be worked on, so viewing it alone is
+    /// not something a session can be granted.
+    pub fn session_grant(&self, company_id: Option<&str>) -> SessionGrant {
+        let covers = |permission| self.covers(permission, company_id);
+        let control = covers(Permission::SessionsControl);
+        SessionGrant {
+            control,
+            clipboard_to_device: covers(Permission::SessionsClipboardToDevice),
+            clipboard_from_device: covers(Permission::SessionsClipboardFromDevice),
+            files_to_device: covers(Permission::SessionsFilesToDevice),
+            files_from_device: covers(Permission::SessionsFilesFromDevice),
+            background: control && covers(Permission::SessionsConnectBackground),
+        }
     }
 
     /// Whether `permission` reaches a device or token in `company_id`.

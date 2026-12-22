@@ -128,7 +128,7 @@ define_class!(
                 .unwrap_or(meshrmm_protocol::FileDestination::Documents);
             self.ivars().control.note_activity();
             self.release_input();
-            self.ivars().control.files().send(paths, destination); true
+            self.ivars().control.drop_files(paths, destination); true
             }
         }
     }
@@ -336,7 +336,7 @@ define_class!(
             }
             let modifiers = event.modifierFlags();
             if event.keyCode() == 9 && (modifiers.contains(NSEventModifierFlags::Control) || modifiers.contains(NSEventModifierFlags::Command))
-                && self.ivars().control.files().paste_files(self.ivars().active_display.borrow().id) {
+                && self.ivars().control.paste_files(self.ivars().active_display.borrow().id) {
                 self.release_input(); return;
             }
             if modifiers.contains(NSEventModifierFlags::Control)
@@ -800,7 +800,7 @@ impl RemoteView {
         }
         self.refresh_toolbar();
         if let Some(error) = self.ivars().control.take_maintenance_error() {
-            queue_alert("Maintenance control failed", error);
+            queue_alert("Remote session", error);
         }
         while let Some(event) = self.ivars().control.toolbox().take_event() {
             match event {

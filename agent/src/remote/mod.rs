@@ -882,7 +882,7 @@ impl Coordinator {
                         .active_session
                         .as_ref()
                         .filter(|active| !active.task.is_finished())
-                        .map(|active| (&active.session_id, &active.input));
+                        .map(|active| (&active.session_id, active.request.grant, &active.input));
                     self.credential_fills.fill(request_id, fill, active);
                     return Ok(ControlFlow::Continue(()));
                 }
@@ -1073,7 +1073,7 @@ impl Coordinator {
         {
             close.run(&id);
         }
-        std::sync::Arc::clone(
+        let close = std::sync::Arc::clone(
             &self
                 .session_close
                 .get_or_insert_with(|| {
@@ -1085,7 +1085,11 @@ impl Coordinator {
                     )
                 })
                 .1,
-        )
+        );
+        if !request.grant.control {
+            close.forget_choices();
+        }
+        close
     }
 
     /// Ends the remote session and runs its close actions before the coordinator exits, since the
@@ -1111,6 +1115,7 @@ mod tests {
     fn request() -> AgentSessionRequest {
         AgentSessionRequest {
             start_in_background: false,
+            grant: Default::default(),
             idle_policy: Default::default(),
             clear_clipboard_policy: Default::default(),
             blackout_message: String::new(),

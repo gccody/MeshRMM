@@ -7,12 +7,14 @@ use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::peer_connection::RTCPeerConnection;
 
 use super::ControlCommand;
+use super::gate::Gate;
 use super::service_workers::WorkerQueues;
 
 pub(super) async fn open_service_channels(
     peer: &RTCPeerConnection,
     routes: [(&'static str, Arc<ServiceRoute>); 3],
     queues: &WorkerQueues,
+    gate: &Gate,
     control_tx: &mpsc::UnboundedSender<ControlCommand>,
 ) -> anyhow::Result<()> {
     for (label, route) in routes {
@@ -31,12 +33,14 @@ pub(super) async fn open_service_channels(
         let clipboard = queues.clipboard.clone();
         let files = queues.files.clone();
         let chat = queues.chat.clone();
+        let gate = gate.clone();
         let errors = control_tx.clone();
         channel.on_message(Box::new(move |message| {
             let route = route.clone();
             let clipboard = clipboard.clone();
             let files = files.clone();
             let chat = chat.clone();
+            let gate = gate.clone();
             let errors = errors.clone();
             Box::pin(async move {
                 match SessionMessage::decode(&message.data) {
@@ -44,6 +48,9 @@ pub(super) async fn open_service_channels(
                     Ok(message)
                         if meshrmm_session_transport::service_label(&message) == Some(label) =>
                     {
+                        if !gate.admits(&message) {
+                            return;
+                        }
                         let accepted = match message {
                             SessionMessage::FileTransfer(message) => {
                                 files.try_send(message).is_ok()

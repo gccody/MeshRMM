@@ -477,10 +477,12 @@ pub async fn restore(
     let aside = put_in_place(data_dir, &unpacked, sqlite.as_deref(), &ready).with_context(|| {
         "the restore stopped halfway and the server won't start on it; solve this and run it again with --replace"
     })?;
-    note_restore(config, &manifest).await;
+    // Before the database is opened: SQLite gives the files it makes beside a
+    // database to that database's owner.
     #[cfg(unix)]
     give_to_owner(data_dir, sqlite.as_deref())
         .context("could not give the restored files to the data directory's owner")?;
+    note_restore(config, &manifest).await;
     fs::remove_file(&incomplete).context("could not finish the restore")?;
     sync_directory(data_dir)?;
     drop(staging);

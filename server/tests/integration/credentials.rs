@@ -692,7 +692,51 @@ async fn answer(control: &mut Ws, reply: Value) -> Value {
     request
 }
 
-const TECHNICIAN: &[&str] = &["devices.view", "sessions.connect", "credentials.use"];
+const TECHNICIAN: &[&str] = &[
+    "devices.view",
+    "sessions.connect",
+    "sessions.control",
+    "credentials.use",
+];
+
+#[tokio::test]
+async fn a_session_that_only_views_its_device_fills_nothing() {
+    for app in common::apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        set_passthrough(&mut admin, true).await;
+        let desk = app.enroll(&mut admin, "Desk").await;
+        let local = add(
+            &mut admin,
+            &format!("/v1/agents/{}/credentials", desk.device_id),
+            credential("Local admin", ".\\Administrator", PASSWORD),
+        )
+        .await;
+        let (mut viewer, _) = user_with(
+            &app,
+            &mut admin,
+            "viewer@example.com",
+            &["devices.view", "sessions.connect", "credentials.use"],
+        )
+        .await;
+        let mut control = desk.connect(&server).await.unwrap();
+        let session = start(&app, &mut viewer, &desk, &mut control).await;
+        assert_eq!(
+            session.credentials(&app).await.body["unavailable"],
+            "Your role lets you view this device, not control it",
+            "{name}"
+        );
+        let refused = session
+            .fill(&app, local["id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{name}");
+        assert_eq!(refused.code(), "permission_denied");
+        assert!(audit_events(&app, "credential.fill").await.is_empty());
+        app.finish().await;
+    }
+}
 
 #[tokio::test]
 async fn sessions_fill_the_credentials_their_device_is_offered() {
@@ -739,7 +783,7 @@ async fn sessions_fill_the_credentials_their_device_is_offered() {
         let connects = common::add_role(
             &mut admin,
             "Connects",
-            &["devices.view", "sessions.connect"],
+            &["devices.view", "sessions.connect", "sessions.control"],
         )
         .await;
         let created = admin

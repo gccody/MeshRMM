@@ -161,7 +161,7 @@ impl WindowContext {
         if pressed
             && wparam.0 == 0x56
             && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x11) } < 0
-            && self.control.files().paste_files(self.active_display_id())
+            && self.control.paste_files(self.active_display_id())
         {
             self.release_input();
             return;
@@ -253,6 +253,6 @@ impl WindowContext {
             .unwrap_or(meshrmm_protocol::FileDestination::Documents);
         self.control.note_activity();
         self.release_input();
-        self.control.files().send(paths, destination);
+        self.control.drop_files(paths, destination);
     }
 }

@@ -97,6 +97,7 @@ mod tests {
 
     fn with_policy(session_id: &str, user: bool, background: bool) -> AgentSessionRequest {
         AgentSessionRequest {
+            grant: Default::default(),
             start_in_background: false,
             idle_policy: Default::default(),
             clear_clipboard_policy: Default::default(),

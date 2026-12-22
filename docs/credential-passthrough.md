@@ -75,15 +75,15 @@ may fill under **Fill a stored credential**, each as its name and username,
 the device's own first. An entry is enabled while a supported password
 prompt shows in the session (see below). When the session can't use stored
 credentials the menu says why instead (passthrough is off, or the
-technician lacks the permission).
+technician lacks `credentials.use` or `sessions.control`).
 
 Choosing one:
 
 1. The viewer asks the server, with the session's token
    (`POST /v1/remote/sessions/{id}/credentials/{credential_id}/fill`).
 2. The server checks that the session is live, its technician is still
-   enabled and has `credentials.use` for the device's company, passthrough
-   is on, and the credential belongs to the device or its current company.
+   enabled and has `credentials.use` and `sessions.control` for the
+   device's company, passthrough is on, and the credential belongs to the device or its current company.
    It records `credential.fill` in the audit log and sends the username and
    password to the Agent over its control connection (TLS), as a remote tool
    request for that session.

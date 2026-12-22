@@ -69,6 +69,8 @@ impl ReceiverLifecycle {
 /// transports after a network change or remote reboot.
 #[derive(Clone)]
 pub struct ViewerResumeState {
+    /// What the server said the session may do, as of the latest connection.
+    grant: Arc<Mutex<meshrmm_protocol::SessionGrant>>,
     idle: Arc<Mutex<crate::platform::PolicyChoice>>,
     /// Chosen per remote session, so a new session starts from the company
     /// default again.
@@ -119,6 +121,7 @@ impl Default for ViewerResumeState {
         let video_pause = crate::video_pause::VideoPause::default();
         let recording_keeps_video = video_pause.clone();
         Self {
+            grant: Default::default(),
             idle: Default::default(),
             idle_disconnect: Default::default(),
             clear_clipboard: Default::default(),
@@ -161,6 +164,14 @@ impl ViewerResumeState {
             audio: meshrmm_audio::PlaybackState::new(muted),
             ..Self::default()
         }
+    }
+
+    /// A session that may do everything.
+    #[cfg(test)]
+    fn unrestricted() -> Self {
+        let state = Self::default();
+        *state.grant.lock().unwrap() = meshrmm_protocol::SessionGrant::FULL;
+        state
     }
 
     #[cfg(test)]
@@ -280,6 +291,11 @@ impl ViewerResumeState {
     /// How long the current attempt has shown the remote display, if it has.
     pub fn attempt_streamed_for(&self, now: std::time::Instant) -> Option<std::time::Duration> {
         self.progress().attempt_streamed_for(now)
+    }
+
+    /// What the session may do. The Agent holds it to the same.
+    fn grant(&self) -> meshrmm_protocol::SessionGrant {
+        *self.grant.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     fn idle_disconnect(&self) -> std::sync::MutexGuard<'_, crate::idle_disconnect::IdleDisconnect> {

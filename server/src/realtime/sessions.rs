@@ -22,7 +22,7 @@ use std::{
 
 use meshrmm_protocol_types::{
     AgentSessionRequest, ConnectionApproval, IdleDisconnectPolicy, RemoteSessionId,
-    SessionBootstrap, TogglePolicy,
+    SessionBootstrap, SessionGrant, TogglePolicy,
 };
 use sea_query::{Expr, ExprTrait, OnConflict, Query};
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,7 @@ use crate::{
     audit::{self, Actor, Target},
     db::{self, Executor, tables::RemoteSessions},
     http::{ApiError, AppState},
-    rbac,
+    rbac::{self, Permission},
     secrets::new_token,
     settings,
     time::now_ms,
@@ -174,6 +174,7 @@ impl Record {
             },
             display_border: policy.display_border,
             agent_request: AgentSessionRequest {
+                grant: new.grant,
                 start_in_background: new.start_in_background,
                 idle_policy: TogglePolicy {
                     enabled: policy.prevent_idle_lock,
@@ -214,6 +215,7 @@ impl Record {
         ice_servers.extend(turn.tls_ice_server(&self.session_id));
         SessionBootstrap {
             start_in_background: request.start_in_background,
+            grant: request.grant,
             idle_policy: request.idle_policy,
             idle_disconnect: self.idle_disconnect,
             clear_clipboard_policy: request.clear_clipboard_policy,
@@ -493,6 +495,8 @@ pub struct NewSession<'a> {
     pub device_id: &'a str,
     pub user: &'a User,
     pub start_in_background: bool,
+    /// What the technician's roles let the session do on the device.
+    pub grant: SessionGrant,
     pub reason: &'a str,
     pub actor: Actor,
 }
@@ -724,6 +728,7 @@ impl Sessions {
             json!({
                 "session_id": session_id,
                 "start_in_background": new.start_in_background,
+                "grant": new.grant,
                 "reason": reason,
                 "replaced_session_id": replaced,
             }),
@@ -883,6 +888,20 @@ pub async fn serve_peer(mut socket: WebSocket, handle: SessionHandle, role: Role
         }
     }
     handle.left(role, peer).await;
+}
+
+/// The permissions a technician needs for a session, whatever it may do
+/// once it runs.
+pub fn required_permissions(start_in_background: bool) -> &'static [Permission] {
+    if start_in_background {
+        &[
+            Permission::SessionsConnect,
+            Permission::SessionsControl,
+            Permission::SessionsConnectBackground,
+        ]
+    } else {
+        &[Permission::SessionsConnect]
+    }
 }
 
 /// What the user's roles grant them, and where.

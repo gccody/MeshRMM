@@ -28,6 +28,17 @@ pub fn icon(icon: Icon) -> Vec<Shape> {
             fill(circle(10.0, 12.5, 1.4)),
         ],
         Icon::Record => vec![fill(circle(10.0, 10.0, 4.5))],
+        Icon::Eye => vec![
+            stroke(vec![
+                Segment::Move(2.0, 10.0),
+                Segment::Cubic(4.2, 6.4, 6.9, 4.8, 10.0, 4.8),
+                Segment::Cubic(13.1, 4.8, 15.8, 6.4, 18.0, 10.0),
+                Segment::Cubic(15.8, 13.6, 13.1, 15.2, 10.0, 15.2),
+                Segment::Cubic(6.9, 15.2, 4.2, 13.6, 2.0, 10.0),
+                Segment::Close,
+            ]),
+            stroke(circle(10.0, 10.0, 2.6)),
+        ],
         Icon::Key => vec![
             stroke(circle(6.5, 13.5, 3.5)),
             stroke(polyline(&[(9.0, 11.0), (16.5, 3.5)])),

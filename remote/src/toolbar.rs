@@ -11,7 +11,9 @@ mod icons;
 mod items;
 mod menu;
 
-use meshrmm_protocol::{ChromaMode, CredentialState, DevicePlatform, QualityPreset, VideoQuality};
+use meshrmm_protocol::{
+    ChromaMode, CredentialState, DevicePlatform, QualityPreset, SessionGrant, VideoQuality,
+};
 
 pub use icons::icon;
 pub use items::items;
@@ -60,6 +62,8 @@ const WHITE: Color = Color(0xff, 0xff, 0xff);
 /// from its window and session state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
+    /// What the session may do; the toolbar offers nothing else.
+    pub grant: SessionGrant,
     /// The desktop sessions' labels, and the one shown.
     pub sessions: Vec<String>,
     pub session: usize,
@@ -122,6 +126,8 @@ pub enum Action {
     Display,
     Quality,
     Recording,
+    /// Says that the session only views the device, and does nothing.
+    ViewOnly,
     Credentials,
     SecureAttention,
     Power,
@@ -143,6 +149,7 @@ pub enum Icon {
     Display,
     Quality,
     Record,
+    Eye,
     Key,
     Keyboard,
     Power,

@@ -18,6 +18,34 @@ grant more than they hold: a role editor can give a role only permissions
 they hold themselves in every company the role covers (`403
 permission_escalation`). Assigning roles to users follows the same rule.
 
+## Remote sessions
+
+`sessions.connect` alone lets a role view a device: its screen and sound,
+chat, and drawing over the screen. Everything else a session can do has a
+permission of its own, and the Agent on the device refuses what the role
+doesn't grant:
+
+| Permission | Lets a session |
+| --- | --- |
+| `sessions.connect` | View the device. Every session needs it. |
+| `sessions.control` | Use the mouse and keyboard and everything else that acts on the device: Ctrl+Alt+Del, restarting, blocking the user's input, blacking out the screens, filling credentials. |
+| `sessions.clipboard_to_device` | Send what the technician copies to the device, or type it there. |
+| `sessions.clipboard_from_device` | Receive what is copied on the device. |
+| `sessions.files_to_device` | Send files to the device. |
+| `sessions.files_from_device` | Receive files from the device. |
+| `sessions.connect_background` | Use the device's background desktop. Also needs `sessions.control`. |
+| `sessions.close_any` | End other users' sessions, from the website. |
+
+Technicians hold all of these but the last. For a role that only watches,
+grant `devices.view` and `sessions.connect`. The terminal, file browser,
+scripts and remote tools don't go through a session and have permissions of
+their own, so leave out `terminal.*`, `files.*`, `scripts.run` and `tools.*`
+as well if the role must not change devices or move files.
+
+[What a session may do](remote-sessions.md#what-a-session-may-do) lists what
+each permission covers in detail, and what happens to a running session when
+a role changes.
+
 ## Company scope
 
 Each role covers **every company** (the default) or **only some

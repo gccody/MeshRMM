@@ -12,6 +12,7 @@ use webrtc::data_channel::RTCDataChannel;
 
 use super::ControlCommand;
 use super::audio::apply_audio_event;
+use super::gate::Gate;
 use super::service_workers::WorkerQueues;
 use super::typing::InputCommand;
 use crate::remote::audio_mode::{AudioEvent, AudioMode};
@@ -108,6 +109,7 @@ pub(super) fn spawn_clock_replies(
 /// Everything a control-channel message can be routed to.
 #[derive(Clone)]
 pub(super) struct ControlRouting {
+    pub(super) gate: Gate,
     pub(super) queues: WorkerQueues,
     pub(super) commands: mpsc::UnboundedSender<ControlCommand>,
     pub(super) decoder_ready: Arc<Notify>,
@@ -161,7 +163,12 @@ pub(super) fn wire_control_channel(
 }
 
 impl ControlRouting {
-    fn route(&self, message: SessionMessage) -> Option<ControlCommand> {
+    /// Acts on a message from the viewer, if the session grants it. Every
+    /// message on the control channel comes through here.
+    pub(super) fn route(&self, message: SessionMessage) -> Option<ControlCommand> {
+        if !self.gate.admits(&message) {
+            return None;
+        }
         match message {
             SessionMessage::RequestKeyframe { .. } => {
                 self.decoder_ready.notify_one();
@@ -297,5 +304,70 @@ impl ControlRouting {
                 .map(|_| ControlCommand::MaintenanceError("chat queue full or closed".into())),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use meshrmm_protocol::{SessionCloseAction, SessionGrant};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn nothing_that_acts_on_the_device_gets_past_a_view_only_grant() {
+        let route = |grant| {
+            let (maintenance, maintenance_rx) = mpsc::channel(8);
+            let (input, input_rx) = mpsc::channel(8);
+            let (clipboard, clipboard_rx) = mpsc::channel(8);
+            let routing = ControlRouting {
+                gate: Gate::for_test(grant),
+                queues: WorkerQueues {
+                    maintenance,
+                    annotation: mpsc::channel(8).0,
+                    input,
+                    clipboard,
+                    files: mpsc::channel(8).0,
+                    chat: mpsc::channel(8).0,
+                },
+                commands: mpsc::unbounded_channel().0,
+                clock_probes: mpsc::channel(8).0,
+                decoder_ready: Arc::default(),
+                session_close: Arc::new(SessionClose::new(TogglePolicy::default())),
+                audio_mode: Arc::new(watch::channel(AudioMode::Undetermined).0),
+            };
+            let display_id = DisplayId(1);
+            for message in [
+                SessionMessage::Input(RemoteInput::PointerMove {
+                    display_id,
+                    x: 1,
+                    y: 1,
+                }),
+                SessionMessage::Input(RemoteInput::Key {
+                    display_id,
+                    scan_code: 30,
+                    extended: false,
+                    pressed: true,
+                }),
+                SessionMessage::SendSecureAttention,
+                SessionMessage::Restart { safe_mode: false },
+                SessionMessage::SetBlackout { enabled: true },
+                SessionMessage::PromptForCredentials,
+                SessionMessage::Clipboard { text: "a".into() },
+                SessionMessage::SetSessionCloseAction {
+                    action: SessionCloseAction::Logout,
+                },
+            ] {
+                assert!(routing.route(message).is_none());
+            }
+            [maintenance_rx.len(), input_rx.len(), clipboard_rx.len()]
+        };
+        assert_eq!(route(SessionGrant::default()), [0; 3]);
+        assert_eq!(route(SessionGrant::FULL), [4, 2, 1]);
+        let one_way = SessionGrant {
+            control: true,
+            clipboard_from_device: true,
+            ..SessionGrant::default()
+        };
+        assert_eq!(route(one_way), [4, 2, 0]);
     }
 }

@@ -1,5 +1,5 @@
 use anyhow::{Context, ensure};
-use meshrmm_protocol::{FileDestination, FileMessage};
+use meshrmm_protocol::{Direction, FileDestination, FileMessage};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    AckWindow, Admission, CACHE_SWEEP_INTERVAL, Command, DropFiles, Incoming,
+    AckWindow, Admission, CACHE_SWEEP_INTERVAL, ClipboardSwitch, Command, DropFiles, Incoming,
     KEPT_CLIPBOARD_BATCHES, OutgoingFiles, PEER_PICK_ID, PasteShortcut, Placement, Refusal, Role,
     SEND_WINDOW, answers_peer_pick, commit_documents, end_transfer, id, message_id, native,
     pick::{OpenPick, PickFor, Picker},
@@ -78,7 +78,7 @@ pub(super) fn run(
     commands: mpsc::Receiver<Command>,
     out: OutgoingFiles,
     status: Arc<Mutex<String>>,
-    clipboard_enabled: fn() -> bool,
+    clipboard_enabled: ClipboardSwitch,
     paste: Option<PasteShortcut>,
     drop_files: Option<DropFiles>,
 ) {
@@ -121,7 +121,7 @@ pub(super) struct Worker {
     role: Role,
     out: OutgoingFiles,
     status: Arc<Mutex<String>>,
-    clipboard_enabled: fn() -> bool,
+    clipboard_enabled: ClipboardSwitch,
     paste: Option<PasteShortcut>,
     desktop: Desktop,
     poll: Instant,
@@ -150,7 +150,7 @@ impl Worker {
         role: Role,
         out: OutgoingFiles,
         status: Arc<Mutex<String>>,
-        clipboard_enabled: fn() -> bool,
+        clipboard_enabled: ClipboardSwitch,
         paste: Option<PasteShortcut>,
         desktop: Desktop,
     ) -> Self {
@@ -218,8 +218,12 @@ impl Worker {
             }
             Err("Another transfer is in progress".into())
         } else {
-            self.admission
-                .admit(&destination, (self.clipboard_enabled)(), Instant::now())
+            self.admission.admit(
+                &destination,
+                // The Agent's own is always on; only the viewer asks.
+                (self.clipboard_enabled)(Direction::FromDevice),
+                Instant::now(),
+            )
         };
         match admitted {
             Ok(()) => Ok(Some(Command::Peer(FileMessage::Begin { id, destination }))),
@@ -639,7 +643,9 @@ impl Worker {
     fn poll_clipboard(&mut self) -> Option<Job> {
         self.poll = Instant::now();
         let sequence = (self.desktop.clipboard_sequence)();
-        if sequence != self.last_clipboard_sequence && !(self.clipboard_enabled)() {
+        if sequence != self.last_clipboard_sequence
+            && !(self.clipboard_enabled)(Direction::ToDevice)
+        {
             // Copies made while clipboard sync is off stay local after re-enabling.
             self.last_clipboard_sequence = sequence;
         } else if sequence != self.last_clipboard_sequence
