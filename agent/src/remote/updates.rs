@@ -894,8 +894,9 @@ fn install_now(
     (result, Some(after))
 }
 
-/// What the signed-in user is told before the computer restarts.
-pub(crate) const RESTART_MESSAGE: &str = "Your IT administrator installed updates. This computer will restart to finish installing them. Save your work.";
+/// What the signed-in user is told before the computer restarts. The updates
+/// that need it may be older than the run that restarts.
+pub(crate) const RESTART_MESSAGE: &str = "This computer will restart to finish installing updates from your IT administrator. Save your work.";
 
 #[cfg(test)]
 mod tests {
