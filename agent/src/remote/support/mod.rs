@@ -162,15 +162,11 @@ impl Request {
         }
     }
 
-    /// Whether a technician may connect to `console`, the sign-in now on the
-    /// console, without asking.
-    fn approves(&self, console: Option<&str>, now: i64) -> bool {
+    /// Whether a technician may see the desktop of `sign_in` without asking.
+    fn approves(&self, sign_in: &str, now: i64) -> bool {
         let age = now.saturating_sub(self.asked_at_unix_ms);
         let longest = i64::try_from(HELP_APPROVAL_SECONDS * 1000).unwrap_or(i64::MAX);
-        self.open()
-            && (0..=longest).contains(&age)
-            && console.is_some()
-            && self.sign_in.as_deref() == console
+        self.open() && (0..=longest).contains(&age) && self.sign_in.as_deref() == Some(sign_in)
     }
 }
 
@@ -677,21 +673,20 @@ impl Support {
         self.lock().trays.iter().any(|tray| tray.user.id == user_id)
     }
 
-    /// Whether a technician may connect for the help request `id` without
-    /// asking: it is a user's of this computer, still open and recent, and
-    /// that same sign-in of theirs is on the console now. Asks the system
-    /// who is on the console, so call it where waiting is fine.
-    pub(crate) fn approves(&self, id: &str) -> bool {
-        let console = sign_in::console();
-        self.approves_for(id, console.as_deref(), now_unix_ms())
+    /// Whether a technician who connects for the help request `id` may see
+    /// the desktop of `sign_in` without asking: the request is a user's of
+    /// this computer, still open and recent, and they made it from that very
+    /// sign-in.
+    pub(crate) fn approves(&self, id: &str, sign_in: &str) -> bool {
+        self.approves_at(id, sign_in, now_unix_ms())
     }
 
-    fn approves_for(&self, id: &str, console: Option<&str>, now: i64) -> bool {
+    fn approves_at(&self, id: &str, sign_in: &str, now: i64) -> bool {
         self.lock()
             .kept
             .requests
             .iter()
-            .any(|request| request.id == id && request.approves(console, now))
+            .any(|request| request.id == id && request.approves(sign_in, now))
     }
 
     /// Tells users of runs that never started, forgets old requests and
@@ -850,29 +845,6 @@ impl TrayHandle {
 impl Drop for TrayHandle {
     fn drop(&mut self) {
         self.support.lock().trays.retain(|tray| tray.id != self.id);
-    }
-}
-
-/// Whether help request `id` lets a technician connect without asking now;
-/// see [`Support::approves`].
-pub(crate) async fn approved(id: &str) -> bool {
-    let Some(support) = get() else {
-        return false;
-    };
-    let id = id.to_owned();
-    tokio::task::spawn_blocking(move || support.approves(&id))
-        .await
-        .unwrap_or(false)
-}
-
-/// Waits until help request `id` no longer lets a technician connect without
-/// asking.
-pub(crate) async fn approval_ended(id: String) {
-    loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        if !approved(&id).await {
-            return;
-        }
     }
 }
 

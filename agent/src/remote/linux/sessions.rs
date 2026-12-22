@@ -43,6 +43,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 use super::compositors::{self, Compositor};
 use super::screen_locker::Server;
 use crate::remote::helper::coordinator::{Connection, Registry};
+use crate::remote::support::sign_in;
 
 const LOGIN1: &str = "org.freedesktop.login1";
 const POLL: Duration = Duration::from_secs(1);
@@ -359,6 +360,9 @@ pub(crate) struct XServer {
     /// The logind session it runs in, as `startx` runs one in a text
     /// console's session.
     pub session: Option<String>,
+    /// Its process, and when that started, which together no other has had
+    /// since Linux started.
+    pub process: Option<(u32, u64)>,
 }
 
 impl XServer {
@@ -401,6 +405,7 @@ impl XServer {
             on_terminal,
             xrdp,
             session: None,
+            process: None,
         })
     }
 }
@@ -436,9 +441,24 @@ pub(crate) fn x_servers(proc: &std::path::Path) -> Vec<XServer> {
             let command_line = std::fs::read(entry.path().join("cmdline")).ok()?;
             let mut server = XServer::parse(uid, &command_line)?;
             server.session = compositors::session_of(&entry.path());
+            server.process = entry
+                .file_name()
+                .to_str()
+                .and_then(|pid| pid.parse().ok())
+                .zip(started(&entry.path()));
             Some(server)
         })
         .collect()
+}
+
+/// When the process with the directory `process` under /proc started, in
+/// clock ticks since Linux started.
+fn started(process: &std::path::Path) -> Option<u64> {
+    let stat = std::fs::read_to_string(process.join("stat")).ok()?;
+    // The program's name, in parentheses, may hold anything; the start is
+    // the 22nd field, the 20th after it.
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// The X servers that serve no logind session: a user's own `Xvfb` or
@@ -863,10 +883,17 @@ impl Supervisor {
         // An X server outside logind has no logind session for a screen
         // locker's environment to name.
         let login_session = session.logind.then(|| id.clone());
+        let sign_in = if session.logind {
+            sign_in::of_logind_session(uid, &id)
+        } else {
+            server
+                .and_then(|server| server.process)
+                .and_then(|(pid, started)| sign_in::of_x_server(uid, pid, started))
+        };
         let server = session.server(&environment);
         std::thread::Builder::new()
             .name("meshrmm-helper-attach".into())
-            .spawn(move || match registry.attach(coordinator, uid, login_session, attached_as) {
+            .spawn(move || match registry.attach(coordinator, uid, login_session, attached_as, sign_in) {
                 Ok(attached) => {
                     if let Some(server) = server {
                         attached.set_server(server);
@@ -1903,12 +1930,18 @@ mod tests {
             std::fs::create_dir_all(root.join(pid)).unwrap();
             std::fs::write(root.join(pid).join("cmdline"), command_line).unwrap();
         }
+        std::fs::write(
+            root.join("100/stat"),
+            "100 (X) v)nc) S 1 100 100 0 -1 4194560 1 0 0 0 1 2 3 4 20 0 1 0 98765 1 2",
+        )
+        .unwrap();
         std::fs::write(root.join("uptime"), b"1 1").unwrap();
         let servers = x_servers(&root);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(servers.len(), 1, "{servers:?}");
         assert_eq!(servers[0].program, "Xvnc");
         assert_eq!(servers[0].display, ":2");
+        assert_eq!(servers[0].process, Some((100, 98765)));
         // SAFETY: getuid has no preconditions.
         assert_eq!(servers[0].uid, unsafe { libc::getuid() });
     }

@@ -35,7 +35,7 @@ const MAX_PRESENTER_QUEUE_FRAMES: usize = 15;
 /// live resize). Work that finds the UI state already borrowed is retried
 /// after this delay instead of panicking across dispatch's `extern "C"` frame.
 const UI_BUSY_RETRY: Duration = Duration::from_millis(50);
-const RECONNECT_REFRESH: Duration = Duration::from_millis(250);
+const COUNTDOWN_REFRESH: Duration = Duration::from_millis(250);
 
 impl Shared {
     fn begin_recovery(&self, stream_id: VideoStreamId) {
@@ -263,7 +263,13 @@ impl Presenter {
 
     /// Agent status can change on a static desktop that sends no frames.
     pub fn refresh_controls(&self) {
-        exec_with_ui(self.shared.id, |ui| ui.input_view.refresh_debug(false));
+        let id = self.shared.id;
+        exec_with_ui(id, move |ui| {
+            ui.input_view.refresh_debug(false);
+            if ui.input_view.show_approval_banner() {
+                schedule_approval_refresh(id);
+            }
+        });
     }
 
     /// Shows why the window is waiting for the connection to be restored,
@@ -404,19 +410,29 @@ fn close_ui(id: u64) {
 }
 
 /// Keeps the reconnect panel's elapsed time and countdown current until the
-/// panel is hidden or the window closes. Checked more often than once a
-/// second so the counts do not skip a second.
+/// panel is hidden or the window closes.
 fn schedule_reconnect_refresh(id: u64) {
-    let when = DispatchTime::try_from(RECONNECT_REFRESH).unwrap_or(DispatchTime::NOW);
+    schedule_countdown_refresh(id, |ui| ui.input_view.refresh_reconnect_status());
+}
+
+/// Keeps the desktop approval banner's countdown current, likewise.
+fn schedule_approval_refresh(id: u64) {
+    schedule_countdown_refresh(id, |ui| ui.input_view.refresh_approval_banner());
+}
+
+/// Runs `refresh` until it returns false or the window closes. More often
+/// than once a second, so the counts do not skip a second.
+fn schedule_countdown_refresh(id: u64, refresh: fn(&MacUi) -> bool) {
+    let when = DispatchTime::try_from(COUNTDOWN_REFRESH).unwrap_or(DispatchTime::NOW);
     let work = move || {
         run_with_ui(id, move |ui| {
-            if ui.input_view.refresh_reconnect_status() {
-                schedule_reconnect_refresh(id);
+            if refresh(ui) {
+                schedule_countdown_refresh(id, refresh);
             }
         });
     };
     if DispatchQueue::main().after(when, work).is_err() {
-        tracing::warn!("macOS viewer could not schedule a reconnect status refresh");
+        tracing::warn!("macOS viewer could not schedule a countdown refresh");
     }
 }
 

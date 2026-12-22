@@ -53,7 +53,8 @@ use meshrmm_protocol::{
     ChromaMode, Codec, DisplayId, EncodedFrame, HeadlessResolution, VideoStreamId,
 };
 
-use super::platform::{ScreenInput, ScreenStreamer, StartedScreen};
+use super::connection_approval::desktops::Consent;
+use super::platform::{Access, ScreenInput, ScreenStreamer, StartedScreen};
 use super::video::{LatestFrameSlot, with_codec_config};
 pub(crate) use crate::remote::helper::protocol::SessionUi;
 use crate::remote::helper::protocol::StreamSettings;
@@ -113,11 +114,13 @@ impl PlatformScreenStreamer {
         use_helpers: bool,
         ui: SessionUi,
         credential_store: std::path::PathBuf,
+        consent: Option<Arc<Consent>>,
     ) -> anyhow::Result<Self> {
         let backend = if use_helpers {
             Backend::Helper(crate::remote::helper::coordinator::Remote::new(
                 ui,
                 credential_store,
+                consent,
             )?)
         } else {
             let input = Arc::new(local::LocalInput::new()?);
@@ -164,6 +167,13 @@ impl PlatformScreenStreamer {
 }
 
 impl ScreenStreamer for PlatformScreenStreamer {
+    fn access(&mut self, display_id: DisplayId) -> Access {
+        match &self.backend {
+            Backend::Direct { .. } => Access::Allowed,
+            Backend::Helper(remote) => remote.access(display_id),
+        }
+    }
+
     fn start(
         &mut self,
         display_id: Option<DisplayId>,

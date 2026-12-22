@@ -19,7 +19,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use meshrmm_protocol::{
-    AgentStatusMessage, MIN_RESTART_POSTPONE_MINUTES, RestartPostpone, UpdateInstallRequest,
+    AgentStatusMessage, DesktopSession, MIN_RESTART_POSTPONE_MINUTES, RestartPostpone,
+    UpdateInstallRequest,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -222,7 +223,7 @@ impl Desk for Computer {
             .enable_time()
             .build()?;
         let guard = runtime.enter();
-        let shown = Prompt::try_start(prompt, self.0)?;
+        let shown = Prompt::try_start(prompt, &DesktopSession::Console, self.0)?;
         drop(guard);
         Ok(Box::new(Shown {
             prompt: shown,

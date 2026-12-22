@@ -10,6 +10,8 @@ use std::fmt;
 
 use meshrmm_protocol::{SignalErrorCode, SignalMessage, VideoProfile};
 
+use super::connection_approval::desktops::NotAccepted;
+
 /// The encoders' "no hardware encoder" and "no software encoder" failures:
 /// Windows' Media Foundation, and Linux's for a profile neither its
 /// hardware encoders nor OpenH264 offer. The helpers report them as text,
@@ -97,8 +99,12 @@ pub(crate) fn is_encoder_unavailable(error: &anyhow::Error) -> bool {
 }
 
 /// The session's first capture start failed. A missing encoder will not
-/// change; anything else may (UAC, the lock screen, RDP switches).
+/// change; anything else may (UAC, the lock screen, RDP switches). One for
+/// want of the user's answer asks them, and then starts again.
 pub fn initial_start_error(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<NotAccepted>() {
+        return error;
+    }
     let code = if is_encoder_unavailable(&error) {
         SignalErrorCode::VideoEncoderUnavailable
     } else if error.downcast_ref::<SignInScreen>().is_some() {
@@ -132,12 +138,13 @@ pub fn profile_start_error(failures: Vec<(VideoProfile, anyhow::Error)>) -> anyh
 }
 
 /// What to tell the viewer about `error`, or `None` when it sees the failure
-/// itself.
+/// itself, or the user is asked and it is told of that.
 pub fn failure_signal(error: &anyhow::Error) -> Option<SignalMessage> {
     if matches!(
         error.downcast_ref::<SenderFailureKind>(),
         Some(SenderFailureKind::Transport(_))
-    ) {
+    ) || error.is::<NotAccepted>()
+    {
         return None;
     }
     let code = if error

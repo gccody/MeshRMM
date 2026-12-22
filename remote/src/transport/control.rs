@@ -358,6 +358,7 @@ pub(super) fn install_control_handler(
 ) {
     install_close_handler(
         &channel,
+        Arc::clone(&viewer_control.maintenance),
         presentation_failure.clone(),
         debug.clone(),
         shutting_down,
@@ -384,6 +385,7 @@ pub(super) fn install_control_handler(
 
 fn install_close_handler(
     channel: &ServiceChannel,
+    maintenance: Arc<Mutex<crate::platform::MaintenanceState>>,
     presentation_failure: mpsc::UnboundedSender<String>,
     debug: DebugInfo,
     shutting_down: Arc<AtomicBool>,
@@ -391,6 +393,10 @@ fn install_close_handler(
     let closing = channel.notifier();
     channel.on_close(Box::new(move || {
         closing.notify_waiters();
+        // The device takes back what it asks a desktop's user.
+        if let Ok(mut state) = maintenance.lock() {
+            state.desktop_approval = None;
+        }
         let presentation_failure = presentation_failure.clone();
         let debug = debug.clone();
         let shutting_down = Arc::clone(&shutting_down);
@@ -492,12 +498,21 @@ impl ControlHandler {
                         power: state.power,
                         platform: state.platform,
                         typing: state.typing,
+                        desktop_approval: state.desktop_approval.take(),
                     };
                 }
             }
             Ok(SessionMessage::Typing { active }) => {
                 if let Ok(mut state) = self.viewer_control.maintenance.lock() {
                     state.typing = active;
+                }
+                self.refresh_controls();
+            }
+            Ok(SessionMessage::DesktopApproval(approval)) => {
+                tracing::info!(?approval, "a desktop's user is asked to accept the session");
+                if let Ok(mut state) = self.viewer_control.maintenance.lock() {
+                    state.desktop_approval =
+                        crate::desktop_approval::Notice::new(approval, Instant::now());
                 }
                 self.refresh_controls();
             }

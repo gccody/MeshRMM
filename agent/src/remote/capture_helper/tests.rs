@@ -4,6 +4,8 @@ use meshrmm_protocol::PointerButton;
 #[cfg(test)]
 mod chat_tests;
 #[cfg(test)]
+mod consent_tests;
+#[cfg(test)]
 mod credential_tests;
 mod headless_tests;
 #[cfg(test)]

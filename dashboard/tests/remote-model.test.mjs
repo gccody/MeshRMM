@@ -8,9 +8,11 @@ import {
   RECONNECT_TITLES,
   STARTUP_ATTEMPTS,
   STARTUP_DEADLINE_MS,
+  askingText,
   candidateInit,
   candidateSignal,
   connectionPath,
+  desktopApproval,
   displayChoices,
   disposition,
   clipboardSyncLabel,
@@ -344,4 +346,19 @@ test("a device at its sign-in screen says so", () => {
 test("a Mac that doesn't let the Agent record its screen says so", () => {
   assert.match(signalErrorText("not allowed", "screen_recording_denied"), /Someone at the Mac has to allow it in System Settings/);
   assert.equal(disposition({ kind: "agent", message: "", code: "screen_recording_denied" }, true, 0, 0), "retry");
+});
+
+test("a desktop whose user is asked counts down, and a refusal is said once", () => {
+  const bob = { Rdp: { id: 3, user: "bob" } };
+  const waiting = (refuse_unanswered, session = bob) => desktopApproval({ session, state: { Waiting: { remaining_seconds: 30, refuse_unanswered } } }, 1_000);
+  assert.equal(waiting(true).refusal, null);
+  assert.equal(
+    askingText(waiting(true).asking, 1_000),
+    "Waiting for bob (remote desktop) to accept. If nobody answers, their desktop stays closed in 30 seconds. To cancel, choose another display or the one you are viewing.",
+  );
+  assert.match(askingText(waiting(false, "Console").asking, 30_000), /^Waiting for the person at the computer to accept\. .* opens in 1 second\./u);
+  assert.match(askingText(waiting(false).asking, 99_000), / in 0 seconds\./u);
+  assert.deepEqual(desktopApproval({ session: bob, state: "Declined" }, 0), { asking: null, refusal: "Declined: bob (remote desktop) did not accept this session on their desktop." });
+  assert.match(desktopApproval({ session: bob, state: "Unanswered" }, 0).refusal, /^No answer from bob/u);
+  assert.deepEqual(desktopApproval({ session: bob, state: "Over" }, 0), { asking: null, refusal: null });
 });

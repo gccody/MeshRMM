@@ -748,20 +748,12 @@ impl View {
         self.control.note_activity();
         match command {
             Command::Session(index) => {
-                let target = Display::sessions(&self.displays)
-                    .get(index)
-                    .filter(|session| **session != self.active_display.session)
-                    .and_then(|session| {
-                        self.displays
-                            .iter()
-                            .find(|display| &display.session == session && display.primary)
-                            .or_else(|| {
-                                self.displays
-                                    .iter()
-                                    .find(|display| &display.session == session)
-                            })
-                            .map(|display| display.id)
-                    });
+                let target = crate::desktop_approval::session_choice(
+                    &self.active_display,
+                    &self.displays,
+                    index,
+                    self.control.desktop_approval_waiting(),
+                );
                 // The selection changes once the agent confirms its stream.
                 if let Some(display_id) = target {
                     self.release_input();
@@ -769,12 +761,12 @@ impl View {
                 }
             }
             Command::Display(index) => {
-                let target = self
-                    .active_display
-                    .session_displays(&self.displays)
-                    .get(index)
-                    .map(|display| display.id)
-                    .filter(|id| *id != self.active_display.id);
+                let target = crate::desktop_approval::display_choice(
+                    &self.active_display,
+                    &self.displays,
+                    index,
+                    self.control.desktop_approval_waiting(),
+                );
                 if let Some(display_id) = target {
                     self.send(SessionMessage::SelectDisplay { display_id });
                 }
@@ -1120,6 +1112,7 @@ impl View {
 
         self.diagnostics_overlay(&context);
         self.reconnect_panel(&context);
+        self.desktop_approval_banner(&context);
         self.chat_panel(&context, screen, chat_item);
         self.prompt_window(&context);
     }
@@ -1145,6 +1138,32 @@ impl View {
                                 .monospace()
                                 .color(egui::Color32::WHITE),
                         );
+                    });
+            });
+    }
+
+    /// Under the toolbar while a desktop's own user is asked to accept the
+    /// session, and for a while once they refused.
+    fn desktop_approval_banner(&self, context: &egui::Context) {
+        let Some(text) = self.control.desktop_approval_text() else {
+            return;
+        };
+        egui::Area::new(egui::Id::unique("desktop approval"))
+            .order(egui::Order::Middle)
+            .anchor(
+                egui::Align2::CENTER_TOP,
+                egui::vec2(0.0, toolbar::HEIGHT as f32 + 12.0),
+            )
+            // The mouse over it is still the device's.
+            .interactable(false)
+            .show(context, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(10, 10, 10, 235))
+                    .corner_radius(8)
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.set_max_width(520.0);
+                        ui.label(egui::RichText::new(text).color(egui::Color32::WHITE));
                     });
             });
     }
@@ -1679,7 +1698,10 @@ impl SessionWindow {
             view.statistics.since = now;
             view.statistics.presented_since = 0;
         }
-        if view.reconnect.is_some() || view.diagnostics.is_some() {
+        if view.reconnect.is_some()
+            || view.diagnostics.is_some()
+            || view.control.desktop_approval_text().is_some()
+        {
             self.canvas.paint_within(TICK);
         }
     }

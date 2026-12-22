@@ -2,7 +2,7 @@
 // APIs: addresses, the server's session and signaling messages, when to
 // reconnect, and what to tell the technician. Imports carry the .ts
 // extension so node:test can load this module directly.
-import type { CursorShape, DesktopSession, Display, QualityPreset } from "./protocol.ts";
+import type { CursorShape, DesktopApproval, DesktopSession, Display, QualityPreset } from "./protocol.ts";
 import { ALL_DISPLAYS_ID } from "./protocol.ts";
 
 export const signalSocketUrl = (location: Pick<Location, "protocol" | "host">, sessionId: string) =>
@@ -488,6 +488,28 @@ export function sessionLabel(session: DesktopSession): string {
   if (session === "Background") return "Background";
   if ("Rdp" in session) return `${session.Rdp.user} (remote desktop)`;
   return `${session.Graphical.user} (${session.Graphical.kind})`;
+}
+
+// A desktop whose user is being asked to accept the session, since `at`.
+export type DesktopAsking = { who: string; remainingSeconds: number; refuseUnanswered: boolean; at: number };
+
+// What the Agent says about a desktop whose user hasn't accepted the
+// session: whom it asks now, or that they refused, which it says once.
+export function desktopApproval({ session, state }: DesktopApproval, at: number): { asking: DesktopAsking | null; refusal: string | null } {
+  const who = session === "Console" ? "the person at the computer" : sessionLabel(session);
+  if (typeof state === "object") {
+    const { remaining_seconds: remainingSeconds, refuse_unanswered: refuseUnanswered } = state.Waiting;
+    return { asking: { who, remainingSeconds, refuseUnanswered, at }, refusal: null };
+  }
+  const refusal = state === "Declined" ? `Declined: ${who} did not accept this session on their desktop.`
+    : state === "Unanswered" ? `No answer from ${who}, so this session can’t show their desktop.`
+    : null;
+  return { asking: null, refusal };
+}
+
+export function askingText({ who, remainingSeconds, refuseUnanswered, at }: DesktopAsking, now: number): string {
+  const left = Math.max(0, Math.ceil(remainingSeconds - Math.max(0, now - at) / 1_000));
+  return `Waiting for ${who} to accept. If nobody answers, their desktop ${refuseUnanswered ? "stays closed" : "opens"} in ${left} ${left === 1 ? "second" : "seconds"}. To cancel, choose another display or the one you are viewing.`;
 }
 
 const sameSession = (one: DesktopSession, two: DesktopSession) => JSON.stringify(one) === JSON.stringify(two);

@@ -105,7 +105,11 @@ With a graphical session on the computer's screen, remote sessions too:
   Enter sends and Shift+Enter starts a new line. A message from the
   technician opens it, and the tray icon or the banner's **Chat** button
   opens it again. The session helper draws it itself on X11 and Wayland,
-  on the CPU, so it needs no GPU and no toolkit installed.
+  on the CPU, so it needs no GPU and no toolkit installed. In an X11 session,
+  xrdp's included, this and every other window of the Agent's needs
+  `libxkbcommon-x11` (Debian and Ubuntu: `libxkbcommon-x11-0`), which most
+  desktops install. Without it the approval prompt can't show, so nobody
+  answers it.
 - **Tray icon.** The Agent's icon stays in the desktop's tray while it
   runs, where the desktop shows StatusNotifierItems, as KDE Plasma and Ubuntu's
   GNOME do. During a session, clicking it, or its
@@ -198,7 +202,9 @@ listens on (`/run/user/<uid>/wayland-*`), and its session by its cgroup's
 compositor's socket, so a user with two compositors, each in its own
 session, has two helpers, each on its own compositor.
 
-Choosing one of its displays moves the session there: capture, input,
+With connection approval on, [its user is asked
+first](maintenance-controls.md#each-desktops-own-user-is-asked). Choosing one of
+its displays moves the session there: capture, input,
 clipboard, files and chat use that session's helper, and the console's
 helper is left as when the console changes. The viewer's input goes to the
 session's own display server, which reads none of the coordinator's uinput

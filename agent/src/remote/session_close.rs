@@ -75,6 +75,12 @@ impl SessionClose {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).action = action;
     }
 
+    /// The session shows no desktop: the one it showed is now somebody's who
+    /// has not accepted it, and nothing is done to theirs when it ends.
+    pub fn clear_target(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).target = None;
+    }
+
     /// Applies the viewer's choice unless the company policy does not allow one.
     pub fn set_clear_clipboard(&self, enabled: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -357,12 +363,35 @@ fn same_logon(recorded: Option<&Logon>, current: &Logon) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The session on the console and the logon ID of the user signed in there.
+/// Whose the desktop of `target` is, or `None` while Windows doesn't say, as
+/// in the middle of a sign-in.
 #[cfg(windows)]
-pub(crate) fn console_logon() -> Option<(u32, u64)> {
-    resolve_logon(&DesktopSession::Console)
-        .ok()
-        .map(|logon| (logon.session, logon.logon_id))
+pub(crate) fn desktop_owner(
+    target: &DesktopSession,
+) -> Option<super::connection_approval::desktops::Owner> {
+    use windows::Win32::Foundation::ERROR_NO_TOKEN;
+    use windows::Win32::System::RemoteDesktop::WTSUserName;
+
+    use super::connection_approval::desktops::Owner;
+
+    match user_session(target) {
+        Ok((logon, _)) => {
+            super::support::sign_in::of_windows_session(logon.session, logon.logon_id)
+                .map(Owner::SignIn)
+        }
+        Err(error) => {
+            let no_token = error
+                .downcast_ref::<windows::core::Error>()
+                .is_some_and(|error| error.code() == ERROR_NO_TOKEN.to_hresult());
+            let no_user = || {
+                windows_session(target)
+                    .ok()
+                    .and_then(|session| session_text(session, WTSUserName))
+                    .is_some_and(|name| name.is_empty())
+            };
+            (no_token && no_user()).then_some(Owner::Nobody)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -376,22 +405,9 @@ fn user_session(target: &DesktopSession) -> anyhow::Result<(Logon, OwnedHandle)>
     use anyhow::Context;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Security::{GetTokenInformation, TOKEN_STATISTICS, TokenStatistics};
-    use windows::Win32::System::RemoteDesktop::{
-        WTSDomainName, WTSGetActiveConsoleSessionId, WTSQueryUserToken, WTSUserName,
-    };
+    use windows::Win32::System::RemoteDesktop::{WTSDomainName, WTSQueryUserToken, WTSUserName};
 
-    let session = match target {
-        DesktopSession::Console => unsafe { WTSGetActiveConsoleSessionId() },
-        DesktopSession::Rdp { id, .. } => *id,
-        DesktopSession::Background => anyhow::bail!("the background desktop has no user"),
-        DesktopSession::Graphical { .. } => {
-            anyhow::bail!("Windows does not offer Linux graphical sessions")
-        }
-    };
-    anyhow::ensure!(
-        session != u32::MAX,
-        "Windows reported no active console session"
-    );
+    let session = windows_session(target)?;
     let mut token = HANDLE::default();
     unsafe { WTSQueryUserToken(session, &mut token) }
         .with_context(|| format!("no signed-in user in Windows session {session}"))?;
@@ -425,6 +441,26 @@ fn user_session(target: &DesktopSession) -> anyhow::Result<(Logon, OwnedHandle)>
         },
         token,
     ))
+}
+
+/// The Windows session that shows `target`'s desktop now.
+#[cfg(windows)]
+fn windows_session(target: &DesktopSession) -> anyhow::Result<u32> {
+    use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+
+    let session = match target {
+        DesktopSession::Console => unsafe { WTSGetActiveConsoleSessionId() },
+        DesktopSession::Rdp { id, .. } => *id,
+        DesktopSession::Background => anyhow::bail!("the background desktop has no user"),
+        DesktopSession::Graphical { .. } => {
+            anyhow::bail!("Windows does not offer Linux graphical sessions")
+        }
+    };
+    anyhow::ensure!(
+        session != u32::MAX,
+        "Windows reported no active console session"
+    );
+    Ok(session)
 }
 
 #[cfg(windows)]

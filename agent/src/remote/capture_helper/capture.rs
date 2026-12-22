@@ -58,6 +58,7 @@ impl DesktopCaptureStreamer {
             None => display_id,
             Some(desktop) => self.person_display(desktop, display_id)?,
         };
+        let display_id = self.accepted_display(display_id)?;
         let route = display_id.and_then(|id| self.rdp.route(id));
         anyhow::ensure!(
             route.is_none_or(|(session, _)| self.rdp.session(session).is_some()),
@@ -109,6 +110,7 @@ impl DesktopCaptureStreamer {
                     );
                     return Ok(started);
                 }
+                Err(error) if error.is::<NotAccepted>() => return Err(error),
                 Err(error) => {
                     // A helper that failed or stalled is not asked again.
                     tracing::warn!(error = ?error, "capture helper did not restart capture in place; starting a replacement");
@@ -116,8 +118,12 @@ impl DesktopCaptureStreamer {
                 }
             }
         }
+        let sign_in_screen = !background && self.sign_in_screen();
         let preferred = if background {
             DesktopTarget::Background
+        } else if sign_in_screen {
+            self.selected_session
+                .map_or(DesktopTarget::Winlogon, |id| DesktopTarget::Rdp(id, true))
         } else {
             self.preferred_desktop.unwrap_or_else(|| {
                 self.selected_session
@@ -127,7 +133,7 @@ impl DesktopCaptureStreamer {
         let mut last_error = None;
         for target in [preferred, preferred.alternate()]
             .into_iter()
-            .take(if background { 1 } else { 2 })
+            .take(if background || sign_in_screen { 1 } else { 2 })
         {
             let attempt_started = Instant::now();
             match self.start_or_add_display(target, config, display_id, &sink) {
@@ -139,6 +145,7 @@ impl DesktopCaptureStreamer {
                     );
                     return Ok(started);
                 }
+                Err(error) if error.is::<NotAccepted>() => return Err(error),
                 Err(error) => {
                     tracing::warn!(
                         desktop = target.name(),
@@ -219,6 +226,7 @@ impl DesktopCaptureStreamer {
             running.paused = false;
         }
         self.ensure_input_helper(target, started.active_display.id)?;
+        self.ensure_accepted(target)?;
         Ok(self.with_background_display(started))
     }
 
@@ -273,6 +281,7 @@ impl DesktopCaptureStreamer {
         display_id: Option<DisplayId>,
         sink: EncodedFrameSink,
     ) -> anyhow::Result<StartedDesktop> {
+        self.ensure_accepted(target)?;
         let launched = (self.launcher)(target, false)?;
         let status: HelperStatus = Arc::new(Mutex::new(None));
         let (started_tx, started_rx) = mpsc::channel();
@@ -373,6 +382,8 @@ impl DesktopCaptureStreamer {
             reader: Some(reader),
             stderr: Some(stderr),
         });
+        // Somebody else may have come to the desktop while it started.
+        self.ensure_accepted(target)?;
         Ok(self.with_background_display(started))
     }
 }

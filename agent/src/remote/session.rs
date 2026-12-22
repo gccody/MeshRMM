@@ -5,6 +5,7 @@ use meshrmm_protocol::{AgentSessionRequest, MAX_VIDEO_BITRATE_BITS_PER_SECOND};
 use meshrmm_signaling_client::{ReconnectBackoff, is_terminal_websocket_error};
 
 use super::config::{Config, ExecutionMode};
+use super::connection_approval::desktops::{Consent, NotAccepted};
 use super::platform::{PlatformScreenStreamer, ScreenStreamer};
 use super::sender_progress::SenderProgress;
 use super::session_close::SessionClose;
@@ -30,27 +31,16 @@ pub async fn run(
         request.session_banner = true;
         request.connection_notification = true;
     }
-    // The help request this session runs under instead of an answer.
-    let mut approved_by = None;
-    if let Some(approval) = super::connection_approval::ConnectionApproval::for_request(&request) {
-        if approval.previous_answer().is_none()
-            && let Some(id) = help_request
-            && super::support::approved(&id).await
-        {
-            tracing::info!(session_id = %session_id, help_request_id = %id, "the user asked for this remote session");
-            approved_by = Some(id);
-        } else if !super::connection_approval::obtain(
-            &approval,
-            &urls.signal,
-            &request.signaling_token,
-            mode,
-        )
-        .await?
-        {
-            tracing::info!(session_id = %session_id, "the remote session was refused");
-            return Ok(());
-        }
-    }
+    let consent =
+        super::connection_approval::ConnectionApproval::for_request(&request).map(|approval| {
+            Arc::new(Consent::new(
+                approval,
+                help_request,
+                request.start_in_background,
+                mode,
+            ))
+        });
+    let of_each_desktop = consent.as_ref().and_then(Consent::of_each_desktop);
     let bitrate_bits_per_second = config
         .bitrate_bits_per_second
         .min(MAX_VIDEO_BITRATE_BITS_PER_SECOND);
@@ -84,6 +74,7 @@ pub async fn run(
             config
                 .config_path
                 .with_file_name("autofill-credentials.dat"),
+            of_each_desktop.clone(),
         )?)))
     };
     #[cfg(windows)]
@@ -102,6 +93,7 @@ pub async fn run(
             config
                 .config_path
                 .with_file_name("autofill-credentials.dat"),
+            of_each_desktop.clone(),
         ))));
     // Credential passthrough fills the prompts this session shows.
     let _ = input.set(
@@ -112,37 +104,35 @@ pub async fn run(
     );
     let mut backoff = ReconnectBackoff::new(Duration::from_secs(1), Duration::from_secs(15));
     let progress = SenderProgress::default();
-    // Only the user at the console asked for it.
-    let console_only = approved_by.is_some();
-    let approval_ended = async {
-        match approved_by {
-            Some(id) => super::support::approval_ended(id).await,
-            None => std::future::pending().await,
-        }
-    };
-    tokio::pin!(approval_ended);
+    // The desktop capture could not start on until its user is asked.
+    let mut wanted = None;
     loop {
-        let sender = super::transport::run_sender(
+        if let Some(consent) = &consent
+            && !super::connection_approval::obtain(
+                consent,
+                wanted.take(),
+                &urls.signal,
+                &request.signaling_token,
+            )
+            .await?
+        {
+            tracing::info!(session_id = %session_id, "the remote session was refused");
+            return Ok(());
+        }
+        let sent = super::transport::run_sender(
             &urls,
             request.signaling_token.as_str(),
             request.ice_servers.clone(),
             Arc::clone(&streamer),
             session_id.clone(),
             request.grant,
-            console_only,
+            of_each_desktop.clone(),
             request.idle_policy,
             request.start_in_background,
             Arc::clone(&session_close),
             &progress,
-        );
-        let sent = tokio::select! {
-            sent = sender => sent,
-            // The viewer resumes the session, and the user is asked then.
-            () = &mut approval_ended => {
-                tracing::info!(session_id = %session_id, "the help request no longer allows the remote session");
-                return Ok(());
-            }
-        };
+        )
+        .await;
         match sent {
             Ok(()) => return Ok(()),
             Err(error) if is_terminal_websocket_error(&error) => {
@@ -156,6 +146,14 @@ pub async fn run(
                     .is_some() =>
             {
                 return Err(error);
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<NotAccepted>()
+                    .is_some_and(|NotAccepted(desktop)| desktop.owner.is_some()) =>
+            {
+                tracing::info!(session_id = %session_id, %error, "asking before the session starts");
+                wanted = error.downcast().ok().map(|NotAccepted(desktop)| desktop);
             }
             Err(error) => {
                 // A stable connection restarts the schedule. Per viewer resume

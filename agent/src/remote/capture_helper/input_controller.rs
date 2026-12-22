@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) struct DesktopInputController {
+    pub(super) held: Arc<AtomicBool>,
     pub(super) display_routes: Arc<Mutex<Vec<(DisplayId, DisplayId)>>>,
     pub(super) background_active: Arc<AtomicBool>,
     pub(super) chat_route: InputRoute,
@@ -113,7 +114,13 @@ impl ScreenInput for DesktopInputController {
     }
 
     fn is_console_session(&self) -> bool {
-        !self.is_background() && self.display_routes.lock().unwrap().is_empty()
+        !self.is_background()
+            && !self.held.load(Ordering::Acquire)
+            && self.display_routes.lock().unwrap().is_empty()
+    }
+
+    fn switching(&self) -> Option<String> {
+        self.held.load(Ordering::Acquire).then(|| HELD.to_owned())
     }
 
     fn is_background(&self) -> bool {

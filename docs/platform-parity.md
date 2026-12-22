@@ -744,6 +744,8 @@ yet.
 | Connection approval | Yes | Yes | Yes |
 | Connection approval: the administrator chooses what no answer does | Yes | Yes | Yes |
 | Approval doesn't wait for an answer when locked and idle | Yes, the login screen counts as locked | Yes | Yes, the login screen and an empty console count as locked |
+| Each other desktop's own user is asked before it is shown | Yes, Remote Desktop sessions and whoever takes the console | Yes, whoever takes the console: a Mac offers no other session | Yes, xrdp, VNC and the other [offered sessions](linux-agent.md#other-sessions), and whoever takes the console |
+| A disconnected session counts as nobody answering at once | Yes | Not needed: only the console is offered | No: an xrdp or VNC session looks the same without a client, so the prompt waits out its time |
 | Border on the viewed monitor | Yes | Yes | No |
 | Annotations | Yes | Yes | No |
 | Black out the screens | Yes, Windows 10 2004 or newer | Yes | No |

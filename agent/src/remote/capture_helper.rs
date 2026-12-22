@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use meshrmm_protocol::{
-    CursorShape, Display, DisplayId, HeadlessResolution, MAX_CLIPBOARD_WIRE_BYTES, RemoteInput,
-    SessionMessage,
+    CursorShape, DesktopSession, Display, DisplayId, HeadlessResolution, MAX_CLIPBOARD_WIRE_BYTES,
+    RemoteInput, SessionMessage,
 };
 use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_TIMEOUT};
 use windows::Win32::Security::{
@@ -31,10 +31,12 @@ use meshrmm_remote_screen::{
     WindowsDesktopDuplicationStreamer,
 };
 
+use super::connection_approval::desktops::{Consent, Desktop, HELD, NotAccepted, Owner, Standing};
 use super::connection_approval::{ApprovalPrompt, Decision, Question};
 use super::connection_notification::ConnectionNotification;
 use super::input::WindowsInputController;
-use super::platform::ScreenInput;
+use super::platform::{Access, ScreenInput};
+use super::session_close::desktop_owner;
 use super::thumbnail::{Capture, Signature};
 use super::virtual_display::{HeadlessTarget, VirtualDisplay};
 use crate::win32::{HandleListAttribute, OwnedHandle, create_pipe, wide};
@@ -43,6 +45,7 @@ mod approval;
 mod capture;
 mod child;
 mod command_writer;
+mod consent;
 mod events;
 mod held_input;
 mod input_controller;
@@ -55,6 +58,7 @@ mod tests;
 mod wire;
 
 pub use approval::ApprovalHelper;
+pub(crate) use sessions::desktops;
 
 /// Whether a user is signed in to the console's desktop.
 pub(crate) fn console_user_signed_in() -> bool {
@@ -325,6 +329,9 @@ type InputRoute = Arc<Mutex<Option<InputWriter>>>;
 type HelperLauncher =
     Arc<dyn Fn(DesktopTarget, bool) -> anyhow::Result<LaunchedHelper> + Send + Sync>;
 
+/// Tells whose desktop a session shows.
+type OwnerSource = Arc<dyn Fn(&DesktopSession) -> Option<Owner> + Send + Sync>;
+
 /// Where a capture helper's frames go. Each Start names the sink of the
 /// stream it begins, which takes the frames from the helper's next Started
 /// event on: the helper writes that event after the last frame of the old
@@ -372,6 +379,13 @@ pub struct DesktopCaptureStreamer {
     catalog_changed: bool,
     selected_session: Option<u32>,
     display_routes: Arc<Mutex<Vec<(DisplayId, DisplayId)>>>,
+    /// Which desktops the session may show, when their users are asked.
+    consent: Option<Arc<Consent>>,
+    /// Whose desktop a session shows. Tests replace it.
+    owner_of: OwnerSource,
+    consent_checked: Instant,
+    /// The desktop to show is one the session may not, so nothing runs.
+    held: Arc<AtomicBool>,
     blackout_message: String,
     viewer_name: String,
     session_banner: bool,
@@ -420,6 +434,10 @@ impl DesktopCaptureStreamer {
         credential_store: PathBuf,
     ) -> Self {
         Self {
+            consent: None,
+            owner_of: Arc::new(desktop_owner),
+            consent_checked: Instant::now(),
+            held: Arc::new(AtomicBool::new(false)),
             background_active: Arc::new(AtomicBool::new(false)),
             console_displays: Vec::new(),
             rdp: RdpCatalog::new(Arc::new(WtsSessions)),
@@ -456,6 +474,12 @@ impl DesktopCaptureStreamer {
             restart_timeout: START_TIMEOUT,
             virtual_display: None,
         }
+    }
+
+    /// Shows only the desktops whose users accepted the session.
+    pub fn with_consent(mut self, consent: Option<Arc<Consent>>) -> Self {
+        self.consent = consent;
+        self
     }
 
     /// Sets the size of the virtual display for a console without a monitor.
@@ -529,6 +553,7 @@ impl DesktopCaptureStreamer {
 
     pub fn input_controller(&self) -> Arc<dyn ScreenInput> {
         Arc::new(DesktopInputController {
+            held: Arc::clone(&self.held),
             background_active: Arc::clone(&self.background_active),
             display_routes: Arc::clone(&self.display_routes),
             blackout_message: self.blackout_message.clone(),
@@ -558,6 +583,9 @@ impl DesktopCaptureStreamer {
     }
 
     pub fn poll_ended(&mut self) -> Option<anyhow::Result<()>> {
+        if let Some(error) = self.poll_consent() {
+            return Some(Err(error));
+        }
         if let Some(result) = self.poll_sessions() {
             return Some(result);
         }

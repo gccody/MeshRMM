@@ -125,7 +125,8 @@ pub fn is_activity(message: &SessionMessage) -> bool {
         | SessionMessage::CredentialState(_)
         | SessionMessage::DeviceState { .. }
         | SessionMessage::Typing { .. }
-        | SessionMessage::Switching { .. } => false,
+        | SessionMessage::Switching { .. }
+        | SessionMessage::DesktopApproval(_) => false,
     }
 }
 
@@ -178,9 +179,10 @@ mod tests {
     fn only_messages_a_person_causes_are_activity() {
         use meshrmm_protocol::{
             Annotation, AudioFormat, ChromaMode, ClockSync, Codec, CredentialState, CursorShape,
-            DesktopSession, DevicePlatform, Display, DisplayId, FileMessage, HeadlessResolution,
-            PixelFormat, PointerButton, QualityPreset, RemoteInput, RemoteSessionId,
-            SessionCloseAction, VideoFormat, VideoProfile, VideoQuality, VideoStreamId,
+            DesktopApproval, DesktopApprovalState, DesktopSession, DevicePlatform, Display,
+            DisplayId, FileMessage, HeadlessResolution, PixelFormat, PointerButton, QualityPreset,
+            RemoteInput, RemoteSessionId, SessionCloseAction, VideoFormat, VideoProfile,
+            VideoQuality, VideoStreamId,
         };
         let stream_id = VideoStreamId(1);
         let display_id = DisplayId(1);
@@ -334,6 +336,10 @@ mod tests {
             SessionMessage::Switching {
                 reason: Some("Someone signed in".into()),
             },
+            SessionMessage::DesktopApproval(DesktopApproval {
+                session: DesktopSession::Console,
+                state: DesktopApprovalState::Declined,
+            }),
             SessionMessage::AgentPointerDisplay {
                 display_id: Some(display_id),
             },

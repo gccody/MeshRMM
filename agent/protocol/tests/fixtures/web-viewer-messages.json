@@ -879,5 +879,62 @@
       }
     },
     "postcard": "0601cec2f1058b85e6feb89f02d887e6feb89f02"
+  },
+  {
+    "message": {
+      "DesktopApproval": {
+        "session": {
+          "Rdp": {
+            "id": 3,
+            "user": "bob"
+          }
+        },
+        "state": {
+          "Waiting": {
+            "refuse_unanswered": true,
+            "remaining_seconds": 30
+          }
+        }
+      }
+    },
+    "postcard": "31020303626f62001e01"
+  },
+  {
+    "message": {
+      "DesktopApproval": {
+        "session": {
+          "Rdp": {
+            "id": 3,
+            "user": "bob"
+          }
+        },
+        "state": "Declined"
+      }
+    },
+    "postcard": "31020303626f6201"
+  },
+  {
+    "message": {
+      "DesktopApproval": {
+        "session": "Console",
+        "state": "Unanswered"
+      }
+    },
+    "postcard": "310002"
+  },
+  {
+    "message": {
+      "DesktopApproval": {
+        "session": {
+          "Graphical": {
+            "id": "c4",
+            "kind": "xrdp :10",
+            "user": "eve"
+          }
+        },
+        "state": "Over"
+      }
+    },
+    "postcard": "3103026334036576650878726470203a313003"
   }
 ]

@@ -3,9 +3,12 @@
 use super::*;
 
 /// The connection approval prompt, in its own LocalSystem helper on the
-/// console's desktop: the signed-in user's, or the sign-in screen when nobody
-/// is signed in. Dropping it closes the prompt.
+/// console's desktop or a Remote Desktop session's: the signed-in user's, or
+/// the sign-in screen when nobody is signed in. Dropping it closes the prompt.
 pub struct ApprovalHelper {
+    /// Whose desktop it asks on, and the desktop.
+    owner: Option<Owner>,
+    session: DesktopSession,
     process: OwnedHandle,
     input: InputWriter,
     answer: tokio::sync::oneshot::Receiver<Result<Decision, String>>,
@@ -14,8 +17,12 @@ pub struct ApprovalHelper {
 }
 
 impl ApprovalHelper {
-    pub fn start(prompt: &ApprovalPrompt) -> anyhow::Result<Self> {
-        let target = preferred_desktop();
+    pub fn start(prompt: &ApprovalPrompt, session: &DesktopSession) -> anyhow::Result<Self> {
+        let owner = desktop_owner(session);
+        let target = match session {
+            DesktopSession::Rdp { id, .. } => DesktopTarget::Rdp(*id, false),
+            _ => preferred_desktop(),
+        };
         let launched = launch_system_helper(target)?;
         let (answer_tx, answer) = tokio::sync::oneshot::channel();
         let reader = thread::Builder::new()
@@ -27,6 +34,8 @@ impl ApprovalHelper {
             .spawn(move || drain_child_stderr(launched.stderr))
             .context("failed to start the approval-helper error reader")?;
         let helper = Self {
+            owner,
+            session: session.clone(),
             process: launched.process,
             input: Arc::new(CommandWriter::new(launched.input)?),
             answer,
@@ -60,6 +69,15 @@ impl ApprovalHelper {
             "connection approval helper started"
         );
         Ok(helper)
+    }
+
+    /// Whose desktop the prompt is on, unless that changed since it was
+    /// shown. A sign-in never comes back, so nothing changed in between if
+    /// it is the same now.
+    pub fn owner(&self) -> Option<Owner> {
+        self.owner
+            .clone()
+            .filter(|_| desktop_owner(&self.session) == self.owner)
     }
 
     /// The prompt's answer, once the user or the policy gives it.

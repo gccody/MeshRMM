@@ -293,6 +293,11 @@ software, larger with NVENC or VA-API), and on Wayland (GNOME, KDE Plasma
 and wlroots compositors) captures each monitor in its own stream and draws
 them into one picture, scaled down to fit 3840 × 2160.
 
+With [connection approval](maintenance-controls.md#each-desktops-own-user-is-asked)
+on, choosing another user's session asks that user first. The viewer keeps
+showing the current display and says whom it waits for, for how long, and
+whether they declined. Choosing another display, or the current one, cancels.
+
 Choosing a session selects its primary monitor. The service looks for
 arriving and departing sessions every five seconds; a Linux Agent lists the
 other sessions' monitors as often. When the session

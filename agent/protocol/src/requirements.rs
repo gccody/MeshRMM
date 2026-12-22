@@ -74,7 +74,8 @@ impl SessionMessage {
             | Self::CredentialState(_)
             | Self::DeviceState { .. }
             | Self::Typing { .. }
-            | Self::Switching { .. } => &[],
+            | Self::Switching { .. }
+            | Self::DesktopApproval(_) => &[],
         }
     }
 }

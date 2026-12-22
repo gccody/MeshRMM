@@ -33,6 +33,7 @@ import {
   Backoff,
   type ConnectionPath,
   DENIED,
+  type DesktopAsking,
   type Failure,
   IdleDisconnect,
   type OutgoingSignal,
@@ -48,6 +49,7 @@ import {
   candidateInit,
   candidateSignal,
   connectionPath,
+  desktopApproval,
   disposition,
   displayChoices,
   effective,
@@ -185,6 +187,8 @@ export type SessionSnapshot = {
   // Why video waits while the console moves to another session, as when
   // someone signs in at the login screen: a passing state, not a problem.
   switching: string | null;
+  // The other desktop whose user is being asked to accept the session.
+  asking: DesktopAsking | null;
   settings: SessionSettings;
   idleMinutes: number | null;
   notice: Notice | null;
@@ -393,6 +397,7 @@ export class RemoteSession {
     path: null,
     typing: false,
     switching: null,
+    asking: null,
     settings: savedSettings(),
     idleMinutes: null,
     notice: null,
@@ -922,7 +927,7 @@ export class RemoteSession {
       const delay = this.#backoff.delay();
       this.#failingSince ??= Date.now();
       let reconnecting = { state: "reconnecting", title: RECONNECT_TITLES[reconnectReason(failure)], since: this.#failingSince } as const;
-      this.#update({ status: { ...reconnecting, retryAt: null }, path: null, switching: null });
+      this.#update({ status: { ...reconnecting, retryAt: null }, path: null, switching: null, asking: null });
       // Resuming gives both ends new relay credentials and has the Agent
       // start its side again; the wait gives it time to.
       const resumed = await resume(bootstrap);
@@ -1405,6 +1410,10 @@ export class RemoteSession {
     } else if ("Switching" in message) {
       attempt.drawnAtSwitch = attempt.presenter.stats.drawn;
       this.#update({ switching: message.Switching.reason });
+    } else if ("DesktopApproval" in message) {
+      const { asking, refusal } = desktopApproval(message.DesktopApproval, Date.now());
+      // A new question replaces the last answer, or whatever else was said.
+      this.#update({ asking, ...((asking ?? refusal) !== null && { notice: refusal === null ? null : problemNotice(refusal) }) });
     }
   }
 

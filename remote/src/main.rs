@@ -6,6 +6,7 @@ mod annotation;
 mod clipboard;
 mod config;
 mod debug;
+mod desktop_approval;
 mod errors;
 mod h264;
 mod http;

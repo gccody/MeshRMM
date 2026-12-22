@@ -191,6 +191,21 @@ export type ClockSync =
   // `received_us` and `sent_us` are on the clock video timestamps use.
   | { Reply: { probe_sent_us: number; received_us: number; sent_us: number } };
 
+// Where the Agent stands with a desktop whose user has not accepted the
+// session. The session goes on with the display it shows; picking another
+// takes the question back.
+export type DesktopApproval = {
+  session: DesktopSession;
+  state:
+    // Its user is being asked, for this long.
+    | { Waiting: { remaining_seconds: number; refuse_unanswered: boolean } }
+    | "Declined"
+    // Nobody answered, which company policy takes as a refusal.
+    | "Unanswered"
+    // Nobody is asked any more.
+    | "Over";
+};
+
 export type SessionMessage =
   // From the Agent.
   | { DeviceState: { platform: DevicePlatform; safe_mode: boolean } }
@@ -204,6 +219,7 @@ export type SessionMessage =
   | { CredentialState: CredentialState }
   | { Stop: { reason: string } }
   | { Switching: { reason: string | null } }
+  | { DesktopApproval: DesktopApproval }
   // Either way.
   | { Clipboard: { text: string } }
   | { ClipboardChunk: { offset: number; total: number; data: Uint8Array } }
@@ -376,6 +392,15 @@ const sessionMessage: Codec<SessionMessage> = variants<SessionMessage>({
   DisplayCatalog: [46, struct({ displays: vec(display) })],
   SetVideoPaused: [47, struct({ paused: bool })],
   Switching: [48, struct({ reason: option(string) })],
+  DesktopApproval: [49, struct<DesktopApproval>({
+    session: desktopSession,
+    state: variants<DesktopApproval["state"]>({
+      Waiting: [0, struct({ remaining_seconds: u32, refuse_unanswered: bool })],
+      Declined: [1, null],
+      Unanswered: [2, null],
+      Over: [3, null],
+    }),
+  })],
 });
 
 const clipboardContent = struct<ClipboardContent>({

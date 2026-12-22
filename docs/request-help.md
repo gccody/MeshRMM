@@ -88,25 +88,28 @@ server and the Agent each check that:
 - the request is this device's and not closed or cancelled (the server also
   checks that this technician claimed it);
 - it was asked less than 8 hours ago;
-- the user who asked is at the console now, in the same sign-in as when they
-  asked. After they sign out, the computer restarts or another user takes the
-  console, the request no longer stands for approval;
-- the session starts at the console, not on the background desktop.
+- the user who asked is still in the same sign-in as when they asked. After
+  they sign out or the computer restarts, the request no longer stands for
+  approval;
+- the session doesn't start on the background desktop.
 
 If one doesn't hold, the device follows its normal approval policy, so with
 prompts on, the user is asked. Everything else is as in any session: it needs
 `sessions.connect`, and may do [what the technician's roles
 allow](remote-sessions.md#what-a-session-may-do), except that it never shows
-the background desktop, nor, while the request stands for approval, the
-Remote Desktop and xrdp sessions of others. The user always sees
+the background desktop. The user always sees
 the session's banner and the notice that someone connected, even where the
 company turned them off.
 
-Users in Remote Desktop and xrdp sessions can ask for help too, but aren't at
-the console, so their request approves nothing: with prompts on, the user at
-the console is asked, if there is one. The technician then chooses the
-session of the user who asked in the viewer's session menu. That user isn't
-asked again, and sees the session's banner.
+A request approves only the desktop of the user who asked. With prompts on,
+[everyone else is asked](maintenance-controls.md#each-desktops-own-user-is-asked)
+before the technician sees theirs, and so is the user who asked once their
+request no longer stands for approval.
+
+Users in Remote Desktop and xrdp sessions can ask for help too. With prompts
+on, the session then starts on their desktop, without a prompt. With prompts
+off, it starts at the console, and the technician chooses the user's session in
+the viewer's session menu.
 
 ## Self-service
 
@@ -185,7 +188,7 @@ JPEG), *take my request back*, and *run the item with this ID*.
 | Run something that isn't approved, or with other arguments | An item is an ID and nothing else; there is nowhere to put a script, parameter or account. The Agent refuses IDs that aren't in this device's menu. The server checks again that the item is enabled, covers this device now, and that its owner may still run it, then builds the run itself. |
 | Act as another user | The Agent takes the user from the operating system: the pipe client's token, or the session logind or launchd started the helper for. A message has no field for it. |
 | See, cancel or change another user's request | *Take back* names no request: it means the one of the account asking. The Agent sends a tray only its own user's requests, and no tray a screenshot. |
-| Use someone else's request to get a session approved | Approval is bound to the account and the sign-in that asked, at the console. See [above](#connecting-from-a-request). |
+| Use someone else's request to get a session approved | Approval is bound to the account and the sign-in that asked, and covers only that user's desktop. See [above](#connecting-from-a-request). |
 | Get SYSTEM or root | The user can only start what an administrator made to run so. Nothing they send reaches it. What that script does with files users can change is the script's own weakness: see [Self-service](#self-service). |
 | Read secrets | Parameter values, output and who offers an item never reach the user's session: a tray gets names, descriptions, links and texts. |
 | Flood | Per user on the Agent: 1 open request, 5 an hour, 1 running item, 10 in 10 minutes, 8 trays, and bounded queues that drop the rest. Per device on the server: 20 requests an hour, 30 runs in 10 minutes. |

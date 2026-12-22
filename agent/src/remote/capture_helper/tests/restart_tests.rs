@@ -10,7 +10,7 @@ use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
 
 use super::*;
 
-const DISPLAY: DisplayId = DisplayId(1);
+pub(super) const DISPLAY: DisplayId = DisplayId(1);
 /// How long a test waits for a fake helper before it fails. Nothing waits
 /// this long when the test passes.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -18,7 +18,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const LEFTOVER: u8 = 0xee;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Capture,
     Input,
     Files,
@@ -88,7 +88,7 @@ struct Log {
 
 /// Fake helpers, and what the Agent did with them.
 #[derive(Default)]
-struct Helpers {
+pub(super) struct Helpers {
     log: Mutex<Log>,
     changed: Condvar,
     /// A capture helper reads a restart and does not answer it.
@@ -100,7 +100,7 @@ struct Helpers {
 type Ends = Arc<Mutex<Option<(File, File)>>>;
 
 impl Helpers {
-    fn launcher(self: &Arc<Self>) -> HelperLauncher {
+    pub(super) fn launcher(self: &Arc<Self>) -> HelperLauncher {
         let helpers = Arc::clone(self);
         Arc::new(move |target, _as_user| helpers.launch(target))
     }
@@ -247,7 +247,7 @@ impl Helpers {
         }
     }
 
-    fn launched(&self) -> Vec<Kind> {
+    pub(super) fn launched(&self) -> Vec<Kind> {
         self.log
             .lock()
             .unwrap()
@@ -258,7 +258,7 @@ impl Helpers {
     }
 
     /// The launch index of every helper of `kind`.
-    fn of_kind(&self, kind: Kind) -> Vec<usize> {
+    pub(super) fn of_kind(&self, kind: Kind) -> Vec<usize> {
         self.launched()
             .iter()
             .enumerate()
@@ -324,7 +324,7 @@ fn display() -> Display {
     }
 }
 
-fn config(bitrate_bits_per_second: u32) -> StreamConfig {
+pub(super) fn config(bitrate_bits_per_second: u32) -> StreamConfig {
     StreamConfig {
         frames_per_second: 30,
         bitrate_bits_per_second,
@@ -336,9 +336,9 @@ fn config(bitrate_bits_per_second: u32) -> StreamConfig {
 }
 
 /// A frame as a stream's sink got it: whether it is a keyframe, and its data.
-type Received = (bool, Vec<u8>);
+pub(super) type Received = (bool, Vec<u8>);
 
-fn sink() -> (EncodedFrameSink, mpsc::Receiver<Received>) {
+pub(super) fn sink() -> (EncodedFrameSink, mpsc::Receiver<Received>) {
     let (frames, received) = mpsc::channel();
     let frames = Mutex::new(frames);
     (
