@@ -30,15 +30,17 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use super::guest::{self, Enrollment, Finished, Seat, Window};
 use super::screen::{Action, Screen, TITLE};
-use super::{
-    DIRECTORY_PREFIX, Invitation, installer_payload, new_directory_name, parse_invitation,
-};
+use super::{DIRECTORY_PREFIX, Invitation, authorization, new_directory_name, parse_invitation};
+use crate::running_program;
 use crate::win32::{OwnedHandle, wide};
 
 pub use window::open;
 
 /// Starts the elevated process that sets up the service; its ID follows.
 pub const ELEVATE: &str = "--quick-support-elevate";
+/// Starts the elevated process that installs the Agent; the hex-encoded
+/// enrollment follows.
+pub const INSTALL: &str = "--quick-support-install";
 /// Starts the service; its ID follows.
 pub const SERVICE: &str = "--quick-support-service";
 const RUN_ONCE: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\RunOnce");
@@ -48,17 +50,10 @@ const RUN_ONCE_CHARACTERS: usize = 260;
 const SERVICE_START: Duration = Duration::from_secs(30);
 const SERVICE_END: Duration = Duration::from_secs(20);
 
-fn running() -> anyhow::Result<(PathBuf, Vec<u8>)> {
-    let program = std::env::current_exe().context("could not locate this program")?;
-    let bytes = std::fs::read(&program).context("could not read this program")?;
-    Ok((program, bytes))
-}
-
 /// What the website put in this program, if it is a support program. A
 /// signed one works only with the server that signed it.
 pub fn invitation() -> anyhow::Result<Option<Invitation>> {
-    let (_, bytes) = running()?;
-    let Some((payload, signed_for)) = crate::installer::payload(&bytes)? else {
+    let Some((payload, signed_for)) = crate::installer::payload(&running_program::read()?)? else {
         return Ok(None);
     };
     let Some(invitation) = parse_invitation(&payload) else {
@@ -179,8 +174,10 @@ pub fn clean_up(directory: &Path) {
     }
 }
 
-/// Runs `program` as an administrator, whom Windows asks, and waits for it.
-fn run_elevated(program: &Path, parameters: &str) -> anyhow::Result<()> {
+/// Runs this program as an administrator, whom Windows asks, and waits for it.
+fn run_elevated(parameters: &str) -> anyhow::Result<()> {
+    // Nobody can put another program at the path until it was approved.
+    let (program, _held) = running_program::hold()?;
     let (file, parameters) = (wide(program.as_os_str()), wide(parameters));
     let mut execution = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -221,18 +218,15 @@ pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
     if installed.is_ok() {
         bail!("The MeshRMM Agent is already installed on this computer");
     }
-    let (_, bytes) = running()?;
-    let installer = super::directory()
-        .context("no directory for the support session")?
-        .join("MeshRMM-Agent-Setup.exe");
-    std::fs::write(
-        &installer,
-        crate::installer::with_payload(&bytes, &installer_payload(enrollment))?,
-    )
-    .context("could not write the installer")?;
-    let result = run_elevated(&installer, "--install --quiet");
-    let _ = std::fs::remove_file(&installer);
-    result
+    run_elevated(&format!("{INSTALL} {}", authorization(enrollment)))
+}
+
+/// Installs the Agent, as the administrator the person asked.
+pub fn install_approved(authorization: &str) -> anyhow::Result<()> {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("failed to install the Rustls ring crypto provider"))?;
+    crate::installer::install_with(authorization)
 }
 
 /// What the window's process tells the service, a line of JSON each.
@@ -294,8 +288,7 @@ pub async fn elevate() -> anyhow::Result<Service> {
         }
         .context("could not prepare administrator access")?
     };
-    let program = std::env::current_exe()?;
-    tokio::task::spawn_blocking(move || run_elevated(&program, &format!("{ELEVATE} {id}")))
+    tokio::task::spawn_blocking(move || run_elevated(&format!("{ELEVATE} {id}")))
         .await?
         .map_err(|error| anyhow::anyhow!("No administrator access: {error:#}"))?;
     tokio::time::timeout(SERVICE_START, pipe.connect())

@@ -95,7 +95,10 @@ person agrees does the server make a single-use
 [enrollment](devices.md#enrollment), for the technician's name and that
 company; the program then installs the Agent with it, for which the system
 asks for an administrator, and closes. The computer appears in **Devices**.
-On Windows a computer that already has an Agent is left alone.
+On Windows a computer that already has an Agent is left alone. On Linux the
+system's prompt names `/bin/sh` and starts with "Installs the MeshRMM Agent":
+the shell checks the program before it installs it, as the
+[threat model](#threat-model) explains.
 
 ## The program
 
@@ -111,11 +114,13 @@ program to sign or update. It needs no installation and no administrator.
   signature they name your company, without one an unknown publisher, which
   the page tells people not to run. Sign the builds before you rely on this.
   Antivirus software may also stop it: it controls the screen, sets up a
-  temporary service and deletes itself, as malware does too. In tests with a
-  certificate that no authority had issued, Microsoft Defender removed a new
-  build as `Trojan:Win32/Bearfoos.A!ml`, a guess of its machine learning. Try
-  each new build on a computer of your own first, and send Microsoft a file
-  it gets wrong ([submission](https://www.microsoft.com/wdsi/filesubmission)).
+  temporary service and deletes itself, as malware does too. Microsoft
+  Defender has, in one test, removed a new build as `Trojan:Win32/Bearfoos.A!ml`,
+  a guess of its machine learning; in another (signatures 1.467.125.0, cloud
+  protection on, sample submission off) it reported nothing for an unsigned
+  build or one signed by a certificate no authority had issued. Try each new
+  build on a computer of your own first, and send Microsoft a file it gets
+  wrong ([submission](https://www.microsoft.com/wdsi/filesubmission)).
   If an antivirus stops the program, Windows deletes the rest of its files at
   the person's next sign-in.
   The program doesn't listen for connections, so Windows Firewall doesn't ask
@@ -252,6 +257,28 @@ allowed.
   the approved elevated process started it, so starting it again, as Windows
   does after a crash, does nothing but remove it.
 - It works only with the server whose program was approved.
+
+**Other programs on the computer**, malware that already runs as the person
+among them, must not get an administrator's rights from the approval that was
+meant for this program. They can write to the folder it runs from, so nothing
+is taken from there once it was approved:
+
+- On Windows the service and the installed Agent are copies of the program
+  that runs, which Windows lets nobody write to. The copy is found by its
+  mapping in memory, so moving the file away and putting another in its place
+  changes nothing. The program loads no library from its own folder.
+- On Linux the administrator approves a command that carries the program's
+  SHA-256. It takes the program into a folder only root can enter, and runs
+  it only if it matches.
+- On macOS the command carries the hash that the running app's code signature
+  has in the kernel. It copies the app into such a folder, and runs it only
+  if the copy has that hash and its signature is intact.
+
+What they can still do is what they could without this program: replace the
+download before it is started, change it in memory while it runs with the
+person's own rights, or open an administrator prompt of their own. The prompt
+is what shows it: on Windows it names the publisher of a signed program.
+A program started from a network share on Windows is as safe as that share.
 
 ## Limits
 

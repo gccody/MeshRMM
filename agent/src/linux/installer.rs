@@ -88,7 +88,7 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
         "the MeshRMM Agent needs systemd, which this computer does not run"
     );
     let bootstrap = crate::enrollment::validate_bootstrap(
-        &decode_hex(authorization.trim())
+        &crate::enrollment::decode_hex(authorization.trim())
             .context("the installer authorization is not valid hexadecimal")?,
     )?;
     let config_directory = config_directory()?;
@@ -286,9 +286,10 @@ fn write_public_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Copies the running executable into place, unless it already runs from there.
+/// Copies the running executable into place, unless it already runs from
+/// there, without what the website may have appended to it.
 fn install_executable() -> anyhow::Result<()> {
-    let running = std::fs::canonicalize(std::env::current_exe()?)?;
+    let running = std::env::current_exe()?;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o755)
@@ -301,9 +302,11 @@ fn install_executable() -> anyhow::Result<()> {
     // Staged beside the target, so the rename is atomic and the new file
     // gets the folder's SELinux label.
     let staged = Path::new(INSTALL_DIRECTORY).join("meshrmm-agent.new");
-    let _ = std::fs::remove_file(&staged);
-    std::fs::copy(&running, &staged)
-        .with_context(|| format!("could not copy the Agent to {}", staged.display()))?;
+    let program = crate::running_program::read()?;
+    let agent =
+        crate::enrollment::split_appended(&program)?.map_or(&program[..], |(agent, _)| agent);
+    // Only root's from the start, unlike a copy that keeps the file's mode.
+    replace_file(&staged, agent)?;
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
     std::fs::rename(&staged, EXECUTABLE).with_context(|| format!("could not install {EXECUTABLE}"))
 }
@@ -359,16 +362,6 @@ pub(crate) fn computer_name() -> anyhow::Result<String> {
         "the computer name must contain between 1 and 120 characters"
     );
     Ok(name)
-}
-
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
-        .collect()
 }
 
 fn unit(config: &Path) -> String {
@@ -509,13 +502,6 @@ mod tests {
     #[test]
     fn finds_user_homes() {
         assert!(!user_homes().contains(&PathBuf::from("/root")));
-    }
-
-    #[test]
-    fn decodes_the_hex_authorization() {
-        assert_eq!(decode_hex("7b7d").unwrap(), b"{}");
-        assert!(decode_hex("7b7").is_none());
-        assert!(decode_hex("zz").is_none());
     }
 
     #[test]

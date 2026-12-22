@@ -79,6 +79,19 @@ impl Drop for OwnedHandle {
     }
 }
 
+/// Has Windows look for the libraries this process loads by name in the system
+/// directory alone, neither in the program's folder nor in `PATH`. Those that
+/// the program is linked with are loaded before this can run: `build.rs` has
+/// the linker mark them the same way.
+pub(crate) fn load_only_system_libraries() -> anyhow::Result<()> {
+    use windows::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    };
+    // SAFETY: no preconditions.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        .context("could not limit where libraries are loaded from")
+}
+
 /// The Windows directory the kernel reports. Unlike the `SystemRoot`
 /// variable, a process's environment cannot redirect it.
 pub(crate) fn windows_directory() -> anyhow::Result<PathBuf> {

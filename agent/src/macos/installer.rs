@@ -77,7 +77,7 @@ pub(crate) const BUNDLE_IDENTIFIER: &str = "com.meshrmm.agent";
 pub fn install(authorization: &str) -> anyhow::Result<()> {
     require_root()?;
     let bootstrap = crate::enrollment::validate_bootstrap(
-        &decode_hex(authorization.trim())
+        &crate::enrollment::decode_hex(authorization.trim())
             .context("the installer authorization is not valid hexadecimal")?,
     )?;
     create_directory(Path::new(SUPPORT_DIRECTORY), 0o755)?;
@@ -108,8 +108,13 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
         );
     }
 
+    // What is refused leaves the installed Agent running.
+    let staged = stage_app()?;
     stop_services();
-    install_app()?;
+    match staged {
+        Some(staged) => replace_app(&staged)?,
+        None => secure_bundle(Path::new(APP))?,
+    }
     replace_file(&config_path, &serde_json::to_vec_pretty(&config)?)?;
     let executable = Path::new(APP).join(EXECUTABLE);
     write_root_file(
@@ -287,41 +292,112 @@ fn write_root_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Copies the running app bundle into place, or wraps a bare development
-/// binary in a minimal one.
-fn install_app() -> anyhow::Result<()> {
+/// Copies the running app bundle beside where it is installed, or wraps a bare
+/// development binary in a minimal one. It is copied from its path, so the copy
+/// is checked to be the one that runs. The installed copy needs none.
+fn stage_app() -> anyhow::Result<Option<PathBuf>> {
     let executable = std::fs::canonicalize(std::env::current_exe()?)?;
-    let staged = Path::new(SUPPORT_DIRECTORY).join("MeshRMM Agent.app.new");
-    let _ = std::fs::remove_dir_all(&staged);
     let bundle = executable.ancestors().nth(3).filter(|bundle| {
         bundle
             .extension()
             .is_some_and(|extension| extension == "app")
     });
-    match bundle {
-        Some(bundle) if bundle != Path::new(APP) => {
-            let status = std::process::Command::new("/usr/bin/ditto")
-                .arg(bundle)
-                .arg(&staged)
-                .status()
-                .context("could not run ditto")?;
-            anyhow::ensure!(status.success(), "could not copy {}", bundle.display());
-        }
-        // Reinstalling from the installed copy keeps it.
-        Some(_) => return secure_bundle(Path::new(APP)),
-        None => {
-            let contents = staged.join("Contents");
-            create_directory(&contents.join("MacOS"), 0o755)?;
-            std::fs::copy(&executable, staged.join(EXECUTABLE))?;
-            std::fs::write(contents.join("Info.plist"), info_plist())?;
-        }
+    if bundle == Some(Path::new(APP)) {
+        return Ok(None);
     }
-    secure_bundle(&staged)?;
-    if let Err(error) = forget_lost_permissions(Path::new(APP), &staged) {
+    let staged = Path::new(SUPPORT_DIRECTORY).join("MeshRMM Agent.app.new");
+    let _ = std::fs::remove_dir_all(&staged);
+    let copied = match bundle {
+        Some(bundle) => {
+            copy_bundle(bundle, &staged).and_then(|()| verify_unchanged(&staged, bundle))
+        }
+        None => wrap_executable(&executable, &staged),
+    }
+    .and_then(|()| secure_bundle(&staged));
+    if let Err(error) = copied {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(error);
+    }
+    Ok(Some(staged))
+}
+
+/// Makes a minimal app of a bare development binary.
+fn wrap_executable(executable: &Path, app: &Path) -> anyhow::Result<()> {
+    let contents = app.join("Contents");
+    create_directory(&contents.join("MacOS"), 0o755)?;
+    // Checked outside the app: inside, `codesign` takes the binary's signature
+    // for the app's and refuses it. Written, as a copy could keep its owner.
+    let copy = Path::new(SUPPORT_DIRECTORY).join("meshrmm-agent.new");
+    let _ = std::fs::remove_file(&copy);
+    let checked = std::fs::read(executable)
+        .and_then(|program| std::fs::write(&copy, program))
+        .with_context(|| format!("could not copy {}", executable.display()))
+        .and_then(|()| verify_unchanged(&copy, executable));
+    if let Err(error) = checked {
+        let _ = std::fs::remove_file(&copy);
+        return Err(error);
+    }
+    std::fs::set_permissions(&copy, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    std::fs::rename(&copy, app.join(EXECUTABLE))?;
+    std::fs::write(contents.join("Info.plist"), info_plist())?;
+    Ok(())
+}
+
+/// Puts the app [`stage_app`] made where the installed one is.
+fn replace_app(staged: &Path) -> anyhow::Result<()> {
+    if let Err(error) = forget_lost_permissions(Path::new(APP), staged) {
         eprintln!("{error:#}");
     }
     let _ = std::fs::remove_dir_all(APP);
-    std::fs::rename(&staged, APP).with_context(|| format!("could not install {APP}"))
+    std::fs::rename(staged, APP).with_context(|| format!("could not install {APP}"))
+}
+
+/// Checks that `copy` is the program that runs, so nothing the user's other
+/// programs changed took its place.
+fn verify_unchanged(copy: &Path, original: &Path) -> anyhow::Result<()> {
+    let unchanged = std::process::Command::new("/usr/bin/codesign")
+        .args(crate::running_program::codesign_arguments(
+            &crate::running_program::code_hash()?,
+        ))
+        .arg(copy)
+        .status()
+        .context("could not run codesign")?;
+    anyhow::ensure!(
+        unchanged.success(),
+        "{} was changed after this program was started",
+        original.display()
+    );
+    Ok(())
+}
+
+/// Copies an app bundle, for root alone to change from the start. `ditto`
+/// would keep its owner, who could still write to the copy, as they could to
+/// what a link leads to.
+fn copy_bundle(bundle: &Path, copy: &Path) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = std::process::Command::new("/bin/cp");
+    command.arg("-R").arg(bundle).arg(copy);
+    // SAFETY: umask is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o022);
+            Ok(())
+        });
+    }
+    let status = command.status().context("could not run cp")?;
+    anyhow::ensure!(status.success(), "could not copy {}", bundle.display());
+    let links = std::process::Command::new("/usr/bin/find")
+        .arg(copy)
+        .args(["-type", "l"])
+        .output()
+        .context("could not run find")?;
+    anyhow::ensure!(
+        links.status.success() && links.stdout.is_empty(),
+        "{} contains links, which the MeshRMM Agent's app doesn't",
+        bundle.display()
+    );
+    Ok(())
 }
 
 /// Makes macOS forget the privacy permissions granted to the `previous`
@@ -439,16 +515,6 @@ pub(crate) fn computer_name() -> anyhow::Result<String> {
     Ok(name)
 }
 
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
-        .collect()
-}
-
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -549,13 +615,6 @@ pub(crate) fn info_plist() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decodes_the_hex_authorization() {
-        assert_eq!(decode_hex("7b7d").unwrap(), b"{}");
-        assert!(decode_hex("7b7").is_none());
-        assert!(decode_hex("zz").is_none());
-    }
 
     #[test]
     fn launchd_jobs_run_the_installed_agent() {

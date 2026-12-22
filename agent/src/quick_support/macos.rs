@@ -18,10 +18,32 @@ use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCapture
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
 use tokio::sync::{mpsc, watch};
 
+use super::authorization;
 use super::guest::Enrollment;
-use super::installer_payload;
 use super::screen::{Action, Screen, TITLE};
 use crate::remote::macos::on_main;
+use crate::running_program;
+
+/// What the administrator approves: copies the app at $1 into a directory
+/// only root can enter, and runs it from there with the installer
+/// authorization $2 if `codesign` with the remaining arguments finds it
+/// unchanged. The person's own programs could change any file they own between
+/// the approval and the start. `cp` gives root the copy, unlike `ditto`.
+const INSTALL: &str = r#"PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 022
+work=$(mktemp -d /private/var/tmp/meshrmm-agent-install.XXXXXX) || exit 1
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+app="$work/MeshRMM Agent.app"
+cp -R "$1" "$app" || exit 1
+authorization=$2
+shift 2
+# A link could lead back to files the person's programs can change.
+if [ -n "$(find "$app" -type l)" ] || ! codesign "$@" "$app"; then
+    echo "The program was changed on its way to the installer" >&2
+    exit 1
+fi
+"$app/Contents/MacOS/meshrmm-agent" --install "$authorization""#;
 
 const WIDTH: f64 = 440.0;
 const PADDING: f64 = 20.0;
@@ -35,22 +57,35 @@ const POLL_SECONDS: f64 = 0.1;
 /// for an administrator's password.
 pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
     let program = std::env::current_exe().context("could not locate this program")?;
-    let authorization: String = installer_payload(enrollment)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let app = program
+        .ancestors()
+        .nth(3)
+        .filter(|app| app.extension().is_some_and(|extension| extension == "app"))
+        .context("this program is not in an app")?;
     // The script quotes what it is given, so nothing in the path is a command.
     let output = Command::new("/usr/bin/osascript")
         .args([
             "-e",
             "on run arguments",
             "-e",
-            "do shell script quoted form of item 1 of arguments & \" --install \" & quoted form of item 2 of arguments with administrator privileges",
+            "set commandText to \"/bin/sh -c\"",
+            "-e",
+            "repeat with argument in arguments",
+            "-e",
+            "set commandText to commandText & \" \" & quoted form of (contents of argument)",
+            "-e",
+            "end repeat",
+            "-e",
+            "do shell script commandText with administrator privileges",
             "-e",
             "end run",
         ])
-        .arg(&program)
-        .arg(&authorization)
+        .args([INSTALL, "sh"])
+        .arg(app)
+        .arg(authorization(enrollment))
+        .args(running_program::codesign_arguments(
+            &running_program::code_hash()?,
+        ))
         .stdin(Stdio::null())
         .output()
         .context("could not ask for an administrator's password")?;
@@ -401,5 +436,101 @@ impl Target {
             }
         }
         content.shown = screen;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Makes an app of these tests, which run in place of the Agent.
+    fn app(directory: &Path) -> std::path::PathBuf {
+        let app = directory.join("MeshRMM Agent.app");
+        let programs = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            crate::installer::info_plist(),
+        )
+        .unwrap();
+        std::fs::copy(
+            std::env::current_exe().unwrap(),
+            programs.join("meshrmm-agent"),
+        )
+        .unwrap();
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+        app
+    }
+
+    fn hash(program: &Path) -> String {
+        let shown = Command::new("/usr/bin/codesign")
+            .args(["--display", "--verbose=4"])
+            .arg(program)
+            .output()
+            .unwrap();
+        String::from_utf8(shown.stderr)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("CDHash=").map(str::to_owned))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_running_program_has_the_hash_codesign_shows() {
+        assert_eq!(
+            running_program::code_hash().unwrap(),
+            hash(&std::env::current_exe().unwrap())
+        );
+    }
+
+    #[test]
+    fn root_runs_only_the_app_that_was_approved() {
+        let directory =
+            std::env::temp_dir().join(format!("meshrmm-approved-{}", uuid::Uuid::new_v4()));
+        let app = app(&directory);
+        let approved = running_program::codesign_arguments(&hash(&app));
+        let run = || {
+            let output = Command::new("/bin/sh")
+                .args(["-c", INSTALL, "sh"])
+                .arg(&app)
+                .arg("7b7d")
+                .args(&approved)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        };
+        // The tests' own answer to an option they don't have.
+        let ran = "Unrecognized option: 'install'";
+        let said = run();
+        assert!(said.contains(ran), "{said}");
+
+        // Another app, whose signature is as good.
+        let resources = app.join("Contents/Resources");
+        std::fs::create_dir(&resources).unwrap();
+        std::fs::write(resources.join("other"), "other").unwrap();
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+        let said = run();
+        assert!(said.contains("was changed on its way"), "{said}");
+        assert!(!said.contains(ran), "{said}");
+
+        // The app itself, but where it can still be changed.
+        std::fs::remove_dir_all(&app).unwrap();
+        std::os::unix::fs::symlink(self::app(&directory.join("away")), &app).unwrap();
+        let said = run();
+        assert!(said.contains("was changed on its way"), "{said}");
+        assert!(!said.contains(ran), "{said}");
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

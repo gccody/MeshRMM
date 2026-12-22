@@ -1,0 +1,15 @@
+[package]
+name = "meshrmm-windows-resources"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What Windows reads about MeshRMM's programs, embedded by their build scripts"
+
+[lints]
+workspace = true
+
+[dependencies]
+semver = "1.0.27"
+serde_json.workspace = true

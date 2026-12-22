@@ -61,6 +61,17 @@ pub(crate) fn split_appended(bytes: &[u8]) -> anyhow::Result<Option<(&[u8], &[u8
     Ok(Some(rest.split_at(start)))
 }
 
+/// The installer authorization as it is in an install command: in hexadecimal.
+pub(crate) fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
+        .collect()
+}
+
 /// The key that lets a retried installation recover its enrollment, kept
 /// until enrollment finishes.
 pub(crate) fn recovery_key(config_directory: &Path) -> anyhow::Result<String> {
@@ -183,4 +194,16 @@ fn redeem_installer(
         bail!("the Agent enrollment service returned an incomplete configuration");
     }
     Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_the_hex_authorization() {
+        assert_eq!(decode_hex("7b7d").unwrap(), b"{}");
+        assert!(decode_hex("7b7").is_none());
+        assert!(decode_hex("zz").is_none());
+    }
 }

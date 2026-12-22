@@ -70,6 +70,9 @@ pub fn directory() -> Option<&'static Path> {
     DIRECTORY.get().map(PathBuf::as_path)
 }
 
+#[cfg(windows)]
+pub use windows::{ELEVATE, INSTALL};
+
 /// Whose desktop alone a support session with administrator access shows.
 #[cfg(windows)]
 pub use windows::service::{Desktop, desktop};
@@ -246,6 +249,8 @@ pub fn start() -> Option<anyhow::Result<()>> {
         }
         #[cfg(windows)]
         [windows::ELEVATE, id] => Some(windows::service::install(id)),
+        #[cfg(windows)]
+        [windows::INSTALL, authorization] => Some(windows::install_approved(authorization)),
         #[cfg(windows)]
         [windows::SERVICE, id] => Some(windows::service::run(id)),
         _ => {
@@ -565,9 +570,13 @@ fn platform_name() -> &'static str {
     }
 }
 
-/// The enrollment as an installer carries it.
-fn installer_payload(enrollment: &guest::Enrollment) -> Vec<u8> {
-    serde_json::to_vec(enrollment).expect("an enrollment serializes")
+/// The enrollment as an install command carries it, in hexadecimal.
+fn authorization(enrollment: &guest::Enrollment) -> String {
+    serde_json::to_vec(enrollment)
+        .expect("an enrollment serializes")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
