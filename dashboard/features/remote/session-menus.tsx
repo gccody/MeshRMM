@@ -28,8 +28,10 @@ import { supportsChroma } from "./codec";
 import {
   IDLE_DISCONNECT_MINUTES,
   MAX_TYPED_TEXT_CHARS,
+  BANDWIDTH_LIMITS,
   QUALITY_LABELS,
   QUALITY_ORDER,
+  bandwidthLimitLabel,
   type SessionBootstrap,
   displayChoices,
   effective,
@@ -142,17 +144,24 @@ export function DisplayMenu({ session, snapshot, live }: { session: RemoteSessio
 export function QualityMenu({ session, snapshot, active }: { session: RemoteSession; snapshot: SessionSnapshot; active: boolean }) {
   const { quality, chroma } = snapshot.settings;
   const crisp = supportsChroma(snapshot.profiles, "Yuv444");
+  const limit = quality.bandwidth_limit_bits_per_second;
   return (
     <MenuButton
       id="remote-quality"
       icon={<Gauge size={15} aria-hidden="true" />}
-      label={`Quality: ${QUALITY_LABELS[quality]}${chroma === "Yuv444" && crisp ? ", 4:4:4 color" : ""}`}
+      label={`Quality: ${QUALITY_LABELS[quality.preset]}${limit === null ? "" : `, up to ${bandwidthLimitLabel(limit)}`}${chroma === "Yuv444" && crisp ? ", 4:4:4 color" : ""}`}
       disabled={!active}
     >
       {(close) => (
         <>
           {QUALITY_ORDER.map((preset) => (
-            <Choice key={preset} chosen={preset === quality} onChoose={() => { close(); session.setQuality(preset); }}>{QUALITY_LABELS[preset]}</Choice>
+            <Choice key={preset} chosen={preset === quality.preset} onChoose={() => { close(); session.setQuality(preset); }}>{QUALITY_LABELS[preset]}</Choice>
+          ))}
+          <hr />
+          {BANDWIDTH_LIMITS.map((choice) => (
+            <Choice key={choice ?? "none"} chosen={choice === limit} onChoose={() => { close(); session.setBandwidthLimit(choice); }}>
+              {choice === null ? "No bandwidth limit" : `Limit to ${bandwidthLimitLabel(choice)}`}
+            </Choice>
           ))}
           <hr />
           <Choice chosen={chroma === "Yuv420" || !crisp} onChoose={() => { close(); session.setChroma("Yuv420"); }}>4:2:0 efficient color</Choice>

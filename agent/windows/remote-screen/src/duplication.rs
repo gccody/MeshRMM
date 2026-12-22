@@ -585,7 +585,6 @@ impl CaptureLoop {
                 bitrate_bits_per_second: config.bitrate_bits_per_second,
                 codec: config.codec,
                 pixel_format: config.pixel_format,
-                grayscale: config.grayscale,
             },
         )?;
         if let Some(desktop) = desktop.as_mut() {

@@ -145,7 +145,7 @@ impl SenderLoop<'_> {
         match command {
             command @ (ControlCommand::Keyframe
             | ControlCommand::Bitrate(_)
-            | ControlCommand::RestartBitrate(_)
+            | ControlCommand::Restart(_)
             | ControlCommand::Quality(_)
             | ControlCommand::ViewerCapabilities { .. }
             | ControlCommand::HeadlessResolution(_)

@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(windows)]
 use anyhow::Context;
 use meshrmm_protocol::{
-    ChromaMode, Codec, CursorShape, Display, DisplayId, HeadlessResolution, QualityPreset,
-    RemoteInput, VideoFormat, VideoStreamId,
+    ChromaMode, Codec, CursorShape, Display, DisplayId, HeadlessResolution, RemoteInput,
+    VideoFormat, VideoStreamId,
 };
 #[cfg(windows)]
 use meshrmm_protocol::{EncodedFrame, PixelFormat};
@@ -65,14 +65,10 @@ pub trait ScreenStreamer: Send {
         None
     }
     fn request_keyframe(&self) -> anyhow::Result<()>;
-    /// Configure the quality ceiling for later starts; preset changes restart
-    /// capture. A congestion bitrate stays in force (see `StartBitrate`).
-    fn set_bitrate(&mut self, bits_per_second: u32);
-    /// The rate the network allows, which later starts use instead of the
-    /// ceiling while it is below it; None starts them at the ceiling.
-    fn set_congestion_bitrate(&mut self, bits_per_second: Option<u32>);
-    /// Configure capture color/rate; return whether a restart is required.
-    fn set_quality(&mut self, quality: QualityPreset) -> bool;
+    /// The bitrate and frame rate later starts run the encoder at. Until
+    /// capture control sets one, starts use the Agent's configured ones.
+    fn set_encoding(&mut self, target: super::bitrate::EncodeTarget);
+    /// Changes the running encoder's bitrate, where it does that live.
     fn set_adaptive_bitrate(&mut self, bits_per_second: u32) -> anyhow::Result<()>;
     fn set_codec(&mut self, codec: Codec);
     fn set_chroma(&mut self, chroma: ChromaMode);
@@ -183,9 +179,7 @@ pub struct PlatformScreenStreamer {
     border_display: Option<Display>,
     indicator: Option<super::indicator::SessionIndicator>,
     outline_dragging: Option<super::drag_windows::ConsoleOutlineDragging>,
-    frames_per_second: u32,
-    quality: QualityPreset,
-    bitrate: super::bitrate::StartBitrate,
+    encoding: super::bitrate::EncodeTarget,
     codec: Codec,
     chroma: ChromaMode,
     capture_cursor: bool,
@@ -244,9 +238,10 @@ impl PlatformScreenStreamer {
             border_display: None,
             indicator: None,
             outline_dragging: None,
-            frames_per_second,
-            quality: QualityPreset::BestQuality,
-            bitrate: super::bitrate::StartBitrate::new(bitrate_bits_per_second),
+            encoding: super::bitrate::EncodeTarget {
+                bits_per_second: bitrate_bits_per_second,
+                frames_per_second,
+            },
             codec: Codec::H264,
             chroma: ChromaMode::Yuv420,
             capture_cursor: true,
@@ -299,9 +294,8 @@ impl ScreenStreamer for PlatformScreenStreamer {
             },
         );
         let config = meshrmm_remote_screen::StreamConfig {
-            frames_per_second: self.quality.frames_per_second(self.frames_per_second),
-            grayscale: self.quality.grayscale(),
-            bitrate_bits_per_second: self.bitrate.bits_per_second(),
+            frames_per_second: self.encoding.frames_per_second,
+            bitrate_bits_per_second: self.encoding.bits_per_second,
             codec: remote_screen_codec(self.codec),
             pixel_format: remote_screen_pixel_format(self.chroma),
             capture_cursor: self.capture_cursor,
@@ -455,20 +449,8 @@ impl ScreenStreamer for PlatformScreenStreamer {
         .context("hardware keyframe request failed")
     }
 
-    fn set_bitrate(&mut self, bits_per_second: u32) {
-        self.bitrate.set_ceiling(bits_per_second);
-    }
-
-    fn set_congestion_bitrate(&mut self, bits_per_second: Option<u32>) {
-        self.bitrate.adapt(bits_per_second);
-    }
-
-    fn set_quality(&mut self, quality: QualityPreset) -> bool {
-        let changed = self.quality.grayscale() != quality.grayscale()
-            || self.quality.frames_per_second(self.frames_per_second)
-                != quality.frames_per_second(self.frames_per_second);
-        self.quality = quality;
-        changed
+    fn set_encoding(&mut self, target: super::bitrate::EncodeTarget) {
+        self.encoding = target;
     }
 
     fn set_adaptive_bitrate(&mut self, bits_per_second: u32) -> anyhow::Result<()> {

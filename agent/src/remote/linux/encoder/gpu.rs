@@ -284,7 +284,6 @@ impl GpuInput {
         frame: &DmaBufFrame<'_>,
         picture: &mut Picture,
         device: bool,
-        grayscale: bool,
         chroma: ChromaMode,
         max: (u32, u32),
         pool: &BandPool,
@@ -293,17 +292,17 @@ impl GpuInput {
             let routes = self.routes();
             let route = routes.choose(device && self.offers_device(chroma));
             let converted = match route {
-                Route::Device => self.convert_on_device(frame, picture, grayscale, chroma, max),
-                Route::Memory => self.convert_in_memory(frame, picture, grayscale, chroma, max),
+                Route::Device => self.convert_on_device(frame, picture, chroma, max),
+                Route::Memory => self.convert_in_memory(frame, picture, chroma, max),
                 Route::ReadBack => {
-                    return self.read_back(frame, picture, grayscale, chroma, max, pool);
+                    return self.read_back(frame, picture, chroma, max, pool);
                 }
             };
             let checked = converted.and_then(|()| {
                 if !routes.unchecked(route) {
                     return Ok(());
                 }
-                self.check(frame, picture, grayscale, chroma, max, pool)
+                self.check(frame, picture, chroma, max, pool)
             });
             match checked {
                 Ok(()) => {
@@ -336,13 +335,12 @@ impl GpuInput {
         &mut self,
         frame: &DmaBufFrame<'_>,
         picture: &Picture,
-        grayscale: bool,
         chroma: ChromaMode,
         max: (u32, u32),
         pool: &BandPool,
     ) -> anyhow::Result<()> {
         let mut reference = std::mem::take(&mut self.reference);
-        let read = self.read_back(frame, &mut reference, grayscale, chroma, max, pool);
+        let read = self.read_back(frame, &mut reference, chroma, max, pool);
         self.reference = reference;
         read?;
         let ours = match &picture.device {
@@ -364,7 +362,6 @@ impl GpuInput {
         &mut self,
         frame: &DmaBufFrame<'_>,
         picture: &mut Picture,
-        grayscale: bool,
         chroma: ChromaMode,
         max: (u32, u32),
     ) -> anyhow::Result<()> {
@@ -386,7 +383,7 @@ impl GpuInput {
                     unreachable!("allocated above");
                 };
                 self.converter
-                    .convert(frame, (width, height), chroma, grayscale, |planes| {
+                    .convert(frame, (width, height), chroma, |planes| {
                         device.copy_from(copy, planes)
                     })?;
             }
@@ -407,7 +404,7 @@ impl GpuInput {
                 };
                 let converter = &mut self.converter;
                 surface.with_planes(|planes| {
-                    converter.convert_into(frame, (width, height), grayscale, surface.key(), planes)
+                    converter.convert_into(frame, (width, height), surface.key(), planes)
                 })?;
             }
             Output::Memory => anyhow::bail!("this converter has no GPU memory of the encoder's"),
@@ -425,7 +422,6 @@ impl GpuInput {
         &mut self,
         frame: &DmaBufFrame<'_>,
         picture: &mut Picture,
-        grayscale: bool,
         chroma: ChromaMode,
         max: (u32, u32),
     ) -> anyhow::Result<()> {
@@ -434,7 +430,6 @@ impl GpuInput {
             frame,
             (width, height),
             chroma,
-            grayscale,
             [&mut picture.y, &mut picture.u, &mut picture.v],
         )?;
         picture.width = width as usize;
@@ -450,7 +445,6 @@ impl GpuInput {
         &mut self,
         frame: &DmaBufFrame<'_>,
         picture: &mut Picture,
-        grayscale: bool,
         chroma: ChromaMode,
         max: (u32, u32),
         pool: &BandPool,
@@ -465,7 +459,6 @@ impl GpuInput {
                 layout: PixelLayout::Rgbx,
                 timestamp_us: frame.timestamp_us,
             },
-            grayscale,
             chroma,
             max,
             pool,
@@ -933,13 +926,12 @@ pub(super) mod tests {
         }
     }
 
-    /// The cases each route is checked in: chroma, grayscale, the largest
-    /// picture, and whether that scales the frame down.
-    const CASES: [(ChromaMode, bool, (u32, u32), bool); 4] = [
-        (ChromaMode::Yuv420, false, (4096, 4096), false),
-        (ChromaMode::Yuv444, false, (4096, 4096), false),
-        (ChromaMode::Yuv420, true, (4096, 4096), false),
-        (ChromaMode::Yuv420, false, (1280, 1280), true),
+    /// The cases each route is checked in: chroma, the largest picture, and
+    /// whether that scales the frame down.
+    const CASES: [(ChromaMode, (u32, u32), bool); 3] = [
+        (ChromaMode::Yuv420, (4096, 4096), false),
+        (ChromaMode::Yuv444, (4096, 4096), false),
+        (ChromaMode::Yuv420, (1280, 1280), true),
     ];
 
     #[test]
@@ -954,12 +946,11 @@ pub(super) mod tests {
             let device = matches!(gpu.output, Output::Cuda(_));
             for buffer in &buffers {
                 let modifier = buffer.with_frame(|frame| frame.modifier);
-                for (chroma, grayscale, max, scaled) in CASES {
+                for (chroma, max, scaled) in CASES {
                     let mut expected = Picture::default();
-                    expected.convert(&raw(&pixels, width, height), grayscale, chroma, max, &pool);
-                    let label = format!(
-                        "{name}, modifier {modifier:#x}, {chroma:?}, grayscale {grayscale}, scaled {scaled}"
-                    );
+                    expected.convert(&raw(&pixels, width, height), chroma, max, &pool);
+                    let label =
+                        format!("{name}, modifier {modifier:#x}, {chroma:?}, scaled {scaled}");
                     let mut routes = vec![Route::Memory];
                     if device {
                         routes.push(Route::Device);
@@ -968,20 +959,10 @@ pub(super) mod tests {
                         let mut picture = Picture::default();
                         buffer
                             .with_frame(|frame| match route {
-                                Route::Device => gpu.convert_on_device(
-                                    frame,
-                                    &mut picture,
-                                    grayscale,
-                                    chroma,
-                                    max,
-                                ),
-                                _ => gpu.convert_in_memory(
-                                    frame,
-                                    &mut picture,
-                                    grayscale,
-                                    chroma,
-                                    max,
-                                ),
+                                Route::Device => {
+                                    gpu.convert_on_device(frame, &mut picture, chroma, max)
+                                }
+                                _ => gpu.convert_in_memory(frame, &mut picture, chroma, max),
                             })
                             .unwrap();
                         assert_eq!(picture.on_device, route == Route::Device, "{label}");
@@ -1066,7 +1047,7 @@ pub(super) mod tests {
                     continue;
                 }
             };
-            for grayscale in [false, true] {
+            {
                 source
                     .with_frame(|frame| {
                         luma.with_frame(|luma| {
@@ -1074,7 +1055,6 @@ pub(super) mod tests {
                                 gpu.converter.convert_into(
                                     frame,
                                     (width, height),
-                                    grayscale,
                                     key as u64,
                                     [luma, chroma],
                                 )
@@ -1126,13 +1106,12 @@ pub(super) mod tests {
                 let mut expected = Picture::default();
                 expected.convert(
                     &raw(&pixels, width, height),
-                    grayscale,
                     ChromaMode::Yuv420,
                     (4096, 4096),
                     &pool,
                 );
                 if let Err(difference) = compare(&ours, &expected, false) {
-                    panic!("planes with modifier {layout:x?}, grayscale {grayscale}: {difference}");
+                    panic!("planes with modifier {layout:x?}: {difference}");
                 }
                 // The rows below the picture repeat its last row.
                 let last = &luma_read[(height as usize - 1) * coded.0 as usize * 4..]
@@ -1144,7 +1123,7 @@ pub(super) mod tests {
                     largest <= 1,
                     "the padding differs from the last row by {largest}"
                 );
-                eprintln!("planes with modifier {layout:x?}, grayscale {grayscale}: as the CPU's");
+                eprintln!("planes with modifier {layout:x?}: as the CPU's");
                 tested += 1;
             }
         }
@@ -1172,7 +1151,6 @@ pub(super) mod tests {
                         frame,
                         &mut picture,
                         device,
-                        false,
                         ChromaMode::Yuv420,
                         (4096, 4096),
                         &pool,
@@ -1362,9 +1340,9 @@ pub(super) mod tests {
                 planes: &planes,
                 timestamp_us: 7,
             };
-            for (chroma, grayscale, max, scaled) in CASES {
+            for (chroma, max, scaled) in CASES {
                 let mut expected = Picture::default();
-                expected.convert(&raw(&pixels, width, height), grayscale, chroma, max, &pool);
+                expected.convert(&raw(&pixels, width, height), chroma, max, &pool);
                 for (name, gpu, route) in [
                     ("NVENC", &mut nvenc, Route::Device),
                     ("render node", &mut memory, Route::Memory),
@@ -1378,17 +1356,13 @@ pub(super) mod tests {
                     );
                     let mut picture = Picture::default();
                     match route {
-                        Route::Device => {
-                            gpu.convert_on_device(&frame, &mut picture, grayscale, chroma, max)
-                        }
-                        _ => gpu.convert_in_memory(&frame, &mut picture, grayscale, chroma, max),
+                        Route::Device => gpu.convert_on_device(&frame, &mut picture, chroma, max),
+                        _ => gpu.convert_in_memory(&frame, &mut picture, chroma, max),
                     }
                     .unwrap();
                     picture.download().unwrap();
                     if let Err(difference) = compare(&picture, &expected, scaled) {
-                        panic!(
-                            "{name}, modifier {modifier:#x}, {chroma:?}, grayscale {grayscale}: {difference}"
-                        );
+                        panic!("{name}, modifier {modifier:#x}, {chroma:?}: {difference}");
                     }
                     tested += 1;
                 }

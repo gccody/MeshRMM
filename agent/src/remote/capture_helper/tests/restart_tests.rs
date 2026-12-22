@@ -329,7 +329,6 @@ fn config(bitrate_bits_per_second: u32) -> StreamConfig {
         codec: VideoCodec::H265,
         pixel_format: VideoPixelFormat::Yuv420,
         capture_cursor: true,
-        grayscale: false,
     }
 }
 

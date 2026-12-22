@@ -77,7 +77,7 @@ struct Controls {
     /// The toolbar's tooltips, if the common controls are available.
     tooltip: HWND,
     settings_window: HWND,
-    quality_buttons: [(HWND, QualityPreset); 4],
+    quality_buttons: [(HWND, QualityPreset); 3],
     chroma_buttons: [(HWND, ChromaMode); 2],
 }
 
@@ -92,12 +92,7 @@ impl Default for Controls {
             toolbar: HWND::default(),
             tooltip: HWND::default(),
             settings_window: HWND::default(),
-            quality_buttons: [
-                (HWND::default(), QualityPreset::UltraDataSaver),
-                (HWND::default(), QualityPreset::DataSaver),
-                (HWND::default(), QualityPreset::Balanced),
-                (HWND::default(), QualityPreset::BestQuality),
-            ],
+            quality_buttons: QualityPreset::ALL.map(|preset| (HWND::default(), preset)),
             chroma_buttons: [
                 (HWND::default(), ChromaMode::Yuv420),
                 (HWND::default(), ChromaMode::Yuv444),
@@ -321,7 +316,7 @@ impl WindowContext {
         self.show_title(window);
         // Only the controls: sending the choices again would make the device
         // echo its configuration and reset the stream again.
-        self.show_quality(self.control.quality_preset());
+        self.show_quality(self.control.video_quality());
         self.show_chroma(self.control.chroma_mode());
         self.place_popups(window);
     }
@@ -654,7 +649,7 @@ pub(super) struct ProbeState {
     pub(super) displays: Vec<String>,
     pub(super) selected_display: isize,
     pub(super) display_combo_enabled: bool,
-    pub(super) quality: isize,
+    pub(super) quality: meshrmm_protocol::VideoQuality,
     pub(super) chroma: isize,
     pub(super) toolbar_height: i32,
     /// The letterboxed video in the window's client coordinates.
@@ -688,15 +683,7 @@ pub(super) unsafe fn probe_state(window: HWND) -> Option<ProbeState> {
         display_combo_enabled: displays.len() > 1,
         displays,
         selected_display: state.display as isize,
-        quality: [
-            QualityPreset::UltraDataSaver,
-            QualityPreset::DataSaver,
-            QualityPreset::Balanced,
-            QualityPreset::BestQuality,
-        ]
-        .iter()
-        .position(|preset| *preset == state.quality)
-        .map_or(-1, |index| index as isize),
+        quality: state.quality,
         chroma: match state.chroma {
             Some((ChromaMode::Yuv444, _)) => 1,
             _ => 0,

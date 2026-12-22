@@ -111,7 +111,7 @@ test("values out of range are refused rather than wrapped", () => {
   assert.throws(() => encodeMessage(input({ x: 1.5 })));
   assert.throws(() => encodeMessage({ Input: { Wheel: { display_id: 1, horizontal: 32768, vertical: 0 } } }));
   assert.throws(() => encodeMessage({ SelectDisplay: { display_id: 2 ** 32 } }));
-  assert.throws(() => encodeMessage({ SetQuality: { preset: "Perfect" } }));
+  assert.throws(() => encodeMessage({ SetQuality: { quality: { preset: "Perfect", bandwidth_limit_bits_per_second: null } } }));
   assert.throws(() => encodeMessage({ SetBitrate: { bits_per_second: 1 } }));
   // A transfer's id is a bigint of 64 bits; a size is a number that's exact.
   assert.throws(() => encodeMessage({ FileTransfer: { Ack: { id: 1 } } }));

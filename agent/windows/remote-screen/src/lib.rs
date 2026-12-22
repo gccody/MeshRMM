@@ -12,7 +12,6 @@ mod cursor;
 mod desktop;
 mod duplication;
 mod encoder;
-mod grayscale;
 mod layout;
 mod refinement;
 mod software;
@@ -50,7 +49,6 @@ pub struct StreamConfig {
     pub codec: VideoCodec,
     pub pixel_format: VideoPixelFormat,
     pub capture_cursor: bool,
-    pub grayscale: bool,
 }
 
 impl Default for StreamConfig {
@@ -61,7 +59,6 @@ impl Default for StreamConfig {
             codec: VideoCodec::H264,
             pixel_format: VideoPixelFormat::Yuv420,
             capture_cursor: true,
-            grayscale: false,
         }
     }
 }
@@ -338,7 +335,6 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
                 bitrate_bits_per_second: config.bitrate_bits_per_second,
                 codec: config.codec,
                 pixel_format: config.pixel_format,
-                grayscale: config.grayscale,
             },
         )?;
         Ok(Self {
@@ -896,7 +892,6 @@ mod tests {
                     codec: VideoCodec::H265,
                     pixel_format: VideoPixelFormat::Yuv420,
                     capture_cursor: true,
-                    grayscale: false,
                 },
                 display_id,
                 Arc::new(move |_| {

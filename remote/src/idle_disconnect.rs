@@ -180,7 +180,8 @@ mod tests {
             Annotation, AudioFormat, ChromaMode, Codec, ConnectionStats, CredentialState,
             CursorShape, DesktopSession, DevicePlatform, Display, DisplayId, FileMessage,
             HeadlessResolution, PixelFormat, PointerButton, QualityPreset, RemoteInput,
-            RemoteSessionId, SessionCloseAction, VideoFormat, VideoProfile, VideoStreamId,
+            RemoteSessionId, SessionCloseAction, VideoFormat, VideoProfile, VideoQuality,
+            VideoStreamId,
         };
         let stream_id = VideoStreamId(1);
         let display_id = DisplayId(1);
@@ -229,7 +230,10 @@ mod tests {
             SessionMessage::Annotate(Annotation::Clear),
             SessionMessage::SelectDisplay { display_id },
             SessionMessage::SetQuality {
-                preset: QualityPreset::BestQuality,
+                quality: VideoQuality {
+                    preset: QualityPreset::Sharp,
+                    bandwidth_limit_bits_per_second: None,
+                },
             },
             SessionMessage::SetChroma {
                 mode: ChromaMode::Yuv444,
@@ -273,7 +277,7 @@ mod tests {
             SessionMessage::SetVideoPaused { paused: true },
             SessionMessage::ViewerCapabilities {
                 profiles: vec![profile],
-                quality: QualityPreset::Balanced,
+                quality: VideoQuality::default(),
                 chroma: ChromaMode::Yuv420,
                 headless_resolution: resolution,
             },

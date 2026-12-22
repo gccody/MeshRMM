@@ -441,7 +441,10 @@ fn menus_list_choices_and_status() {
             message: "Saved".into(),
         },
         file_status: "Sent 2 files".into(),
-        quality: QualityPreset::BestQuality,
+        quality: VideoQuality {
+            preset: QualityPreset::Sharp,
+            bandwidth_limit_bits_per_second: Some(2_000_000),
+        },
         ..state()
     };
     let labels = |entries: Vec<MenuEntry>| -> Vec<(String, bool, bool)> {
@@ -467,13 +470,24 @@ fn menus_list_choices_and_status() {
         ]
     );
     let quality = menu(Action::Quality, &state);
-    assert_eq!(quality.len(), 7);
+    assert_eq!(quality.len(), 12);
     assert_eq!(
-        commands(&quality)[3],
-        Some(Command::Quality(QualityPreset::BestQuality))
+        commands(&quality)[1],
+        Some(Command::Quality(QualityPreset::Sharp))
     );
-    assert_eq!(labels(quality)[3], ("Best quality".into(), true, true));
-    assert!(menu(Action::Quality, &State::default()).len() == 4);
+    assert_eq!(
+        commands(&quality)[7],
+        Some(Command::BandwidthLimit(Some(2_000_000)))
+    );
+    let quality = labels(quality);
+    assert_eq!(
+        quality[1],
+        ("Sharp: fewer frames, crisp text".into(), true, true)
+    );
+    assert_eq!(quality[0], ("Auto".into(), false, true));
+    assert_eq!(quality[4], ("No bandwidth limit".into(), false, true));
+    assert_eq!(quality[7], ("Limit to 2 Mbps".into(), true, true));
+    assert!(menu(Action::Quality, &State::default()).len() == 9);
     let credentials = menu(Action::Credentials, &state);
     assert_eq!(
         commands(&credentials),

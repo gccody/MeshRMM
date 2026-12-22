@@ -33,7 +33,6 @@ fn headless_console_gets_a_resizable_virtual_display() {
         codec: VideoCodec::H264,
         pixel_format: VideoPixelFormat::Yuv420,
         capture_cursor: true,
-        grayscale: false,
     };
     let wait_for_frames = |frames: &AtomicUsize| {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -120,7 +119,6 @@ fn virtual_display_is_captured_at_the_requested_size() {
         codec: VideoCodec::H264,
         pixel_format: VideoPixelFormat::Yuv420,
         capture_cursor: true,
-        grayscale: false,
     };
     let begun = Instant::now();
     streamer.virtual_display = Some(VirtualDisplay::add(HeadlessResolution::HD).unwrap());

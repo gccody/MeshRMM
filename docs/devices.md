@@ -542,9 +542,10 @@ entry on the website too.
   at 10 MiB and the three previous files are kept (`agent.1.log`, the newest,
   to `agent.3.log`).
 - The Agent streams the primary display at its real resolution, 60 FPS and up
-  to 12 Mbps by default. `frames_per_second` and a lower
-  `bitrate_bits_per_second` can be set in `agent.json`; the Agent caps the
-  bitrate at 12 Mbps. The same settings are command-line flags for
+  to 40 Mbps by default; the viewer's quality preset sets the bitrate for the
+  picture size below that (see [video](video.md#quality-and-rate-control)).
+  A lower `frames_per_second` and `bitrate_bits_per_second` can be set in
+  `agent.json`; the Agent caps the bitrate at 40 Mbps. The same settings are command-line flags for
   development.
 - The tray icon, one per signed-in user, shows that the service is running.
   During a session it opens the chat.

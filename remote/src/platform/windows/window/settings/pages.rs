@@ -69,7 +69,7 @@ impl SettingsPageBuilder {
         y: i32,
         id: usize,
         labels: impl Iterator<Item = HSTRING>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<HWND> {
         let combo = self.control(
             w!("COMBOBOX"),
             w!(""),
@@ -87,7 +87,7 @@ impl SettingsPageBuilder {
                 );
             }
         }
-        Ok(())
+        Ok(combo)
     }
 
     pub(super) fn create_category_tabs(&self) -> anyhow::Result<()> {
@@ -118,57 +118,36 @@ impl SettingsPageBuilder {
     }
 
     /// The display page's quality choices, which come first on the page.
-    pub(super) fn create_quality_choices(&self) -> anyhow::Result<[(HWND, QualityPreset); 4]> {
+    pub(super) fn create_quality_choices(&self) -> anyhow::Result<[(HWND, QualityPreset); 3]> {
         self.label(w!("Image quality"), 24, 340, 28, SETTINGS_DISPLAY_TITLE_ID)?;
         self.label(
-            w!("Choose the bandwidth used by the remote desktop."),
+            w!("Auto adapts to the network; Sharp favors text, Smooth motion."),
             58,
-            350,
+            370,
             24,
             SETTINGS_QUALITY_TITLE_ID,
         )?;
-        Ok([
-            (
-                self.radio(
-                    w!("Ultra data saver · 1 Mbps · grayscale · 24 FPS"),
-                    grouped(RADIO_STYLE),
-                    104,
-                    370,
-                    QUALITY_ULTRA_DATA_SAVER_ID,
-                )?,
-                QualityPreset::UltraDataSaver,
-            ),
-            (
-                self.radio(
-                    w!("Data saver · 3 Mbps"),
-                    RADIO_STYLE,
-                    144,
-                    340,
-                    QUALITY_DATA_SAVER_ID,
-                )?,
-                QualityPreset::DataSaver,
-            ),
-            (
-                self.radio(
-                    w!("Balanced · 6 Mbps"),
-                    RADIO_STYLE,
-                    184,
-                    340,
-                    QUALITY_BALANCED_ID,
-                )?,
-                QualityPreset::Balanced,
-            ),
-            (
-                self.radio(
-                    w!("Best quality · 12 Mbps maximum"),
-                    RADIO_STYLE,
-                    224,
-                    340,
-                    QUALITY_BEST_ID,
-                )?,
-                QualityPreset::BestQuality,
-            ),
-        ])
+        let mut buttons = [(HWND::default(), QualityPreset::Auto); 3];
+        for (index, (id, preset)) in QUALITY_IDS.into_iter().enumerate() {
+            let label = HSTRING::from(crate::toolbar::quality_label(preset));
+            let style = if index == 0 {
+                grouped(RADIO_STYLE)
+            } else {
+                RADIO_STYLE
+            };
+            let y = 104 + 40 * index as i32;
+            buttons[index] = (
+                self.radio(PCWSTR(label.as_ptr()), style, y, 340, id)?,
+                preset,
+            );
+        }
+        self.combo(
+            224,
+            SETTINGS_BANDWIDTH_ID,
+            crate::toolbar::bandwidth_limits()
+                .map(|limit| HSTRING::from(crate::toolbar::bandwidth_limit_label(limit))),
+        )?;
+        Ok(buttons)
     }
 
     pub(super) fn create_chroma_choices(&self) -> anyhow::Result<[(HWND, ChromaMode); 2]> {
@@ -272,7 +251,8 @@ impl SettingsPageBuilder {
             HeadlessResolution::PRESETS
                 .iter()
                 .map(|resolution| HSTRING::from(resolution.label())),
-        )
+        )?;
+        Ok(())
     }
 
     /// The close action radios and the idle disconnect choice.
@@ -310,7 +290,8 @@ impl SettingsPageBuilder {
             SETTINGS_IDLE_DISCONNECT_ID,
             crate::idle_disconnect::choices()
                 .map(|choice| HSTRING::from(crate::idle_disconnect::label(choice))),
-        )
+        )?;
+        Ok(())
     }
 
     pub(super) fn create_keyboard_page(&self) -> anyhow::Result<()> {

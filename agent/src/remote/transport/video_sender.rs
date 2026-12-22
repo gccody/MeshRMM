@@ -11,8 +11,8 @@ use webrtc::data_channel::RTCDataChannel;
 
 use super::{ControlCommand, VideoPause};
 use crate::remote::bitrate::{
-    AdaptiveBitrate, EncoderStatus, RestartLadder, VideoPacer, video_backlog_bytes,
-    video_pacing_bitrate,
+    AdaptiveBitrate, DeliveryMeter, EncodeTarget, EncoderStatus, FrameRateControl, RestartLadder,
+    VideoPacer, video_backlog_bytes, video_pacing_bitrate,
 };
 use crate::remote::platform::monotonic_timestamp_us;
 use crate::remote::sender_failure::transport_failure;
@@ -31,7 +31,6 @@ pub(super) fn spawn_video_sender(
     decoder_ready: Arc<Notify>,
     slot: Arc<LatestFrameSlot>,
     recovery: mpsc::UnboundedSender<ControlCommand>,
-    quality_ceiling: Arc<AtomicU32>,
     encoder_status: Arc<EncoderStatus>,
     audio_bits: Arc<AtomicU32>,
     mut pause: watch::Receiver<VideoPause>,
@@ -55,7 +54,6 @@ pub(super) fn spawn_video_sender(
             MeteredChannel::new(channel),
             slot,
             recovery,
-            quality_ceiling,
             encoder_status,
             audio_bits,
             pause,
@@ -176,7 +174,6 @@ struct VideoSender<C> {
     channel: C,
     slot: Arc<LatestFrameSlot>,
     recovery: mpsc::UnboundedSender<ControlCommand>,
-    quality_ceiling: Arc<AtomicU32>,
     encoder_status: Arc<EncoderStatus>,
     audio_bits: Arc<AtomicU32>,
     pause: watch::Receiver<VideoPause>,
@@ -189,6 +186,10 @@ struct VideoSender<C> {
     last_keyframe_request_us: u64,
     bitrate: AdaptiveBitrate,
     ladder: RestartLadder,
+    frame_rate: FrameRateControl,
+    delivery: DeliveryMeter,
+    /// Bytes handed to the channel this connection.
+    bytes_sent: u64,
     pacer: VideoPacer,
 }
 
@@ -198,19 +199,17 @@ impl<C: VideoChannel> VideoSender<C> {
         channel: C,
         slot: Arc<LatestFrameSlot>,
         recovery: mpsc::UnboundedSender<ControlCommand>,
-        quality_ceiling: Arc<AtomicU32>,
         encoder_status: Arc<EncoderStatus>,
         audio_bits: Arc<AtomicU32>,
         pause: watch::Receiver<VideoPause>,
         failure: mpsc::UnboundedSender<anyhow::Error>,
     ) -> Self {
-        let maximum = quality_ceiling.load(Ordering::Acquire).max(1);
+        let range = encoder_status.plan().range();
         let pauses_seen = pause.borrow().pauses;
         Self {
             channel,
             slot,
             recovery,
-            quality_ceiling,
             encoder_status,
             audio_bits,
             pause,
@@ -220,8 +219,11 @@ impl<C: VideoChannel> VideoSender<C> {
             last_sent: None,
             recovering: false,
             last_keyframe_request_us: 0,
-            bitrate: AdaptiveBitrate::new(maximum),
-            ladder: RestartLadder::new(maximum),
+            bitrate: AdaptiveBitrate::new(range),
+            ladder: RestartLadder::new(range),
+            frame_rate: FrameRateControl::default(),
+            delivery: DeliveryMeter::default(),
+            bytes_sent: 0,
             pacer: VideoPacer::default(),
         }
     }
@@ -229,7 +231,7 @@ impl<C: VideoChannel> VideoSender<C> {
     /// The rate video fragments go out at.
     fn pacing_bitrate(&self) -> u32 {
         video_pacing_bitrate(
-            self.quality_ceiling.load(Ordering::Acquire),
+            self.encoder_status.plan().ceiling(),
             self.audio_bits.load(Ordering::Relaxed),
         )
     }
@@ -251,6 +253,16 @@ impl<C: VideoChannel> VideoSender<C> {
             self.observe_pause();
             let reference_chain_lost = self.track_reference_chain(&source);
             let now_us = self.channel.now_us();
+            // A new stream is a restart, whoever asked for it (a quality,
+            // display or codec change in capture control), and counts
+            // toward the spacing between restarts.
+            if self
+                .last_sent
+                .is_some_and(|(stream_id, _)| stream_id != source.stream_id)
+            {
+                self.ladder.note_restart(now_us);
+                self.frame_rate.note_restart(now_us);
+            }
             let (live_bitrate, queued_bytes) =
                 self.adapt_bitrate(now_us, reference_chain_lost).await;
             if self.recovering && !source.keyframe {
@@ -279,6 +291,8 @@ impl<C: VideoChannel> VideoSender<C> {
             self.pauses_seen = pauses;
             self.bitrate.restart_observation();
             self.ladder.restart_observation();
+            self.frame_rate.restart_observation();
+            self.delivery.reset();
             self.stats = VideoStats::new();
         }
     }
@@ -301,54 +315,76 @@ impl<C: VideoChannel> VideoSender<C> {
         false
     }
 
-    /// Returns whether the encoder takes live bitrate changes, and the bytes
-    /// queued behind the network on the video channel.
+    /// Moves the network rate within the stream's plan, and the frame rate
+    /// with it. Returns whether the encoder takes live bitrate changes, and
+    /// the bytes queued behind the network on the video channel.
     async fn adapt_bitrate(&mut self, now_us: u64, reference_chain_lost: bool) -> (bool, usize) {
-        let requested_maximum = self.quality_ceiling.load(Ordering::Acquire).max(1);
+        let plan = self.encoder_status.plan();
         let live_bitrate = self.encoder_status.live_bitrate();
         let encoder_bitrate = self.encoder_status.bits_per_second();
-        if let Some(bits_per_second) = self.bitrate.set_maximum(requested_maximum)
+        let encoder_frame_rate = self.encoder_status.frames_per_second();
+        let recording = self.encoder_status.recording();
+        if let Some(bits_per_second) = self.bitrate.set_range(plan.range())
             && live_bitrate
         {
             let _ = self.recovery.send(ControlCommand::Bitrate(bits_per_second));
         }
-        self.ladder.set_maximum(requested_maximum);
+        self.ladder.set_range(plan.range());
         let queued_bytes = self.channel.queued().await;
-        if live_bitrate {
+        let queued_frames = self.slot.len();
+        self.delivery.record(now_us, self.bytes_sent, queued_bytes);
+        let delivered = self.delivery.rate();
+        let mut restart_bitrate = None;
+        let network = if live_bitrate {
+            self.bitrate.observe_delivery(delivered);
             if let Some(bits_per_second) =
                 self.bitrate
-                    .observe(now_us, queued_bytes, self.slot.len(), reference_chain_lost)
+                    .observe(now_us, queued_bytes, queued_frames, reference_chain_lost)
             {
                 let _ = self.recovery.send(ControlCommand::Bitrate(bits_per_second));
                 tracing::info!(
                     bits_per_second,
+                    delivered_bits_per_second = delivered,
                     "adapted video bitrate to current transport capacity"
                 );
             }
+            self.bitrate.current()
         } else {
             // Judge congestion against the rate the encoder actually
             // runs at, and change it only by restarting the encoder.
             self.bitrate.rebase(encoder_bitrate);
-            let queued_frames = self.slot.len();
-            if let Some(bits_per_second) = self.ladder.observe(
+            self.ladder.observe_delivery(delivered);
+            restart_bitrate = self.ladder.observe(
                 now_us,
                 encoder_bitrate,
                 self.bitrate
                     .congested(queued_bytes, queued_frames, reference_chain_lost),
                 self.bitrate.healthy(queued_bytes, queued_frames),
-                self.encoder_status.recording(),
-            ) {
-                let _ = self
-                    .recovery
-                    .send(ControlCommand::RestartBitrate(bits_per_second));
-                tracing::info!(
-                    previous_bits_per_second = encoder_bitrate,
-                    bits_per_second,
-                    queued_bytes,
-                    queued_frames,
-                    "requested a video encoder restart at a new bitrate step"
-                );
-            }
+                recording,
+            );
+            restart_bitrate.unwrap_or(encoder_bitrate)
+        };
+        let restart_frame_rate =
+            self.frame_rate
+                .observe(now_us, &plan, network, encoder_frame_rate, recording);
+        if restart_bitrate.is_some() || restart_frame_rate.is_some() {
+            let target = EncodeTarget {
+                bits_per_second: network,
+                frames_per_second: restart_frame_rate.unwrap_or(encoder_frame_rate),
+            };
+            self.ladder.note_restart(now_us);
+            self.frame_rate.note_restart(now_us);
+            let _ = self.recovery.send(ControlCommand::Restart(target));
+            tracing::info!(
+                previous_bits_per_second = encoder_bitrate,
+                previous_frames_per_second = encoder_frame_rate,
+                bits_per_second = target.bits_per_second,
+                frames_per_second = target.frames_per_second,
+                delivered_bits_per_second = delivered,
+                queued_bytes,
+                queued_frames,
+                "requested a video encoder restart at a new rate"
+            );
         }
         (live_bitrate, queued_bytes)
     }
@@ -442,6 +478,7 @@ impl<C: VideoChannel> VideoSender<C> {
                 tokio::time::sleep(std::time::Duration::from_micros(delay_us)).await;
             }
             self.stats.bytes_sent = self.stats.bytes_sent.saturating_add(bytes.len() as u64);
+            self.bytes_sent = self.bytes_sent.saturating_add(bytes.len() as u64);
             if let Err(error) = self.channel.send(Bytes::from(bytes)).await {
                 tracing::warn!(error = %error, "video data channel send failed");
                 let _ = self.failure.send(transport_failure(format!(
@@ -483,6 +520,7 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
+    use crate::remote::bitrate::RatePlan;
 
     const ROUND_TRIP: Duration = Duration::from_millis(40);
 
@@ -714,7 +752,18 @@ mod tests {
         let encoder_log = Arc::new(Mutex::new(EncoderLog::default()));
         let decoded = Arc::new(Mutex::new(Vec::new()));
         let encoder_status = Arc::new(EncoderStatus::default());
-        encoder_status.publish(scenario.ceiling, true, false);
+        encoder_status.set_plan(RatePlan::fixed(
+            scenario.ceiling,
+            scenario.frames_per_second as u32,
+        ));
+        encoder_status.publish(
+            EncodeTarget {
+                bits_per_second: scenario.ceiling,
+                frames_per_second: scenario.frames_per_second as u32,
+            },
+            true,
+            false,
+        );
         let link_bytes_per_second = scenario.link_bits_per_second / 8;
         let channel = FakeChannel {
             start,
@@ -729,7 +778,6 @@ mod tests {
             channel,
             Arc::clone(&slot),
             commands.clone(),
-            Arc::new(AtomicU32::new(scenario.ceiling)),
             encoder_status,
             Arc::new(AtomicU32::new(scenario.audio_bits_per_second)),
             pause.clone(),

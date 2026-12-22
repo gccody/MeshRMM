@@ -58,7 +58,6 @@ pub(crate) struct CaptureConfig {
     pub bitrate_bits_per_second: u32,
     pub codec: Codec,
     pub capture_cursor: bool,
-    pub grayscale: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -211,7 +210,6 @@ impl Composite {
 
 struct State {
     encoder: Encoder,
-    grayscale: bool,
     last_frame: Option<CFRetained<CVPixelBuffer>>,
     last_capture_us: u64,
     last_encoded: Instant,
@@ -245,9 +243,6 @@ impl State {
         };
         let picture = composite.draw()?;
         composite.changed = false;
-        if self.grayscale {
-            neutralize_chroma(&picture);
-        }
         self.encode(&picture, capture_us)?;
         self.last_frame = Some(picture);
         self.last_capture_us = capture_us;
@@ -304,9 +299,6 @@ impl Shared {
             }
             return;
         }
-        if state.grayscale {
-            neutralize_chroma(&frame);
-        }
         if let Err(error) = state.encode(&frame, capture_us) {
             drop(state);
             self.fail(format!("{error:#}"));
@@ -351,24 +343,6 @@ impl Shared {
         if refining {
             state.refinement.refined();
         }
-    }
-}
-
-/// Grayscale video: the luma plane is already the picture, so the chroma
-/// plane is set to neutral.
-fn neutralize_chroma(frame: &CVPixelBuffer) {
-    // SAFETY: the frame is a valid bi-planar buffer, locked while written.
-    unsafe {
-        if CVPixelBufferLockBaseAddress(frame, CVPixelBufferLockFlags(0)) != 0 {
-            return;
-        }
-        let chroma = CVPixelBufferGetBaseAddressOfPlane(frame, 1);
-        if !chroma.is_null() {
-            let bytes = CVPixelBufferGetBytesPerRowOfPlane(frame, 1)
-                * CVPixelBufferGetHeightOfPlane(frame, 1);
-            std::ptr::write_bytes(chroma.cast::<u8>(), 128, bytes);
-        }
-        CVPixelBufferUnlockBaseAddress(frame, CVPixelBufferLockFlags(0));
     }
 }
 
@@ -498,7 +472,6 @@ impl Capture {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 encoder,
-                grayscale: config.grayscale,
                 last_frame: None,
                 last_capture_us: 0,
                 last_encoded: Instant::now(),
@@ -775,7 +748,7 @@ mod tests {
     use super::*;
 
     /// Captures the main display, which needs the Screen Recording permission.
-    fn capture_frames(codec: Codec, grayscale: bool) -> Vec<EncodedAccessUnit> {
+    fn capture_frames(codec: Codec) -> Vec<EncodedAccessUnit> {
         let displays = super::super::display::enumerate().unwrap();
         let display = super::super::display::choose(&displays, None).unwrap();
         let (sender, frames) = mpsc::channel();
@@ -786,7 +759,6 @@ mod tests {
                 bitrate_bits_per_second: 6_000_000,
                 codec,
                 capture_cursor: true,
-                grayscale,
             },
             &[],
             move |unit| {
@@ -819,7 +791,7 @@ mod tests {
     #[test]
     #[ignore = "captures the screen; needs the Screen Recording permission"]
     fn streams_h264_and_answers_keyframe_requests_on_an_idle_display() {
-        let units = capture_frames(Codec::H264, false);
+        let units = capture_frames(Codec::H264);
         let first = &units[0];
         assert!(first.keyframe);
         let config = first.codec_config.as_ref().unwrap();
@@ -834,17 +806,10 @@ mod tests {
     #[test]
     #[ignore = "captures the screen; needs the Screen Recording permission"]
     fn streams_hevc_with_its_parameter_sets() {
-        let units = capture_frames(Codec::H265, false);
+        let units = capture_frames(Codec::H265);
         let config = units[0].codec_config.as_ref().unwrap();
         // VPS (32) comes first.
         assert_eq!((config[4] >> 1) & 0x3f, 32);
         assert!(units.last().unwrap().keyframe);
-    }
-
-    #[test]
-    #[ignore = "captures the screen; needs the Screen Recording permission"]
-    fn streams_grayscale() {
-        let units = capture_frames(Codec::H264, true);
-        assert!(units[0].keyframe);
     }
 }

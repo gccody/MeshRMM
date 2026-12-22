@@ -35,7 +35,9 @@ const MIN_REDEMPTION_KEY_LENGTH: usize = 32;
 const MAX_REDEMPTION_KEY_LENGTH: usize = 128;
 /// The capture settings a new Agent starts with.
 const FRAMES_PER_SECOND: u32 = 60;
-const BITRATE_BITS_PER_SECOND: u32 = 12_000_000;
+// The most an Agent uses (`MAX_VIDEO_BITRATE_BITS_PER_SECOND`); each session
+// uses what its picture size and quality need, within it.
+const BITRATE_BITS_PER_SECOND: u32 = 40_000_000;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

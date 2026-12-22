@@ -174,7 +174,6 @@ pub(crate) struct SoftwareEncoder {
     context: ID3D11DeviceContext,
     width: u32,
     height: u32,
-    grayscale: bool,
     frame_duration_100ns: i64,
     output: OutputFramer,
     inputs: InputSamples,
@@ -302,7 +301,6 @@ impl SoftwareH264Encoder {
         height: u32,
         frames_per_second: u32,
         bitrate_bits_per_second: u32,
-        grayscale: bool,
     ) -> Result<Self, Error> {
         let com = ComApartment::enter()?;
         // Safe Mode disables the Media Foundation platform: MFStartup fails,
@@ -320,7 +318,6 @@ impl SoftwareH264Encoder {
             height,
             frames_per_second,
             bitrate_bits_per_second,
-            grayscale,
         )?;
         Ok(OnPlatform::hold((runtime, com), encoder))
     }
@@ -333,7 +330,6 @@ impl SoftwareEncoder {
         height: u32,
         frames_per_second: u32,
         bitrate_bits_per_second: u32,
-        grayscale: bool,
     ) -> Result<Self, Error> {
         let context = unsafe { device.GetImmediateContext() }.map_err(Error::Configuration)?;
         // Safety: the transform and its interfaces stay on this capture thread.
@@ -427,7 +423,6 @@ impl SoftwareEncoder {
                 context,
                 width,
                 height,
-                grayscale,
                 frame_duration_100ns: 10_000_000_i64 / i64::from(frames_per_second.max(1)),
                 output,
                 inputs: InputSamples::new(width * height * 3 / 2),
@@ -485,7 +480,6 @@ impl SoftwareEncoder {
                 width,
                 height,
                 rgba,
-                self.grayscale,
                 target,
             );
             self.context.Unmap(staging, 0);
@@ -571,10 +565,9 @@ fn bgra_to_nv12(
     width: usize,
     height: usize,
     rgba: bool,
-    grayscale: bool,
     target: &mut [u8],
 ) {
-    convert_frame::<true>(source, pitch, width, height, rgba, grayscale, target);
+    convert_frame::<true>(source, pitch, width, height, rgba, target);
 }
 
 /// [`bgra_to_nv12`] a pair of rows at a time: their two luma rows, then their
@@ -587,7 +580,6 @@ fn convert_frame<const SIMD: bool>(
     width: usize,
     height: usize,
     rgba: bool,
-    grayscale: bool,
     target: &mut [u8],
 ) {
     let (luma, chroma) = target[..width * height * 3 / 2].split_at_mut(width * height);
@@ -603,29 +595,25 @@ fn convert_frame<const SIMD: bool>(
             bottom_luma,
             chroma,
         };
-        let rows = if SIMD {
-            vectorized(rows, rgba, grayscale)
-        } else {
-            rows
-        };
+        let rows = if SIMD { vectorized(rows, rgba) } else { rows };
         if rgba {
-            rows.convert::<0, 2>(grayscale);
+            rows.convert::<0, 2>();
         } else {
-            rows.convert::<2, 0>(grayscale);
+            rows.convert::<2, 0>();
         }
     }
 }
 
 /// Converts what the vector code can of `rows` and returns the rest.
 #[cfg(target_arch = "x86_64")]
-fn vectorized(rows: RowPair<'_>, rgba: bool, grayscale: bool) -> RowPair<'_> {
+fn vectorized(rows: RowPair<'_>, rgba: bool) -> RowPair<'_> {
     // Safety: every x86-64 CPU has SSE2.
-    unsafe { sse2::convert(rows, rgba, grayscale) }
+    unsafe { sse2::convert(rows, rgba) }
 }
 
 /// Without vector code the scalar code converts all of `rows`.
 #[cfg(not(target_arch = "x86_64"))]
-fn vectorized(rows: RowPair<'_>, _rgba: bool, _grayscale: bool) -> RowPair<'_> {
+fn vectorized(rows: RowPair<'_>, _rgba: bool) -> RowPair<'_> {
     rows
 }
 
@@ -641,7 +629,7 @@ struct RowPair<'a> {
 impl RowPair<'_> {
     /// The scalar conversion. `RED` and `BLUE` are the byte offsets of those
     /// channels in a pixel.
-    fn convert<const RED: usize, const BLUE: usize>(self, grayscale: bool) {
+    fn convert<const RED: usize, const BLUE: usize>(self) {
         for (pixels, luma) in [(self.top, self.top_luma), (self.bottom, self.bottom_luma)] {
             for (y, pixel) in luma.iter_mut().zip(pixels.chunks_exact(4)) {
                 let (r, g, b) = (
@@ -651,10 +639,6 @@ impl RowPair<'_> {
                 );
                 *y = ((47 * r + 157 * g + 16 * b + 128) >> 8) as u8 + 16;
             }
-        }
-        if grayscale {
-            self.chroma.fill(128);
-            return;
         }
         let blocks = self
             .chroma
@@ -694,7 +678,7 @@ mod sse2 {
 
     /// Converts the whole steps of `rows` and returns the rest of them.
     #[target_feature(enable = "sse2")]
-    pub(super) fn convert(rows: RowPair<'_>, rgba: bool, grayscale: bool) -> RowPair<'_> {
+    pub(super) fn convert(rows: RowPair<'_>, rgba: bool) -> RowPair<'_> {
         // Red-and-blue weights in the order of those channels in a pixel.
         let order = |red: i16, blue: i16| {
             if rgba {
@@ -712,9 +696,6 @@ mod sse2 {
         let (top_luma, top_luma_rest) = rows.top_luma.split_at_mut(pixels);
         let (bottom_luma, bottom_luma_rest) = rows.bottom_luma.split_at_mut(pixels);
         let (chroma, chroma_rest) = rows.chroma.split_at_mut(pixels);
-        if grayscale {
-            chroma.fill(128);
-        }
         let steps = top
             .chunks_exact(STEP * 4)
             .zip(bottom.chunks_exact(STEP * 4))
@@ -726,9 +707,6 @@ mod sse2 {
             let bottom = load(bottom).map(|pixels| split(pixels));
             store(top_luma, luma(&top, y));
             store(bottom_luma, luma(&bottom, y));
-            if grayscale {
-                continue;
-            }
             // Each pixel's channels summed with those of the pixel below,
             // then the even columns' sums with the odd ones', four 2x2
             // blocks from each half of the step.
@@ -899,7 +877,6 @@ pub(crate) struct PipelineConfig {
     pub bitrate_bits_per_second: u32,
     pub codec: VideoCodec,
     pub pixel_format: VideoPixelFormat,
-    pub grayscale: bool,
 }
 
 /// The converter and encoder for a stream.
@@ -966,7 +943,6 @@ fn hardware_pipeline(
         config.height,
         config.frames_per_second,
         config.pixel_format,
-        config.grayscale,
     )?;
     Ok(Pipeline {
         converter: Converter::Gpu(converter),
@@ -987,7 +963,6 @@ fn software_pipeline(
         config.height,
         frames_per_second,
         config.bitrate_bits_per_second,
-        config.grayscale,
     )?;
     let pool = StagingPool::new(device, context, config.width, config.height);
     Ok(Pipeline {
@@ -1009,7 +984,6 @@ mod tests {
         width: usize,
         height: usize,
         rgba: bool,
-        grayscale: bool,
         target: &mut [u8],
     ) {
         let (red, blue) = if rgba { (0, 2) } else { (2, 0) };
@@ -1028,15 +1002,9 @@ mod tests {
                     sum_g += g;
                     sum_b += b;
                 }
-                let (u, v) = if grayscale {
-                    (128, 128)
-                } else {
-                    // The sums are four pixels: shift by two more bits.
-                    (
-                        (((-26 * sum_r - 87 * sum_g + 112 * sum_b + 512) >> 10) + 128) as u8,
-                        (((112 * sum_r - 102 * sum_g - 10 * sum_b + 512) >> 10) + 128) as u8,
-                    )
-                };
+                // The sums are four pixels: shift by two more bits.
+                let u = (((-26 * sum_r - 87 * sum_g + 112 * sum_b + 512) >> 10) + 128) as u8;
+                let v = (((112 * sum_r - 102 * sum_g - 10 * sum_b + 512) >> 10) + 128) as u8;
                 let index = y / 2 * width + x;
                 chroma[index] = u;
                 chroma[index + 1] = v;
@@ -1095,8 +1063,7 @@ mod tests {
         }
         let texture = texture.unwrap();
         let mut pool = StagingPool::new(&device, &context, width, height);
-        let mut encoder =
-            SoftwareH264Encoder::new(&device, width, height, 30, 6_000_000, false).unwrap();
+        let mut encoder = SoftwareH264Encoder::new(&device, width, height, 30, 6_000_000).unwrap();
         let mut encode_time = Duration::ZERO;
         for index in 0..120_u64 {
             if index == 100 {
@@ -1166,7 +1133,7 @@ mod tests {
         pixels
     }
 
-    type Conversion = fn(&[u8], usize, usize, usize, bool, bool, &mut [u8]);
+    type Conversion = fn(&[u8], usize, usize, usize, bool, &mut [u8]);
 
     #[test]
     #[ignore = "requires Windows Media Foundation and a D3D11 device; benchmarks 1080p and 1440p, run with --release"]
@@ -1176,29 +1143,19 @@ mod tests {
 
         for (width, height) in [(1920_usize, 1080_usize), (2560, 1440)] {
             let pictures = [picture(width, height, 0), picture(width, height, 37)];
-            // The conversion alone, into one reused target, in color and in
-            // grayscale, and the reference conversion it replaced.
+            // The conversion alone, into one reused target, and the
+            // reference conversion it replaced.
             let mut target = vec![0_u8; width * height * 3 / 2];
-            let mut time = |conversion: Conversion, grayscale| {
+            let mut time = |conversion: Conversion| {
                 let frames = 200;
                 let started = Instant::now();
                 for index in 0..frames {
                     let picture = &pictures[index % 2];
-                    conversion(
-                        picture,
-                        width * 4,
-                        width,
-                        height,
-                        false,
-                        grayscale,
-                        &mut target,
-                    );
+                    conversion(picture, width * 4, width, height, false, &mut target);
                 }
                 started.elapsed() / frames as u32
             };
-            let [color, grayscale] = [false, true].map(|grayscale| {
-                [bgra_to_nv12, reference_bgra_to_nv12].map(|c| time(c, grayscale))
-            });
+            let [color, color_reference] = [bgra_to_nv12, reference_bgra_to_nv12].map(&mut time);
 
             let (device, context) = windows_capture::d3d11::create_d3d_device().unwrap();
             let desc = D3D11_TEXTURE2D_DESC {
@@ -1233,15 +1190,9 @@ mod tests {
                 })
                 .collect();
             let mut pool = StagingPool::new(&device, &context, width as u32, height as u32);
-            let mut encoder = SoftwareH264Encoder::new(
-                &device,
-                width as u32,
-                height as u32,
-                30,
-                6_000_000,
-                false,
-            )
-            .unwrap();
+            let mut encoder =
+                SoftwareH264Encoder::new(&device, width as u32, height as u32, 30, 6_000_000)
+                    .unwrap();
             // New frames, then one frame encoded again and again, as an idle
             // desktop is refined.
             let (warmup, frames) = (10_u64, 120_u64);
@@ -1265,15 +1216,13 @@ mod tests {
                 }
                 (total / frames as u32, faults / frames as u32)
             });
-            let [[color, color_reference], [gray, gray_reference]] = [color, grayscale];
             println!("{width}x{height}: conversion {color:?} (reference {color_reference:?})");
-            println!("  in grayscale {gray:?} (reference {gray_reference:?})");
             println!("  copy+convert+encode {new:?}, {new_faults} page faults per frame");
             println!("  same copy encoded again {again:?}, {again_faults} page faults per frame");
         }
     }
 
-    fn convert(pixels: &[[u8; 4]], width: usize, rgba: bool, grayscale: bool) -> Vec<u8> {
+    fn convert(pixels: &[[u8; 4]], width: usize, rgba: bool) -> Vec<u8> {
         let height = pixels.len() / width;
         // A padded row pitch, as a mapped texture can have.
         let pitch = width * 4 + 8;
@@ -1283,7 +1232,7 @@ mod tests {
             source[offset..offset + 4].copy_from_slice(pixel);
         }
         let mut target = vec![0; width * height * 3 / 2];
-        bgra_to_nv12(&source, pitch, width, height, rgba, grayscale, &mut target);
+        bgra_to_nv12(&source, pitch, width, height, rgba, &mut target);
         target
     }
 
@@ -1296,20 +1245,19 @@ mod tests {
             [0, 0, 255, 255],
             [255, 0, 0, 255],
         ];
-        let nv12 = convert(&block, 2, false, false);
+        let nv12 = convert(&block, 2, false);
         assert_eq!(&nv12[..4], &[235, 16, 63, 32]);
         // The block averages to R 127.5, G 63.75, B 127.5: a dull magenta.
         assert_eq!(&nv12[4..], &[149, 153]);
-        assert_eq!(&convert(&block, 2, false, true)[4..], &[128, 128]);
         // The same colors in RGBA order.
         let swapped: Vec<_> = block.iter().map(|p| [p[2], p[1], p[0], p[3]]).collect();
-        assert_eq!(convert(&swapped, 2, true, false), nv12);
+        assert_eq!(convert(&swapped, 2, true), nv12);
     }
 
     #[test]
     fn gray_has_neutral_chroma_and_planes_follow_rows() {
         let gray = vec![[128, 128, 128, 255]; 4 * 4];
-        let nv12 = convert(&gray, 4, false, false);
+        let nv12 = convert(&gray, 4, false);
         assert!(nv12[..16].iter().all(|&y| y == 126));
         assert!(nv12[16..].iter().all(|&c| c == 128));
     }
@@ -1402,7 +1350,7 @@ mod tests {
                     }
                     let length = width * height * 3 / 2;
                     for rgba in [false, true] {
-                        for grayscale in [false, true] {
+                        {
                             let mut expected = vec![0xA5; length];
                             reference_bgra_to_nv12(
                                 &source,
@@ -1410,19 +1358,10 @@ mod tests {
                                 width,
                                 height,
                                 rgba,
-                                grayscale,
                                 &mut expected,
                             );
                             let mut vectorized = vec![0; length];
-                            bgra_to_nv12(
-                                &source,
-                                pitch,
-                                width,
-                                height,
-                                rgba,
-                                grayscale,
-                                &mut vectorized,
-                            );
+                            bgra_to_nv12(&source, pitch, width, height, rgba, &mut vectorized);
                             let mut scalar = vec![0xFF; length];
                             super::convert_frame::<false>(
                                 &source,
@@ -1430,12 +1369,9 @@ mod tests {
                                 width,
                                 height,
                                 rgba,
-                                grayscale,
                                 &mut scalar,
                             );
-                            let case = format!(
-                                "{width}x{height}, pitch {pitch}, rgba {rgba}, grayscale {grayscale}"
-                            );
+                            let case = format!("{width}x{height}, pitch {pitch}, rgba {rgba}");
                             assert!(vectorized == expected, "vectorized, {case}");
                             assert!(scalar == expected, "scalar, {case}");
                         }
@@ -1537,8 +1473,7 @@ mod tests {
             })
             .collect();
         let mut pool = StagingPool::new(&device, &context, width, height);
-        let mut encoder =
-            SoftwareH264Encoder::new(&device, width, height, 30, 2_000_000, false).unwrap();
+        let mut encoder = SoftwareH264Encoder::new(&device, width, height, 30, 2_000_000).unwrap();
         let mut buffers = std::collections::HashSet::new();
         let mut timestamp = 1;
         let mut submit = |encoder: &mut SoftwareH264Encoder, copy: &ID3D11Texture2D| {

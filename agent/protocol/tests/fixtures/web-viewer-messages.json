@@ -187,10 +187,13 @@
             "codec": "H264"
           }
         ],
-        "quality": "Balanced"
+        "quality": {
+          "bandwidth_limit_bits_per_second": null,
+          "preset": "Auto"
+        }
       }
     },
-    "postcard": "0d0100000100800fb808"
+    "postcard": "0d010000000000800fb808"
   },
   {
     "message": {
@@ -337,18 +340,24 @@
   {
     "message": {
       "SetQuality": {
-        "preset": "UltraDataSaver"
+        "quality": {
+          "bandwidth_limit_bits_per_second": 1000000,
+          "preset": "Smooth"
+        }
       }
     },
-    "postcard": "0e03"
+    "postcard": "0e0201c0843d"
   },
   {
     "message": {
       "SetQuality": {
-        "preset": "BestQuality"
+        "quality": {
+          "bandwidth_limit_bits_per_second": null,
+          "preset": "Sharp"
+        }
       }
     },
-    "postcard": "0e02"
+    "postcard": "0e0100"
   },
   {
     "message": "SendSecureAttention",
@@ -479,10 +488,13 @@
             "codec": "H264"
           }
         ],
-        "quality": "Balanced"
+        "quality": {
+          "bandwidth_limit_bits_per_second": 5000000,
+          "preset": "Sharp"
+        }
       }
     },
-    "postcard": "0d0401010001010000000101c00c8407"
+    "postcard": "0d0401010001010000000101c096b10201c00c8407"
   },
   {
     "message": {

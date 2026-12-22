@@ -1,10 +1,11 @@
 //! What each restart cause, and a pause, asks of the screen streamer.
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use meshrmm_protocol::EncodedFrame;
 
 use super::*;
 use crate::remote::platform::ScreenInput;
+use meshrmm_protocol::QualityPreset;
 
 /// A streamer that records the calls the capture control makes. Each start
 /// publishes the new stream's keyframe and the delta after it, as an
@@ -17,6 +18,7 @@ struct Recorder {
     catalog: Option<Vec<Display>>,
     /// How many of the next starts fail, as on a desktop that is changing.
     failing_starts: Arc<AtomicUsize>,
+    encoding: EncodeTarget,
 }
 
 impl Recorder {
@@ -27,6 +29,10 @@ impl Recorder {
             chroma: profile.chroma,
             catalog: None,
             failing_starts: Arc::default(),
+            encoding: EncodeTarget {
+                bits_per_second: 8_000_000,
+                frames_per_second: 30,
+            },
         }
     }
 
@@ -92,7 +98,11 @@ impl ScreenStreamer for Recorder {
         Ok(StartedScreen {
             displays: vec![display()],
             active_display: display(),
-            format: format(self.codec, self.chroma),
+            format: VideoFormat {
+                frames_per_second: self.encoding.frames_per_second as u16,
+                bitrate_bits_per_second: self.encoding.bits_per_second,
+                ..format(self.codec, self.chroma)
+            },
         })
     }
     fn stop(&mut self) -> anyhow::Result<()> {
@@ -117,10 +127,8 @@ impl ScreenStreamer for Recorder {
         self.record("request_keyframe");
         Ok(())
     }
-    fn set_bitrate(&mut self, _bits_per_second: u32) {}
-    fn set_congestion_bitrate(&mut self, _bits_per_second: Option<u32>) {}
-    fn set_quality(&mut self, _quality: QualityPreset) -> bool {
-        false
+    fn set_encoding(&mut self, target: EncodeTarget) {
+        self.encoding = target;
     }
     fn set_adaptive_bitrate(&mut self, _bits_per_second: u32) -> anyhow::Result<()> {
         self.record("set_adaptive_bitrate");
@@ -162,16 +170,30 @@ fn control(
     selection: ProfileSelection,
     stream_id: VideoStreamId,
 ) -> CaptureControl {
+    let format = format(profile.codec, profile.chroma);
+    let configured = running_target(format);
+    let plan = RatePlan::new(
+        VideoQuality::default(),
+        (format.width, format.height),
+        configured.frames_per_second,
+        configured.bits_per_second,
+    );
     CaptureControl {
         streamer: Arc::new(Mutex::new(Box::new(streamer))),
         slot: Arc::new(LatestFrameSlot::default()),
         control_channel: Arc::new(RTCDataChannel::default()),
-        quality_ceiling: Arc::new(AtomicU32::new(8_000_000)),
+        encoder_status: Arc::default(),
         stream_id,
         displays: vec![display()],
         active_display: display(),
-        format: format(profile.codec, profile.chroma),
-        configured_maximum_bitrate: 8_000_000,
+        format,
+        configured,
+        quality: VideoQuality::default(),
+        target: plan.target(None),
+        plan,
+        network: None,
+        running_bitrate: format.bitrate_bits_per_second,
+        frame_rate_cap: None,
         active_profile: profile,
         selection,
         capture_cursor: true,
@@ -185,7 +207,7 @@ fn control(
     }
 }
 
-/// A selection of H.265 and H.264 at both chromas, at Best quality 4:2:0.
+/// A selection of H.265 and H.264 at both chromas, at Auto 4:2:0.
 fn negotiated() -> ProfileSelection {
     let mut selection = ProfileSelection::new(H265_420);
     selection.negotiate(
@@ -200,7 +222,7 @@ fn negotiated() -> ProfileSelection {
                 chroma: ChromaMode::Yuv444,
             },
         ],
-        QualityPreset::BestQuality,
+        VideoQuality::default(),
         ChromaMode::Yuv420,
     );
     selection
@@ -219,8 +241,14 @@ async fn encoder_restarts_end_the_stream_and_never_stop_capture() {
     // viewer could not present. The test's control channel is closed, so
     // the configuration sent after each restart fails to send.
     let causes = [
-        ControlCommand::RestartBitrate(2_000_000),
-        ControlCommand::Quality(QualityPreset::DataSaver),
+        ControlCommand::Restart(EncodeTarget {
+            bits_per_second: 2_000_000,
+            frames_per_second: 30,
+        }),
+        ControlCommand::Quality(VideoQuality {
+            preset: QualityPreset::Sharp,
+            bandwidth_limit_bits_per_second: None,
+        }),
         ControlCommand::Chroma(ChromaMode::Yuv444),
         ControlCommand::VideoProfileRejected {
             profile: VideoProfile {
@@ -325,8 +353,14 @@ async fn a_paused_stream_captures_and_sends_nothing_until_the_viewer_shows_it() 
         ControlCommand::VideoPaused(true),
         ControlCommand::Keyframe,
         ControlCommand::Bitrate(2_000_000),
-        ControlCommand::RestartBitrate(2_000_000),
-        ControlCommand::Quality(QualityPreset::DataSaver),
+        ControlCommand::Restart(EncodeTarget {
+            bits_per_second: 2_000_000,
+            frames_per_second: 30,
+        }),
+        ControlCommand::Quality(VideoQuality {
+            preset: QualityPreset::Sharp,
+            bandwidth_limit_bits_per_second: None,
+        }),
         ControlCommand::Chroma(ChromaMode::Yuv444),
         ControlCommand::CursorCapture(false),
         ControlCommand::SelectDisplay(DisplayId(1)),
@@ -368,7 +402,10 @@ async fn a_pause_while_capture_restarts_holds_until_the_viewer_shows_the_video()
     // desktop check to start it again.
     failing_starts.store(1, Ordering::Release);
     capture
-        .apply(ControlCommand::RestartBitrate(2_000_000))
+        .apply(ControlCommand::Restart(EncodeTarget {
+            bits_per_second: 2_000_000,
+            frames_per_second: 30,
+        }))
         .await
         .unwrap();
     assert!(!capture.capture_running);

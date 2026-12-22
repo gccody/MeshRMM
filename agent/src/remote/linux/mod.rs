@@ -49,7 +49,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use meshrmm_protocol::{
-    ChromaMode, Codec, DisplayId, EncodedFrame, HeadlessResolution, QualityPreset, VideoStreamId,
+    ChromaMode, Codec, DisplayId, EncodedFrame, HeadlessResolution, VideoStreamId,
 };
 
 use super::platform::{ScreenInput, ScreenStreamer, StartedScreen};
@@ -85,9 +85,7 @@ pub(crate) fn cache_directory() -> Option<std::path::PathBuf> {
 }
 
 pub struct PlatformScreenStreamer {
-    frames_per_second: u32,
-    quality: QualityPreset,
-    bitrate: crate::remote::bitrate::StartBitrate,
+    encoding: crate::remote::bitrate::EncodeTarget,
     codec: Codec,
     chroma: ChromaMode,
     capture_cursor: bool,
@@ -129,9 +127,10 @@ impl PlatformScreenStreamer {
             }
         };
         Ok(Self {
-            frames_per_second,
-            quality: QualityPreset::BestQuality,
-            bitrate: crate::remote::bitrate::StartBitrate::new(bitrate_bits_per_second),
+            encoding: crate::remote::bitrate::EncodeTarget {
+                bits_per_second: bitrate_bits_per_second,
+                frames_per_second,
+            },
             codec: Codec::H264,
             chroma: ChromaMode::Yuv420,
             capture_cursor: true,
@@ -146,14 +145,13 @@ impl PlatformScreenStreamer {
     fn settings(&self) -> StreamSettings {
         StreamSettings {
             frames_per_second: self
-                .quality
-                .frames_per_second(self.frames_per_second)
+                .encoding
+                .frames_per_second
                 .min(encoder::MAX_FRAMES_PER_SECOND),
-            bitrate_bits_per_second: self.bitrate.bits_per_second(),
+            bitrate_bits_per_second: self.encoding.bits_per_second,
             codec: self.codec,
             chroma: self.chroma,
             capture_cursor: self.capture_cursor,
-            grayscale: self.quality.grayscale(),
             headless: self.headless.resolution,
         }
     }
@@ -252,20 +250,8 @@ impl ScreenStreamer for PlatformScreenStreamer {
         }
     }
 
-    fn set_bitrate(&mut self, bits_per_second: u32) {
-        self.bitrate.set_ceiling(bits_per_second);
-    }
-
-    fn set_congestion_bitrate(&mut self, bits_per_second: Option<u32>) {
-        self.bitrate.adapt(bits_per_second);
-    }
-
-    fn set_quality(&mut self, quality: QualityPreset) -> bool {
-        let changed = self.quality.grayscale() != quality.grayscale()
-            || self.quality.frames_per_second(self.frames_per_second)
-                != quality.frames_per_second(self.frames_per_second);
-        self.quality = quality;
-        changed
+    fn set_encoding(&mut self, target: crate::remote::bitrate::EncodeTarget) {
+        self.encoding = target;
     }
 
     fn set_adaptive_bitrate(&mut self, bits_per_second: u32) -> anyhow::Result<()> {

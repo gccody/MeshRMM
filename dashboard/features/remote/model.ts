@@ -391,14 +391,22 @@ export function connectionPath(stats: Iterable<Record<string, unknown>>): Connec
 }
 
 export const QUALITY_LABELS: Record<QualityPreset, string> = {
-  BestQuality: "Best quality",
-  Balanced: "Balanced",
-  DataSaver: "Data saver",
-  UltraDataSaver: "Ultra data saver (grayscale)",
+  Auto: "Auto",
+  Sharp: "Sharp: fewer frames, crisp text",
+  Smooth: "Smooth: full frame rate",
 };
 
 // The order the quality menu lists them in.
-export const QUALITY_ORDER: readonly QualityPreset[] = ["BestQuality", "Balanced", "DataSaver", "UltraDataSaver"];
+export const QUALITY_ORDER: readonly QualityPreset[] = ["Auto", "Sharp", "Smooth"];
+
+// The bandwidth limits the quality menu offers, no limit first, as
+// `VideoQuality::BANDWIDTH_LIMITS` lists them.
+export const BANDWIDTH_LIMITS: readonly (number | null)[] = [null, 10_000_000, 5_000_000, 2_000_000, 1_000_000];
+
+// "2 Mbps" for a limit of 2,000,000 bits a second.
+export function bandwidthLimitLabel(limit: number): string {
+  return `${limit / 1_000_000} Mbps`;
+}
 
 export function sessionLabel(session: DesktopSession): string {
   if (session === "Console") return "Console";

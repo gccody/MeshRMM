@@ -107,14 +107,24 @@ Windows viewer keeps its window and rebuilds only what the new stream needs
 
 ## Quality and rate control
 
-Quality is chosen in the viewer, separately from chroma:
+Quality is chosen in the viewer, separately from chroma: a preset and an
+optional bandwidth limit (10, 5, 2 or 1 Mbps) for a metered link. A preset
+does not name a bitrate. It sets how many bits each pixel of a frame gets and
+which frame rates the stream may use, so the ceiling follows the picture
+size and frame rate:
 
-| Preset | Ceiling | Notes |
-|---|---|---|
-| Ultra data saver | 1 Mbps | Grayscale, up to 24 FPS |
-| Data saver | 3 Mbps | |
-| Balanced | 6 Mbps | |
-| Best quality | 12 Mbps | The Agent's configured bitrate, never above 12 Mbps |
+| Preset | Bits per pixel per frame | Frame rates | 1080p ceiling | Lowers its frame rate |
+|---|---|---|---|---|
+| Auto (default) | 0.10, at least 0.04 | 10 to 60 | 12.4 Mbps at 60 FPS | below about 5 Mbps for 60 FPS |
+| Sharp | 0.20, at least 0.10 | 5 to 30 | 12.4 Mbps at 30 FPS | below about 6 Mbps for 30 FPS |
+| Smooth | 0.08, at least 0.02 | 30 to 60 | 10 Mbps at 60 FPS | below about 2.5 Mbps for 60 FPS |
+
+The highest frame rate is the Agent's configured one when that is lower than
+the preset's. The ceiling is also capped by the Agent's configured bitrate,
+the bandwidth limit and 40 Mbps. Capture control makes this plan
+(`RatePlan` in `agent/src/remote/bitrate.rs`) for each stream and makes it
+again when the picture size or quality changes; a 4K display gets four times
+the ceiling of a 1080p one.
 
 Below the ceiling the Agent adapts (`agent/src/remote/bitrate.rs`):
 
@@ -129,7 +139,22 @@ Below the ceiling the Agent adapts (`agent/src/remote/bitrate.rs`):
   (100, 70, 50, 35 or 25% of the ceiling). Several hardware HEVC encoders
   accept a live bitrate change and then die, so they are never asked for
   one. A restart costs a keyframe, so steps need sustained congestion and are
-  spaced apart.
+  spaced apart. The steps go down by 30% at a time to the plan's floor.
+- **Delivered rate.** While video stays queued, the network sets the pace,
+  so the sender measures what it carried over the last second (bytes sent
+  less the growth of the queue). A congested cut goes to at most 90% of
+  that, so a link that suddenly drops to a fraction of the bitrate is matched
+  in one step instead of several. Once the queue empties the measure starts
+  again: a still screen sends little, and that says nothing about the link.
+- **Frame rate.** When the bitrate stays below what the plan's frame rate
+  needs for 2 seconds, the stream restarts at the highest lower rate it
+  supports (30, 20, 15, 10 or 5, within the preset's range), so each frame
+  keeps enough bits to stay legible. A keyframe can queue for a moment and
+  cut the bitrate once; the wait lets the bitrate recover from that first.
+  Every restart, including a quality or display change, is followed by 3
+  seconds without another frame rate step down. It steps back up only after the bitrate has had 25% headroom for
+  10 seconds, waits twice as long after a step up that failed, and never
+  steps up while recording.
 
 ## Pausing while minimised
 

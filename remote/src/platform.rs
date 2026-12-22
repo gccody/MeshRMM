@@ -101,7 +101,7 @@ pub struct ControlSink {
     restarting: Arc<Mutex<Option<bool>>>,
     toolbox: crate::toolbox::Toolbox,
     stored_credentials: crate::stored_credentials::StoredCredentials,
-    quality: Arc<Mutex<meshrmm_protocol::QualityPreset>>,
+    quality: Arc<Mutex<meshrmm_protocol::VideoQuality>>,
     chroma: Arc<Mutex<meshrmm_protocol::ChromaMode>>,
     video_pause: crate::video_pause::VideoPause,
     #[cfg(windows)]
@@ -134,7 +134,7 @@ pub struct ControlSinkParts {
     /// The credentials the server keeps for the device, which outlive
     /// reconnects.
     pub stored_credentials: crate::stored_credentials::StoredCredentials,
-    pub quality: Arc<Mutex<meshrmm_protocol::QualityPreset>>,
+    pub quality: Arc<Mutex<meshrmm_protocol::VideoQuality>>,
     pub chroma: Arc<Mutex<meshrmm_protocol::ChromaMode>>,
     /// What shows the session's video, which each window reports itself to.
     pub video_pause: crate::video_pause::VideoPause,
@@ -250,10 +250,10 @@ impl ControlSink {
         {
             return;
         }
-        if let meshrmm_protocol::SessionMessage::SetQuality { preset } = &message
+        if let meshrmm_protocol::SessionMessage::SetQuality { quality: chosen } = &message
             && let Ok(mut quality) = self.quality.lock()
         {
-            *quality = *preset;
+            *quality = *chosen;
         }
         if let meshrmm_protocol::SessionMessage::SetChroma { mode } = &message
             && let Ok(mut chroma) = self.chroma.lock()
@@ -668,11 +668,29 @@ impl ControlSink {
         (self.set_input_enabled)(enabled && !self.chat.visible() && !self.technician_blocked());
     }
 
-    pub fn quality_preset(&self) -> meshrmm_protocol::QualityPreset {
+    pub fn video_quality(&self) -> meshrmm_protocol::VideoQuality {
         self.quality.lock().map_or_else(
-            |_| meshrmm_protocol::QualityPreset::default(),
+            |_| meshrmm_protocol::VideoQuality::default(),
             |quality| *quality,
         )
+    }
+
+    /// Asks the device for `preset`, keeping the bandwidth limit.
+    pub fn set_quality_preset(&self, preset: meshrmm_protocol::QualityPreset) {
+        let quality = meshrmm_protocol::VideoQuality {
+            preset,
+            ..self.video_quality()
+        };
+        self.send(meshrmm_protocol::SessionMessage::SetQuality { quality });
+    }
+
+    /// Asks the device to keep video under `limit`, keeping the preset.
+    pub fn set_bandwidth_limit(&self, limit: Option<u32>) {
+        let quality = meshrmm_protocol::VideoQuality {
+            bandwidth_limit_bits_per_second: limit,
+            ..self.video_quality()
+        };
+        self.send(meshrmm_protocol::SessionMessage::SetQuality { quality });
     }
 
     pub fn chroma_mode(&self) -> meshrmm_protocol::ChromaMode {

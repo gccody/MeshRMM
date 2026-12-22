@@ -13,10 +13,10 @@ pub(super) unsafe fn show_settings_category(window: HWND, category: SettingsCate
         SETTINGS_DISPLAY_TITLE_ID,
         SETTINGS_QUALITY_TITLE_ID,
         SETTINGS_CHROMA_TITLE_ID,
-        QUALITY_ULTRA_DATA_SAVER_ID as i32,
-        QUALITY_DATA_SAVER_ID as i32,
-        QUALITY_BALANCED_ID as i32,
-        QUALITY_BEST_ID as i32,
+        QUALITY_AUTO_ID as i32,
+        QUALITY_SHARP_ID as i32,
+        QUALITY_SMOOTH_ID as i32,
+        SETTINGS_BANDWIDTH_ID as i32,
         CHROMA_420_ID as i32,
         CHROMA_444_ID as i32,
         SETTINGS_REMOTE_CURSOR_ID as i32,
@@ -172,15 +172,22 @@ impl WindowContext {
         notification: usize,
         lparam: LPARAM,
     ) -> bool {
-        let preset = match control_id {
-            QUALITY_ULTRA_DATA_SAVER_ID => Some(QualityPreset::UltraDataSaver),
-            QUALITY_DATA_SAVER_ID => Some(QualityPreset::DataSaver),
-            QUALITY_BALANCED_ID => Some(QualityPreset::Balanced),
-            QUALITY_BEST_ID => Some(QualityPreset::BestQuality),
-            _ => None,
-        };
-        if let Some(preset) = preset {
+        if let Some((_, preset)) = QUALITY_IDS.into_iter().find(|(id, _)| *id == control_id) {
             self.set_quality(preset);
+            return true;
+        }
+        if control_id == SETTINGS_BANDWIDTH_ID {
+            if notification == CBN_SELCHANGE as usize {
+                let selected = unsafe {
+                    SendMessageW(HWND(lparam.0 as *mut c_void), CB_GETCURSEL, None, None).0
+                };
+                if let Some(limit) = usize::try_from(selected)
+                    .ok()
+                    .and_then(|index| crate::toolbar::bandwidth_limits().nth(index))
+                {
+                    self.set_bandwidth_limit(limit);
+                }
+            }
             return true;
         }
         let chroma = match control_id {

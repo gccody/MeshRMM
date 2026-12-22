@@ -22,8 +22,10 @@ MeshRMM is in heavy development and not production ready.
   toolbox, credentials and restarts, in a current Chrome, Edge or Firefox,
   over WebRTC and WebCodecs.
 - Hardware H.265 or H.264 at up to 60 FPS, in 4:2:0 or crisp-text 4:4:4, with
-  software H.264 as the final fallback at both ends. Four quality presets
-  from 1 to 12 Mbps, with the bitrate adapting to the network.
+  software H.264 as the final fallback at both ends. Auto, Sharp and Smooth
+  quality presets with an optional bandwidth limit; the bitrate follows the
+  picture size and adapts to the network, lowering the frame rate when it
+  must.
 - Keyboard, mouse and wheel input, Ctrl+Alt+Del, and every monitor separately
   or all of them in one view. Console, Remote Desktop and background sessions
   are listed separately.

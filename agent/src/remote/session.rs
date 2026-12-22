@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use meshrmm_protocol::{AgentSessionRequest, QualityPreset};
+use meshrmm_protocol::{AgentSessionRequest, MAX_VIDEO_BITRATE_BITS_PER_SECOND};
 use meshrmm_signaling_client::{ReconnectBackoff, is_terminal_websocket_error};
 
 use super::config::{Config, ExecutionMode};
@@ -32,8 +32,9 @@ pub async fn run(
         tracing::info!(session_id = %session_id, "the user declined the remote session");
         return Ok(());
     }
-    let bitrate_bits_per_second =
-        QualityPreset::BestQuality.bitrate(config.bitrate_bits_per_second);
+    let bitrate_bits_per_second = config
+        .bitrate_bits_per_second
+        .min(MAX_VIDEO_BITRATE_BITS_PER_SECOND);
     #[cfg(unix)]
     let streamer: Arc<Mutex<Box<dyn ScreenStreamer>>> = {
         // A Mac or Linux computer has no private desktop to work on without

@@ -1,4 +1,4 @@
-use super::{Action, QUALITY_PRESETS, State, quality_label};
+use super::{Action, State, bandwidth_limit_label, bandwidth_limits, quality_label};
 use meshrmm_protocol::{ChromaMode, DevicePlatform, QualityPreset, RunAs};
 
 /// What a menu item does.
@@ -7,6 +7,7 @@ pub enum Command {
     Session(usize),
     Display(usize),
     Quality(QualityPreset),
+    BandwidthLimit(Option<u32>),
     Chroma(ChromaMode),
     PromptCredentials,
     AutofillCredentials,
@@ -94,17 +95,26 @@ pub fn menu(action: Action, state: &State) -> Vec<MenuEntry> {
             })
             .collect(),
         Action::Quality => {
-            let mut entries: Vec<MenuEntry> = QUALITY_PRESETS
+            let mut entries: Vec<MenuEntry> = QualityPreset::ALL
                 .into_iter()
                 .map(|preset| {
                     entry(
                         quality_label(preset),
-                        preset == state.quality,
+                        preset == state.quality.preset,
                         true,
                         Command::Quality(preset),
                     )
                 })
                 .collect();
+            entries.push(MenuEntry::Separator);
+            entries.extend(bandwidth_limits().map(|limit| {
+                entry(
+                    bandwidth_limit_label(limit),
+                    limit == state.quality.bandwidth_limit_bits_per_second,
+                    true,
+                    Command::BandwidthLimit(limit),
+                )
+            }));
             if let Some((chroma, crisp_available)) = state.chroma {
                 entries.push(MenuEntry::Separator);
                 entries.push(entry(
