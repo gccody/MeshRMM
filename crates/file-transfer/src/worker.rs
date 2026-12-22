@@ -50,7 +50,7 @@ impl Desktop {
     pub(super) fn native(drop_files: Option<DropFiles>) -> Self {
         Self {
             documents: Box::new(native::documents),
-            cache: Box::new(native::cache),
+            cache: Box::new(crate::cache),
             drop_files,
             // Each thread sets up native file operations (on Windows, the
             // signed-in user's token and OLE) for itself.

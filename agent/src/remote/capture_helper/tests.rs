@@ -170,6 +170,36 @@ fn rdp_catalog_preserves_all_monitors_and_maps_the_active_monitor() {
 }
 
 #[test]
+fn a_support_session_shows_only_the_persons_desktop() {
+    use crate::quick_support::Desktop;
+    let mut streamer =
+        DesktopCaptureStreamer::new(String::new(), String::new(), true, None, PathBuf::new());
+    let wanted = |streamer: &DesktopCaptureStreamer, desktop, id: Option<DisplayId>| {
+        streamer.person_display(desktop, id).ok()
+    };
+    let rdp = |session| Some(rdp_display_id(session, DisplayId(0)));
+    let (monitor, background) = (Some(DisplayId(2)), Some(background_display().id));
+
+    let console = Desktop::Console;
+    assert_eq!(wanted(&streamer, console, monitor), Some(monitor));
+    for other in [None, background, rdp(3)] {
+        assert_eq!(wanted(&streamer, console, other), Some(None));
+    }
+
+    let own = Desktop::Rdp(3);
+    assert_eq!(wanted(&streamer, own, monitor), None);
+    streamer
+        .rdp
+        .set_source(FakeSessions::with(vec![rdp_session(3, "Alice", 1)]));
+    streamer.refresh_sessions();
+    let second = Some(rdp_display_id(3, DisplayId(2)));
+    assert_eq!(wanted(&streamer, own, second), Some(second));
+    for other in [None, monitor, background, rdp(4)] {
+        assert_eq!(wanted(&streamer, own, other), Some(rdp(3)));
+    }
+}
+
+#[test]
 fn background_start_preserves_all_console_displays_when_switching() {
     let console: Vec<_> = (1..=3)
         .map(|id| Display {

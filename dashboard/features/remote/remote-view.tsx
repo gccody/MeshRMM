@@ -16,8 +16,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type AuthorizedFetch, RequestError, errorText, expectOk } from "../../lib/http";
 import { useNow } from "../../lib/use-now";
-import type { Agent } from "../agents/types";
-import { requestHandoff } from "../session/use-remote-handoff";
+import { type RemoteTarget, requestHandoff } from "../session/use-remote-handoff";
 import { useWorkspace } from "../workspace/workspace-context";
 import { formatDuration } from "./diagnostics";
 import { CURSORS, DENIED, RECONNECT_TITLES, type SessionBootstrap } from "./model";
@@ -36,7 +35,7 @@ import {
 import { ChatPanel, ToolsEventDialog, TransfersBar } from "./session-panels";
 
 type Props = {
-  agent: Agent;
+  agent: RemoteTarget;
   background: boolean;
   reason: string;
   back: ReactNode;
@@ -48,9 +47,9 @@ const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve,
 // Starts the session: a handoff, which this browser redeems as its viewer.
 // A session this browser left a moment ago, by reloading, may still be
 // ending, so a device that is busy is asked again twice.
-async function openSession(authorizedFetch: AuthorizedFetch, deviceId: string, background: boolean, reason: string): Promise<SessionBootstrap> {
+async function openSession(authorizedFetch: AuthorizedFetch, target: Pick<RemoteTarget, "id" | "support">, background: boolean, reason: string): Promise<SessionBootstrap> {
   for (let attempt = 1; ; attempt += 1) {
-    const handoff = await requestHandoff(authorizedFetch, deviceId, background, reason);
+    const handoff = await requestHandoff(authorizedFetch, target, background, reason);
     try {
       return await redeemHandoff(handoff.handoff_token);
     } catch (error) {
@@ -64,9 +63,8 @@ async function openSession(authorizedFetch: AuthorizedFetch, deviceId: string, b
 // it so that Connect again starts another.
 export default function RemoteView({ agent, background, reason, back, onConnectAgain }: Props) {
   const { authorizedFetch } = useWorkspace();
-  const deviceId = agent.id;
-  const deviceName = agent.name;
-  const [session] = useState(() => new RemoteSession({ open: () => openSession(authorizedFetch, deviceId, background, reason), deviceName }));
+  const { id, name: deviceName, support } = agent;
+  const [session] = useState(() => new RemoteSession({ open: () => openSession(authorizedFetch, { id, support }, background, reason), deviceName }));
   const endTimer = useRef<number | undefined>(undefined);
   useEffect(() => {
     window.clearTimeout(endTimer.current);
@@ -111,7 +109,7 @@ function RecordingButton({ session, startedAt }: { session: RemoteSession; start
   );
 }
 
-function SessionScreen({ session, agent, back, onConnectAgain }: { session: RemoteSession; agent: Agent; back: ReactNode; onConnectAgain: () => void }) {
+function SessionScreen({ session, agent, back, onConnectAgain }: { session: RemoteSession; agent: RemoteTarget; back: ReactNode; onConnectAgain: () => void }) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const { status, settings, chat, tools, maintenance, grant } = snapshot;
   const screen = useRef<HTMLDivElement>(null);
@@ -216,13 +214,13 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
             </span>
             {/* None of it is offered to a session that may only view the device. */}
             {grant.control && <span className="remote-tools" role="group" aria-label="Remote computer">
-              <CredentialsMenu session={session} snapshot={snapshot} live={live} />
+              {!agent.support && <CredentialsMenu session={session} snapshot={snapshot} live={live} />}
               {snapshot.platform === "windows" && (
                 <button type="button" className="remote-tool" disabled={!live || snapshot.viewOnly} onClick={() => session.sendSecureAttention()} title="Send Ctrl+Alt+Del, for the sign-in screen or the security options" aria-label="Send Ctrl+Alt+Del">
                   <span className="remote-tool-text">Ctrl+Alt+Del</span>
                 </button>
               )}
-              <PowerMenu session={session} snapshot={snapshot} live={live} />
+              {!agent.support && <PowerMenu session={session} snapshot={snapshot} live={live} />}
               <TypeTextMenu session={session} typing={snapshot.typing} disabled={!live || snapshot.viewOnly} denied={grant.clipboard_to_device ? null : DENIED.clipboard_to_device} />
             </span>}
             <span className="remote-tools" role="group" aria-label="Tools">
@@ -238,7 +236,7 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
                 <PenLine size={15} aria-hidden="true" />
               </button>
               <FilesMenu session={session} snapshot={snapshot} live={live} />
-              <ToolboxMenu session={session} snapshot={snapshot} live={live} />
+              {!agent.support && <ToolboxMenu session={session} snapshot={snapshot} live={live} />}
               <button
                 type="button"
                 className="remote-tool"
@@ -345,7 +343,7 @@ function duration(ms: number) {
 }
 
 // What the session is doing while there is no video to control.
-function StatusOverlay({ session, status, agent, onConnectAgain }: { session: RemoteSession; status: SessionStatus; agent: Agent; onConnectAgain: () => void }) {
+function StatusOverlay({ session, status, agent, onConnectAgain }: { session: RemoteSession; status: SessionStatus; agent: RemoteTarget; onConnectAgain: () => void }) {
   const now = useNow(500);
   switch (status.state) {
     case "starting":
@@ -364,7 +362,7 @@ function StatusOverlay({ session, status, agent, onConnectAgain }: { session: Re
           <div>
             <Hourglass size={22} aria-hidden="true" />
             <strong>Waiting for the person at {agent.name} to accept</strong>
-            <span>If no one answers, the device accepts in {seconds(status.remainingSeconds * 1_000 - (now - status.receivedAt))} s.</span>
+            <span>If no one answers, the {agent.support ? "request is refused" : "device accepts"} in {seconds(status.remainingSeconds * 1_000 - (now - status.receivedAt))} s.</span>
           </div>
         </div>
       );
@@ -390,11 +388,12 @@ function StatusOverlay({ session, status, agent, onConnectAgain }: { session: Re
   }
 }
 
-function EndedOverlay({ status, agent, onConnectAgain }: { status: Extract<SessionStatus, { state: "ended" }>; agent: Agent; onConnectAgain: () => void }) {
+function EndedOverlay({ status, agent, onConnectAgain }: { status: Extract<SessionStatus, { state: "ended" }>; agent: RemoteTarget; onConnectAgain: () => void }) {
   const { authorizedFetch, can } = useWorkspace();
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const busy = status.code === "session_in_progress" && (can("sessions.connect") || can("sessions.close_any"));
+  // A support session has no other technician to end a session of.
+  const busy = !agent.support && status.code === "session_in_progress" && (can("sessions.connect") || can("sessions.close_any"));
   // Ends the session the device has, then connects.
   const closeAndConnect = async () => {
     setClosing(true);
@@ -422,7 +421,7 @@ function EndedOverlay({ status, agent, onConnectAgain }: { status: Extract<Sessi
           )}
           <button type="button" className="primary-button" disabled={!agent.connected || closing} onClick={onConnectAgain}><RotateCw size={15} aria-hidden="true" />Connect again</button>
         </span>
-        {!agent.connected && <span>The device is offline.</span>}
+        {!agent.connected && <span>{agent.support ? "The computer is offline, or the support session is over." : "The device is offline."}</span>}
       </div>
     </div>
   );

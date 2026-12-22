@@ -82,7 +82,7 @@ pub fn monotonic_timestamp_us() -> u64 {
 }
 
 /// Runs `work` on the main thread, which AppKit's desktop and screen APIs need.
-fn on_main<T: Send + 'static>(
+pub(crate) fn on_main<T: Send + 'static>(
     work: impl FnOnce(objc2::MainThreadMarker) -> T + Send + 'static,
 ) -> T {
     if let Some(mtm) = objc2::MainThreadMarker::new() {

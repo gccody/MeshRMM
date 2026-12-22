@@ -4,6 +4,8 @@ use meshrmm_protocol::SignalMessage;
 use meshrmm_signaling_client::relay::SessionRelay;
 use tokio::sync::mpsc;
 use webrtc::api::APIBuilder;
+use webrtc::api::setting_engine::SettingEngine;
+use webrtc::ice::mdns::MulticastDnsMode;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::{
     RTCPeerConnection, configuration::RTCConfiguration,
@@ -38,7 +40,14 @@ pub(super) async fn create_peer(
     state: mpsc::UnboundedSender<RTCPeerConnectionState>,
     certificate: webrtc::peer_connection::certificate::RTCCertificate,
 ) -> anyhow::Result<Arc<RTCPeerConnection>> {
-    let api = APIBuilder::new().build();
+    let mut settings = SettingEngine::default();
+    // Windows Firewall would ask the person about a program that listens for
+    // multicast DNS, and keep rules for it. Without, a browser on the same
+    // network that hides its address behind a .local name may be relayed.
+    if cfg!(windows) && crate::quick_support::active() {
+        settings.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+    }
+    let api = APIBuilder::new().with_setting_engine(settings).build();
     let configuration = RTCConfiguration {
         certificates: vec![certificate],
         ice_servers: relay

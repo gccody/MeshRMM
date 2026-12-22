@@ -89,6 +89,7 @@ pub struct ControlSink {
     idle_disconnect: Arc<Mutex<crate::idle_disconnect::IdleDisconnect>>,
     clear_clipboard: Arc<Mutex<PolicyChoice>>,
     display_border: Arc<Mutex<Option<bool>>>,
+    support_session: bool,
     files: meshrmm_file_transfer::TransferSession,
     chat: meshrmm_chat::ChatSession,
     audio: meshrmm_audio::PlaybackState,
@@ -120,6 +121,8 @@ pub struct ControlSinkParts {
     pub idle_disconnect: Arc<Mutex<crate::idle_disconnect::IdleDisconnect>>,
     pub clear_clipboard: Arc<Mutex<PolicyChoice>>,
     pub display_border: Arc<Mutex<Option<bool>>>,
+    /// Whether this is a Quick Support session.
+    pub support_session: bool,
     pub files: meshrmm_file_transfer::TransferSession,
     pub chat: meshrmm_chat::ChatSession,
     pub audio: meshrmm_audio::PlaybackState,
@@ -155,6 +158,7 @@ impl ControlSink {
             idle_disconnect,
             clear_clipboard,
             display_border,
+            support_session,
             files,
             chat,
             audio,
@@ -182,6 +186,7 @@ impl ControlSink {
             idle_disconnect,
             clear_clipboard,
             display_border,
+            support_session,
             files,
             chat,
             audio,
@@ -685,6 +690,12 @@ impl ControlSink {
     pub fn set_idle_disconnect_minutes(&self, minutes: Option<u32>) {
         self.idle_disconnect()
             .choose(minutes, std::time::Instant::now());
+    }
+
+    /// Whether the session is with a Quick Support computer, which offers no
+    /// restart, stored credentials or toolbox.
+    pub fn support_session(&self) -> bool {
+        self.support_session
     }
 
     pub fn display_border(&self) -> bool {

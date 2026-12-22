@@ -214,6 +214,10 @@ input.
   page in the database, and any other filter is evaluated on the rows they
   select. `rbac`: the
   permission list and roles. `audit`, `mail`.
+- `quick_support`: support sessions with computers that aren't enrolled:
+  their codes, the guests' own socket and credential, and when they end. A
+  remote session is with a `realtime::sessions::Remote`, a device or such a
+  guest. See [Quick Support](quick-support.md).
 - `audit_export`: sends the audit log to files and syslog collectors, from
   the database with a saved position for each. See
   [audit log export](audit-log-export.md).
@@ -482,7 +486,8 @@ Roles are built from these permissions (`server/src/rbac.rs`):
 `recovery_keys.reveal`, `sessions.connect`, `sessions.control`,
 `sessions.clipboard_to_device`, `sessions.clipboard_from_device`,
 `sessions.files_to_device`, `sessions.files_from_device`,
-`sessions.connect_background`, `sessions.close_any`, `credentials.manage`,
+`sessions.connect_background`, `sessions.quick_support`,
+`sessions.close_any`, `credentials.manage`,
 `credentials.use`, `local_admin_passwords.reveal`,
 `local_admin_passwords.manage`, `terminal.connect`,
 `terminal.connect_system`, `scripts.run`,
@@ -581,7 +586,11 @@ arguments:
   Windows session the helpers move together.
 - **Background helpers** in Session 0 for [background mode](background-mode.md).
 
-`--console` runs everything in the current session for development.
+`--console` runs everything in the current session for development. A build
+that carries a [Quick Support](quick-support.md) code instead of an
+enrollment runs as a portable program, the same way: one process with the
+window and the session as the user, one that waits to delete it, and, once
+the user allows it, a temporary LocalSystem service with the helpers above.
 
 ### Isolation rules
 

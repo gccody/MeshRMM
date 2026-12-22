@@ -142,7 +142,7 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn load_icon() -> anyhow::Result<HICON> {
+pub(crate) fn load_icon() -> anyhow::Result<HICON> {
     // The first ICO image is the tray asset; no installer/resource compiler needed.
     anyhow::ensure!(
         ICON.len() >= 22 && ICON[..6] == [0, 0, 1, 0, 1, 0],

@@ -35,8 +35,9 @@ doesn't grant:
 | `sessions.files_from_device` | Receive files from the device. |
 | `sessions.connect_background` | Use the device's background desktop. Also needs `sessions.control`. |
 | `sessions.close_any` | End other users' sessions, from the website. |
+| `sessions.quick_support` | View computers that aren't enrolled, in [support sessions](quick-support.md). It takes the place of `sessions.connect` there; the others apply as they do to devices, except for the background desktop. |
 
-Technicians hold all of these but the last. For a role that only watches,
+Technicians hold all of these but `sessions.close_any`. For a role that only watches,
 grant `devices.view` and `sessions.connect`. The terminal, file browser,
 scripts and remote tools don't go through a session and have permissions of
 their own, so leave out `terminal.*`, `files.*`, `scripts.run` and `tools.*`

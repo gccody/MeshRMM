@@ -33,6 +33,8 @@ export type GeneralSettings = {
   terminal_idle_timeout_minutes: number;
   // The largest file the file browser downloads or uploads, in MB.
   file_transfer_limit_mb: number;
+  // Technicians may help computers that are not enrolled.
+  quick_support: boolean;
   updated_at: number;
 };
 
@@ -90,6 +92,7 @@ export const SETTINGS_TABS = [
   { id: "general", label: "General" },
   { id: "agent-updates", label: "Agent updates" },
   { id: "remote-sessions", label: "Remote sessions" },
+  { id: "quick-support", label: "Quick Support" },
   { id: "terminals", label: "Terminals" },
   { id: "files", label: "Files" },
   { id: "blackout", label: "Blackout message" },
@@ -121,6 +124,7 @@ export type SettingsDraft = {
   updateScanIntervalHours: number;
   terminalIdleTimeoutMinutes: number;
   fileTransferLimitMb: number;
+  quickSupport: boolean;
 };
 
 // The saved values, or the defaults a server starts with.
@@ -148,6 +152,7 @@ export function draftFromSettings(settings: GeneralSettings | null | undefined):
     updateScanIntervalHours: settings?.update_scan_interval_hours ?? DEFAULT_UPDATE_SCAN_INTERVAL_HOURS,
     terminalIdleTimeoutMinutes: settings?.terminal_idle_timeout_minutes ?? DEFAULT_TERMINAL_IDLE_TIMEOUT_MINUTES,
     fileTransferLimitMb: settings?.file_transfer_limit_mb ?? DEFAULT_FILE_TRANSFER_LIMIT_MB,
+    quickSupport: settings?.quick_support ?? false,
   };
 }
 
@@ -175,7 +180,8 @@ export function draftMatchesSettings(draft: SettingsDraft, settings: GeneralSett
     draft.connectionApprovalLockIdleSeconds === saved.connectionApprovalLockIdleSeconds &&
     draft.updateScanIntervalHours === saved.updateScanIntervalHours &&
     draft.terminalIdleTimeoutMinutes === saved.terminalIdleTimeoutMinutes &&
-    draft.fileTransferLimitMb === saved.fileTransferLimitMb
+    draft.fileTransferLimitMb === saved.fileTransferLimitMb &&
+    draft.quickSupport === saved.quickSupport
   );
 }
 
@@ -253,6 +259,7 @@ export function settingsBody(draft: SettingsDraft) {
     update_scan_interval_hours: draft.updateScanIntervalHours,
     terminal_idle_timeout_minutes: draft.terminalIdleTimeoutMinutes,
     file_transfer_limit_mb: draft.fileTransferLimitMb,
+    quick_support: draft.quickSupport,
   };
 }
 

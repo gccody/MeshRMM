@@ -26,6 +26,9 @@ pub use metrics::*;
 mod platform;
 pub use platform::*;
 
+mod quick_support;
+pub use quick_support::*;
+
 mod system_info;
 pub use system_info::*;
 

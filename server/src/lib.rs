@@ -29,6 +29,7 @@ pub mod maintenance_windows;
 pub mod monitors;
 pub mod notes;
 pub mod notifications;
+pub mod quick_support;
 pub mod rbac;
 pub mod realtime;
 pub mod reports;
@@ -124,6 +125,7 @@ pub async fn prepare(config: Config) -> anyhow::Result<AppState> {
         wake: wake::Engine::default(),
         reports: reports::Engine::default(),
         backups: backups::Engine::default(),
+        quick_support: Arc::default(),
         maintenance_windows,
         audit_exports,
         sessions: Sessions::new(Timeouts::new(idle)),
@@ -204,6 +206,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let windows = maintenance_windows::spawn(state.clone());
     let exporting_audit = audit_export::spawn(state.clone());
     let backing_up = backups::spawn(state.clone());
+    let supporting = quick_support::spawn(state.clone());
     let storing_metrics = state.metrics.spawn_writer();
     let handle = Handle::<serve::Endpoint>::new();
     tokio::spawn({
@@ -232,6 +235,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     windows.abort();
     exporting_audit.abort();
     backing_up.abort();
+    supporting.abort();
     // Before the database closes, so the finished minutes waiting are kept.
     storing_metrics.stop().await;
     state.turn.stop().await;

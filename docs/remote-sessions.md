@@ -82,6 +82,9 @@ holding the device until it times out (`remote.session_create` names it as
 `replaced_session_id`). On Windows and Linux a new link for the same device
 replaces the viewer already open for it.
 
+A computer that isn't enrolled can be helped too, with a code its user
+enters: see [Quick Support](quick-support.md).
+
 Closing the viewer asks for confirmation first. **Disconnect confirmation**
 is a per-user preference, on by default.
 

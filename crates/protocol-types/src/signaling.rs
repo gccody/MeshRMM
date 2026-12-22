@@ -36,6 +36,10 @@ pub struct SessionBootstrap {
     pub clear_clipboard_policy: TogglePolicy,
     #[serde(default = "default_enabled")]
     pub display_border: bool,
+    /// The session is with a Quick Support computer, not a device: there is
+    /// no restart, stored credential or toolbox, and no answer refuses.
+    #[serde(default)]
+    pub support_session: bool,
     pub session_id: RemoteSessionId,
     pub signaling_token: String,
     pub expires_at_unix_ms: u64,

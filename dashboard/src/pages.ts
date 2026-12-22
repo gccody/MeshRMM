@@ -9,6 +9,7 @@ export const PUBLIC_PAGES: readonly { path: string; title: string }[] = [
   { path: "/setup", title: "First-run setup" },
   { path: "/invite", title: "Accept invitation" },
   { path: "/reset", title: "Reset password" },
+  { path: "/support", title: "Get help" },
 ];
 
 export const PAGES: readonly { path: string; title: string }[] = [

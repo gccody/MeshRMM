@@ -15,6 +15,7 @@ use super::audio::apply_audio_event;
 use super::gate::Gate;
 use super::service_workers::WorkerQueues;
 use super::typing::InputCommand;
+use crate::quick_support::Verdict;
 use crate::remote::audio_mode::{AudioEvent, AudioMode};
 use crate::remote::platform::monotonic_timestamp_us;
 use crate::remote::session_close::SessionClose;
@@ -169,6 +170,11 @@ impl ControlRouting {
         if !self.gate.admits(&message) {
             return None;
         }
+        let message = match crate::quick_support::verdict(message) {
+            Verdict::Act(message) => message,
+            Verdict::Ignore => return None,
+            Verdict::Refuse(why) => return Some(ControlCommand::MaintenanceError(why.to_owned())),
+        };
         match message {
             SessionMessage::RequestKeyframe { .. } => {
                 self.decoder_ready.notify_one();

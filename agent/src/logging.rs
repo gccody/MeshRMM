@@ -86,6 +86,23 @@ pub fn initialize_helper(file_name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Logs a support session's process to `path`.
+pub fn initialize_at(path: std::path::PathBuf) -> anyhow::Result<()> {
+    let writer = AsyncLog::new(QUEUE_RECORDS, move || {
+        meshrmm_log_file::RotatingFile::open(&path)
+    })?;
+    set_process_log(writer.clone());
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_writer(writer)
+        .with_ansi(false)
+        .init();
+    Ok(())
+}
+
 pub fn has_process_log() -> bool {
     PROCESS_LOG.get().is_some()
 }

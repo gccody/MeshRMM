@@ -6,7 +6,7 @@
 // Imports carry the .ts extension so node:test can load this module directly.
 import { type Account, type Permission, canAny } from "../auth/types.ts";
 
-export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "update-rules" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "backups" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools" | "remote";
+export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "update-rules" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "backups" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools" | "remote" | "support-remote" | "quick-support";
 
 // The sidebar's sections, top to bottom.
 export type NavSection = "main" | "manage" | "automate" | "configure" | "admin";
@@ -59,12 +59,14 @@ export const VIEWS: Record<View, ViewSpec> = {
   jobs: { path: "/jobs", title: "Jobs", access: JOB_ACCESS },
   job: { path: "/job", title: "Job", access: JOB_ACCESS, parent: "jobs" },
   policies: { path: "/policies", title: "Policies", access: ["automation.manage"] },
+  "quick-support": { path: "/quick-support", title: "Quick Support", access: ["sessions.quick_support", "sessions.close_any"] },
   account: { path: "/account", title: "Your account", access: [] },
   // Last, so nobody lands on them: they need a device.
   terminal: { path: "/terminal", title: "Terminal", access: ["terminal.connect", "terminal.connect_system"], parent: "devices" },
   files: { path: "/files", title: "Files", access: ["files.browse"], parent: "devices" },
   tools: { path: "/tools", title: "Remote tools", access: ["tools.processes.view", "tools.services.view", "tools.registry.view"], parent: "devices" },
   remote: { path: "/remote", title: "Remote session", access: ["sessions.connect", "sessions.connect_background"], parent: "devices" },
+  "support-remote": { path: "/support-remote", title: "Remote session", access: ["sessions.quick_support"], parent: "quick-support" },
 };
 
 export const VIEW_LIST = Object.keys(VIEWS) as View[];
@@ -74,7 +76,7 @@ export const VIEW_PATHS = Object.fromEntries(VIEW_LIST.map((view) => [view, VIEW
 // The sidebar, top to bottom: its sections and the pages each lists. A page
 // that isn't listed opens from its parent or as a tab of its group.
 export const NAV_SECTIONS: readonly { id: NavSection; label: string | null; views: readonly View[] }[] = [
-  { id: "main", label: null, views: ["devices", "alerts", "companies"] },
+  { id: "main", label: null, views: ["devices", "alerts", "companies", "quick-support"] },
   { id: "manage", label: "Manage", views: ["updates", "applications", "software", "security", "local-admin-passwords"] },
   { id: "automate", label: "Automation", views: ["toolbox", "jobs", "policies", "reports"] },
   { id: "configure", label: "Configure", views: ["tags", "maintenance", "custom-fields", "deployment"] },

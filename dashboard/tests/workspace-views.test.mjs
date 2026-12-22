@@ -130,3 +130,15 @@ test("pages in a group show as tabs, in the registry's order", () => {
     if (group) assert.equal(groupViews(view)[0], group, view);
   }
 });
+
+test("Quick Support opens to who gives codes or ends others' sessions", () => {
+  assert.equal(viewForPath("/quick-support"), "quick-support");
+  assert.equal(canView(account(["sessions.quick_support"]), "quick-support"), true);
+  assert.equal(canView(account(["sessions.quick_support"]), "support-remote"), true);
+  assert.equal(canView(account(["sessions.quick_support"]), "remote"), false);
+  assert.equal(navViewFor("support-remote"), "quick-support");
+  assert.equal(canView(account(["sessions.close_any"]), "quick-support"), true);
+  assert.equal(canView(account(["devices.view", "sessions.connect"]), "quick-support"), false);
+  // The public page is not one of the workspace's.
+  assert.equal(viewForPath("/support"), null);
+});

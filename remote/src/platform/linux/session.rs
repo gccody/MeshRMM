@@ -662,6 +662,7 @@ impl View {
         let stored_credentials = control.stored_credentials().snapshot();
         toolbar::State {
             grant: control.grant(),
+            support_session: control.support_session(),
             sessions: sessions.iter().map(|session| session.label()).collect(),
             session: sessions
                 .iter()

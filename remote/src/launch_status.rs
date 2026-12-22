@@ -28,9 +28,11 @@ pub enum LaunchStatus {
     },
     WaitingForRemoteComputer,
     /// The remote computer's user is asked to accept the connection, which
-    /// is accepted for them after `remaining_seconds`.
+    /// is accepted for them after `remaining_seconds`, or refused in a
+    /// Quick Support session.
     AwaitingApproval {
         remaining_seconds: u32,
+        refused_unanswered: bool,
     },
     EstablishingConnection,
     StartingDisplay,
@@ -75,8 +77,16 @@ impl LaunchStatus {
             Self::WaitingForRemoteComputer => {
                 "Waiting for the remote computer to respond…".to_owned()
             }
-            Self::AwaitingApproval { remaining_seconds } => format!(
-                "Waiting for the person at the remote computer to accept the connection… If nobody answers, it continues in {remaining_seconds} second{}.",
+            Self::AwaitingApproval {
+                remaining_seconds,
+                refused_unanswered,
+            } => format!(
+                "Waiting for the person at the remote computer to accept the connection… If nobody answers, it {} in {remaining_seconds} second{}.",
+                if *refused_unanswered {
+                    "is refused"
+                } else {
+                    "continues"
+                },
                 if *remaining_seconds == 1 { "" } else { "s" }
             ),
             Self::EstablishingConnection => "Establishing a secure connection…".to_owned(),
@@ -226,6 +236,7 @@ mod tests {
     fn awaiting_approval_counts_down_and_can_be_cancelled() {
         let waiting = LaunchStatus::AwaitingApproval {
             remaining_seconds: 25,
+            refused_unanswered: false,
         };
         assert_eq!(
             waiting.message(),
@@ -233,10 +244,11 @@ mod tests {
         );
         assert!(
             LaunchStatus::AwaitingApproval {
-                remaining_seconds: 1
+                remaining_seconds: 1,
+                refused_unanswered: true,
             }
             .message()
-            .ends_with("in 1 second.")
+            .ends_with("If nobody answers, it is refused in 1 second.")
         );
         assert!(waiting.cancellable());
         assert!(progress_due(&waiting, Duration::ZERO));

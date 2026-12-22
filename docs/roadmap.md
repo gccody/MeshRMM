@@ -53,7 +53,8 @@ Everything else in the competitor research comes after 1.0.
    ([B4](competitor-research.md#b4-request-help-and-self-service-in-the-tray-menu)):
    help requests into a queue technicians claim, approved scripts and apps
    the user can run, and the device's name and IP.
-8. **Quick Support without enrollment**
+8. ~~**Quick Support without enrollment**
    ([B3](competitor-research.md#b3-quick-support-without-enrollment)): a
    portable signed build that joins by code or link. Last because it is the
-   largest; if 1.0 slips, this is the item that moves to 1.1.
+   largest; if 1.0 slips, this is the item that moves to 1.1.~~ Done: see
+   [Quick Support](quick-support.md).

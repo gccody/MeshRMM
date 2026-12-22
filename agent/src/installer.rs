@@ -31,8 +31,6 @@ use crate::private_directory;
 use crate::service::{LEGACY_SERVICE_NAME, SERVICE_NAME};
 use crate::win32::wide;
 
-const ENROLLMENT_MAGIC: &[u8] = b"MESHRMM-BOOTSTRAP-V1";
-const CONFIG_LENGTH_BYTES: usize = 8;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 
@@ -205,7 +203,7 @@ fn stage_uninstall_helper(parent: &Path, source: &Path) -> anyhow::Result<PathBu
 /// where other accounts can create folders, as they can in ProgramData, one could create another
 /// by that path once the cleanup had deleted the helper's, and a cleanup that went on to delete
 /// that would delete whatever its creator made it lead to.
-fn uninstall_helpers_parent() -> anyhow::Result<PathBuf> {
+pub(crate) fn uninstall_helpers_parent() -> anyhow::Result<PathBuf> {
     let program_files = program_files()?;
     private_directory::ensure_only_administrators_change(&program_files)
         .context("the uninstall helper must run from a folder only administrators can change")?;
@@ -458,7 +456,7 @@ fn install(keep_installed: bool) -> anyhow::Result<Installed> {
     secure_or_replace_directory(&config_directory)?;
     private_directory::secure_contents(&config_directory)?;
 
-    let machine_name = machine_name()?;
+    let machine_name = computer_name()?;
     let recovery_key = enrollment::recovery_key(&config_directory)?;
     let config_path = config_directory.join("agent.json");
     // Repair preserves the installed identity, including legacy installations.
@@ -894,6 +892,9 @@ fn program_files() -> anyhow::Result<PathBuf> {
 /// Where the Agent keeps its WebRTC identity, beside its other ProgramData state.
 /// `%ProgramData%\MeshRMM\Agent`, which only administrators can change.
 pub(crate) fn config_directory() -> anyhow::Result<PathBuf> {
+    if let Some(directory) = crate::quick_support::directory() {
+        return Ok(directory.to_owned());
+    }
     Ok(program_data()?.join("MeshRMM").join("Agent"))
 }
 
@@ -901,7 +902,7 @@ pub(crate) fn identity_directory() -> anyhow::Result<PathBuf> {
     Ok(config_directory()?.join("identity"))
 }
 
-fn machine_name() -> anyhow::Result<String> {
+pub(crate) fn computer_name() -> anyhow::Result<String> {
     let mut buffer = vec![0_u16; 256];
     let mut length = buffer.len() as u32;
     unsafe {
@@ -983,29 +984,46 @@ fn parse_embedded(bytes: &[u8]) -> anyhow::Result<Option<EmbeddedInstaller<'_>>>
     }))
 }
 
-/// An unsigned build's enrollment, appended with its length and [`ENROLLMENT_MAGIC`].
+/// What the website put in the program `bytes`, and the origin of the server that signed it.
+pub(crate) fn payload(bytes: &[u8]) -> anyhow::Result<Option<(Vec<u8>, Option<String>)>> {
+    Ok(parse_embedded(bytes)?.map(|embedded| (embedded.bootstrap.to_vec(), embedded.signed_for)))
+}
+
+/// The program `bytes` with `payload` in place of what the website put in it, as an installer
+/// carries its enrollment.
+pub(crate) fn with_payload(bytes: &[u8], payload: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let signature = meshrmm_authenticode::verify(bytes).context("this program is damaged")?;
+    let Some(signature) = signature else {
+        let program = enrollment::split_appended(bytes)?.map_or(bytes, |(program, _)| program);
+        return Ok([
+            program,
+            payload,
+            &(payload.len() as u64).to_le_bytes(),
+            enrollment::APPENDED_MAGIC,
+        ]
+        .concat());
+    };
+    let slot = signature
+        .enrollment_slot
+        .context("this program's signature has no room for an enrollment")?;
+    let mut program = bytes.to_vec();
+    meshrmm_authenticode::enrollment::write(
+        &mut program[slot.start as usize..slot.end as usize],
+        payload,
+    )
+    .context("could not write the enrollment into the installer")?;
+    Ok(program)
+}
+
+/// An unsigned build's enrollment, appended to it.
 fn parse_appended(bytes: &[u8]) -> anyhow::Result<Option<EmbeddedInstaller<'_>>> {
-    let trailer_size = CONFIG_LENGTH_BYTES + ENROLLMENT_MAGIC.len();
-    if bytes.len() < trailer_size || !bytes.ends_with(ENROLLMENT_MAGIC) {
-        return Ok(None);
-    }
-    let length_offset = bytes.len() - trailer_size;
-    let config_length = u64::from_le_bytes(
-        bytes[length_offset..length_offset + CONFIG_LENGTH_BYTES]
-            .try_into()
-            .expect("length slice has a fixed size"),
-    );
-    let config_length =
-        usize::try_from(config_length).context("embedded enrollment is too large")?;
-    if config_length > length_offset {
-        bail!("embedded Agent enrollment length is invalid");
-    }
-    let config_offset = length_offset - config_length;
-    Ok(Some(EmbeddedInstaller {
-        executable: Cow::Borrowed(&bytes[..config_offset]),
-        bootstrap: &bytes[config_offset..length_offset],
-        signed_for: None,
-    }))
+    Ok(
+        enrollment::split_appended(bytes)?.map(|(executable, bootstrap)| EmbeddedInstaller {
+            executable: Cow::Borrowed(executable),
+            bootstrap,
+            signed_for: None,
+        }),
+    )
 }
 
 fn message(text: &str, error: bool) {
@@ -1073,13 +1091,27 @@ mod tests {
         let mut bytes = executable.clone();
         bytes.extend_from_slice(&config);
         bytes.extend_from_slice(&(config.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(ENROLLMENT_MAGIC);
+        bytes.extend_from_slice(crate::enrollment::APPENDED_MAGIC);
 
         let parsed = parse_embedded(&bytes).unwrap().unwrap();
         assert_eq!(parsed.executable, executable);
         assert_eq!(parsed.bootstrap, config);
         assert_eq!(parsed.signed_for, None);
         assert_eq!(parsed.bootstrap().unwrap().server, "https://example.com");
+    }
+
+    #[test]
+    fn an_installer_can_be_made_from_a_program_that_carries_something_else() {
+        let signer = TestSigner::new("Contoso Ltd");
+        let appended = with_payload(&testing::pe(b"agent"), b"an invitation").unwrap();
+        let signed = with_payload(&signed_build(&signer), b"an invitation").unwrap();
+        let enrollment = bootstrap_for(ORIGIN);
+        for program in [appended, signed] {
+            assert_eq!(payload(&program).unwrap().unwrap().0, b"an invitation");
+            let installer = with_payload(&program, &enrollment).unwrap();
+            let parsed = parse_embedded(&installer).unwrap().unwrap();
+            assert_eq!(parsed.bootstrap().unwrap().server, ORIGIN);
+        }
     }
 
     #[test]
@@ -1131,7 +1163,7 @@ mod tests {
         let config = bootstrap_for("https://rmm.example.net");
         appended.extend_from_slice(&config);
         appended.extend_from_slice(&(config.len() as u64).to_le_bytes());
-        appended.extend_from_slice(ENROLLMENT_MAGIC);
+        appended.extend_from_slice(crate::enrollment::APPENDED_MAGIC);
         assert!(parse_embedded(&appended).is_err());
         // A damaged slot.
         let slot = meshrmm_authenticode::verify(&installer)

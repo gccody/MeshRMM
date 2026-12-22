@@ -1,0 +1,390 @@
+//! The macOS support program. The script on the server's public page
+//! downloads the Agent's app into a directory of its own, starts it from
+//! there, and deletes everything once it ends, so this has no process of its
+//! own for that.
+use std::cell::RefCell;
+use std::process::{Command, Stdio};
+
+use anyhow::Context;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSColor, NSFont,
+    NSFontWeightRegular, NSFontWeightSemibold, NSNormalWindowLevel, NSPanel, NSScreen,
+    NSStatusWindowLevel, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+};
+use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
+use tokio::sync::{mpsc, watch};
+
+use super::guest::Enrollment;
+use super::installer_payload;
+use super::screen::{Action, Screen, TITLE};
+use crate::remote::macos::on_main;
+
+const WIDTH: f64 = 440.0;
+const PADDING: f64 = 20.0;
+const GAP: f64 = 10.0;
+const LABEL_WIDTH: f64 = 110.0;
+const BUTTON_HEIGHT: f64 = 32.0;
+/// How often the window looks for something new to show.
+const POLL_SECONDS: f64 = 0.1;
+
+/// Installs the Agent with the enrollment the person agreed to. macOS asks
+/// for an administrator's password.
+pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
+    let program = std::env::current_exe().context("could not locate this program")?;
+    let authorization: String = installer_payload(enrollment)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    // The script quotes what it is given, so nothing in the path is a command.
+    let output = Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            "on run arguments",
+            "-e",
+            "do shell script quoted form of item 1 of arguments & \" --install \" & quoted form of item 2 of arguments with administrator privileges",
+            "-e",
+            "end run",
+        ])
+        .arg(&program)
+        .arg(&authorization)
+        .stdin(Stdio::null())
+        .output()
+        .context("could not ask for an administrator's password")?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    tracing::warn!(status = %output.status, %said, "the Agent was not installed");
+    // userCanceledErr
+    if said.contains("(-128)") {
+        anyhow::bail!("An administrator's approval was not given");
+    }
+    anyhow::bail!(
+        "{}",
+        said.lines()
+            .next()
+            .unwrap_or("The installation failed")
+            .trim()
+    )
+}
+
+/// Asks macOS for the permissions a session needs, one at a time, and names
+/// the one the person still has to give.
+pub fn missing_permission() -> Option<&'static str> {
+    use crate::remote::macos::{ACCESSIBILITY_SETTING, control_allowed, request_control};
+
+    if !(CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()) {
+        Some("Screen & System Audio Recording")
+    } else if !(control_allowed() || request_control()) {
+        Some(ACCESSIBILITY_SETTING)
+    } else {
+        None
+    }
+}
+
+/// Becomes a new program with the same arguments. Returns only why it couldn't.
+pub fn start_over() -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+
+    match std::env::current_exe() {
+        Ok(program) => Command::new(program)
+            .args(std::env::args_os().skip(1))
+            .exec()
+            .into(),
+        Err(error) => error.into(),
+    }
+}
+
+/// Shows the window until `screen`'s sender is gone.
+pub fn open(
+    screen: watch::Receiver<Screen>,
+    act: mpsc::UnboundedSender<Action>,
+) -> anyhow::Result<()> {
+    on_main(move |mtm| show(mtm, screen, act))
+}
+
+struct Content {
+    screen: watch::Receiver<Screen>,
+    shown: Screen,
+    code: Option<Retained<NSTextField>>,
+}
+
+struct TargetIvars {
+    act: mpsc::UnboundedSender<Action>,
+    panel: Retained<NSPanel>,
+    content: RefCell<Content>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and the class
+    // implements no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MeshRMMSupportWindow"]
+    #[ivars = TargetIvars]
+    struct Target;
+
+    unsafe impl NSObjectProtocol for Target {}
+
+    unsafe impl NSWindowDelegate for Target {
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _window: &NSWindow) -> bool {
+            let _ = self.ivars().act.send(Action::End);
+            // The process ends once the server knows.
+            false
+        }
+    }
+
+    impl Target {
+        #[unsafe(method(press:))]
+        fn press(&self, button: &NSButton) {
+            let content = self.ivars().content.borrow();
+            let Some(pressed) = usize::try_from(button.tag())
+                .ok()
+                .and_then(|index| content.shown.buttons.get(index))
+            else {
+                return;
+            };
+            let _ = self.ivars().act.send(match &pressed.action {
+                Action::Join(_) => Action::Join(
+                    content
+                        .code
+                        .as_ref()
+                        .map(|code| code.stringValue().to_string())
+                        .unwrap_or_default(),
+                ),
+                action => action.clone(),
+            });
+        }
+
+        #[unsafe(method(look:))]
+        fn look(&self, _timer: Option<&AnyObject>) {
+            let changed = {
+                let mut content = self.ivars().content.borrow_mut();
+                matches!(content.screen.has_changed(), Ok(true))
+                    .then(|| content.screen.borrow_and_update().clone())
+            };
+            if let Some(screen) = changed {
+                self.show(screen);
+            }
+        }
+    }
+);
+
+fn show(
+    mtm: MainThreadMarker,
+    mut screen: watch::Receiver<Screen>,
+    act: mpsc::UnboundedSender<Action>,
+) -> anyhow::Result<()> {
+    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+        NSPanel::alloc(mtm),
+        NSRect::new(NSPoint::ZERO, NSSize::new(WIDTH, 200.0)),
+        NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable,
+        NSBackingStoreType::Buffered,
+        false,
+    );
+    // SAFETY: the panel lives as long as the process.
+    unsafe { panel.setReleasedWhenClosed(false) };
+    panel.setTitle(&NSString::from_str(TITLE));
+    panel.setHidesOnDeactivate(false);
+    panel.setBackgroundColor(Some(&color(0.129, 0.169, 0.220)));
+    let first = screen.borrow_and_update().clone();
+    let target = Target::alloc(mtm).set_ivars(TargetIvars {
+        act,
+        panel: panel.clone(),
+        content: RefCell::new(Content {
+            screen,
+            shown: Screen::default(),
+            code: None,
+        }),
+    });
+    // SAFETY: NSObject's init is always valid.
+    let target: Retained<Target> = unsafe { msg_send![super(target), init] };
+    panel.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+    // The window is the program, so it has an icon in the Dock to find it by.
+    let application = NSApplication::sharedApplication(mtm);
+    application.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    target.show(first);
+    application.activate();
+    panel.makeKeyAndOrderFront(None);
+    // The timer keeps the target, and with it the panel. The process exits
+    // when the support session is over.
+    // SAFETY: the target and selector are valid for the timer's life.
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+            POLL_SECONDS,
+            &target,
+            sel!(look:),
+            None,
+            true,
+        )
+    };
+    Ok(())
+}
+
+fn color(red: f64, green: f64, blue: f64) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.0)
+}
+
+fn label(
+    mtm: MainThreadMarker,
+    text: &str,
+    size: f64,
+    bold: bool,
+    color: &NSColor,
+    width: f64,
+) -> (Retained<NSTextField>, f64) {
+    let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
+    // SAFETY: the weights are valid static AppKit constants.
+    let weight = unsafe {
+        if bold {
+            NSFontWeightSemibold
+        } else {
+            NSFontWeightRegular
+        }
+    };
+    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
+    label.setTextColor(Some(color));
+    label.setPreferredMaxLayoutWidth(width);
+    let height = label.fittingSize().height;
+    (label, height)
+}
+
+impl Target {
+    /// Puts `screen` in the window, whose lower right corner stays where it
+    /// is, or starts in the corner of the screen.
+    fn show(&self, screen: Screen) {
+        let mtm = self.mtm();
+        let panel = &self.ivars().panel;
+        let mut content = self.ivars().content.borrow_mut();
+        let typed = content
+            .code
+            .take()
+            .filter(|_| screen.code == content.shown.code);
+        let (white, body, muted, warning) = (
+            NSColor::whiteColor(),
+            color(0.886, 0.898, 0.922),
+            color(0.580, 0.639, 0.722),
+            color(0.984, 0.749, 0.141),
+        );
+        let inner = WIDTH - 2.0 * PADDING;
+        let view = NSView::new(mtm);
+        // From the top down; placed once the height is known.
+        let mut rows: Vec<(Retained<NSTextField>, f64, NSSize)> = Vec::new();
+        let mut top = PADDING;
+        let heading = label(mtm, &screen.heading, 17.0, true, &white, inner);
+        rows.push((heading.0, PADDING, NSSize::new(inner, heading.1)));
+        top += heading.1 + GAP;
+        let mut tops = vec![PADDING];
+        for (name, value) in &screen.facts {
+            let name = label(mtm, name, 13.0, false, &muted, LABEL_WIDTH);
+            let value = label(mtm, value, 13.0, true, &white, inner - LABEL_WIDTH);
+            let height = value.1.max(name.1);
+            rows.push((name.0, PADDING, NSSize::new(LABEL_WIDTH, name.1)));
+            tops.push(top);
+            rows.push((
+                value.0,
+                PADDING + LABEL_WIDTH,
+                NSSize::new(inner - LABEL_WIDTH, value.1),
+            ));
+            tops.push(top);
+            top += height + 3.0;
+        }
+        if !screen.facts.is_empty() {
+            top += GAP;
+        }
+        for paragraph in &screen.paragraphs {
+            let paragraph = label(mtm, paragraph, 13.0, false, &body, inner);
+            rows.push((paragraph.0, PADDING, NSSize::new(inner, paragraph.1)));
+            tops.push(top);
+            top += paragraph.1 + GAP;
+        }
+        if let Some(code) = &screen.code {
+            let field = typed.unwrap_or_else(|| {
+                let field = NSTextField::textFieldWithString(&NSString::from_str(code), mtm);
+                field.setFont(Some(&NSFont::systemFontOfSize(20.0)));
+                field
+            });
+            rows.push((field.clone(), PADDING, NSSize::new(inner, 32.0)));
+            tops.push(top);
+            top += 32.0 + GAP;
+            content.code = Some(field);
+        }
+        if let Some(text) = &screen.warning {
+            let text = label(mtm, text, 13.0, true, &warning, inner);
+            top += GAP;
+            rows.push((text.0, PADDING, NSSize::new(inner, text.1)));
+            tops.push(top);
+            top += text.1 + GAP;
+        }
+        if !screen.buttons.is_empty() {
+            top += GAP + BUTTON_HEIGHT;
+        }
+        let height = top + PADDING;
+        for ((field, left, size), top) in rows.iter().zip(tops) {
+            field.setFrame(NSRect::new(
+                NSPoint::new(*left, height - top - size.height),
+                *size,
+            ));
+            view.addSubview(field);
+        }
+        let mut right = WIDTH - PADDING;
+        for (index, button) in screen.buttons.iter().enumerate().rev() {
+            // SAFETY: the target outlives the buttons.
+            let control = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str(&button.label),
+                    Some(self),
+                    Some(sel!(press:)),
+                    mtm,
+                )
+            };
+            control.setTag(index as isize);
+            let width = control.fittingSize().width.max(92.0);
+            control.setFrame(NSRect::new(
+                NSPoint::new(right - width, PADDING),
+                NSSize::new(width, BUTTON_HEIGHT),
+            ));
+            // Enter connects with the code, but answers no question.
+            if matches!(button.action, Action::Join(_)) {
+                control.setKeyEquivalent(&NSString::from_str("\r"));
+            }
+            view.addSubview(&control);
+            right -= width + GAP;
+        }
+
+        let before = panel.frame();
+        panel.setContentSize(NSSize::new(WIDTH, height));
+        panel.setContentView(Some(&view));
+        let size = panel.frame().size;
+        let corner = if panel.isVisible() {
+            NSPoint::new(before.origin.x + before.size.width, before.origin.y)
+        } else {
+            NSScreen::mainScreen(mtm).map_or(NSPoint::new(WIDTH, 0.0), |screen| {
+                let visible = screen.visibleFrame();
+                NSPoint::new(
+                    visible.origin.x + visible.size.width - 16.0,
+                    visible.origin.y + 16.0,
+                )
+            })
+        };
+        panel.setFrameOrigin(NSPoint::new(corner.x - size.width, corner.y));
+        if screen.question != content.shown.question {
+            panel.setLevel(if screen.question {
+                NSStatusWindowLevel
+            } else {
+                NSNormalWindowLevel
+            });
+            if screen.question {
+                panel.deminiaturize(None);
+                NSApplication::sharedApplication(mtm).activate();
+                panel.makeKeyAndOrderFront(None);
+            }
+        }
+        content.shown = screen;
+    }
+}

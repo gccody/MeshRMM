@@ -17,7 +17,7 @@ mod prompt;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod signaling;
 #[cfg(windows)]
-mod window;
+pub(crate) mod window;
 #[cfg(target_os = "linux")]
 pub(crate) use crate::remote::linux::approval::ask;
 #[cfg(target_os = "macos")]
@@ -188,6 +188,25 @@ impl ConnectionApproval {
         *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) =
             Some((self.session_id.clone(), accepted));
     }
+}
+
+/// Accepts the connection of `session_id`, as the person at the computer did
+/// in the support session's window.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub fn remember(session_id: &RemoteSessionId) {
+    *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) = Some((session_id.clone(), true));
+}
+
+/// Asks again when the session accepted last connects.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub fn forget() {
+    *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) = None;
+}
+
+/// Whether the connection of `session_id` was accepted.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub fn allowed(session_id: &RemoteSessionId) -> bool {
+    answer_to_remember(session_id).is_some()
 }
 
 /// How long an accepted answer kept for a restart stays valid: long enough

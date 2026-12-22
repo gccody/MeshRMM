@@ -77,6 +77,26 @@ fn display_point(display: &meshrmm_protocol::Display, x: u16, y: u16) -> (f64, f
 
 /// Folder, under Documents or the cache, that receives transferred files.
 pub const TRANSFER_FOLDER: &str = "MeshRMM Transferred Files";
+/// The name of this process's own cache folder, instead of the shared one.
+static OWN_CACHE: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// Keeps this process's clipboard and drop copies in [`own_cache`]`(name)`,
+/// for the caller to delete. Call it before the first transfer.
+pub fn use_own_cache(name: &std::ffi::OsStr) {
+    let _ = OWN_CACHE.set(name.to_owned());
+}
+
+/// The signed-in user's cache folder called `name`, beside the shared one.
+pub fn own_cache(name: &std::ffi::OsStr) -> anyhow::Result<PathBuf> {
+    Ok(native::cache()?.with_file_name(name))
+}
+
+fn cache() -> anyhow::Result<PathBuf> {
+    OWN_CACHE
+        .get()
+        .map_or_else(native::cache, |name| own_cache(name))
+}
+
 /// Clipboard copies (automatic sync and explicit paste) stay small; larger
 /// files go through Send/Receive files or a drop instead.
 pub const CLIPBOARD_LIMIT_BYTES: u64 = 512 * 1024 * 1024;

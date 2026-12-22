@@ -157,6 +157,13 @@ export function SettingsPanel() {
                 <input type="checkbox" checked={draft.sessionBanner} onChange={(event) => updateDraft({ sessionBanner: event.target.checked })} aria-describedby="session-banner-help" /> Show a banner on the device while connected</label>
               <p id="session-banner-help">Technicians can’t turn it off. Chat still appears without it.</p>
             </section>
+            <section className="settings-section" id="settings-quick-support" role="tabpanel" aria-labelledby="settings-tab-quick-support" hidden={settingsTab !== "quick-support"} tabIndex={0}>
+              <h2>Quick Support</h2>
+              <p>One-time help for computers that aren’t enrolled, with a code from a technician.</p>
+              <label>
+                <input type="checkbox" checked={draft.quickSupport} onChange={(event) => updateDraft({ quickSupport: event.target.checked })} aria-describedby="quick-support-help" /> Let technicians give support codes</label>
+              <p id="quick-support-help">Opens this server’s /support page to anyone, without signing in: it gives out the support program, which asks for a code. Technicians also need the sessions.quick_support permission. Turning it off ends the support sessions that are open.</p>
+            </section>
             <section className="settings-section" id="settings-terminals" role="tabpanel" aria-labelledby="settings-tab-terminals" hidden={settingsTab !== "terminals"} tabIndex={0}>
               <h2>Terminals</h2>
               <p>Shells technicians open on devices from the website.</p>

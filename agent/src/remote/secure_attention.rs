@@ -82,7 +82,11 @@ pub(super) fn send() -> anyhow::Result<()> {
         .context("could not determine the Agent session")?;
     anyhow::ensure!(
         session_id == 0,
-        "Ctrl+Alt+Del requires the installed Windows Agent service"
+        if crate::quick_support::active() {
+            "Ctrl+Alt+Del needs administrator access; ask the person to press \"Allow administrator access\""
+        } else {
+            "Ctrl+Alt+Del requires the installed Windows Agent service"
+        }
     );
     let policy = registry::WindowsPolicy::open()?;
     // FALSE identifies the service caller and targets the active console. SendSAS

@@ -1,0 +1,47 @@
+/* Quick Support: the technician's codes and sessions, and the public page
+   that gives out the support program. */
+.support-new { margin-bottom: 16px; padding: 14px 16px; display: flex; flex-wrap: wrap; align-items: end; gap: 12px 20px; }
+.support-new > div { flex: 1 1 320px; }
+.support-new h2 { font-size: 14px; font-weight: 620; }
+.support-new p { margin: 4px 0 0; color: var(--text-muted); font-size: 13px; }
+.support-new label { display: grid; gap: 6px; color: var(--text-muted); font-size: 12.5px; font-weight: 560; }
+.support-new .form-error { flex-basis: 100%; }
+
+.support-list { margin: 0; padding: 0; display: grid; gap: 12px; list-style: none; }
+.support-session { padding: 14px 16px; display: grid; gap: 12px; overflow: visible; }
+.support-list > .support-session, .support-session > p { margin: 0; }
+.support-session header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.support-session h2 { font-size: 14px; font-weight: 620; }
+.support-session .badge { margin: 0; }
+.support-session header .support-meta { margin-left: auto; }
+.support-meta { margin: 0; color: var(--text-subtle); font-size: 12.5px; }
+.support-enrollment { margin: 0; color: var(--text-muted); font-size: 13px; }
+.support-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.support-actions .danger-button { margin-left: auto; }
+
+.support-code { display: grid; gap: 6px; }
+.support-code > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.support-code .support-meta { flex: 0 0 150px; }
+.support-code code { overflow-wrap: anywhere; user-select: all; font-size: 12.5px; }
+.support-code-value, .support-code code.support-code-value { font: 640 20px/1.2 var(--font-mono); letter-spacing: .04em; }
+.support-facts { margin: 0; display: grid; gap: 8px; font-size: 13px; }
+.support-facts > div { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: baseline; gap: 10px; }
+.support-facts dt { color: var(--text-subtle); }
+.support-facts dd { margin: 0; overflow-wrap: anywhere; }
+.support-facts dd > span:not(.badge) { margin-left: 8px; color: var(--text-muted); }
+
+.support-warning { margin: 14px 0 20px; padding: 12px 14px; display: flex; gap: 10px; border: 1px solid var(--warn-border); border-radius: var(--radius); color: var(--warn-text); background: var(--warn-soft); font-size: 13.5px; }
+.support-warning > svg { flex: none; margin-top: 1px; }
+.support-warning p { margin: 0; }
+.support-code-input { font: 600 18px/1.2 var(--font-mono); letter-spacing: .06em; }
+.support-steps { margin-top: 22px; }
+.support-steps h2 { font-size: 15px; font-weight: 620; }
+.support-steps ol { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 10px; color: var(--text-muted); font-size: 13.5px; }
+.support-steps .copy-field { margin-top: 6px; }
+.support-steps .copy-field > span { display: none; }
+.auth-card > p.support-note { margin: 20px 0 0; font-size: 12.5px; }
+
+@media (max-width: 640px) {
+  .support-session header .support-meta { flex-basis: 100%; margin-left: 0; }
+  .support-facts > div { grid-template-columns: 1fr; gap: 2px; }
+}

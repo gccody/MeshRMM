@@ -116,6 +116,9 @@ install and keeps its identity. Each Mac's user still grants the
 [privacy permissions](#privacy-permissions) before its screen can be watched
 or controlled.
 
+`support-macos.sh` runs the same app without installing it, for
+[Quick Support](quick-support.md), and removes it afterwards.
+
 ## Processes
 
 - A launchd daemon runs the **root coordinator**, which keeps the signaling

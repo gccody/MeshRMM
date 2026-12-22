@@ -1,5 +1,6 @@
 //! Starting and restarting capture on a desktop.
 use super::*;
+use crate::quick_support::Desktop;
 
 impl DesktopCaptureStreamer {
     /// Shows the company's connection notification on the primary monitor of
@@ -53,6 +54,10 @@ impl DesktopCaptureStreamer {
     ) -> anyhow::Result<StartedDesktop> {
         // One WTS query per session; nothing is launched to list monitors.
         self.refresh_sessions();
+        let display_id = match crate::quick_support::desktop() {
+            None => display_id,
+            Some(desktop) => self.person_display(desktop, display_id)?,
+        };
         let route = display_id.and_then(|id| self.rdp.route(id));
         anyhow::ensure!(
             route.is_none_or(|(session, _)| self.rdp.session(session).is_some()),
@@ -154,6 +159,27 @@ impl DesktopCaptureStreamer {
             return self.start_capture(config, Some(display_id), sink);
         }
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no interactive desktop is available")))
+    }
+
+    /// The display to show in a support session: `wanted` when it is on the
+    /// person's own `desktop`, or else that desktop's first.
+    pub(super) fn person_display(
+        &self,
+        desktop: Desktop,
+        wanted: Option<DisplayId>,
+    ) -> anyhow::Result<Option<DisplayId>> {
+        let session = wanted.and_then(|id| self.rdp.route(id)).map(|(id, _)| id);
+        match desktop {
+            Desktop::Console => {
+                Ok(wanted.filter(|id| session.is_none() && *id != background_display().id))
+            }
+            Desktop::Rdp(person) if session == Some(person) => Ok(wanted),
+            Desktop::Rdp(_) => self
+                .rdp
+                .first_display()
+                .map(|display| Some(display.id))
+                .context("the person's Remote Desktop session is not in use"),
+        }
     }
 
     fn reconfigure(

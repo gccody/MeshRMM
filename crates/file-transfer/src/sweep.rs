@@ -12,7 +12,7 @@ pub(super) fn sweep_transfer_folders() {
     if let Ok(documents) = native::documents() {
         sweep_partials(&documents.join(TRANSFER_FOLDER), SystemTime::now());
     }
-    if let Ok(cache) = native::cache() {
+    if let Ok(cache) = crate::cache() {
         let keep = native::clipboard_files().unwrap_or_default();
         sweep_cache(&cache.join(TRANSFER_FOLDER), &keep);
     }

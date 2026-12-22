@@ -111,6 +111,12 @@ pub(crate) struct LocalAddress {
     pub(crate) prefix_length: u8,
 }
 
+/// The operating system's name and version, as a snapshot has them.
+pub(crate) fn system_name() -> String {
+    let os = platform::operating_system(&mut Problems::default());
+    format!("{} {}", os.name, os.version).trim().to_owned()
+}
+
 /// The IPv4 addresses of the interfaces that are up, without loopback ones,
 /// as they are now. Blocks briefly, so call it off the async runtime.
 pub(crate) fn local_ipv4_addresses() -> anyhow::Result<Vec<LocalAddress>> {

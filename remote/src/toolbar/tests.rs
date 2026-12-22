@@ -56,6 +56,17 @@ fn items_for(change: impl FnOnce(&mut State)) -> Vec<Item> {
 }
 
 #[test]
+fn a_support_session_has_nothing_that_is_for_devices() {
+    let items = items_for(|state| state.support_session = true);
+    for action in [Action::Credentials, Action::Power, Action::Toolbox] {
+        assert!(find(&items, action).is_none(), "{action:?}");
+    }
+    for action in [Action::TypeClipboard, Action::Files, Action::Chat] {
+        assert!(find(&items, action).is_some(), "{action:?}");
+    }
+}
+
+#[test]
 fn items_follow_the_session_state() {
     let items = items_for(|state| {
         state.recording = true;

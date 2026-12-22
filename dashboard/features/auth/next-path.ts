@@ -21,5 +21,9 @@ export function loginPath(path: string) {
 // The one-time token of a setup, invitation or reset link. Links carry it in
 // the fragment (`#token=…`), which browsers never send to a server.
 export function tokenFromHash(hash: string): string | null {
-  return new URLSearchParams(hash.replace(/^#/, "")).get("token") || null;
+  return hashParameter(hash, "token");
+}
+
+export function hashParameter(hash: string, name: string): string | null {
+  return new URLSearchParams(hash.replace(/^#/, "")).get(name) || null;
 }

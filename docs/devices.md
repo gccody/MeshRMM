@@ -19,6 +19,8 @@ the company's certificate (see
 slot of the build's signature, which keeps the signature valid; otherwise
 appended as a trailer. A signed installer enrolls only with the server that
 signed it. Creating one needs `devices.enroll`.
+To help with a computer once, without enrolling it, use
+[Quick Support](quick-support.md), which can also turn it into a device.
 
 Run the installer on the computer and approve the User Account Control
 prompt. Setup:

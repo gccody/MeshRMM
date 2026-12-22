@@ -87,6 +87,9 @@ MeshRMM is in heavy development and not production ready.
   fleet view of them; policies that keep applications installed (new
   devices included) and up to date; alerts for failed installs and updates
   left pending.
+- [Quick Support](docs/quick-support.md): help someone at a computer that
+  isn't enrolled. They enter a one-time code in a portable program that asks
+  before each connection and removes itself afterwards. Off by default.
 - Saved Windows credentials, encrypted on the device, that fill sign-in and
   UAC prompts with one click.
 - [Credential passthrough](docs/credential-passthrough.md): credentials kept
@@ -296,6 +299,8 @@ For developers:
   maintenance, what it holds back and what happens when it starts and ends
 - [Remote sessions](docs/remote-sessions.md): what the viewer does and how
   each feature behaves
+- [Quick Support](docs/quick-support.md): helping someone at a computer that
+  isn't enrolled, with a one-time code, and its threat model
 - [Video](docs/video.md): capture, encoding, negotiation and presentation
 - [Maintenance controls](docs/maintenance-controls.md): input blocking,
   blackout, notification, approval, restart and Safe Mode

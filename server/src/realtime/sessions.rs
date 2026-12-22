@@ -8,7 +8,8 @@
 //! actor for each one still live, the viewer resumes, and the Agent's
 //! control connection replays the session when it reconnects.
 //!
-//! A device has at most one session. Its row's `expires_at` is the idle
+//! A session is with a device or with a Quick Support guest ([`Remote`]), and
+//! each has at most one. Its row's `expires_at` is the idle
 //! deadline: the viewer's activity moves it forward, and when it passes the
 //! session ends.
 use std::{
@@ -31,14 +32,14 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 
-use super::{LIVENESS, ToAgent, close_frame, send};
+use super::{LIVENESS, close_frame, send};
 use crate::{
     access::Access,
     agents,
-    audit::{self, Actor, Target},
+    audit::{self, Actor},
     db::{self, Executor, tables::RemoteSessions},
     http::{ApiError, AppState},
-    rbac::{self, Permission},
+    rbac,
     secrets::new_token,
     settings,
     time::now_ms,
@@ -47,8 +48,10 @@ use crate::{
 };
 
 mod actor;
+mod remote;
 
 use actor::SessionActor;
+pub use remote::Remote;
 
 /// The largest signaling message a peer may send. SDP offers with many
 /// candidates are a few kilobytes.
@@ -133,7 +136,7 @@ pub enum Refusal {
 #[derive(Debug, Clone)]
 pub struct Identity {
     pub user_id: String,
-    pub device_id: String,
+    pub remote: Remote,
 }
 
 /// A session as stored. The Agent's request is kept exactly as the Agent
@@ -142,7 +145,7 @@ pub struct Identity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Record {
     session_id: String,
-    device_id: String,
+    remote: Remote,
     user_id: String,
     client_token: String,
     idle_timeout_ms: i64,
@@ -162,7 +165,7 @@ impl Record {
         reason: &str,
     ) -> Self {
         Self {
-            device_id: new.device_id.to_owned(),
+            remote: new.remote.clone(),
             user_id: new.user.id.clone(),
             client_token: new_token(),
             idle_timeout_ms: millis(timeouts.idle),
@@ -220,6 +223,7 @@ impl Record {
             idle_disconnect: self.idle_disconnect,
             clear_clipboard_policy: request.clear_clipboard_policy,
             display_border: self.display_border,
+            support_session: matches!(self.remote, Remote::Guest(_)),
             session_id: request.session_id.clone(),
             signaling_token: self.client_token.clone(),
             expires_at_unix_ms: request.expires_at_unix_ms,
@@ -251,9 +255,9 @@ impl Record {
     }
 }
 
-/// Records the session as the device's one session, replacing an expired
+/// Records the session as its computer's one session, replacing an expired
 /// one.
-async fn claim_device(
+async fn claim_remote(
     executor: &mut impl Executor,
     state: &AppState,
     record: &Record,
@@ -261,12 +265,13 @@ async fn claim_device(
     expires_at: i64,
 ) -> Result<(), ApiError> {
     // A session that expired but whose row remains no longer holds the
-    // device.
+    // computer.
+    let column = record.remote.column();
     executor
         .execute(
             &Query::delete()
                 .from_table(RemoteSessions::Table)
-                .and_where(Expr::col(RemoteSessions::DeviceId).eq(record.device_id.as_str()))
+                .and_where(Expr::col(column).eq(record.remote.id()))
                 .and_where(Expr::col(RemoteSessions::ExpiresAt).lte(now))
                 .to_owned(),
         )
@@ -277,7 +282,7 @@ async fn claim_device(
                 .into_table(RemoteSessions::Table)
                 .columns([
                     RemoteSessions::Id,
-                    RemoteSessions::DeviceId,
+                    record.remote.column(),
                     RemoteSessions::UserId,
                     RemoteSessions::RecordEncrypted,
                     RemoteSessions::CreatedAt,
@@ -285,14 +290,14 @@ async fn claim_device(
                 ])
                 .values_panic([
                     record.session_id.as_str().into(),
-                    record.device_id.as_str().into(),
+                    record.remote.id().into(),
                     record.user_id.as_str().into(),
                     record.seal(state).into(),
                     now.into(),
                     expires_at.into(),
                 ])
                 .on_conflict(
-                    OnConflict::column(RemoteSessions::DeviceId)
+                    OnConflict::column(record.remote.column())
                         .do_nothing()
                         .to_owned(),
                 )
@@ -492,7 +497,7 @@ pub struct DeviceSession {
 /// A session to start for a technician.
 #[derive(Debug)]
 pub struct NewSession<'a> {
-    pub device_id: &'a str,
+    pub remote: Remote,
     pub user: &'a User,
     pub start_in_background: bool,
     /// What the technician's roles let the session do on the device.
@@ -630,11 +635,11 @@ impl Sessions {
         })
     }
 
-    /// The device's session, if it has one.
-    pub async fn for_device(
+    /// The device's or guest's session, if it has one.
+    pub async fn with(
         &self,
         state: &AppState,
-        device_id: &str,
+        remote: &Remote,
     ) -> Result<Option<DeviceSession>, ApiError> {
         let row: Option<(String, String)> = state
             .database
@@ -642,7 +647,7 @@ impl Sessions {
                 &Query::select()
                     .columns([RemoteSessions::Id, RemoteSessions::UserId])
                     .from(RemoteSessions::Table)
-                    .and_where(Expr::col(RemoteSessions::DeviceId).eq(device_id))
+                    .and_where(Expr::col(remote.column()).eq(remote.id()))
                     .and_where(Expr::col(RemoteSessions::ExpiresAt).gt(now_ms()))
                     .to_owned(),
             )
@@ -660,26 +665,28 @@ impl Sessions {
             }))
     }
 
-    /// The session request to give the device's Agent when it connects.
-    pub async fn replay(&self, state: &AppState, device_id: &str) -> Option<AgentSessionRequest> {
-        match self.for_device(state, device_id).await {
+    /// The session request to give the device's or guest's Agent when it
+    /// connects.
+    pub async fn replay(&self, state: &AppState, remote: &Remote) -> Option<AgentSessionRequest> {
+        match self.with(state, remote).await {
             Ok(Some(session)) => session.handle.current().await,
             Ok(None) => None,
             Err(_) => {
-                tracing::warn!(device_id, "could not look up the session to replay");
+                tracing::warn!(?remote, "could not look up the session to replay");
                 None
             }
         }
     }
 
-    /// Ends the device's session, if it has one. Returns whether it did.
-    pub async fn end_for_device(
+    /// Ends the device's or guest's session, if it has one. Returns whether
+    /// it did.
+    pub async fn end_with(
         &self,
         state: &AppState,
-        device_id: &str,
+        remote: &Remote,
         reason: &'static str,
     ) -> Result<bool, ApiError> {
-        match self.for_device(state, device_id).await? {
+        match self.with(state, remote).await? {
             Some(session) => {
                 session.handle.expire(reason).await;
                 Ok(true)
@@ -698,9 +705,9 @@ impl Sessions {
         // A place for the request is held before the session claims the
         // device, so one the Agent is too far behind to take now neither
         // replaces the device's session nor is recorded.
-        let place = state
-            .agents
-            .reserve(new.device_id)
+        let place = new
+            .remote
+            .reserve(state)
             .map_err(|unsent| unsent.answer(device_offline()))?;
         let replaced = self.replace_abandoned(state, &new).await?;
         let policy = settings::load(&mut &state.database).await?;
@@ -719,12 +726,12 @@ impl Sessions {
             reason,
         );
         let mut transaction = state.database.begin().await?;
-        claim_device(&mut transaction, state, &record, now, expires_at).await?;
+        claim_remote(&mut transaction, state, &record, now, expires_at).await?;
         audit::record(
             &mut transaction,
             &new.actor,
             "remote.session_create",
-            Target::device(new.device_id),
+            new.remote.audit_target(),
             json!({
                 "session_id": session_id,
                 "start_in_background": new.start_in_background,
@@ -746,13 +753,13 @@ impl Sessions {
             actors.insert(session_id.clone(), entry);
             handle
         };
-        if !place.send(ToAgent::Session(request)) {
+        if !place.start(request) {
             handle.expire("the device went offline").await;
             return Err(device_offline());
         }
         tracing::info!(
             session_id,
-            device_id = new.device_id,
+            remote = ?new.remote,
             "remote session started"
         );
         Ok(bootstrap)
@@ -769,7 +776,7 @@ impl Sessions {
         state: &AppState,
         new: &NewSession<'_>,
     ) -> Result<Option<String>, ApiError> {
-        let Some(old) = self.for_device(state, new.device_id).await? else {
+        let Some(old) = self.with(state, &new.remote).await? else {
             return Ok(None);
         };
         if old.user_id != new.user.id || old.handle.viewer_connected().await {
@@ -888,20 +895,6 @@ pub async fn serve_peer(mut socket: WebSocket, handle: SessionHandle, role: Role
         }
     }
     handle.left(role, peer).await;
-}
-
-/// The permissions a technician needs for a session, whatever it may do
-/// once it runs.
-pub fn required_permissions(start_in_background: bool) -> &'static [Permission] {
-    if start_in_background {
-        &[
-            Permission::SessionsConnect,
-            Permission::SessionsControl,
-            Permission::SessionsConnectBackground,
-        ]
-    } else {
-        &[Permission::SessionsConnect]
-    }
 }
 
 /// What the user's roles grant them, and where.

@@ -28,11 +28,11 @@ use crate::{
     credentials::{self, Credential},
     db::tables::{FileDeliveries, RemoteHandoffs, ScriptRuns},
     http::{ApiError, AppState, JsonBody, client_ip::ClientIp},
-    local_admin,
+    local_admin, quick_support,
     rbac::Permission,
     realtime::sessions::{
-        self, MAX_SIGNAL_BYTES, NewSession, Refusal, Role, SessionHandle, ended,
-        required_permissions, user_access,
+        self, MAX_SIGNAL_BYTES, NewSession, Refusal, Remote, Role, SessionHandle, ended,
+        user_access,
     },
     secrets::token_hash,
     time::now_ms,
@@ -58,7 +58,8 @@ fn unauthenticated() -> ApiError {
 
 #[derive(sqlx::FromRow)]
 struct HandoffRow {
-    device_id: String,
+    device_id: Option<String>,
+    quick_support_id: Option<String>,
     user_id: String,
     start_in_background: bool,
     reason: String,
@@ -79,6 +80,7 @@ pub async fn redeem(
             &Query::select()
                 .columns([
                     RemoteHandoffs::DeviceId,
+                    RemoteHandoffs::QuickSupportId,
                     RemoteHandoffs::UserId,
                     RemoteHandoffs::StartInBackground,
                     RemoteHandoffs::Reason,
@@ -106,9 +108,16 @@ pub async fn redeem(
     }
     transaction.commit().await?;
     let mut database = &state.database;
-    let Some(company_id) = access::device_company(&mut database, &handoff.device_id).await? else {
-        return Err(access::device_not_found());
+    let remote = match (handoff.device_id, handoff.quick_support_id) {
+        (Some(device_id), _) => Remote::Device(device_id),
+        (None, Some(id)) => Remote::Guest(id),
+        (None, None) => return Err(invalid_handoff()),
     };
+    let gone = || match &remote {
+        Remote::Device(_) => access::device_not_found(),
+        Remote::Guest(_) => quick_support::ended(),
+    };
+    let company_id = remote.company(&state).await?.map_err(|_| gone())?;
     let user = users::by_id(&mut database, &handoff.user_id)
         .await?
         .filter(|user| !user.disabled)
@@ -118,7 +127,7 @@ pub async fn redeem(
     // The website checked when it made the handoff; roles may have changed
     // since.
     let access = user_access(&mut database, &user.id).await?;
-    let required = required_permissions(handoff.start_in_background);
+    let required = remote.required_permissions(handoff.start_in_background);
     if let Some(missing) = required
         .iter()
         .find(|permission| !access.holds(**permission))
@@ -133,17 +142,17 @@ pub async fn redeem(
         .iter()
         .all(|permission| access.covers(*permission, company_id.as_deref()))
     {
-        return Err(access::device_not_found());
+        return Err(gone());
     }
     let bootstrap = state
         .sessions
         .create(
             &state,
             NewSession {
-                device_id: &handoff.device_id,
+                grant: remote.grant(&access, company_id.as_deref()),
+                remote,
                 user: &user,
                 start_in_background: handoff.start_in_background,
-                grant: access.session_grant(company_id.as_deref()),
                 reason: &handoff.reason,
                 actor: Actor::user(&user.id, &user.email, Some(ip)),
             },
@@ -300,7 +309,11 @@ pub async fn close(
     {
         return Err(access::device_not_found());
     }
-    let Some(session) = state.sessions.for_device(&state, &device_id).await? else {
+    let Some(session) = state
+        .sessions
+        .with(&state, &Remote::device(&device_id))
+        .await?
+    else {
         return Ok(Json(json!({ "closed": false })));
     };
     if session.user_id != actor.user.id
@@ -327,14 +340,33 @@ pub async fn close(
     Ok(Json(json!({ "closed": true })))
 }
 
-/// The technician of a live session, and its device, from the viewer's
-/// session token. They use the toolbox with their current permissions.
+/// The technician of a live session with a device, and the device, from the
+/// viewer's session token. A Quick Support guest isn't a device, so it has no
+/// scripts, deliveries or stored credentials.
 async fn session_user(
     state: &AppState,
     session_id: &str,
     headers: &HeaderMap,
     ip: std::net::IpAddr,
 ) -> Result<(ToolboxUser, String), ApiError> {
+    match session_identity(state, session_id, headers, ip).await? {
+        (user, Remote::Device(device_id)) => Ok((user, device_id)),
+        (_, Remote::Guest(_)) => Err(ApiError::conflict(
+            "this computer isn't enrolled, so only the remote session itself works on it",
+        )
+        .with_code("quick_support_session")),
+    }
+}
+
+/// The technician of a live session, and the computer it is with, from the
+/// viewer's session token. They use the toolbox with their current
+/// permissions.
+async fn session_identity(
+    state: &AppState,
+    session_id: &str,
+    headers: &HeaderMap,
+    ip: std::net::IpAddr,
+) -> Result<(ToolboxUser, Remote), ApiError> {
     let (handle, token) = session(state, session_id, bearer_token(headers)).await?;
     let identity = handle.identity(token).await?;
     let mut database = &state.database;
@@ -350,7 +382,7 @@ async fn session_user(
             permissions: access.permissions(),
             access,
         },
-        identity.device_id,
+        identity.remote,
     ))
 }
 
@@ -363,7 +395,13 @@ pub async fn session_toolbox(
     Path(session_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<ToolboxListing>, ApiError> {
-    let (user, device_id) = session_user(&state, &session_id, &headers, ip).await?;
+    let (user, remote) = session_identity(&state, &session_id, &headers, ip).await?;
+    let Remote::Device(device_id) = remote else {
+        return Ok(Json(ToolboxListing {
+            scripts: Vec::new(),
+            files: Vec::new(),
+        }));
+    };
     let mut database = &state.database;
     let platform = agents::active_platform(&mut database, &device_id)
         .await?
@@ -583,7 +621,13 @@ pub async fn session_credentials(
     Path(session_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<SessionCredentials>, ApiError> {
-    let (user, device_id) = session_user(&state, &session_id, &headers, ip).await?;
+    let (user, remote) = session_identity(&state, &session_id, &headers, ip).await?;
+    let Remote::Device(device_id) = remote else {
+        return Ok(Json(SessionCredentials {
+            unavailable: Some("Stored credentials are only for enrolled devices.".to_owned()),
+            credentials: Vec::new(),
+        }));
+    };
     let (company_id, unavailable) = passthrough(&state, &user, &device_id).await?;
     if let Some(unavailable) = unavailable {
         return Ok(Json(SessionCredentials {

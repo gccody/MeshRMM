@@ -83,6 +83,9 @@ async fn ask_while_signaling(
                     // policy's timeout still applies; it is shown again once
                     // it can be.
                     tracing::warn!(error = ?error, "the connection approval prompt failed");
+                    if crate::quick_support::active() {
+                        return Ok((Decision::Declined, socket));
+                    }
                     asking = Prompt::Unavailable;
                 }
             },
@@ -109,6 +112,9 @@ async fn ask_while_signaling(
             }
             () = tokio::time::sleep_until(deadline) => {
                 tracing::warn!("the connection approval prompt did not answer in time");
+                if crate::quick_support::active() {
+                    return Ok((Decision::Declined, socket));
+                }
                 return Ok((Decision::TimedOut, socket));
             }
             _ = reconnect.tick(), if socket.is_none() => {
@@ -188,6 +194,9 @@ pub(crate) enum Prompt {
         answer: tokio::task::JoinHandle<Option<Decision>>,
         cancelled: Arc<AtomicBool>,
     },
+    /// The window of a support session, in which only the person at the
+    /// computer can accept: not answering declines.
+    Guest(tokio::sync::oneshot::Receiver<bool>),
     /// The prompt could not be shown.
     Unavailable,
     /// Nobody can be at the console to answer, as at a Windows login screen
@@ -206,6 +215,11 @@ impl Prompt {
 
     /// Starts the prompt, or tells why it can't be shown yet.
     pub(crate) fn try_start(prompt: &ApprovalPrompt, mode: ExecutionMode) -> anyhow::Result<Self> {
+        if crate::quick_support::active() {
+            return Ok(Self::Guest(crate::quick_support::ask(
+                prompt.reason.clone(),
+            )));
+        }
         #[cfg(target_os = "linux")]
         if mode == ExecutionMode::Service && crate::remote::linux::sessions::console_unattended() {
             return Ok(Self::Unattended);
@@ -237,6 +251,10 @@ impl Prompt {
             Self::InProcess { answer, .. } => (&mut *answer)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("the connection approval prompt was cancelled")),
+            Self::Guest(answer) => Ok(match answer.await {
+                Ok(true) => Decision::Accepted,
+                Ok(false) | Err(_) => Decision::Declined,
+            }),
             Self::Unavailable => std::future::pending().await,
             #[cfg(target_os = "linux")]
             Self::Unattended => Ok(Decision::LockedAndIdle),

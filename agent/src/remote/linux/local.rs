@@ -644,8 +644,7 @@ impl LocalInput {
     }
 
     /// Injects the viewer's input through the session's display server
-    /// rather than uinput, for a session whose display server reads no
-    /// uinput device: XTEST on X11, Mutter's remote desktop session on GNOME,
+    /// rather than uinput, where [`super::display::takes_input`]: XTEST on X11, Mutter's remote desktop session on GNOME,
     /// and on other Wayland compositors a virtual keyboard and pointer, or
     /// KWin's fake input (`wayland_input.rs`).
     pub(crate) fn inject_into_display_server(&self) {

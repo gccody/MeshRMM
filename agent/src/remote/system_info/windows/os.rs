@@ -22,7 +22,7 @@ const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 /// `ProductName`.
 const WINDOWS_11_BUILD: u32 = 22000;
 
-pub(super) fn collect(problems: &mut Problems) -> OperatingSystem {
+pub(in crate::remote::system_info) fn collect(problems: &mut Problems) -> OperatingSystem {
     let mut os = OperatingSystem {
         id: "windows".into(),
         name: "Windows".into(),

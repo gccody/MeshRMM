@@ -207,6 +207,13 @@ impl<'a> Target<'a> {
         }
     }
 
+    pub fn quick_support(id: &'a str) -> Self {
+        Self {
+            kind: "quick_support",
+            id,
+        }
+    }
+
     pub fn settings() -> Self {
         Self {
             kind: "settings",

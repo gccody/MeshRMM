@@ -2,10 +2,10 @@
 //! is. XInput 2 raw events name the device each event came from, so events
 //! from the viewer's uinput devices are told apart from the user's own, as
 //! the event tap's tag does on Windows and macOS. In a session offered as
-//! one of its own, such as xrdp's, the viewer's input comes through XTEST
-//! instead, so there XTEST's devices are the viewer's. The X server also tells
-//! where the pointer is, for the display menu's marker. Wayland compositors
-//! tell clients neither.
+//! one of its own, such as xrdp's, and in the support program, the viewer's
+//! input comes through XTEST instead, so there XTEST's devices are the
+//! viewer's. The X server also tells where the pointer is, for the display
+//! menu's marker. Wayland compositors tell clients neither.
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
@@ -150,7 +150,7 @@ fn viewer_device_map(connection: &RustConnection) -> anyhow::Result<HashMap<u16,
         .infos
         .into_iter()
         .map(|device| {
-            let xtest = super::display::offered_session().is_some();
+            let xtest = super::display::takes_input();
             (device.deviceid, is_viewer_device(&device.name, xtest))
         })
         .collect())

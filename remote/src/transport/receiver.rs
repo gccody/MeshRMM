@@ -178,6 +178,9 @@ fn apply_bootstrap_policies(
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert(bootstrap.display_border);
     resume_state
+        .support_session
+        .store(bootstrap.support_session, Ordering::SeqCst);
+    resume_state
         .idle
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -349,7 +352,10 @@ impl SignalingLoop<'_> {
                 .into());
             }
             SignalMessage::AwaitingApproval { remaining_seconds } if !self.offer_received => {
-                launch_status::report(LaunchStatus::AwaitingApproval { remaining_seconds });
+                launch_status::report(LaunchStatus::AwaitingApproval {
+                    remaining_seconds,
+                    refused_unanswered: self.resume_state.support_session.load(Ordering::SeqCst),
+                });
                 // The video deadline starts once the user answers.
                 let now = tokio::time::Instant::now();
                 self.awaiting_approval_since.get_or_insert(now);

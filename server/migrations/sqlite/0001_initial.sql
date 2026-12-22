@@ -38,6 +38,9 @@ CREATE TABLE settings (
   -- Technicians may fill stored credentials into Windows sign-in and UAC
   -- prompts in remote sessions (docs/credential-passthrough.md).
   credential_passthrough INTEGER NOT NULL DEFAULT 0 CHECK (credential_passthrough IN (0, 1)),
+  -- Technicians may help computers that aren't enrolled, through a page and
+  -- endpoints open to anyone (docs/quick-support.md).
+  quick_support INTEGER NOT NULL DEFAULT 0 CHECK (quick_support IN (0, 1)),
   require_two_factor INTEGER NOT NULL DEFAULT 0 CHECK (require_two_factor IN (0, 1)),
   password_min_length INTEGER NOT NULL DEFAULT 12 CHECK (password_min_length BETWEEN 8 AND 128),
   session_lifetime_hours INTEGER NOT NULL DEFAULT 720 CHECK (session_lifetime_hours BETWEEN 1 AND 8760),
@@ -194,6 +197,7 @@ INSERT INTO role_permissions (role_id, permission) VALUES
   ('technician', 'sessions.files_to_device'),
   ('technician', 'sessions.files_from_device'),
   ('technician', 'sessions.connect_background'),
+  ('technician', 'sessions.quick_support'),
   ('technician', 'terminal.connect'),
   ('technician', 'terminal.connect_system'),
   ('technician', 'files.browse'),
@@ -891,30 +895,66 @@ CREATE TABLE deployment_token_enrollments (
 
 CREATE INDEX idx_deployment_token_enrollments_recoverable ON deployment_token_enrollments (recoverable_until);
 
+-- Quick Support: a technician's open support sessions with computers that
+-- aren't enrolled (docs/quick-support.md). A row waits for its code to be
+-- used until `expires_at`; using it clears the code, gives the computer (the
+-- guest) its credential and moves `expires_at` to the longest a support
+-- session may last. A row goes when its support session ends; the audit log
+-- keeps that it happened. What the guest reports about itself is unverified.
+CREATE TABLE quick_support_sessions (
+  id TEXT NOT NULL PRIMARY KEY,
+  code_hash TEXT UNIQUE CHECK (length(code_hash) = 64),
+  created_by_user_id TEXT NOT NULL,
+  company_id TEXT REFERENCES companies (id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  joined_at INTEGER,
+  guest_token_hash TEXT CHECK (length(guest_token_hash) = 64),
+  check_number TEXT,
+  platform TEXT CHECK (platform IN ('windows-x64', 'windows-arm64', 'macos', 'linux')),
+  computer_name TEXT,
+  user_name TEXT,
+  system TEXT,
+  ip TEXT,
+  elevated INTEGER NOT NULL DEFAULT 0 CHECK (elevated IN (0, 1)),
+  -- The user's answer to the offer to enroll the computer.
+  enrollment TEXT CHECK (enrollment IN ('offered', 'accepted', 'declined')),
+  CHECK ((code_hash IS NULL) = (guest_token_hash IS NOT NULL)),
+  CHECK ((joined_at IS NULL) = (guest_token_hash IS NULL))
+);
+
+CREATE INDEX idx_quick_support_sessions_company ON quick_support_sessions (company_id);
+
+-- A handoff is for a device or for a support session's guest.
 CREATE TABLE remote_handoffs (
   token_hash TEXT NOT NULL PRIMARY KEY CHECK (length(token_hash) = 64),
-  device_id TEXT NOT NULL,
+  device_id TEXT,
+  quick_support_id TEXT,
   user_id TEXT NOT NULL,
   start_in_background INTEGER NOT NULL DEFAULT 0 CHECK (start_in_background IN (0, 1)),
   reason TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
-  used_at INTEGER
+  used_at INTEGER,
+  CHECK ((device_id IS NULL) <> (quick_support_id IS NULL))
 );
 
 CREATE INDEX idx_remote_handoffs_expiry ON remote_handoffs (expires_at);
 
 -- Live remote sessions, persisted so a viewer and Agent can resume one after
--- the server restarts. A device has at most one; `expires_at` is its idle
--- deadline, which activity moves forward. The record holds the session's
--- signaling tokens, so it is sealed with the instance key.
+-- the server restarts. Each is with a device or with a support session's
+-- guest, which has at most one; `expires_at` is its idle deadline, which
+-- activity moves forward. The record holds the session's signaling tokens, so
+-- it is sealed with the instance key.
 CREATE TABLE remote_sessions (
   id TEXT NOT NULL PRIMARY KEY,
-  device_id TEXT NOT NULL UNIQUE,
+  device_id TEXT UNIQUE,
+  quick_support_id TEXT UNIQUE,
   user_id TEXT NOT NULL,
   record_encrypted BLOB NOT NULL,
   created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  CHECK ((device_id IS NULL) <> (quick_support_id IS NULL))
 );
 
 CREATE INDEX idx_remote_sessions_user ON remote_sessions (user_id);

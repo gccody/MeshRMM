@@ -1,5 +1,6 @@
 //! Which desktops and RDP sessions exist, and the displays each one has.
 use super::*;
+use crate::quick_support::Desktop;
 
 /// The most RDP sessions offered to the viewer. A terminal server's other
 /// users are left out of the list, which keeps the session poll and the
@@ -43,7 +44,14 @@ pub(super) struct WtsSessions;
 
 impl RdpSessions for WtsSessions {
     fn active(&self, keep: Option<u32>) -> anyhow::Result<Vec<RdpSession>> {
-        active_rdp_sessions(keep)
+        let person = match crate::quick_support::desktop() {
+            None => return active_rdp_sessions(keep),
+            Some(Desktop::Console) => return Ok(Vec::new()),
+            Some(Desktop::Rdp(person)) => person,
+        };
+        let mut sessions = active_rdp_sessions(Some(person))?;
+        sessions.retain(|session| session.id == person);
+        Ok(sessions)
     }
 
     fn client_size(&self, id: u32) -> Option<(u32, u32)> {
@@ -284,8 +292,15 @@ impl DesktopCaptureStreamer {
     /// Every display the viewer can choose: the console's, the background
     /// desktop and the RDP sessions'.
     fn catalog(&self) -> Vec<Display> {
-        let mut displays = self.console_displays.clone();
-        displays.push(background_display());
+        // Of a support session, only the person's.
+        let desktop = crate::quick_support::desktop();
+        let mut displays = Vec::new();
+        if !matches!(desktop, Some(Desktop::Rdp(_))) {
+            displays.extend(self.console_displays.iter().cloned());
+        }
+        if desktop.is_none() {
+            displays.push(background_display());
+        }
         displays.extend(self.rdp.displays().cloned());
         displays
     }

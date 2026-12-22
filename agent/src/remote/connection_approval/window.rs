@@ -33,15 +33,15 @@ const MAX_TEXT_HEIGHT: i32 = 240;
 const TITLE_FONT: i32 = 17;
 const BODY_FONT: i32 = 15;
 const SMALL_FONT: i32 = 13;
-const BACKGROUND: COLORREF = COLORREF(0x00382b21);
-const BORDER: COLORREF = COLORREF(0x0063554b);
-const ACCENT_COLOR: COLORREF = COLORREF(0x00f16663);
-const TITLE_COLOR: COLORREF = COLORREF(0x00ffffff);
-const BODY_COLOR: COLORREF = COLORREF(0x00ebe5e2);
-const MUTED_COLOR: COLORREF = COLORREF(0x00b8a394);
-const PRESSED_ACCENT: COLORREF = COLORREF(0x00e5484f);
-const SECONDARY_BUTTON: COLORREF = COLORREF(0x004a3a2d);
-const PRESSED_SECONDARY: COLORREF = COLORREF(0x005e4b3b);
+pub(crate) const BACKGROUND: COLORREF = COLORREF(0x00382b21);
+pub(crate) const BORDER: COLORREF = COLORREF(0x0063554b);
+pub(crate) const ACCENT_COLOR: COLORREF = COLORREF(0x00f16663);
+pub(crate) const TITLE_COLOR: COLORREF = COLORREF(0x00ffffff);
+pub(crate) const BODY_COLOR: COLORREF = COLORREF(0x00ebe5e2);
+pub(crate) const MUTED_COLOR: COLORREF = COLORREF(0x00b8a394);
+pub(crate) const PRESSED_ACCENT: COLORREF = COLORREF(0x00e5484f);
+pub(crate) const SECONDARY_BUTTON: COLORREF = COLORREF(0x004a3a2d);
+pub(crate) const PRESSED_SECONDARY: COLORREF = COLORREF(0x005e4b3b);
 
 pub struct PromptWindow {
     thread_id: u32,
@@ -198,7 +198,7 @@ fn placement(work: RECT, width: i32, height: i32) -> RECT {
     }
 }
 
-unsafe fn font(height: i32, weight: FONT_WEIGHT) -> HFONT {
+pub(crate) unsafe fn font(height: i32, weight: FONT_WEIGHT) -> HFONT {
     unsafe {
         CreateFontW(
             -height,
@@ -313,7 +313,7 @@ unsafe fn create_window(
 }
 
 /// Measures `text` wrapped to `width` in `font`.
-unsafe fn text_height(dc: HDC, font: HFONT, text: &mut [u16], width: i32) -> i32 {
+pub(crate) unsafe fn text_height(dc: HDC, font: HFONT, text: &mut [u16], width: i32) -> i32 {
     unsafe {
         SelectObject(dc, font.into());
         let mut rect = RECT {

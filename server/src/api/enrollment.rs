@@ -30,7 +30,7 @@ use crate::{
 /// An installer works this long after it is issued, and an interrupted
 /// install can redeem it again until then.
 pub const INSTALLER_TTL_MS: i64 = 30 * MINUTE_MS;
-const PLATFORMS: &[&str] = &["windows-x64", "windows-arm64", "macos", "linux"];
+pub(crate) const PLATFORMS: &[&str] = &["windows-x64", "windows-arm64", "macos", "linux"];
 const MIN_REDEMPTION_KEY_LENGTH: usize = 32;
 const MAX_REDEMPTION_KEY_LENGTH: usize = 128;
 /// The capture settings a new Agent starts with.
@@ -51,9 +51,9 @@ pub struct InstallerRequest {
 /// What the website embeds in the installer it downloads.
 #[derive(Debug, Serialize)]
 pub struct InstallerBootstrap {
-    pub(super) server: String,
-    pub(super) install_token: String,
-    pub(super) expires_at_unix_ms: i64,
+    pub(crate) server: String,
+    pub(crate) install_token: String,
+    pub(crate) expires_at_unix_ms: i64,
 }
 
 /// `POST /v1/agent-installers`: issues an installer token for one device.
@@ -69,27 +69,65 @@ pub async fn create(
             PLATFORMS.join(", ")
         )));
     }
+    let mut transaction = state.database.begin().await?;
+    let company_id = company_for(
+        &actor,
+        &mut transaction,
+        Permission::DevicesEnroll,
+        request.company_id.as_deref(),
+    )
+    .await?;
+    let installer = issue(
+        &state,
+        &mut transaction,
+        &actor.actor(),
+        &actor.user.id,
+        &request.platform,
+        company_id.as_deref(),
+        None,
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok((StatusCode::CREATED, Json(installer)))
+}
+
+/// The company to act in under `permission`, which must exist and be in
+/// reach. Someone limited to some companies acts only in them: what is in no
+/// company is out of their reach.
+pub(super) async fn company_for(
+    actor: &Authorized,
+    executor: &mut impl Executor,
+    permission: Permission,
+    company_id: Option<&str>,
+) -> Result<Option<String>, ApiError> {
+    match company_id {
+        Some(company_id) => {
+            let company_id = companies::ensure_exists(executor, company_id).await?;
+            actor.require_company(permission, &company_id)?;
+            Ok(Some(company_id))
+        }
+        None if !actor.everywhere(permission) => {
+            Err(ApiError::bad_request("choose one of your companies").with_code("company_required"))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Makes an installer token for one device, for a user the caller checked.
+/// `quick_support_id` names the support session whose computer it enrolls.
+pub(crate) async fn issue(
+    state: &AppState,
+    transaction: &mut impl Executor,
+    actor: &Actor,
+    user_id: &str,
+    platform: &str,
+    company_id: Option<&str>,
+    quick_support_id: Option<&str>,
+) -> Result<InstallerBootstrap, ApiError> {
     let id = new_id();
     let token = new_token();
     let now = now_ms();
     let expires_at = now + INSTALLER_TTL_MS;
-    let mut transaction = state.database.begin().await?;
-    let company_id = match &request.company_id {
-        Some(company_id) => Some(companies::ensure_exists(&mut transaction, company_id).await?),
-        None => None,
-    };
-    // Someone limited to some companies enrolls only into them: a device in
-    // no company is out of their reach.
-    match &company_id {
-        Some(company_id) => actor.require_company(Permission::DevicesEnroll, company_id)?,
-        None if !actor.everywhere(Permission::DevicesEnroll) => {
-            return Err(
-                ApiError::bad_request("choose one of your companies for the device")
-                    .with_code("company_required"),
-            );
-        }
-        None => {}
-    }
     transaction
         .execute(
             &Query::insert()
@@ -106,32 +144,32 @@ pub async fn create(
                 .values_panic([
                     id.as_str().into(),
                     token_hash(&token).into(),
-                    actor.user.id.as_str().into(),
-                    request.platform.as_str().into(),
-                    company_id.clone().into(),
+                    user_id.into(),
+                    platform.into(),
+                    company_id.map(str::to_owned).into(),
                     now.into(),
                     expires_at.into(),
                 ])
                 .to_owned(),
         )
         .await?;
+    let mut metadata = json!({ "platform": platform, "company_id": company_id });
+    if let Some(quick_support_id) = quick_support_id {
+        metadata["quick_support_id"] = json!(quick_support_id);
+    }
     audit::record(
-        &mut transaction,
-        &actor.actor(),
+        transaction,
+        actor,
         "agent_installer.issue",
         Target::agent_installer(&id),
-        json!({ "platform": request.platform, "company_id": company_id }),
+        metadata,
     )
     .await?;
-    transaction.commit().await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(InstallerBootstrap {
-            server: state.config.public_origin(),
-            install_token: token,
-            expires_at_unix_ms: expires_at,
-        }),
-    ))
+    Ok(InstallerBootstrap {
+        server: state.config.public_origin(),
+        install_token: token,
+        expires_at_unix_ms: expires_at,
+    })
 }
 
 #[derive(Debug, Deserialize)]

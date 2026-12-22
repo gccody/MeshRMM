@@ -39,6 +39,7 @@ async fn custom_roles_grant_their_permissions() {
                 "sessions.files_to_device",
                 "sessions.files_from_device",
                 "sessions.connect_background",
+                "sessions.quick_support",
                 "terminal.connect",
                 "terminal.connect_system",
                 "scripts.run",
@@ -61,7 +62,7 @@ async fn custom_roles_grant_their_permissions() {
             ])
         );
         let permissions = admin.get("/v1/permissions").await;
-        assert_eq!(permissions.body.as_array().unwrap().len(), 59);
+        assert_eq!(permissions.body.as_array().unwrap().len(), 60);
 
         let invalid = admin
             .post(

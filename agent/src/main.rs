@@ -22,6 +22,8 @@ mod macos_updater;
 mod power;
 #[cfg(windows)]
 mod private_directory;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod quick_support;
 mod remote;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod script_fields;
@@ -69,6 +71,21 @@ fn main() -> anyhow::Result<()> {
     {
         print!("{}", meshrmm_audio::THIRD_PARTY_NOTICES);
         return Ok(());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(result) = quick_support::start() {
+        return result;
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == quick_support::PROGRAM)
+    {
+        return macos_app::run_main_loop(true, || {
+            quick_support::start()
+                .context("the support program is started by the script on the server's page")?
+        });
     }
 
     #[cfg(windows)]

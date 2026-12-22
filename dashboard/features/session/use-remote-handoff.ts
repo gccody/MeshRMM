@@ -10,12 +10,18 @@ type Options = {
   reportError: (message: string | null) => void;
 };
 
+// What a remote session is with: a device, or the computer of a Quick
+// Support session, which isn't one.
+export type RemoteTarget = Pick<Agent, "id" | "name" | "connected"> & { support?: boolean };
+
 // The latest Connect: "opening" until the handoff is created and the page shows
 // (or doesn't show) that the viewer took over.
 export type ViewerLaunch = {
   attempt: number;
   agentId: string;
   agentName: string;
+  // The computer of a Quick Support session, listed on that page.
+  support: boolean;
   background: boolean;
   // Why the technician connected, for the device user's approval prompt.
   reason: string;
@@ -24,10 +30,12 @@ export type ViewerLaunch = {
 
 type Handoff = { handoff_token: string; api_url: string };
 
-// A single-use handoff that starts a remote session on the device, for the
-// native viewer or the browser's.
-export async function requestHandoff(authorizedFetch: AuthorizedFetch, deviceId: string, startInBackground: boolean, reason: string) {
-  const response = await authorizedFetch("/v1/remote/handoffs", jsonBody({ device_id: deviceId, start_in_background: startInBackground, reason }));
+// A single-use handoff that starts a remote session with the computer, for
+// the native viewer or the browser's.
+export async function requestHandoff(authorizedFetch: AuthorizedFetch, target: Pick<RemoteTarget, "id" | "support">, startInBackground: boolean, reason: string) {
+  const response = target.support
+    ? await authorizedFetch(`/v1/quick-support/${encodeURIComponent(target.id)}/handoff`, jsonBody({ reason }))
+    : await authorizedFetch("/v1/remote/handoffs", jsonBody({ device_id: target.id, start_in_background: startInBackground, reason }));
   return expectJson<Handoff>(response, "The remote session could not be started.");
 }
 
@@ -74,16 +82,16 @@ export function useRemoteHandoff({ authorizedFetch, reportError }: Options) {
     cancelWatch.current = null;
   }, []);
 
-  const connect = useCallback(async (agent: Agent, startInBackground = false, reason = "") => {
+  const connect = useCallback(async (agent: RemoteTarget, startInBackground = false, reason = "") => {
     setSessionNotice(null);
     if (!agent.connected) return;
     cancelWatch.current?.();
     cancelWatch.current = null;
     const attempt = ++attempts.current;
-    setLaunch({ attempt, agentId: agent.id, agentName: agent.name, background: startInBackground, reason, phase: "opening" });
+    setLaunch({ attempt, agentId: agent.id, agentName: agent.name, support: agent.support === true, background: startInBackground, reason, phase: "opening" });
     reportError(null);
     try {
-      const handoff = await requestHandoff(authorizedFetch, agent.id, startInBackground, reason);
+      const handoff = await requestHandoff(authorizedFetch, agent, startInBackground, reason);
       if (attempt !== attempts.current) return;
       // Watch first: a viewer that is already running can take focus before
       // assign() returns.
@@ -108,8 +116,8 @@ export function useRemoteHandoff({ authorizedFetch, reportError }: Options) {
   }, []);
 
   // Always a fresh handoff: tokens are single-use and expire after a minute.
-  // `find` looks the device up in the inventory as it is now.
-  const retryLaunch = useCallback((find: (id: string) => Agent | undefined) => {
+  // `find` looks the computer up as it is now.
+  const retryLaunch = useCallback((find: (id: string) => RemoteTarget | undefined) => {
     if (!launch) return;
     const agent = find(launch.agentId);
     if (!agent?.connected) {
