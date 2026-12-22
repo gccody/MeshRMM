@@ -150,3 +150,22 @@ relay_port_max = 24023
 level = "info"
 # "text" or "json".
 format = "text"
+
+# Sends every audit event to more places than the database: files with a line
+# of JSON for each event, and syslog collectors. The website can't change
+# this. Any number of outputs, each with a name of your choosing; see
+# docs/audit-log-export.md.
+# [audit_export.archive]
+# file = "/var/log/meshrmm/audit.jsonl"
+# [audit_export.siem]
+# udp://host:514, tcp://host:514, tls://host:6514, or unix:///dev/log for the
+# local syslog.
+# syslog = "tls://logs.example.com:6514"
+# The certificates that may vouch for the collector's, instead of the
+# operating system's trusted roots.
+# ca_file = "/etc/meshrmm/collector-ca.pem"
+# A client certificate, if the collector asks for one.
+# certificate = "/etc/meshrmm/collector-client.pem"
+# private_key = "/etc/meshrmm/collector-client.key"
+# "octet_counting", or "newline" for collectors that read lines.
+# framing = "octet_counting"

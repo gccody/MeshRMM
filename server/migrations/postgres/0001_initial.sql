@@ -362,11 +362,28 @@ CREATE TABLE audit_events (
   -- the event stays readable after the token is revoked.
   api_token_id TEXT,
   api_token_name TEXT,
-  created_at BIGINT NOT NULL
+  created_at BIGINT NOT NULL,
+  -- The event's place in the exports, counted from 1 without gaps. NULL until
+  -- the exporter numbers it, which it does only once the event is committed:
+  -- transactions don't commit in the order of their events' IDs, so a
+  -- position among the IDs would skip those that commit late.
+  sequence BIGINT
 );
 
 CREATE INDEX idx_audit_events_created ON audit_events (created_at);
 CREATE INDEX idx_audit_events_actor ON audit_events (actor_user_id, created_at);
+CREATE INDEX idx_audit_events_sequence ON audit_events (sequence, created_at, id);
+
+-- How far each output of the audit log (audit_export in server.toml) has got.
+-- Audit events are never purged. Anything that starts to must keep those an
+-- output has yet to deliver.
+CREATE TABLE audit_exports (
+  -- The output's name in server.toml.
+  name TEXT NOT NULL PRIMARY KEY,
+  -- The sequence of the last event it delivered.
+  sequence BIGINT NOT NULL,
+  delivered_at BIGINT NOT NULL
+);
 
 -- The companies devices are sorted into, such as an MSP's customers.
 CREATE TABLE companies (

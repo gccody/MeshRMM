@@ -254,7 +254,7 @@ pub async fn record(
     Ok(())
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Event {
     pub id: String,
     pub actor_user_id: Option<String>,
@@ -284,6 +284,42 @@ struct EventRow {
     created_at: i64,
 }
 
+fn event_columns() -> [AuditEvents; 11] {
+    [
+        AuditEvents::Id,
+        AuditEvents::ActorUserId,
+        AuditEvents::ActorLabel,
+        AuditEvents::Action,
+        AuditEvents::TargetType,
+        AuditEvents::TargetId,
+        AuditEvents::MetadataJson,
+        AuditEvents::Ip,
+        AuditEvents::ApiTokenId,
+        AuditEvents::ApiTokenName,
+        AuditEvents::CreatedAt,
+    ]
+}
+
+impl From<EventRow> for Event {
+    fn from(row: EventRow) -> Self {
+        Self {
+            metadata: serde_json::from_str(&row.metadata_json).unwrap_or(Value::Null),
+            id: row.id,
+            actor_user_id: row.actor_user_id,
+            actor_label: row.actor_label,
+            action: row.action,
+            target_type: row.target_type,
+            target_id: row.target_id,
+            ip: row.ip,
+            api_token: row.api_token_id.map(|id| TokenRef {
+                id,
+                name: row.api_token_name.unwrap_or_default(),
+            }),
+            created_at: row.created_at,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Filter {
     pub actor_user_id: Option<String>,
@@ -304,19 +340,7 @@ pub async fn list(
 ) -> db::Result<Vec<Event>> {
     let mut select = Query::select();
     select
-        .columns([
-            AuditEvents::Id,
-            AuditEvents::ActorUserId,
-            AuditEvents::ActorLabel,
-            AuditEvents::Action,
-            AuditEvents::TargetType,
-            AuditEvents::TargetId,
-            AuditEvents::MetadataJson,
-            AuditEvents::Ip,
-            AuditEvents::ApiTokenId,
-            AuditEvents::ApiTokenName,
-            AuditEvents::CreatedAt,
-        ])
+        .columns(event_columns())
         .from(AuditEvents::Table)
         .order_by(AuditEvents::CreatedAt, Order::Desc)
         .order_by(AuditEvents::Id, Order::Desc)
@@ -356,22 +380,36 @@ pub async fn list(
         );
     }
     let rows: Vec<EventRow> = executor.fetch_all(&select).await?;
+    Ok(rows.into_iter().map(Event::from).collect())
+}
+
+#[derive(sqlx::FromRow)]
+struct NumberedRow {
+    sequence: i64,
+    #[sqlx(flatten)]
+    event: EventRow,
+}
+
+/// The events the exporter numbered after `sequence`, in order, up to `limit`.
+pub async fn numbered_after(
+    executor: &mut impl Executor,
+    sequence: i64,
+    limit: u64,
+) -> db::Result<Vec<(i64, Event)>> {
+    let rows: Vec<NumberedRow> = executor
+        .fetch_all(
+            &Query::select()
+                .column(AuditEvents::Sequence)
+                .columns(event_columns())
+                .from(AuditEvents::Table)
+                .and_where(Expr::col(AuditEvents::Sequence).gt(sequence))
+                .order_by(AuditEvents::Sequence, Order::Asc)
+                .limit(limit)
+                .to_owned(),
+        )
+        .await?;
     Ok(rows
         .into_iter()
-        .map(|row| Event {
-            metadata: serde_json::from_str(&row.metadata_json).unwrap_or(Value::Null),
-            id: row.id,
-            actor_user_id: row.actor_user_id,
-            actor_label: row.actor_label,
-            action: row.action,
-            target_type: row.target_type,
-            target_id: row.target_id,
-            ip: row.ip,
-            api_token: row.api_token_id.map(|id| TokenRef {
-                id,
-                name: row.api_token_name.unwrap_or_default(),
-            }),
-            created_at: row.created_at,
-        })
+        .map(|row| (row.sequence, row.event.into()))
         .collect())
 }

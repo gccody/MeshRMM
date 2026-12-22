@@ -139,6 +139,10 @@ naming the token too: the audit page shows "API token “name”" under the
 user, `GET /v1/audit` gives each event an `api_token` (`{id, name}` or
 `null`), and `GET /v1/audit?api_token_id=<id>` lists what one token did.
 
+To collect the whole audit log, have the server send it to a file or syslog
+rather than poll the API: see [audit log export](audit-log-export.md).
+`GET /v1/audit/exports` says how that is going (`audit.view`).
+
 ### Routes
 
 | Route | |

@@ -139,8 +139,8 @@ Small effort, high payoff.
 - **Script check severity:** exit codes mapped to info, warning or critical,
   and a chart of each check's `value` over time. Tactical RMM has both or
   has them requested. Today any non-zero exit fails (`docs/monitors.md:29`).
-- **Audit log to syslog** or a JSON-lines file. MeshCentral has syslog
-  output; today the log is API only (`docs/api.md:134-140`).
+- ~~**Audit log to syslog** or a JSON-lines file. MeshCentral has syslog
+  output.~~ Done: see [audit log export](audit-log-export.md).
 - **Scheduled server backups:** `VACUUM INTO` or `pg_dump` bundled with the
   instance key, encrypted with a passphrase, to a path or S3, with
   retention, a last-backup status and a `restore` command. MeshCentral has

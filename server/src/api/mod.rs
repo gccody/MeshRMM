@@ -274,6 +274,7 @@ fn administration_routes() -> Router<AppState> {
             ),
         )
         .route("/audit", get(audit_log::list))
+        .route("/audit/exports", get(audit_log::exports))
 }
 
 fn device_routes() -> Router<AppState> {

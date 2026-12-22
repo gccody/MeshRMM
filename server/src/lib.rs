@@ -9,6 +9,7 @@ pub mod api;
 pub mod api_tokens;
 pub mod applications;
 pub mod audit;
+pub mod audit_export;
 pub mod auth;
 pub mod automation;
 pub mod config;
@@ -95,6 +96,7 @@ pub async fn prepare(config: Config) -> anyhow::Result<AppState> {
         schema_version = database.backend().expected_schema_version(),
         "database ready"
     );
+    let audit_exports = audit_export::Exports::new(&config.audit_export)?;
     let agents = AgentHub::default();
     let idle = Duration::from_secs(config.remote.idle_timeout_seconds);
     let maintenance_windows = maintenance_windows::MaintenanceWindows::default();
@@ -120,6 +122,7 @@ pub async fn prepare(config: Config) -> anyhow::Result<AppState> {
         wake: wake::Engine::default(),
         reports: reports::Engine::default(),
         maintenance_windows,
+        audit_exports,
         sessions: Sessions::new(Timeouts::new(idle)),
         terminals: terminals::Terminals::default(),
         files: files::Files::default(),
@@ -189,6 +192,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let rotating = local_admin::spawn(state.clone());
     let reporting = reports::spawn(state.clone());
     let windows = maintenance_windows::spawn(state.clone());
+    let exporting_audit = audit_export::spawn(state.clone());
     let storing_metrics = state.metrics.spawn_writer();
     let handle = Handle::<serve::Endpoint>::new();
     tokio::spawn({
@@ -215,6 +219,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     rotating.abort();
     reporting.abort();
     windows.abort();
+    exporting_audit.abort();
     // Before the database closes, so the finished minutes waiting are kept.
     storing_metrics.stop().await;
     state.turn.stop().await;
@@ -327,6 +332,14 @@ pub async fn check(config: Config) -> anyhow::Result<()> {
             turn.relay_port_max,
             turn.relay_sessions()
         );
+    }
+    for (name, output) in &config.audit_export {
+        let destination = audit_export::Destination::new(output)?;
+        destination
+            .check()
+            .await
+            .with_context(|| format!("audit_export.{name}"))?;
+        println!("audit events will be exported to {destination} ({name})");
     }
     let url = config.database_url();
     if let Some(path) = db::sqlite_path(&url)?

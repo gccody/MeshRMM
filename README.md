@@ -266,6 +266,8 @@ For operators and integrators:
 
 - [Running a MeshRMM server](docs/self-hosting.md)
 - [The API](docs/api.md): API tokens, errors, lists, and examples with curl
+- [Audit log export](docs/audit-log-export.md): sending the audit log to a file
+  or a syslog collector
 - [Releases](docs/releases.md): what a release contains, signatures, and
   how to publish one
 

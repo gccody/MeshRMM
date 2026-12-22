@@ -1061,7 +1061,9 @@ handshake again.
   once it catches up.
 - **Audit** in the website lists sign-ins, account and role changes, setting
   changes, enrollments, remote sessions, script runs and file deliveries,
-  and names the API token when someone acted with one.
+  and names the API token when someone acted with one. The server can also
+  send every event to a file or a syslog collector: see
+  [audit log export](audit-log-export.md).
 - API tokens, session cookies and Agent credentials travel in headers,
   which the server doesn't log, so they never appear in its logs.
 - On `SIGTERM` the server stops taking new connections and gives open

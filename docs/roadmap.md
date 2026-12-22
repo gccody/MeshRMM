@@ -37,8 +37,9 @@ Everything else in the competitor research comes after 1.0.
    ([Q5](competitor-research.md#q5-smaller-items)): exit codes mapped to
    info, warning or critical, instead of any non-zero exit failing. The
    chart of each check's value can wait until after 1.0.
-5. **Audit log export** ([Q5](competitor-research.md#q5-smaller-items)): to
-   syslog or a JSON-lines file, besides the API.
+5. ~~**Audit log export** ([Q5](competitor-research.md#q5-smaller-items)): to
+   syslog or a JSON-lines file, besides the API.~~ Done: see
+   [audit log export](audit-log-export.md).
 6. **Latency breakdown**
    ([Q4](competitor-research.md#q4-latency-breakdown-in-the-diagnostics-overlay)):
    round trip, decode, queue wait, present time and capture-to-present in

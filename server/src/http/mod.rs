@@ -70,6 +70,8 @@ pub struct AppState {
     pub reports: crate::reports::Engine,
     /// The maintenance windows not over yet.
     pub maintenance_windows: crate::maintenance_windows::MaintenanceWindows,
+    /// The audit log's outputs outside the database.
+    pub audit_exports: crate::audit_export::Exports,
     pub sessions: Sessions,
     pub terminals: crate::terminals::Terminals,
     pub files: crate::files::Files,
