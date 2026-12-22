@@ -10,13 +10,17 @@
 //! [`crate::AgentStatusMessage::UpdateProgress`]). An install's
 //! [`UpdateInstallResult`] is posted over HTTPS to
 //! `/v1/agents/{id}/update-runs/{run_id}/result` until the server
-//! acknowledges it.
+//! acknowledges it, and a restart its user postpones is reported on the
+//! control connection ([`crate::AgentStatusMessage::UpdateRestart`]).
 use serde::{Deserialize, Serialize};
 
-use crate::{clean_optional, clean_text};
+use crate::{RestartPostpone, UpdateHolds, clean_optional, clean_text};
 
 /// The most pending updates a scan lists.
 pub const MAX_PENDING_UPDATES: usize = 5_000;
+/// The most packages a scan lists for a patch. More can't be matched by a
+/// rule on the server, but the Agent still keeps blocked ones out.
+pub const MAX_UPDATE_PACKAGES: usize = 500;
 /// The longest identifier an update may have.
 pub const MAX_UPDATE_ID_CHARS: usize = 200;
 /// How long an Agent lets a scan run before giving up on it.
@@ -259,6 +263,19 @@ pub struct PendingUpdate {
     /// `noble-security`, or an advisory such as `ALSA-2025:1234`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The packages a zypper patch upgrades; empty for any other update,
+    /// which is a package itself or has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<UpdatePackage>,
+}
+
+/// A package a patch upgrades.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePackage {
+    /// With its architecture, where the patch says.
+    pub name: String,
+    /// The version it is upgraded to.
+    pub version: String,
 }
 
 impl PendingUpdate {
@@ -276,6 +293,14 @@ impl PendingUpdate {
         self.version = clean_optional(self.version.as_deref());
         self.current_version = clean_optional(self.current_version.as_deref());
         self.source = clean_optional(self.source.as_deref());
+        for package in &mut self.packages {
+            package.name = clean_text(&package.name);
+            package.version = clean_text(&package.version);
+        }
+        self.packages.retain(|package| {
+            !package.name.is_empty() && package.name.chars().count() <= MAX_UPDATE_ID_CHARS
+        });
+        self.packages.truncate(MAX_UPDATE_PACKAGES);
         Some(self)
     }
 }
@@ -377,6 +402,12 @@ pub struct UpdateInstallRequest {
     pub reboot: RebootBehavior,
     /// How long the signed-in user is warned before a restart.
     pub reboot_delay_minutes: u32,
+    /// How often and for how long that user may postpone it.
+    #[serde(default, skip_serializing_if = "RestartPostpone::is_none")]
+    pub postpone: RestartPostpone,
+    /// What it leaves alone among the updates it covers.
+    #[serde(default, skip_serializing_if = "UpdateHolds::is_none")]
+    pub holds: UpdateHolds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -384,6 +415,9 @@ pub struct UpdateInstallRequest {
 pub enum UpdateItemOutcome {
     Installed,
     Failed,
+    /// Left alone: it is blocked, hasn't been out for long enough, or needs
+    /// an update that is held back. The item's error says which.
+    Held,
 }
 
 impl UpdateItemOutcome {
@@ -391,6 +425,7 @@ impl UpdateItemOutcome {
         match self {
             Self::Installed => "installed",
             Self::Failed => "failed",
+            Self::Held => "held",
         }
     }
 
@@ -398,6 +433,7 @@ impl UpdateItemOutcome {
         match text {
             "installed" => Some(Self::Installed),
             "failed" => Some(Self::Failed),
+            "held" => Some(Self::Held),
             _ => None,
         }
     }
@@ -422,7 +458,8 @@ pub struct UpdateInstallItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateInstallStatus {
-    /// Every chosen update installed, or none was pending.
+    /// Every chosen update that wasn't held back installed, or there was
+    /// none.
     Succeeded,
     /// Some installed and some failed.
     Partial,
@@ -441,16 +478,14 @@ impl UpdateInstallStatus {
 
     /// The status of an install whose updates went as `items` did.
     pub fn of(items: &[UpdateInstallItem]) -> Self {
-        let failed = items
-            .iter()
-            .filter(|item| item.outcome == UpdateItemOutcome::Failed)
-            .count();
-        if failed == 0 {
-            Self::Succeeded
-        } else if failed == items.len() {
-            Self::Failed
-        } else {
-            Self::Partial
+        let any = |outcome| items.iter().any(|item| item.outcome == outcome);
+        match (
+            any(UpdateItemOutcome::Failed),
+            any(UpdateItemOutcome::Installed),
+        ) {
+            (false, _) => Self::Succeeded,
+            (true, false) => Self::Failed,
+            (true, true) => Self::Partial,
         }
     }
 }
@@ -522,6 +557,7 @@ mod tests {
             reboot_required: false,
             released_at_unix_ms: None,
             source: None,
+            packages: Vec::new(),
         }
     }
 
@@ -623,8 +659,16 @@ mod tests {
             UpdateInstallStatus::Partial
         );
         assert_eq!(
-            UpdateInstallStatus::of(&[item(UpdateItemOutcome::Failed)]),
+            UpdateInstallStatus::of(&[
+                item(UpdateItemOutcome::Held),
+                item(UpdateItemOutcome::Failed)
+            ]),
             UpdateInstallStatus::Failed
+        );
+        assert_eq!(
+            UpdateInstallStatus::of(&[item(UpdateItemOutcome::Held)]),
+            UpdateInstallStatus::Succeeded,
+            "leaving a held update alone is what was asked"
         );
     }
 }

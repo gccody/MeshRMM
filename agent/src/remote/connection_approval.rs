@@ -4,6 +4,9 @@
 //! desktop. Nobody answering accepts the connection when the policy's time is
 //! up, and a computer that has been sitting idle at the lock screen accepts at
 //! once, since nobody is there to answer.
+//!
+//! The same prompt asks whether to restart now or later after updates (see
+//! [`Question`]), for `updates::restart`.
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -22,6 +25,8 @@ pub(crate) use crate::remote::macos::approval::ask;
 #[cfg(windows)]
 pub use prompt::ask;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) use signaling::Prompt;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use signaling::obtain;
 
 /// The last session whose connection was answered, and whether it was
@@ -29,9 +34,88 @@ pub use signaling::obtain;
 /// must not ask the user again, and a declined session stays declined.
 static ANSWERED: Mutex<Option<(RemoteSessionId, bool)>> = Mutex::new(None);
 
+/// What a prompt asks the user. [`Decision::Accepted`] is the first button's
+/// answer and [`Decision::Declined`] the second's.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Question {
+    /// Accept or deny a connection.
+    Connection,
+    /// Restart now, or postpone it, as the second button says.
+    Restart { postpone: String },
+}
+
+impl Question {
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::Connection => "Remote connection request",
+            Self::Restart { .. } => "Restart to finish updates",
+        }
+    }
+
+    pub fn accept(&self) -> &'static str {
+        match self {
+            Self::Connection => "Accept",
+            Self::Restart { .. } => "Restart now",
+        }
+    }
+
+    pub fn decline(&self) -> &str {
+        match self {
+            Self::Connection => "Deny",
+            Self::Restart { postpone } => postpone,
+        }
+    }
+
+    /// The buttons' width, in points at 96 DPI.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn button_width(&self) -> u16 {
+        match self {
+            Self::Connection => 92,
+            Self::Restart { .. } => 150,
+        }
+    }
+
+    /// Whether it comes to the front as a window the user opened does.
+    /// Asking about a restart doesn't, so that what the user is typing
+    /// doesn't answer it.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn takes_focus(&self) -> bool {
+        *self == Self::Connection
+    }
+
+    /// The answer when the prompt can't be shown: none about a connection,
+    /// which the policy answers in time, but a restart's countdown is then
+    /// the operating system's to show, at once.
+    pub fn unshown(&self) -> Option<Decision> {
+        (*self != Self::Connection).then_some(Decision::TimedOut)
+    }
+
+    /// What happens on its own when the time is up, in words.
+    pub fn countdown(&self, timeout: Duration, elapsed: Duration) -> String {
+        let seconds = remaining_seconds(timeout, elapsed);
+        match self {
+            Self::Connection => format!(
+                "Accepts automatically in {seconds} second{}.",
+                if seconds == 1 { "" } else { "s" }
+            ),
+            Self::Restart { .. } if seconds > 60 => {
+                format!(
+                    "Restarts automatically in {} minutes.",
+                    seconds.div_ceil(60)
+                )
+            }
+            Self::Restart { .. } => format!(
+                "Restarts automatically in {seconds} second{}.",
+                if seconds == 1 { "" } else { "s" }
+            ),
+        }
+    }
+}
+
 /// What the prompt shows and when it answers for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalPrompt {
+    pub question: Question,
     pub text: String,
     /// The technician's reason, or empty.
     pub reason: String,
@@ -61,6 +145,7 @@ impl ConnectionApproval {
         Some(Self {
             session_id: request.session_id.clone(),
             prompt: ApprovalPrompt {
+                question: Question::Connection,
                 text: meshrmm_protocol::render_connection_approval_message(
                     &policy.message,
                     &request.viewer_name,
@@ -300,6 +385,7 @@ mod tests {
 
     fn prompt(timeout: u64, lock_idle: u64) -> ApprovalPrompt {
         ApprovalPrompt {
+            question: Question::Connection,
             text: String::new(),
             reason: String::new(),
             timeout: Duration::from_secs(timeout),
@@ -316,6 +402,7 @@ mod tests {
         assert_eq!(
             approval.prompt(),
             &ApprovalPrompt {
+                question: Question::Connection,
                 text: "Zoë 王 asks\nOK?".into(),
                 reason: "Printer queue\nticket 42".into(),
                 timeout: Duration::from_secs(30),
@@ -417,6 +504,40 @@ mod tests {
         assert_eq!(remaining_seconds(timeout, Duration::from_millis(100)), 30);
         assert_eq!(remaining_seconds(timeout, Duration::from_millis(29_001)), 1);
         assert_eq!(remaining_seconds(timeout, Duration::from_secs(31)), 0);
+    }
+
+    #[test]
+    fn each_question_has_its_own_words() {
+        let connection = Question::Connection;
+        let restart = Question::Restart {
+            postpone: "Postpone 1 hour".into(),
+        };
+        assert_eq!(
+            (connection.accept(), connection.decline()),
+            ("Accept", "Deny")
+        );
+        assert_eq!(
+            (restart.accept(), restart.decline()),
+            ("Restart now", "Postpone 1 hour")
+        );
+        assert!(connection.takes_focus() && !restart.takes_focus());
+        assert_eq!(connection.unshown(), None);
+        assert_eq!(restart.unshown(), Some(Decision::TimedOut));
+        let hour = Duration::from_secs(3600);
+        let left = |seconds| hour - Duration::from_secs(seconds);
+        assert_eq!(
+            connection.countdown(hour, left(1)),
+            "Accepts automatically in 1 second."
+        );
+        for (seconds, expected) in [
+            (3600, "Restarts automatically in 60 minutes."),
+            (601, "Restarts automatically in 11 minutes."),
+            (61, "Restarts automatically in 2 minutes."),
+            (60, "Restarts automatically in 60 seconds."),
+            (1, "Restarts automatically in 1 second."),
+        ] {
+            assert_eq!(restart.countdown(hour, left(seconds)), expected);
+        }
     }
 
     #[test]

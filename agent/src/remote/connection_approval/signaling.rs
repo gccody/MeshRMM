@@ -179,7 +179,7 @@ async fn report_declined(socket: Option<SignalingConnection>, signal_url: &Url, 
 
 /// Where the prompt runs: a helper on the console for the service, or this
 /// process in console mode.
-enum Prompt {
+pub(crate) enum Prompt {
     #[cfg(windows)]
     Helper(crate::remote::capture_helper::ApprovalHelper),
     #[cfg(unix)]
@@ -205,7 +205,7 @@ impl Prompt {
     }
 
     /// Starts the prompt, or tells why it can't be shown yet.
-    fn try_start(prompt: &ApprovalPrompt, mode: ExecutionMode) -> anyhow::Result<Self> {
+    pub(crate) fn try_start(prompt: &ApprovalPrompt, mode: ExecutionMode) -> anyhow::Result<Self> {
         #[cfg(target_os = "linux")]
         if mode == ExecutionMode::Service && crate::remote::linux::sessions::console_unattended() {
             return Ok(Self::Unattended);
@@ -231,7 +231,7 @@ impl Prompt {
         })
     }
 
-    async fn answer(&mut self) -> anyhow::Result<Decision> {
+    pub(crate) async fn answer(&mut self) -> anyhow::Result<Decision> {
         match self {
             Self::Helper(helper) => helper.answer().await,
             Self::InProcess { answer, .. } => (&mut *answer)

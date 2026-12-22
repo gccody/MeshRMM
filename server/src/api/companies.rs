@@ -23,6 +23,7 @@ use crate::{
     http::{ApiError, AppState, JsonBody},
     rbac::Permission,
     time::now_ms,
+    updates::rules,
     users::new_id,
 };
 
@@ -307,6 +308,7 @@ pub async fn delete(
     // Roles limited to it no longer reach its devices, so open terminals and
     // sessions check their user's access again.
     state.presence.recheck_access();
+    rules::reapply(&state, Some(devices.into_iter().map(|(id,)| id).collect())).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -380,6 +382,7 @@ pub async fn assign(
     // Who may reach the device changed, so open terminals and sessions on it
     // check their user's access again.
     state.presence.recheck_access();
+    rules::reapply(&state, Some(vec![id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

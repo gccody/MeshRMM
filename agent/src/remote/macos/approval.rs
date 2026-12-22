@@ -19,11 +19,8 @@ use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
 
 use super::on_main;
-use crate::remote::connection_approval::{
-    ApprovalPrompt, Decision, automatic_decision, remaining_seconds,
-};
+use crate::remote::connection_approval::{ApprovalPrompt, Decision, Question, automatic_decision};
 
-const TITLE: &str = "Remote connection request";
 const WIDTH: f64 = 420.0;
 const PADDING: f64 = 20.0;
 const POLL: Duration = Duration::from_millis(250);
@@ -44,6 +41,11 @@ pub(crate) fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Opti
             |error| tracing::warn!(%error, "could not show the connection approval prompt"),
         )
         .ok();
+    if window.is_none()
+        && let Some(decision) = prompt.question.unshown()
+    {
+        return Some(decision);
+    }
     let answer = loop {
         if let Ok(decision) = answers.recv_timeout(POLL) {
             break Some(decision);
@@ -100,6 +102,7 @@ struct TargetIvars {
     answers: mpsc::Sender<Decision>,
     answered: Cell<bool>,
     countdown: Retained<NSTextField>,
+    question: Question,
     timeout: Duration,
     deadline: Instant,
 }
@@ -129,7 +132,7 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _timer: Option<&AnyObject>) {
             let ivars = self.ivars();
-            ivars.countdown.setStringValue(&NSString::from_str(&countdown(ivars.timeout, ivars.deadline)));
+            ivars.countdown.setStringValue(&NSString::from_str(&countdown(&ivars.question, ivars.timeout, ivars.deadline)));
         }
     }
 );
@@ -142,13 +145,9 @@ impl PromptTarget {
     }
 }
 
-fn countdown(timeout: Duration, deadline: Instant) -> String {
+fn countdown(question: &Question, timeout: Duration, deadline: Instant) -> String {
     let elapsed = timeout.saturating_sub(deadline.saturating_duration_since(Instant::now()));
-    let seconds = remaining_seconds(timeout, elapsed);
-    format!(
-        "Accepts automatically in {seconds} second{}.",
-        if seconds == 1 { "" } else { "s" }
-    )
+    question.countdown(timeout, elapsed)
 }
 
 /// The prompt's main-thread objects, as a raw ID the asking thread can hold.
@@ -208,7 +207,7 @@ fn show(
     let buttons = 32.0;
     let height =
         PADDING * 2.0 + rows.iter().map(|(_, height)| height + 8.0).sum::<f64>() + buttons + 8.0;
-    let panel = create_panel(mtm, height);
+    let panel = create_panel(mtm, height, prompt.question.title());
     let content = panel
         .contentView()
         .ok_or_else(|| anyhow::anyhow!("the prompt has no content view"))?;
@@ -226,12 +225,13 @@ fn show(
         answers,
         answered: Cell::new(false),
         countdown: countdown_label,
+        question: prompt.question.clone(),
         timeout: prompt.timeout,
         deadline,
     });
     // SAFETY: NSObject's init is always valid.
     let target: Retained<PromptTarget> = unsafe { msg_send![super(target), init] };
-    add_buttons(mtm, &content, &target, buttons);
+    add_buttons(mtm, &content, &target, &prompt.question, buttons);
     // SAFETY: the target and selector are valid for the timer's life.
     let timer = unsafe {
         NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -242,8 +242,12 @@ fn show(
             true,
         )
     };
-    NSApplication::sharedApplication(mtm).activate();
-    panel.makeKeyAndOrderFront(None);
+    if prompt.question.takes_focus() {
+        NSApplication::sharedApplication(mtm).activate();
+        panel.makeKeyAndOrderFront(None);
+    } else {
+        panel.orderFrontRegardless();
+    }
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     SHOWN.with(|shown| {
         shown.borrow_mut().push((
@@ -268,7 +272,7 @@ fn labels(
     let white = NSColor::whiteColor();
     let body = NSColor::colorWithSRGBRed_green_blue_alpha(0.886, 0.898, 0.922, 1.0);
     let muted = NSColor::colorWithSRGBRed_green_blue_alpha(0.580, 0.639, 0.722, 1.0);
-    let title = text(mtm, TITLE, 17.0, true, &white);
+    let title = text(mtm, prompt.question.title(), 17.0, true, &white);
     let message = text(mtm, &prompt.text, 14.0, false, &body);
     let reason = (!prompt.reason.is_empty()).then(|| {
         text(
@@ -281,7 +285,7 @@ fn labels(
     });
     let countdown_label = text(
         mtm,
-        &countdown(prompt.timeout, deadline),
+        &countdown(&prompt.question, prompt.timeout, deadline),
         12.0,
         false,
         &muted,
@@ -298,7 +302,7 @@ fn labels(
 
 /// A titled panel of `height`, centered on the main screen above other windows
 /// and on every Space.
-fn create_panel(mtm: MainThreadMarker, height: f64) -> Retained<NSPanel> {
+fn create_panel(mtm: MainThreadMarker, height: f64, title: &str) -> Retained<NSPanel> {
     let visible = NSScreen::mainScreen(mtm)
         .map(|screen| screen.visibleFrame())
         .unwrap_or(NSRect::new(NSPoint::ZERO, NSSize::new(1280.0, 800.0)));
@@ -318,7 +322,7 @@ fn create_panel(mtm: MainThreadMarker, height: f64) -> Retained<NSPanel> {
     );
     // SAFETY: the panel outlives no Rust reference to it.
     unsafe { panel.setReleasedWhenClosed(false) };
-    panel.setTitle(&NSString::from_str(TITLE));
+    panel.setTitle(&NSString::from_str(title));
     // The panel shows its title itself, on the same background.
     panel.setTitleVisibility(objc2_app_kit::NSWindowTitleVisibility::Hidden);
     panel.setTitlebarAppearsTransparent(true);
@@ -334,32 +338,42 @@ fn create_panel(mtm: MainThreadMarker, height: f64) -> Retained<NSPanel> {
     panel
 }
 
-fn add_buttons(mtm: MainThreadMarker, content: &NSView, target: &PromptTarget, height: f64) {
+fn add_buttons(
+    mtm: MainThreadMarker,
+    content: &NSView,
+    target: &PromptTarget,
+    question: &Question,
+    height: f64,
+) {
+    let width = f64::from(question.button_width());
     // SAFETY: the target outlives the buttons' use of it.
     let (accept, deny) = unsafe {
         (
             NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("Accept"),
+                &NSString::from_str(question.accept()),
                 Some(target),
                 Some(sel!(accept:)),
                 mtm,
             ),
             NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("Deny"),
+                &NSString::from_str(question.decline()),
                 Some(target),
                 Some(sel!(deny:)),
                 mtm,
             ),
         )
     };
-    accept.setKeyEquivalent(&NSString::from_str("\r"));
+    // Return answers only the prompt that has the focus from the start.
+    if question.takes_focus() {
+        accept.setKeyEquivalent(&NSString::from_str("\r"));
+    }
     accept.setFrame(NSRect::new(
-        NSPoint::new(WIDTH - PADDING - 92.0, PADDING),
-        NSSize::new(92.0, height),
+        NSPoint::new(WIDTH - PADDING - width, PADDING),
+        NSSize::new(width, height),
     ));
     deny.setFrame(NSRect::new(
-        NSPoint::new(WIDTH - PADDING - 2.0 * 92.0 - 8.0, PADDING),
-        NSSize::new(92.0, height),
+        NSPoint::new(WIDTH - PADDING - 2.0 * width - 8.0, PADDING),
+        NSSize::new(width, height),
     ));
     content.addSubview(&accept);
     content.addSubview(&deny);
@@ -373,11 +387,19 @@ mod tests {
     fn counts_down_whole_seconds() {
         let timeout = Duration::from_secs(30);
         assert_eq!(
-            countdown(timeout, Instant::now() + Duration::from_millis(29_500)),
+            countdown(
+                &Question::Connection,
+                timeout,
+                Instant::now() + Duration::from_millis(29_500)
+            ),
             "Accepts automatically in 30 seconds."
         );
         assert_eq!(
-            countdown(timeout, Instant::now() + Duration::from_millis(500)),
+            countdown(
+                &Question::Connection,
+                timeout,
+                Instant::now() + Duration::from_millis(500)
+            ),
             "Accepts automatically in 1 second."
         );
     }

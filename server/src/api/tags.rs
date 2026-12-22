@@ -24,6 +24,7 @@ use crate::{
     rbac::Permission,
     tags::{self, Color, MAX_NAME_LENGTH, MAX_TAGS_PER_DEVICE, Tag},
     time::now_ms,
+    updates::rules,
     users::new_id,
 };
 
@@ -36,9 +37,10 @@ pub struct TagView {
     tag: Tag,
     /// Enrolled devices with the tag.
     device_count: i64,
-    /// Automation policies and alert rules that target it.
+    /// Automation policies, alert rules and update rules that target it.
     policy_count: i64,
     rule_count: i64,
+    update_rule_count: i64,
 }
 
 /// How many rows of `table` name each tag; for device tags, only those of
@@ -75,12 +77,14 @@ async fn views(
     let devices = counts(executor, "device_tags", within).await?;
     let policies = counts(executor, "automation_policy_tags", &CompanySet::All).await?;
     let rules = counts(executor, "alert_rule_tags", &CompanySet::All).await?;
+    let update_rules = counts(executor, "update_rule_tags", &CompanySet::All).await?;
     Ok(tags
         .into_iter()
         .map(|tag| TagView {
             device_count: devices.get(&tag.id).copied().unwrap_or_default(),
             policy_count: policies.get(&tag.id).copied().unwrap_or_default(),
             rule_count: rules.get(&tag.id).copied().unwrap_or_default(),
+            update_rule_count: update_rules.get(&tag.id).copied().unwrap_or_default(),
             tag,
         })
         .collect())
@@ -208,6 +212,7 @@ pub async fn create(
             device_count: 0,
             policy_count: 0,
             rule_count: 0,
+            update_rule_count: 0,
         }),
     ))
 }
@@ -318,6 +323,7 @@ pub async fn delete(
         state.presence.refresh(device_id).await;
     }
     state.presence.refresh_tag(&id).await;
+    rules::reapply(&state, Some(devices.into_iter().map(|(id,)| id).collect())).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -492,7 +498,7 @@ pub async fn change(
     for device_id in &changed {
         state.presence.refresh(device_id).await;
     }
-    Ok(Json(DeviceTagResult {
-        changed: changed.len(),
-    }))
+    let count = changed.len();
+    rules::reapply(&state, Some(changed)).await;
+    Ok(Json(DeviceTagResult { changed: count }))
 }

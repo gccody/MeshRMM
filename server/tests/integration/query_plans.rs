@@ -725,6 +725,11 @@ const PURGE_INDEXES: &[(&str, &str, &[&str])] = &[
         &["idx_update_runs_created"],
     ),
     (
+        "seen_updates",
+        "the purge of updates no device reports anymore",
+        &["idx_seen_updates_last_seen"],
+    ),
+    (
         "wake_requests",
         "the purge of old wake requests",
         &["idx_wake_requests_created"],

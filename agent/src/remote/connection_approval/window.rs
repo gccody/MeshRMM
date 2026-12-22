@@ -2,7 +2,8 @@
 //! area, above other windows, with the message, the technician's reason, a
 //! countdown and Accept and Deny buttons. It does not take focus when it
 //! opens, so typing elsewhere cannot answer it; once clicked, Tab, Enter,
-//! Space and Escape work. Closing it denies the connection.
+//! Space and Escape work. Closing it denies the connection; a prompt about a
+//! restart ignores it and stays until it's answered or the time is up.
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -15,11 +16,10 @@ use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
-use super::{ApprovalPrompt, Decision, remaining_seconds};
+use super::{ApprovalPrompt, Decision, Question};
 
-const TITLE: &str = "Remote connection request";
 const ACCEPT_ID: usize = 100;
 const DENY_ID: usize = 101;
 const COUNTDOWN_TIMER: usize = 1;
@@ -28,7 +28,6 @@ const WIDTH: i32 = 420;
 const PADDING: i32 = 20;
 const ACCENT: i32 = 4;
 const GAP: i32 = 8;
-const BUTTON_WIDTH: i32 = 92;
 const BUTTON_HEIGHT: i32 = 32;
 const MAX_TEXT_HEIGHT: i32 = 240;
 const TITLE_FONT: i32 = 17;
@@ -133,6 +132,7 @@ unsafe fn run_messages(window: HWND) {
 }
 
 struct State {
+    question: Question,
     title: Vec<u16>,
     text: Vec<u16>,
     reason: Option<Vec<u16>>,
@@ -160,13 +160,17 @@ impl State {
         let elapsed = self
             .timeout
             .saturating_sub(self.deadline.saturating_duration_since(Instant::now()));
-        let seconds = remaining_seconds(self.timeout, elapsed);
-        format!(
-            "Accepts automatically in {seconds} second{}.",
-            if seconds == 1 { "" } else { "s" }
-        )
-        .encode_utf16()
-        .collect()
+        self.question
+            .countdown(self.timeout, elapsed)
+            .encode_utf16()
+            .collect()
+    }
+
+    /// The user closed the prompt, or pressed Escape.
+    fn close(&mut self, window: HWND) {
+        if self.question == Question::Connection {
+            self.answer(window, Decision::Declined);
+        }
     }
 
     /// Sends the user's answer once, then closes the prompt.
@@ -234,7 +238,7 @@ unsafe fn create_window(
         let window = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_CONTROLPARENT,
             class,
-            w!("MeshRMM remote connection request"),
+            &HSTRING::from(format!("MeshRMM: {}", prompt.question.title())),
             WS_POPUP | WS_CLIPCHILDREN,
             0,
             0,
@@ -245,11 +249,11 @@ unsafe fn create_window(
             Some(instance.into()),
             None,
         )?;
-        let button = |label: PCWSTR, id: usize| {
+        let button = |label: &str, id: usize| {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("BUTTON"),
-                label,
+                &HSTRING::from(label),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
                 0,
                 0,
@@ -262,8 +266,9 @@ unsafe fn create_window(
                 None,
             )
         };
-        let buttons = button(w!("Deny"), DENY_ID)
-            .and_then(|deny| button(w!("Accept"), ACCEPT_ID).map(|accept| (accept, deny)));
+        let buttons = button(prompt.question.decline(), DENY_ID).and_then(|deny| {
+            button(prompt.question.accept(), ACCEPT_ID).map(|accept| (accept, deny))
+        });
         let (accept, deny) = match buttons {
             Ok(buttons) => buttons,
             Err(error) => {
@@ -274,7 +279,8 @@ unsafe fn create_window(
         // Unaware processes get 96 and are scaled by Windows.
         let dpi = GetDpiForSystem().max(96) as i32;
         let state = Box::new(State {
-            title: TITLE.encode_utf16().collect(),
+            title: prompt.question.title().encode_utf16().collect(),
+            question: prompt.question.clone(),
             text: prompt.text.encode_utf16().collect(),
             reason: (!prompt.reason.is_empty()).then(|| {
                 format!("Reason: {}", prompt.reason)
@@ -335,10 +341,11 @@ unsafe fn place(window: HWND) -> windows::core::Result<()> {
             Some((&mut work as *mut RECT).cast()),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )?;
+        let button_width = i32::from(state.question.button_width());
         let width = state
             .px(WIDTH)
             .min(work.right - work.left)
-            .max(state.px(PADDING * 3 + ACCENT + BUTTON_WIDTH * 2));
+            .max(state.px(PADDING * 3 + ACCENT + button_width * 2));
         let text_width = width - state.px(ACCENT + 2 * PADDING);
         let max_text = state.px(MAX_TEXT_HEIGHT).min((work.bottom - work.top) / 3);
         let dc = GetDC(Some(window));
@@ -369,15 +376,15 @@ unsafe fn place(window: HWND) -> windows::core::Result<()> {
             + state.countdown_height;
         let rect = placement(work, width, height);
         let button_top = height - state.px(PADDING + BUTTON_HEIGHT);
-        let accept_left = width - state.px(PADDING + BUTTON_WIDTH);
-        let deny_left = accept_left - state.px(GAP + BUTTON_WIDTH);
+        let accept_left = width - state.px(PADDING + button_width);
+        let deny_left = accept_left - state.px(GAP + button_width);
         for (button, left) in [(state.deny, deny_left), (state.accept, accept_left)] {
             SetWindowPos(
                 button,
                 None,
                 left,
                 button_top,
-                state.px(BUTTON_WIDTH),
+                state.px(button_width),
                 state.px(BUTTON_HEIGHT),
                 SWP_NOZORDER | SWP_NOACTIVATE,
             )?;
@@ -498,9 +505,12 @@ unsafe fn draw_button(state: &State, item: &DRAWITEMSTRUCT) {
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, TITLE_COLOR);
         let old = SelectObject(dc, state.body_font.into());
-        let mut label: Vec<u16> = if accept { "Accept" } else { "Deny" }
-            .encode_utf16()
-            .collect();
+        let label = if accept {
+            state.question.accept()
+        } else {
+            state.question.decline()
+        };
+        let mut label: Vec<u16> = label.encode_utf16().collect();
         let mut rect = item.rcItem;
         DrawTextW(
             dc,
@@ -538,13 +548,13 @@ unsafe extern "system" fn window_proc(
                     (ACCEPT_ID, BN_CLICKED) => (*state).answer(window, Decision::Accepted),
                     (DENY_ID, BN_CLICKED) => (*state).answer(window, Decision::Declined),
                     // Escape.
-                    (2, _) => (*state).answer(window, Decision::Declined),
+                    (2, _) => (*state).close(window),
                     _ => {}
                 }
                 LRESULT(0)
             }
             WM_CLOSE if !state.is_null() => {
-                (*state).answer(window, Decision::Declined);
+                (*state).close(window);
                 LRESULT(0)
             }
             WM_DRAWITEM if !state.is_null() => {
@@ -587,6 +597,7 @@ mod tests {
 
     fn prompt(reason: &str) -> ApprovalPrompt {
         ApprovalPrompt {
+            question: Question::Connection,
             text: "Ada Lovelace would like to connect.".into(),
             reason: reason.into(),
             timeout: Duration::from_secs(30),
@@ -732,6 +743,43 @@ mod tests {
         }
         assert_eq!(
             closed.answer(Duration::from_secs(2)),
+            Some(Decision::Declined)
+        );
+    }
+
+    #[test]
+    fn a_restart_prompt_stays_until_a_button_answers_it() {
+        let prompt = ApprovalPrompt {
+            question: Question::Restart {
+                postpone: "Postpone 1 hour".into(),
+            },
+            ..prompt("")
+        };
+        let prompt = PromptWindow::show(&prompt, Instant::now() + prompt.timeout).unwrap();
+        let window = HWND(prompt.window as *mut _);
+        let mut label = [0u16; 32];
+        let length = unsafe { GetWindowTextW(button(window, DENY_ID), &mut label) } as usize;
+        assert_eq!(
+            String::from_utf16_lossy(&label[..length]),
+            "Postpone 1 hour"
+        );
+        unsafe {
+            PostMessageW(Some(window), WM_COMMAND, WPARAM(2), LPARAM(0)).unwrap();
+            PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+        }
+        assert_eq!(prompt.answer(Duration::from_millis(300)), None);
+        assert!(visible(window));
+        unsafe {
+            PostMessageW(
+                Some(window),
+                WM_COMMAND,
+                WPARAM(DENY_ID | ((BN_CLICKED as usize) << 16)),
+                LPARAM(button(window, DENY_ID).0 as isize),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            prompt.answer(Duration::from_secs(2)),
             Some(Decision::Declined)
         );
     }

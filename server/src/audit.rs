@@ -178,6 +178,13 @@ impl<'a> Target<'a> {
         }
     }
 
+    pub fn update_rule(id: &'a str) -> Self {
+        Self {
+            kind: "update_rule",
+            id,
+        }
+    }
+
     pub fn automation_policy(id: &'a str) -> Self {
         Self {
             kind: "automation_policy",

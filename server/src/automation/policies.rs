@@ -27,8 +27,8 @@
 use std::collections::HashMap;
 
 use meshrmm_protocol_types::{
-    MAX_REBOOT_DELAY_MINUTES, ParameterValues, RebootBehavior, RunAs, ScriptLanguage,
-    UpdateCategory,
+    MAX_APPROVAL_DAYS, MAX_REBOOT_DELAY_MINUTES, ParameterValues, RebootBehavior, RestartPostpone,
+    RunAs, ScriptLanguage, UpdateCategory,
 };
 use sea_query::{Alias, Expr, ExprTrait, Order, Query};
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,10 @@ use crate::{
     rbac::{self, Permission},
     targets::{Choice, TagMatch},
     time::{HOUR_MS, MINUTE_MS},
-    updates::runs::Install,
+    updates::{
+        rules::Wait,
+        runs::{self, Install},
+    },
     users,
 };
 
@@ -153,12 +156,15 @@ pub enum Action {
         parameters: ParameterValues,
     },
     UpdateScan,
-    /// Installs the pending updates in `categories`, or every one; with
-    /// `maintenance`, each device is in maintenance while it installs.
+    /// Installs the pending updates in `categories`, or every one, that have
+    /// been out for as long as `wait` says; with `maintenance`, each device
+    /// is in maintenance while it installs.
     UpdateInstall {
         categories: Vec<UpdateCategory>,
+        wait: Wait,
         reboot: RebootBehavior,
         reboot_delay_minutes: u32,
+        postpone: RestartPostpone,
         maintenance: bool,
     },
     /// Wakes the devices that are offline.
@@ -244,6 +250,18 @@ pub struct PolicyInput {
     pub reboot: Option<RebootBehavior>,
     #[serde(default)]
     pub reboot_delay_minutes: Option<i64>,
+    /// For an install policy: how many times a signed-in user may postpone
+    /// the restart, and for how long each time.
+    #[serde(default)]
+    pub reboot_postpones: u32,
+    #[serde(default)]
+    pub reboot_postpone_minutes: Option<u32>,
+    /// For an install policy: how many days an update must have been out
+    /// before it is installed, and a security or critical one.
+    #[serde(default)]
+    pub approval_days: u32,
+    #[serde(default)]
+    pub security_approval_days: u32,
     /// For an install policy: each device is in maintenance while it
     /// installs.
     #[serde(default)]
@@ -380,12 +398,29 @@ impl PolicyInput {
                 let mut categories = self.update_categories;
                 categories.sort();
                 categories.dedup();
+                let wait = Wait {
+                    days: self.approval_days,
+                    security_days: self.security_approval_days,
+                };
+                if wait.days > MAX_APPROVAL_DAYS || wait.security_days > MAX_APPROVAL_DAYS {
+                    return Err(invalid(format!(
+                        "updates can wait at most {MAX_APPROVAL_DAYS} days"
+                    )));
+                }
+                let reboot = self
+                    .reboot
+                    .ok_or_else(|| invalid("choose when the computer restarts"))?;
                 Action::UpdateInstall {
                     categories,
-                    reboot: self
-                        .reboot
-                        .ok_or_else(|| invalid("choose when the computer restarts"))?,
+                    wait,
+                    reboot,
                     reboot_delay_minutes,
+                    postpone: runs::postpone(
+                        reboot,
+                        self.reboot_postpones,
+                        self.reboot_postpone_minutes,
+                    )
+                    .map_err(invalid)?,
                     maintenance: self.maintenance_during_install,
                 }
             }
@@ -617,6 +652,10 @@ pub struct PolicyView {
     pub update_categories: Option<Vec<UpdateCategory>>,
     pub reboot: Option<RebootBehavior>,
     pub reboot_delay_minutes: Option<u32>,
+    pub reboot_postpones: Option<u32>,
+    pub reboot_postpone_minutes: Option<u32>,
+    pub approval_days: Option<u32>,
+    pub security_approval_days: Option<u32>,
     pub maintenance_during_install: Option<bool>,
     pub applications: Option<PolicySpec>,
     pub maintenance_minutes: Option<i64>,
@@ -698,6 +737,7 @@ impl Policy {
                     reboot,
                     reboot_delay_minutes,
                     maintenance,
+                    ..
                 } => (
                     Some(categories.clone()),
                     Some(*reboot),
@@ -706,6 +746,10 @@ impl Policy {
                 ),
                 _ => (None, None, None, None),
             };
+        let (postpone, wait) = match &self.action {
+            Action::UpdateInstall { postpone, wait, .. } => (Some(*postpone), Some(*wait)),
+            _ => (None, None),
+        };
         let (maintenance_minutes, maintenance_reason, maintenance_automation) = match &self.action {
             Action::Maintenance {
                 minutes,
@@ -734,6 +778,10 @@ impl Policy {
             update_categories,
             reboot,
             reboot_delay_minutes,
+            reboot_postpones: postpone.map(|postpone| postpone.times),
+            reboot_postpone_minutes: postpone.map(|postpone| postpone.minutes),
+            approval_days: wait.map(|wait| wait.days),
+            security_approval_days: wait.map(|wait| wait.security_days),
             maintenance_during_install,
             applications,
             maintenance_minutes,
@@ -776,6 +824,10 @@ struct PolicyRow {
     update_categories: Option<String>,
     reboot: Option<String>,
     reboot_delay_minutes: Option<i64>,
+    reboot_postpones: i64,
+    reboot_postpone_minutes: i64,
+    approval_days: i64,
+    security_approval_days: i64,
     maintenance_during_install: bool,
     maintenance_minutes: Option<i64>,
     maintenance_reason: Option<String>,
@@ -815,6 +867,8 @@ fn action_of(row: &PolicyRow, applications: Option<&PolicySpec>) -> Option<Actio
             categories: Install::parse_categories(row.update_categories.as_deref()),
             reboot: RebootBehavior::parse(row.reboot.as_deref()?)?,
             reboot_delay_minutes: u32::try_from(row.reboot_delay_minutes?).ok()?,
+            postpone: runs::stored_postpone(row.reboot_postpones, row.reboot_postpone_minutes),
+            wait: runs::stored_wait(row.approval_days, row.security_approval_days),
             maintenance: row.maintenance_during_install,
         },
         ActionKind::Maintenance => Action::Maintenance {
@@ -895,6 +949,19 @@ pub async fn load(executor: &mut impl Executor, id: Option<&str>) -> db::Result<
             (
                 AutomationPolicies::Table,
                 AutomationPolicies::RebootDelayMinutes,
+            ),
+            (
+                AutomationPolicies::Table,
+                AutomationPolicies::RebootPostpones,
+            ),
+            (
+                AutomationPolicies::Table,
+                AutomationPolicies::RebootPostponeMinutes,
+            ),
+            (AutomationPolicies::Table, AutomationPolicies::ApprovalDays),
+            (
+                AutomationPolicies::Table,
+                AutomationPolicies::SecurityApprovalDays,
             ),
             (
                 AutomationPolicies::Table,
@@ -1181,6 +1248,7 @@ pub async fn save(
                 reboot,
                 reboot_delay_minutes,
                 maintenance,
+                ..
             } => (
                 Install::categories_text(categories),
                 Some(reboot.as_str()),
@@ -1189,6 +1257,10 @@ pub async fn save(
             ),
             _ => (None, None, None, false),
         };
+    let (postpone, wait) = match &policy.action {
+        Action::UpdateInstall { postpone, wait, .. } => (*postpone, *wait),
+        _ => Default::default(),
+    };
     let (maintenance_minutes, maintenance_reason, maintenance_automation) = match &policy.action {
         Action::Maintenance {
             minutes,
@@ -1201,7 +1273,7 @@ pub async fn save(
         ),
         _ => (None, None, None),
     };
-    let values: [(AutomationPolicies, sea_query::Value); 26] = [
+    let values: [(AutomationPolicies, sea_query::Value); 30] = [
         (AutomationPolicies::Name, policy.name.as_str().into()),
         (AutomationPolicies::Enabled, policy.enabled.into()),
         (
@@ -1219,6 +1291,22 @@ pub async fn save(
         (
             AutomationPolicies::RebootDelayMinutes,
             reboot_delay_minutes.into(),
+        ),
+        (
+            AutomationPolicies::RebootPostpones,
+            i64::from(postpone.times).into(),
+        ),
+        (
+            AutomationPolicies::RebootPostponeMinutes,
+            i64::from(postpone.minutes).into(),
+        ),
+        (
+            AutomationPolicies::ApprovalDays,
+            i64::from(wait.days).into(),
+        ),
+        (
+            AutomationPolicies::SecurityApprovalDays,
+            i64::from(wait.security_days).into(),
         ),
         (
             AutomationPolicies::MaintenanceDuringInstall,
@@ -1415,14 +1503,18 @@ async fn payload(
         }
         Action::UpdateInstall {
             categories,
+            wait,
             reboot,
             reboot_delay_minutes,
+            postpone,
             maintenance,
         } => {
             return Ok(Ok(Payload::UpdateInstall {
                 categories: categories.clone(),
+                wait: *wait,
                 reboot: *reboot,
                 reboot_delay_minutes: *reboot_delay_minutes,
+                postpone: *postpone,
                 maintenance: *maintenance,
             }));
         }

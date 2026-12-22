@@ -32,9 +32,9 @@ use meshrmm_protocol::{
     PendingUpdate, UpdateCategory, UpdateInstallItem, UpdateItemOutcome, UpdateManager, UpdateScan,
 };
 
-use super::Progress;
 use super::macos_restart::{self, says_restart};
 use super::process::{Output, run};
+use super::{KeptOut, Progress};
 
 const SOFTWAREUPDATE: &str = "/usr/sbin/softwareupdate";
 /// What scans and installs, for messages.
@@ -165,6 +165,7 @@ impl Listed {
             reboot_required: self.restart,
             released_at_unix_ms: None,
             source: None,
+            packages: Vec::new(),
         }
     }
 }
@@ -323,8 +324,11 @@ pub(super) fn install(
     manager: UpdateManager,
     chosen: &[&PendingUpdate],
     everything: bool,
+    kept_out: &KeptOut,
     progress: &Progress,
 ) -> anyhow::Result<Vec<UpdateInstallItem>> {
+    // `--all` would install what is kept out too.
+    let everything = everything && kept_out.is_empty();
     let items = install_chosen(manager, chosen, everything, progress)?;
     if items.iter().any(|item| item.reboot_required) {
         record_restart();
@@ -618,6 +622,7 @@ mod tests {
             reboot_required: false,
             released_at_unix_ms: None,
             source: None,
+            packages: Vec::new(),
         };
         let done = "Software Update Tool\n\nFinding available software\n\nDownloading Safari\nDownloaded Safari\nInstalling Safari\nDone with Safari\nDone.\n";
         assert!(reported_done(done, &update));

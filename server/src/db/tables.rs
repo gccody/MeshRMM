@@ -718,6 +718,10 @@ pub enum Jobs {
     UpdateCategories,
     Reboot,
     RebootDelayMinutes,
+    RebootPostpones,
+    RebootPostponeMinutes,
+    ApprovalDays,
+    SecurityApprovalDays,
     Target,
     TargetLabel,
     Offline,
@@ -757,6 +761,10 @@ pub enum AutomationPolicies {
     UpdateCategories,
     Reboot,
     RebootDelayMinutes,
+    RebootPostpones,
+    RebootPostponeMinutes,
+    ApprovalDays,
+    SecurityApprovalDays,
     MaintenanceDuringInstall,
     MaintenanceMinutes,
     MaintenanceReason,
@@ -826,6 +834,7 @@ pub enum DeviceUpdateStatus {
     SecurityCount,
     CriticalCount,
     OldestPendingAt,
+    BlockedCount,
     LastInstallId,
     LastInstallStatus,
     LastInstallCreatedAt,
@@ -849,7 +858,52 @@ pub enum DevicePendingUpdates {
     RebootRequired,
     ReleasedAt,
     Source,
+    Packages,
     FirstSeenAt,
+    Blocked,
+}
+
+/// When any device first reported a version of an update without a release
+/// date.
+#[derive(Iden)]
+pub enum SeenUpdates {
+    Table,
+    Manager,
+    UpdateId,
+    Version,
+    FirstSeenAt,
+    LastSeenAt,
+}
+
+/// Blocked updates, and those approved early.
+#[derive(Iden, Clone, Copy)]
+pub enum UpdateRules {
+    Table,
+    Id,
+    Action,
+    MatchKind,
+    Pattern,
+    PatternVersion,
+    Note,
+    Target,
+    TagMatch,
+    CreatedAt,
+    UpdatedAt,
+    UpdatedByUserId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum UpdateRuleCompanies {
+    Table,
+    RuleId,
+    CompanyId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum UpdateRuleTags {
+    Table,
+    RuleId,
+    TagId,
 }
 
 #[derive(Iden)]
@@ -865,12 +919,17 @@ pub enum UpdateRuns {
     UpdateCategories,
     Reboot,
     RebootDelayMinutes,
+    RebootPostpones,
+    RebootPostponeMinutes,
+    RebootPostponed,
+    IncludeBlocked,
     Status,
     Progress,
     ProgressPercent,
     Error,
     Installed,
     Failed,
+    Held,
     RebootRequired,
     RebootScheduledAt,
     RebootError,

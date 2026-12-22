@@ -36,6 +36,7 @@ import { FilesPage } from "../features/files/files-page";
 import { ToolsPage } from "../features/tools/tools-page";
 import { RemotePage } from "../features/remote/remote-page";
 import { ToolboxPanel } from "../features/toolbox/toolbox-panel";
+import { UpdateRulesPage } from "../features/updates/update-rules-page";
 import { UpdatesPage } from "../features/updates/updates-page";
 import { UsersPanel } from "../features/users/users-panel";
 import { VIEWS, VIEW_LIST, type View } from "../features/workspace/views";
@@ -61,6 +62,7 @@ const PAGE_CONTENT: Record<View, ReactNode> = {
   software: <SoftwarePage />,
   security: <SecurityPage />,
   updates: <UpdatesPage />,
+  "update-rules": <UpdateRulesPage />,
   applications: <ApplicationsPage />,
   toolbox: <ToolboxPanel />,
   jobs: <JobsPage />,

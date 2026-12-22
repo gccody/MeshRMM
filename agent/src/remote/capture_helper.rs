@@ -31,7 +31,7 @@ use meshrmm_remote_screen::{
     WindowsDesktopDuplicationStreamer,
 };
 
-use super::connection_approval::{ApprovalPrompt, Decision};
+use super::connection_approval::{ApprovalPrompt, Decision, Question};
 use super::connection_notification::ConnectionNotification;
 use super::input::WindowsInputController;
 use super::platform::ScreenInput;
@@ -55,6 +55,11 @@ mod tests;
 mod wire;
 
 pub use approval::ApprovalHelper;
+
+/// Whether a user is signed in to the console's desktop.
+pub(crate) fn console_user_signed_in() -> bool {
+    preferred_desktop() == DesktopTarget::Default
+}
 pub use child::run_child;
 use child::*;
 use command_writer::*;
@@ -159,6 +164,9 @@ enum ParentCommand {
         text: String,
     },
     PromptConnectionApproval {
+        /// What the postpone button says when it asks about a restart; empty
+        /// for a connection.
+        postpone: String,
         text: String,
         reason: String,
         timeout_seconds: u32,

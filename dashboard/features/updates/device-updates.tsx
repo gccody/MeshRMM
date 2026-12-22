@@ -1,12 +1,16 @@
-import { CircleAlert, Download, LoaderCircle, PackageCheck, RefreshCw, RotateCcw, SearchX, ServerOff, ShieldAlert } from "lucide-react";
+import { Ban, CircleAlert, Download, ListFilter, LoaderCircle, PackageCheck, RefreshCw, RotateCcw, SearchX, ServerOff, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { useResource } from "../../lib/use-resource";
 import type { Agent } from "../agents/types";
 import { formatBytes } from "../metrics/model";
+import { VIEW_PATHS } from "../workspace/views";
 import { useWorkspace } from "../workspace/workspace-context";
 import { InstallDialog } from "./install-dialog";
+import { RuleDialog } from "./rule-dialog";
+import { draftFor } from "./rules";
 import {
   CATEGORY_LABELS,
   type DeviceUpdates as DeviceUpdatesData,
@@ -93,6 +97,8 @@ export function DeviceUpdates({ agent }: { agent: Agent }) {
             agent={agent}
             data={data}
             canInstall={can("updates.install")}
+            canBlock={can("updates.block")}
+            onRuleSaved={reload}
             onScanning={(run) => setData((current) => ({ ...current, status: { ...current.status, scanning: { run_id: run.id, created_at: run.created_at } } }))}
             onInstalling={(run) => {
               setData((current) => ({ ...current, status: { ...current.status, installing: run } }));
@@ -106,27 +112,31 @@ export function DeviceUpdates({ agent }: { agent: Agent }) {
   );
 }
 
-function UpdatesBody({ agent, data, canInstall, onScanning, onInstalling }: {
+function UpdatesBody({ agent, data, canInstall, canBlock, onRuleSaved, onScanning, onInstalling }: {
   agent: Agent;
   data: DeviceUpdatesData;
   canInstall: boolean;
+  canBlock: boolean;
+  onRuleSaved: () => void;
   onScanning: (run: UpdateRun) => void;
   onInstalling: (run: UpdateRun) => void;
 }) {
   const { status } = data;
   const updates = useMemo(() => sortPendingUpdates(data.updates), [data.updates]);
-  const [category, setCategory] = useState<UpdateCategory | null>(null);
+  const [category, setCategory] = useState<UpdateCategory | "blocked" | null>(null);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
   const [dialog, setDialog] = useState<"chosen" | "all" | null>(null);
+  const [ruleFor, setRuleFor] = useState<PendingUpdate | null>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const shown = category ? updates.filter((update) => update.category === category) : updates;
+  const shown = !category ? updates : updates.filter((update) => (category === "blocked" ? update.blocked : !update.blocked && update.category === category));
   const counts = categoryCounts(updates);
+  const blockedCount = updates.filter((update) => update.blocked).length;
   // Only updates still pending stay chosen.
   const chosenUpdates = updates.filter((update) => chosen.has(update.id));
   const selectable = canInstall && status.can_select;
   const installBlocked = !agent.connected ? "The device is offline." : status.installing ? "An install is running." : null;
   const allShownChosen = shown.length > 0 && shown.every((update) => chosen.has(update.id));
-  if (category && !counts.some((entry) => entry.category === category)) setCategory(null);
+  if (category === "blocked" ? !blockedCount : category && !counts.some((entry) => entry.category === category)) setCategory(null);
 
   const toggle = (id: string, checked: boolean) => setChosen((current) => {
     const next = new Set(current);
@@ -186,6 +196,7 @@ function UpdatesBody({ agent, data, canInstall, onScanning, onInstalling }: {
                   {CATEGORY_LABELS[entry.category]}<em>{entry.count}</em>
                 </button>
               ))}
+              {blockedCount > 0 && <button type="button" className="outcome-chip" aria-pressed={category === "blocked"} onClick={() => setCategory(category === "blocked" ? null : "blocked")}>Blocked<em>{blockedCount}</em></button>}
             </div>
             {canInstall && (
               <div className="selection-actions">
@@ -210,11 +221,12 @@ function UpdatesBody({ agent, data, canInstall, onScanning, onInstalling }: {
                   <th scope="col">Category</th>
                   <th scope="col" className="numeric">Size</th>
                   <th scope="col">Pending for</th>
+                  {canBlock && <th scope="col"><span className="sr-only">Actions</span></th>}
                 </tr>
               </thead>
               <tbody>
                 {shown.map((update) => (
-                  <UpdateRow key={update.id} update={update} selectable={selectable} chosen={chosen.has(update.id)} onToggle={(checked) => toggle(update.id, checked)} />
+                  <UpdateRow key={update.id} update={update} selectable={selectable} chosen={chosen.has(update.id)} onToggle={(checked) => toggle(update.id, checked)} onRule={canBlock ? (button) => { opener.current = button; setRuleFor(update); } : null} />
                 ))}
               </tbody>
             </table>
@@ -227,7 +239,7 @@ function UpdatesBody({ agent, data, canInstall, onScanning, onInstalling }: {
           deviceId={agent.id}
           deviceName={agent.name}
           chosen={dialog === "chosen" ? chosenUpdates : []}
-          pendingCount={updates.length}
+          pending={updates}
           returnFocus={opener}
           onClose={() => setDialog(null)}
           onStarted={(run) => {
@@ -237,15 +249,18 @@ function UpdatesBody({ agent, data, canInstall, onScanning, onInstalling }: {
           }}
         />
       )}
+      {ruleFor && <RuleDialog rule={null} initial={draftFor(ruleFor, status.manager)} returnFocus={opener} onClose={() => setRuleFor(null)} onSaved={onRuleSaved} />}
     </>
   );
 }
 
-function UpdateRow({ update, selectable, chosen, onToggle }: {
+function UpdateRow({ update, selectable, chosen, onToggle, onRule }: {
   update: PendingUpdate;
   selectable: boolean;
   chosen: boolean;
   onToggle: (checked: boolean) => void;
+  // Blocks or approves the update; null for users who may not.
+  onRule: ((button: HTMLElement) => void) | null;
 }) {
   const detail = updateDetail(update);
   return (
@@ -254,14 +269,24 @@ function UpdateRow({ update, selectable, chosen, onToggle }: {
       <td className="update-title">
         <strong>{update.title}</strong>
         {detail && <span className="mono-detail">{detail}</span>}
+        {update.blocked && <span className="blocked-reason">Blocked by the rule for {update.blocked.what}{update.blocked.note && `: ${update.blocked.note}`}</span>}
       </td>
       <td>
+        {update.blocked && <span className="badge badge-warn"><Ban size={11} aria-hidden="true" />Blocked</span>}
+        {update.approved && !update.blocked && <span className="badge badge-muted" title="Policies that wait install it at once">Approved early</span>}
         <span className={`badge update-category category-${update.category}`}>{CATEGORY_LABELS[update.category]}</span>
         {update.severity && <span className={`badge badge-muted severity-${update.severity}`}>{SEVERITY_LABELS[update.severity]}</span>}
         {update.reboot_required && <span className="badge badge-warn" title="Installing it may need a restart"><RotateCcw size={11} aria-hidden="true" />Restart</span>}
       </td>
       <td className="numeric">{update.size_bytes ? formatBytes(update.size_bytes) : "—"}</td>
-      <td className="numeric" title={`First seen ${formatDateTime(update.first_seen_at)}${update.released_at ? `; released ${formatDateTime(update.released_at)}` : ""}`}>{formatAge(update.first_seen_at)}</td>
+      <td className="numeric" title={`First seen ${formatDateTime(update.first_seen_at)}${update.released_at ? `; released ${formatDateTime(update.released_at)}` : ""}; out since ${formatDateTime(update.available_at)} for policies that wait`}>{formatAge(update.first_seen_at)}</td>
+      {onRule && (
+        <td className="row-actions">
+          {update.blocked
+            ? <Link className="row-button" to={VIEW_PATHS["update-rules"]} aria-label={`Rules, one of which blocks ${update.title}`} title="Update rules"><ListFilter size={16} /></Link>
+            : <button type="button" className="row-button" onClick={(event) => onRule(event.currentTarget)} aria-haspopup="dialog" aria-label={`Block ${update.title} or approve it early`} title="Block or approve early…"><Ban size={16} /></button>}
+        </td>
+      )}
     </tr>
   );
 }
@@ -302,6 +327,7 @@ function UpdateStatusBar({ agent, data, onScanning }: { agent: Agent; data: Devi
             ? <span title={`Scanned ${formatDateTime(status.scanned_at)} by the device’s clock`}>Scanned {formatRelative(status.received_at ?? status.scanned_at)}</span>
             : <span>Not scanned yet</span>}
           {status.pending > 0 && <><span aria-hidden="true">·</span><span>{status.pending === 1 ? "1 update pending" : `${status.pending} updates pending`}{status.security + status.critical > 0 ? `, ${status.security + status.critical} security or critical` : ""}</span></>}
+          {status.blocked > 0 && <><span aria-hidden="true">·</span><span>{status.blocked} blocked</span></>}
         </p>
         <button
           type="button"

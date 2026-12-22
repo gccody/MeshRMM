@@ -6,7 +6,9 @@ import { AuthenticationRequired, errorText } from "../../lib/http";
 import { useWorkspace } from "../workspace/workspace-context";
 import {
   CATEGORY_LABELS,
+  type ItemOutcome,
   RUN_STATUS_LABELS,
+  type RunTone,
   type UpdateRun,
   applyRunUpdate,
   describeReboot,
@@ -20,6 +22,12 @@ import { fetchRuns } from "./updates-api";
 import { useUpdateEvents } from "./use-update-feed";
 
 const HISTORY_LIMIT = 25;
+
+const ITEM_OUTCOMES: Record<ItemOutcome, { label: string; tone: RunTone }> = {
+  installed: { label: "Installed", tone: "success" },
+  failed: { label: "Failed", tone: "problem" },
+  held: { label: "Held back", tone: "muted" },
+};
 
 // A device's installs, newest first, each with how every update went.
 export function InstallHistory({ deviceId, reloadKey }: { deviceId: string; reloadKey: number }) {
@@ -89,14 +97,14 @@ export function InstallHistory({ deviceId, reloadKey }: { deviceId: string; relo
                       <td>
                         <span className={`run-pill run-pill-${runTone(run.status)}`}>{RUN_STATUS_LABELS[run.status]}</span>
                         <span>{run.status === "pending" && run.progress ? run.progress : runSummary(run)}</span>
-                        {run.error && run.status !== "pending" && (run.installed > 0 || run.failed > 0) && <span>{run.error}</span>}
+                        {run.error && run.status !== "pending" && (run.installed > 0 || run.failed > 0 || run.held > 0) && <span>{run.error}</span>}
                       </td>
-                      <td>{describeSelection(run)}</td>
+                      <td>{describeSelection(run)}{run.include_blocked && <span>Blocked ones too</span>}</td>
                       <td>
                         {run.job_id ? <Link to={`/job?id=${encodeURIComponent(run.job_id)}`}>{runStarter(run)}</Link> : runStarter(run)}
                       </td>
                       <td>
-                        {describeReboot(run.reboot, run.reboot_delay_minutes)}
+                        {describeReboot(run.reboot, run.reboot_delay_minutes, run.reboot_postpones, run.reboot_postpone_minutes)}
                         {rebootText && <span>{rebootText}</span>}
                       </td>
                     </tr>
@@ -111,7 +119,7 @@ export function InstallHistory({ deviceId, reloadKey }: { deviceId: string; relo
                                   <td><strong>{item.title}</strong>{item.kb && <span>{item.kb}</span>}</td>
                                   <td>{CATEGORY_LABELS[item.category] ?? item.category}</td>
                                   <td>
-                                    <span className={`run-pill run-pill-${item.outcome === "installed" ? "success" : "problem"}`}>{item.outcome === "installed" ? "Installed" : "Failed"}</span>
+                                    <span className={`run-pill run-pill-${ITEM_OUTCOMES[item.outcome].tone}`}>{ITEM_OUTCOMES[item.outcome].label}</span>
                                     {item.error && <span>{item.error}</span>}
                                   </td>
                                 </tr>

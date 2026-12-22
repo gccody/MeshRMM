@@ -29,11 +29,12 @@ Everything else in the competitor research comes after 1.0.
    view-only versus control, and clipboard and file transfer per direction,
    enforced by the Agent. Before Quick Support and Request help, whose
    sessions must honour them.
-3. **Patch exclusions and restart postponement**
+3. ~~**Patch exclusions and restart postponement**
    ([Q5](competitor-research.md#q5-smaller-items)): a blocklist of updates
    per company or tag, approval after N days, and letting the user postpone
    a restart a set number of times. Without them a scheduled patch policy
-   can't hold back a bad update.
+   can't hold back a bad update.~~ Done:
+   [update rules](patch-management.md#update-rules).
 4. ~~**Script check severity**
    ([Q5](competitor-research.md#q5-smaller-items)): exit codes mapped to
    info, warning or critical, instead of any non-zero exit failing.~~ Done:

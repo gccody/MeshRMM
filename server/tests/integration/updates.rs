@@ -1426,6 +1426,8 @@ async fn install(app: &App, device_id: &str, created_at: i64, outcome: Option<&s
                 categories: Vec::new(),
                 reboot: meshrmm_protocol_types::RebootBehavior::Never,
                 reboot_delay_minutes: 5,
+                postpone: Default::default(),
+                holds: Default::default(),
             }),
             created_at,
         },
@@ -1531,7 +1533,7 @@ async fn the_fleet_is_filtered_counted_and_ordered_by_the_server() {
             "{name}"
         );
         assert_eq!(all["matching"], 7, "{name}");
-        let totals = json!({ "devices": 7, "pending": 3, "security": 2, "failed": 1, "reboot": 1, "stale": 2 });
+        let totals = json!({ "devices": 7, "pending": 3, "security": 2, "failed": 1, "reboot": 1, "stale": 2, "blocked": 0 });
         assert_eq!(
             all["totals"], totals,
             "{name}: unsupported devices aren't stale"

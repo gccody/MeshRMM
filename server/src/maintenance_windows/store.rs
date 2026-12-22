@@ -523,6 +523,7 @@ struct FinishedInstall {
     ends_at: Option<i64>,
     completed_at: Option<i64>,
     reboot_scheduled_at: Option<i64>,
+    reboot_postponed: i64,
 }
 
 /// Ends the windows of update installs that reported or were lost: at once,
@@ -541,6 +542,7 @@ pub async fn end_finished_installs(database: &Database, now: i64) -> db::Result<
                 .columns([
                     (UpdateRuns::Table, UpdateRuns::CompletedAt),
                     (UpdateRuns::Table, UpdateRuns::RebootScheduledAt),
+                    (UpdateRuns::Table, UpdateRuns::RebootPostponed),
                 ])
                 .from(MaintenanceWindows::Table)
                 .inner_join(
@@ -560,8 +562,11 @@ pub async fn end_finished_installs(database: &Database, now: i64) -> db::Result<
         let restart = install
             .reboot_scheduled_at
             // By the device's clock: a restart more than a day off is a
-            // clock that is wrong.
-            .filter(|at| (*at - completed).abs() < 24 * 60 * MINUTE_MS)
+            // clock that is wrong, unless the user put it off, which is by
+            // the server's.
+            .filter(|at| {
+                install.reboot_postponed > 0 || (*at - completed).abs() < 24 * 60 * MINUTE_MS
+            })
             .map(|at| Ord::max(at, completed) + RESTART_GRACE_MS);
         let mut end = restart.unwrap_or(completed);
         if let Some(planned) = install.ends_at {
@@ -584,6 +589,33 @@ pub async fn end_finished_installs(database: &Database, now: i64) -> db::Result<
     devices.sort_unstable();
     devices.dedup();
     Ok(devices)
+}
+
+/// The restart after the device's update install `run_id` is now due at `restart_at`:
+/// its window, if it has one that wasn't ended by a person, ends
+/// [`RESTART_GRACE_MS`] after that. One not ended yet, because the install
+/// just finished, is ended by [`end_finished_installs`]. Returns whether it
+/// changed a window.
+pub async fn restart_moved(
+    executor: &mut impl Executor,
+    device_id: &str,
+    run_id: &str,
+    restart_at: i64,
+    now: i64,
+) -> db::Result<bool> {
+    let updated = executor
+        .execute(
+            &Query::update()
+                .table(MaintenanceWindows::Table)
+                .value(MaintenanceWindows::EndsAt, restart_at + RESTART_GRACE_MS)
+                .value(MaintenanceWindows::UpdatedAt, now)
+                .and_where(Expr::col(MaintenanceWindows::DeviceId).eq(device_id))
+                .and_where(Expr::col(MaintenanceWindows::UpdateRunId).eq(run_id))
+                .and_where(Expr::col(MaintenanceWindows::EndedBy).eq(INSTALL_FINISHED))
+                .to_owned(),
+        )
+        .await?;
+    Ok(updated > 0)
 }
 
 /// Deletes a device's windows.

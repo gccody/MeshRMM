@@ -439,7 +439,7 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
             receipts,
             // Likewise, so a scan that finishes while offline is sent on
             // the next connection.
-            updates: updates::Updates::new(std::sync::Arc::clone(&outbox)),
+            updates: updates::Updates::new(mode, std::sync::Arc::clone(&outbox)),
             // Likewise, so a scan that finished offline still counts.
             update_schedule: updates::Schedule::new(
                 meshrmm_signaling_client::random_fraction().unwrap_or(0.5),
@@ -638,6 +638,7 @@ impl Coordinator {
         self.thumbnails.connected();
         // The server sends this connection's schedule first thing.
         self.update_schedule.connected();
+        self.updates.connected();
         // And how often to report, which is idle until it says.
         self.metrics.connected();
         // And the application list it holds, which answers to snapshots

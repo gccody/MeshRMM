@@ -490,6 +490,37 @@ pub async fn devices(executor: &mut impl Executor, only: Option<&str>) -> db::Re
         .collect())
 }
 
+/// Those of the devices `ids` that are enrolled and not deleted, with their
+/// companies and tags. Callers with many ask in chunks.
+pub async fn chosen(executor: &mut impl Executor, ids: &[String]) -> db::Result<Vec<Device>> {
+    let mut select = crate::agents::active();
+    select
+        .column(Agents::CompanyId)
+        .and_where(Expr::col(Agents::Id).is_in(ids.iter().cloned()));
+    let rows: Vec<(String, Option<String>)> = executor.fetch_all(&select).await?;
+    let pairs: Vec<(String, String)> = executor
+        .fetch_all(
+            &Query::select()
+                .columns([DeviceTags::DeviceId, DeviceTags::TagId])
+                .from(DeviceTags::Table)
+                .and_where(Expr::col(DeviceTags::DeviceId).is_in(ids.iter().cloned()))
+                .to_owned(),
+        )
+        .await?;
+    let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+    for (device_id, tag_id) in pairs {
+        tags.entry(device_id).or_default().push(tag_id);
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(id, company_id)| Device {
+            tag_ids: tags.remove(&id).unwrap_or_default(),
+            id,
+            company_id,
+        })
+        .collect())
+}
+
 /// The device, if it is enrolled and not deleted.
 pub async fn device(executor: &mut impl Executor, id: &str) -> db::Result<Option<Device>> {
     Ok(devices(executor, Some(id)).await?.into_iter().next())

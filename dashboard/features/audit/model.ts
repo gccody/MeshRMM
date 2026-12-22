@@ -59,6 +59,7 @@ export const AUDIT_CATEGORIES: readonly { prefix: string; label: string }[] = [
   { prefix: "credential.", label: "Stored credentials" },
   { prefix: "local_admin_password.", label: "Local admin passwords" },
   { prefix: "local_admin_policy.", label: "Local admin password policies" },
+  { prefix: "update_rule.", label: "Update rules" },
   { prefix: "remote.", label: "Remote sessions" },
   { prefix: "terminal.", label: "Terminals" },
   { prefix: "script.", label: "Script runs" },
@@ -151,6 +152,11 @@ const ACTION_LABELS: Record<string, string> = {
   "local_admin_policy.update": "Changed a local admin password policy",
   "local_admin_policy.delete": "Deleted a local admin password policy",
   "local_admin_policy.reorder": "Reordered the local admin password policies",
+  "update.scan": "Had a device look for updates",
+  "update.install": "Installed updates on a device",
+  "update_rule.create": "Added an update rule",
+  "update_rule.update": "Changed an update rule",
+  "update_rule.delete": "Deleted an update rule",
   "tag.create": "Created a tag",
   "tag.update": "Changed a tag",
   "tag.delete": "Deleted a tag",
@@ -246,6 +252,7 @@ export function eventLabel(event: Pick<AuditEvent, "action" | "metadata">) {
   // have either; the audit log keeps which, never a password.
   if (event.action === "local_admin_password.reveal" && event.metadata.in_doubt === true) return `${label}, and its unconfirmed new one`;
   if (event.action === "local_admin_policy.update" && event.metadata.rotates_devices === true) return `${label}, giving its devices new passwords`;
+  if (event.action === "update.install" && event.metadata.include_blocked === true) return `${label}, blocked ones too`;
   if (event.action === "agent.tag") {
     const names = (value: unknown) => (Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : []);
     const parts = [
@@ -272,6 +279,7 @@ const TARGET_LABELS: Record<string, string> = {
   tag: "Tag",
   custom_field: "Custom field",
   local_admin_policy: "Local admin password policy",
+  update_rule: "Update rule",
   toolbox_script: "Script",
   toolbox_file: "File",
   scim_group: "SCIM group",

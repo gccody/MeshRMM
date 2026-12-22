@@ -161,8 +161,8 @@ color has a shade for a dark and a light page. A device can have up to 50
 tags.
 
 The **Tags** page (`/tags`, under Configure) lists them with how
-many devices have each (linking to the wall filtered by it) and how many automation policies and alert rules
-target it. Users with `tags.manage` create, rename, recolor and delete tags
+many devices have each (linking to the wall filtered by it) and how many automation policies, alert rules and
+[update rules](patch-management.md#update-rules) target it. Users with `tags.manage` create, rename, recolor and delete tags
 there. Deleting a tag takes it off its devices; policies and rules that
 targeted it no longer cover those devices, and the page says how many
 before you confirm.
@@ -175,7 +175,8 @@ clear it. `POST /v1/device-tags` takes `{device_ids, add, remove}` (up to
 1,000 devices) and returns how many devices changed.
 
 Tags are targets too: [jobs and automation policies](automation.md),
-[alert rules](alerts.md), and the filters of the
+[alert rules](alerts.md), [update rules](patch-management.md#update-rules),
+and the filters of the
 [Updates](patch-management.md), [Software](hardware-and-software.md) and
 [Security](security-posture.md) pages can choose the devices with any, or all, of some tags. Targets are
 resolved when they are used, so a policy or rule also covers devices tagged

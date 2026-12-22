@@ -425,6 +425,10 @@ curl -fsS -H "Authorization: Bearer $MESHRMM_TOKEN" -H "Content-Type: applicatio
   "$MESHRMM/v1/agents/$DEVICE/updates/install"
 ```
 
+An update an [update rule](patch-management.md#update-rules) blocks on the
+device is left out, or refused by ID, unless the body has
+`"include_blocked": true`.
+
 `GET /v1/updates/devices` pages the devices' summaries, most urgent first,
 with filters and the fleet's totals; a job with
 `"updates": {"action": "install", …}` installs on many.

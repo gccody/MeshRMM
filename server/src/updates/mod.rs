@@ -13,7 +13,11 @@
 //! for by a user on one device or as a device's part of an install job; the
 //! Agent reports progress and then each update's outcome, and scans again.
 //!
+//! Rules block updates or approve them early; every install carries those
+//! that cover its device, and the Agent holds back what they block.
+//!
 //! The engine's task marks runs whose Agent never reported as lost.
+pub mod rules;
 pub mod runs;
 pub mod store;
 
@@ -31,7 +35,7 @@ use crate::{
     db,
     http::AppState,
     realtime::{Serializations, Shared},
-    time::{DAY_MS, now_ms},
+    time::{DAY_MS, MINUTE_MS, now_ms},
 };
 
 /// How often the engine looks for lost runs.
@@ -94,6 +98,13 @@ impl Engine {
 /// Runs the engine until the returned task is aborted.
 pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        // A rule may have changed just before the server stopped.
+        if let Err(error) = rules::reapply_now(&state, None).await {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "could not reapply the update rules"
+            );
+        }
         let mut interval =
             tokio::time::interval_at(tokio::time::Instant::now() + INTERVAL, INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -246,6 +257,62 @@ pub async fn progress_reported(
     }
 }
 
+/// Notes that the user put off the restart after an install, or that the
+/// Agent took it up again after its own restart: the restart is due in
+/// `restart_in_ms`, after `postponed` postponements. The device's
+/// maintenance for the install lasts until it has restarted.
+pub async fn restart_reported(
+    state: &AppState,
+    device_id: &str,
+    run_id: &str,
+    restart_in_ms: i64,
+    postponed: u32,
+) {
+    // The longest the Agent waits: a postponement, and the warning after it.
+    const LONGEST_MS: i64 = (meshrmm_protocol_types::MAX_RESTART_POSTPONE_MINUTES
+        + meshrmm_protocol_types::MAX_REBOOT_DELAY_MINUTES) as i64
+        * MINUTE_MS;
+    let now = now_ms();
+    let restart_at = now + restart_in_ms.clamp(0, LONGEST_MS);
+    let moved = async {
+        let mut transaction = state.database.begin().await?;
+        if !runs::restart_moved(
+            &mut transaction,
+            device_id,
+            run_id,
+            restart_at,
+            postponed.into(),
+        )
+        .await?
+        {
+            return crate::db::Result::Ok(None);
+        }
+        let window = crate::maintenance_windows::store::restart_moved(
+            &mut transaction,
+            device_id,
+            run_id,
+            restart_at,
+            now,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(Some(window))
+    };
+    match moved.await {
+        Ok(None) => {}
+        Ok(Some(window)) => {
+            tracing::info!(device_id, run_id, postponed, "a restart was postponed");
+            publish_run(state, run_id).await;
+            if window {
+                crate::maintenance_windows::changed(state, &[device_id.to_owned()], now).await;
+            }
+        }
+        Err(error) => {
+            tracing::warn!(device_id, run_id, %error, "could not note a postponed restart")
+        }
+    }
+}
+
 /// Records how an install went, tells the website, and checks a failed one
 /// against the alert rules.
 ///
@@ -317,3 +384,6 @@ pub async fn device_removed(state: &AppState, device_id: &str) {
 /// year; scans like jobs.
 pub const INSTALL_HISTORY_MS: i64 = 365 * DAY_MS;
 pub const SCAN_HISTORY_MS: i64 = 30 * DAY_MS;
+/// How long the server remembers when it first saw an update without a
+/// release date, after a device last reported it.
+pub const SEEN_RETENTION_MS: i64 = 365 * DAY_MS;

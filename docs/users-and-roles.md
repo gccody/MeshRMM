@@ -95,6 +95,7 @@ while "Only some companies" is chosen. If one is on a limited role anyway
 | `tags.manage` | Tags are shared by every company. |
 | `custom_fields.manage` | Field definitions are shared by every company. |
 | `local_admin_passwords.manage` | Policies cover devices in any company. |
+| `updates.block` | Update rules cover devices in any company. |
 | `scripts.manage_shared`, `files.manage_shared` | Shared toolbox items run in every company. |
 | `automation.manage` | Policies run on any device. |
 | `applications.manage` | The application library and its custom installers are shared. |

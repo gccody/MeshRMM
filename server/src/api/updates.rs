@@ -22,7 +22,7 @@ use crate::{
     rbac::Permission,
     time::now_ms,
     updates::{
-        self,
+        self, rules,
         runs::{self, Filter, Install, Kind, NewRun, Run},
         store::{self, FleetFilter, FleetPage, FleetStatus, Pending},
     },
@@ -99,13 +99,15 @@ fn offline() -> ApiError {
 /// Records a run and asks the online Agent for it. A place in the Agent's
 /// backlog is held first, so a device too far behind to take the run
 /// records nothing; a run the Agent never got, because it went offline
-/// since, is removed again.
+/// since, is removed again. `blocked` are the blocked updates the user chose
+/// to install, for the audit log.
 async fn start(
     state: &AppState,
     actor: &Authorized,
     device_id: &str,
     kind: Kind,
     install: Option<&Install>,
+    blocked: &[BlockedUpdate],
 ) -> Result<Run, ApiError> {
     let place = state
         .agents
@@ -135,6 +137,12 @@ async fn start(
         metadata["what"] = Install::describe(&install.update_ids, &install.categories).into();
         metadata["reboot"] = install.reboot.as_str().into();
         metadata["reboot_delay_minutes"] = install.reboot_delay_minutes.into();
+        metadata["reboot_postpones"] = install.postpone.times.into();
+        metadata["reboot_postpone_minutes"] = install.postpone.minutes.into();
+        if !blocked.is_empty() {
+            metadata["include_blocked"] = true.into();
+            metadata["blocked"] = json!(blocked);
+        }
     }
     audit::record(
         &mut transaction,
@@ -179,7 +187,7 @@ pub async fn scan(
     {
         return Ok((StatusCode::ACCEPTED, Json(run)));
     }
-    let run = start(&state, &actor, &id, Kind::Scan, None).await?;
+    let run = start(&state, &actor, &id, Kind::Scan, None, &[]).await?;
     Ok((StatusCode::ACCEPTED, Json(run)))
 }
 
@@ -200,6 +208,26 @@ pub struct InstallRequest {
     reboot: RebootBehavior,
     #[serde(default = "default_reboot_delay")]
     reboot_delay_minutes: u32,
+    /// How many times a signed-in user may postpone the restart, and for how
+    /// long each time.
+    #[serde(default)]
+    reboot_postpones: u32,
+    #[serde(default)]
+    reboot_postpone_minutes: Option<u32>,
+    /// Install the blocked updates among them too. Without it, blocked
+    /// updates in the categories, or among all, are left alone, and choosing
+    /// one by ID is refused.
+    #[serde(default)]
+    include_blocked: bool,
+}
+
+/// A blocked update a user installs anyway, as the audit log keeps it.
+#[derive(Debug, Serialize)]
+struct BlockedUpdate {
+    id: String,
+    title: String,
+    rule_id: String,
+    note: String,
 }
 
 fn invalid(message: impl Into<std::borrow::Cow<'static, str>>) -> ApiError {
@@ -270,13 +298,72 @@ pub async fn install(
         )
         .with_code("install_running"));
     }
+    let postpone = runs::postpone(
+        request.reboot,
+        request.reboot_postpones,
+        request.reboot_postpone_minutes,
+    )
+    .map_err(invalid)?;
+    let mut blocked = store::pending(&mut database, &id)
+        .await?
+        .into_iter()
+        .filter(|update| {
+            if update_ids.is_empty() {
+                categories.is_empty()
+                    || UpdateCategory::parse(&update.category)
+                        .is_some_and(|category| categories.contains(&category))
+            } else {
+                update_ids.contains(&update.id)
+            }
+        })
+        .filter_map(|update| {
+            let block = update.blocked?;
+            Some(BlockedUpdate {
+                id: update.id,
+                title: update.title,
+                rule_id: block.rule_id,
+                note: block.note,
+            })
+        })
+        .collect::<Vec<_>>();
+    if !request.include_blocked {
+        if !update_ids.is_empty()
+            && let Some(first) = blocked.first()
+        {
+            let what = match blocked.len() {
+                1 => format!("\u{201c}{}\u{201d} is blocked", first.title),
+                count => format!(
+                    "\u{201c}{}\u{201d} and {} more are blocked",
+                    first.title,
+                    count - 1
+                ),
+            };
+            return Err(ApiError::conflict(format!(
+                "{what} on this device; confirm to install blocked updates too"
+            ))
+            .with_code("update_blocked"));
+        }
+        blocked.clear();
+    }
+    // One blocked since the user looked isn't among those they chose to
+    // install, so nothing is lifted unless one of them is blocked.
+    let holds = rules::holds(
+        &mut database,
+        &id,
+        rules::Wait::default(),
+        !blocked.is_empty(),
+        now_ms(),
+    )
+    .await?;
     let install = Install {
         update_ids,
         categories,
         reboot: request.reboot,
         reboot_delay_minutes: request.reboot_delay_minutes,
+        postpone,
+        holds,
     };
-    let run = start(&state, &actor, &id, Kind::Install, Some(&install)).await?;
+    let run = start(&state, &actor, &id, Kind::Install, Some(&install), &blocked).await?;
     Ok((StatusCode::ACCEPTED, Json(run)))
 }
 

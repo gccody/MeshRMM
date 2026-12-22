@@ -5,17 +5,21 @@
 //! updates, their severity and their release date. DNF's `repoquery`
 //! gives the new versions' download sizes. Installed versions come from
 //! rpm.
+//!
+//! Packages an install must keep out are excluded for that one run
+//! (`--exclude`): they aren't there for the upgrade, so whatever needs them
+//! stays as it is, and `best` is off so that this isn't an error.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::{
-    PendingUpdate, UpdateCategory, UpdateInstallItem, UpdateManager, UpdateSeverity,
+    PendingUpdate, UpdateCategory, UpdateInstallItem, UpdateManager, UpdateMatch, UpdateSeverity,
 };
 
-use super::super::Progress;
 use super::super::process::{Output, find, run};
+use super::super::{KeptOut, Progress};
 use super::{needs_reboot, outcomes, packages};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -159,6 +163,7 @@ pub(super) fn install(
     manager: UpdateManager,
     chosen: &[&PendingUpdate],
     everything: bool,
+    kept_out: &KeptOut,
     progress: &Progress,
 ) -> anyhow::Result<Vec<UpdateInstallItem>> {
     let (tool, _) = tool(manager)?;
@@ -174,12 +179,43 @@ pub(super) fn install(
             "upgrade"
         },
     ];
+    let excludes = excludes(kept_out);
+    if !excludes.is_empty() {
+        args.push(if manager == UpdateManager::Yum {
+            "--skip-broken"
+        } else {
+            "--setopt=best=False"
+        });
+        args.extend(excludes.iter().map(String::as_str));
+    }
     if !everything {
         args.extend(chosen.iter().map(|update| update.id.as_str()));
     }
     let output = run(&tool, &args, &[], INSTALL_TIMEOUT)?;
     let installed = installed_versions()?;
-    Ok(outcomes(chosen, &installed, &output))
+    Ok(outcomes(chosen, &installed, &output, !kept_out.is_empty()))
+}
+
+/// The options that keep `kept_out` out. A rule's name and version may have
+/// `*` in them, which DNF reads the same way.
+fn excludes(kept_out: &KeptOut) -> Vec<String> {
+    let rules = kept_out.blocks.iter().filter_map(|rule| match rule {
+        UpdateMatch::Package {
+            package,
+            version: Some(version),
+        } => Some(format!("{package}-{version}")),
+        UpdateMatch::Package {
+            package,
+            version: None,
+        } => Some(package.clone()),
+        UpdateMatch::Kb { .. } | UpdateMatch::Update { .. } => None,
+    });
+    kept_out
+        .packages()
+        .into_keys()
+        .chain(rules)
+        .map(|package| format!("--exclude={package}"))
+        .collect()
 }
 
 /// The versions of every installed package, by `name.arch`, oldest
@@ -262,6 +298,7 @@ fn parse_check_update(text: &str) -> Vec<PendingUpdate> {
                     reboot_required: needs_reboot(name),
                     released_at_unix_ms: None,
                     source: Some(repository.clone()),
+                    packages: Vec::new(),
                 });
             }
             _ => {}

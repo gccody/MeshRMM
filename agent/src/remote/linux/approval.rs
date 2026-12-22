@@ -5,11 +5,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::remote::connection_approval::{
-    ApprovalPrompt, Decision, automatic_decision, remaining_seconds,
-};
+use crate::remote::connection_approval::{ApprovalPrompt, Decision, Question, automatic_decision};
 
-const TITLE: &str = "Remote connection request";
 const POLL: Duration = Duration::from_millis(250);
 
 /// Asks the user of this session to accept the connection. Returns `None`
@@ -26,14 +23,14 @@ pub(crate) fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Opti
     }
     let answer = Arc::new(Mutex::new(None));
     // Closing the window is not an answer; the policy decides then.
-    let _window = super::window::show(
+    let window = super::window::show(
         super::window::Spec {
-            title: TITLE.to_owned(),
+            title: prompt.question.title().to_owned(),
             size: (440.0, 220.0),
             min_size: (360.0, 180.0),
             resizable: true,
             on_top: true,
-            activate: true,
+            activate: prompt.question.takes_focus(),
         },
         Box::new(ApprovalView {
             prompt: prompt.clone(),
@@ -45,6 +42,11 @@ pub(crate) fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Opti
         |error| tracing::warn!(error = ?error, "could not show the connection approval prompt"),
     )
     .ok();
+    if window.is_none()
+        && let Some(decision) = prompt.question.unshown()
+    {
+        return Some(decision);
+    }
     loop {
         if let Some(decision) = *answer.lock().unwrap_or_else(|e| e.into_inner()) {
             return Some(decision);
@@ -94,6 +96,12 @@ struct ApprovalView {
 }
 
 impl super::window::View for ApprovalView {
+    /// A restart is coming whether or not the user looks at it, so its
+    /// prompt stays until it's answered or the time is up.
+    fn may_close(&self) -> bool {
+        self.prompt.question == Question::Connection
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui) -> bool {
         let mut chosen = None;
         egui::Panel::bottom("buttons")
@@ -102,10 +110,11 @@ impl super::window::View for ApprovalView {
             .show(ui, |ui| {
                 ui.add_space(8.0);
                 ui.label(
-                    egui::RichText::new(format!(
-                        "The connection is accepted automatically in {} seconds.",
-                        remaining_seconds(self.prompt.timeout, self.started.elapsed())
-                    ))
+                    egui::RichText::new(
+                        self.prompt
+                            .question
+                            .countdown(self.prompt.timeout, self.started.elapsed()),
+                    )
                     .weak(),
                 );
                 ui.add_space(6.0);
@@ -115,10 +124,10 @@ impl super::window::View for ApprovalView {
                     egui::vec2(ui.available_width(), ui.spacing().interact_size.y + 10.0),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        if ui.button("Accept").clicked() {
+                        if ui.button(self.prompt.question.accept()).clicked() {
                             chosen = Some(Decision::Accepted);
                         }
-                        if ui.button("Deny").clicked() {
+                        if ui.button(self.prompt.question.decline()).clicked() {
                             chosen = Some(Decision::Declined);
                         }
                     },
@@ -258,6 +267,7 @@ mod tests {
 
     fn prompt(timeout: Duration) -> ApprovalPrompt {
         ApprovalPrompt {
+            question: Question::Connection,
             text: "Ada Lovelace wants to connect to this computer.".into(),
             reason: "The printer does not print.".into(),
             timeout,
@@ -319,5 +329,22 @@ mod tests {
     fn shows_the_prompt() {
         let answer = ask(&prompt(Duration::from_secs(8)), || false);
         assert!(answer.is_some());
+    }
+
+    /// Shows the restart prompt on this desktop until it is answered or its
+    /// time is up, to look at it.
+    #[test]
+    #[ignore = "opens a window on the desktop in WAYLAND_DISPLAY or DISPLAY"]
+    fn shows_the_restart_prompt() {
+        let prompt = ApprovalPrompt {
+            question: Question::Restart {
+                postpone: "Postpone 1 hour".into(),
+            },
+            text: crate::remote::updates::RESTART_MESSAGE.into(),
+            reason: String::new(),
+            timeout: Duration::from_secs(20),
+            lock_idle: Duration::MAX,
+        };
+        println!("{:?}", ask(&prompt, || false));
     }
 }

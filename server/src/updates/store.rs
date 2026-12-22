@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use meshrmm_protocol_types::{
-    DevicePlatform, PendingUpdate, UpdateCategory, UpdateManager, UpdateScan,
+    DevicePlatform, PendingUpdate, UpdateCategory, UpdateManager, UpdatePackage, UpdateScan,
 };
 use sea_query::{
     Alias, BinOper, Cond, Condition, Expr, ExprTrait, Func, LockType, OnConflict, Order, Query,
@@ -12,19 +12,25 @@ use sea_query::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::rules::{self, DeviceRules};
 use crate::{
     access::CompanySet,
     agents,
     db::{
         self, Database, Executor,
-        tables::{Agents, DevicePendingUpdates, DeviceTags, DeviceUpdateStatus, UpdateRuns},
+        tables::{
+            Agents, DevicePendingUpdates, DeviceTags, DeviceUpdateStatus, SeenUpdates, UpdateRuns,
+        },
     },
     secrets::hex,
+    targets,
     time::{DAY_MS, now_ms},
 };
 
 /// Rows per insert, well within both databases' bind parameter limits.
 const INSERT_CHUNK: usize = 300;
+/// How far behind [`SeenUpdates::LastSeenAt`] may be.
+const SEEN_REFRESH_MS: i64 = 30 * DAY_MS;
 
 /// Text as PostgreSQL can store it: without NUL. Scans are sanitized, which
 /// removes control characters, so this is a safeguard.
@@ -218,17 +224,28 @@ pub async fn store_scan(
         (DeviceUpdateStatus::PendingHash, hash.into()),
     ];
     if !unchanged {
-        // An unchanged list keeps its counts, as it keeps its rows.
-        let counts = replace_pending(&mut transaction, device_id, &scan.updates, now).await?;
-        values.extend([
-            (DeviceUpdateStatus::PendingCount, counts.pending.into()),
-            (DeviceUpdateStatus::SecurityCount, counts.security.into()),
-            (DeviceUpdateStatus::CriticalCount, counts.critical.into()),
-            (DeviceUpdateStatus::OldestPendingAt, counts.oldest.into()),
-        ]);
+        // An unchanged list keeps its counts, as it keeps its rows. The
+        // rules are read after the lock above, so either this sees a change
+        // to them or the change sees this list.
+        let rules = DeviceRules::load(&mut transaction, device_id).await?;
+        let counts = replace_pending(
+            &mut transaction,
+            device_id,
+            scan.manager,
+            &scan.updates,
+            &rules,
+            now,
+        )
+        .await?;
+        values.extend(counts.values());
     }
     upsert_status(&mut transaction, device_id, values).await?;
     transaction.commit().await?;
+    if let Some(manager) = scan.manager
+        && let Err(error) = keep_seen(database, manager, &scan.updates, now).await
+    {
+        tracing::warn!(%error, "could not note the updates still seen");
+    }
     Ok(if unchanged {
         Stored::Unchanged {
             reboot_changed: (scan.reboot_pending, since) != (was_pending, was_since),
@@ -238,7 +255,8 @@ pub async fn store_scan(
     })
 }
 
-/// What a device's pending list holds, as its status row keeps it.
+/// What a device's pending list holds, as its status row keeps it. Blocked
+/// updates are only counted as blocked: they aren't missing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct PendingCounts {
     pending: i64,
@@ -246,10 +264,25 @@ struct PendingCounts {
     critical: i64,
     /// When a scan first listed the oldest.
     oldest: Option<i64>,
+    blocked: i64,
 }
 
 impl PendingCounts {
-    fn add(&mut self, category: UpdateCategory, first_seen: i64) {
+    fn values(&self) -> [(DeviceUpdateStatus, sea_query::Value); 5] {
+        [
+            (DeviceUpdateStatus::PendingCount, self.pending.into()),
+            (DeviceUpdateStatus::SecurityCount, self.security.into()),
+            (DeviceUpdateStatus::CriticalCount, self.critical.into()),
+            (DeviceUpdateStatus::OldestPendingAt, self.oldest.into()),
+            (DeviceUpdateStatus::BlockedCount, self.blocked.into()),
+        ]
+    }
+
+    fn add(&mut self, category: UpdateCategory, first_seen: i64, blocked: bool) {
+        if blocked {
+            self.blocked += 1;
+            return;
+        }
         self.pending += 1;
         match category {
             UpdateCategory::Security => self.security += 1,
@@ -263,14 +296,103 @@ impl PendingCounts {
     }
 }
 
+/// The release date that says how long an update has been out at `now`; one
+/// in the future says nothing.
+fn usable_release(released_at: Option<i64>, now: i64) -> Option<i64> {
+    released_at.filter(|released_at| *released_at <= now)
+}
+
+/// Notes when each version of an update without a usable release date is
+/// first reported by any device.
+async fn note_seen(
+    executor: &mut impl Executor,
+    manager: UpdateManager,
+    updates: &[PendingUpdate],
+    now: i64,
+) -> db::Result<()> {
+    let mut undated = updates
+        .iter()
+        .filter(|update| usable_release(update.released_at_unix_ms, now).is_none())
+        .collect::<Vec<_>>();
+    // In one order, so two devices' scans never wait for each other's rows.
+    undated.sort_by(|a, b| (&a.id, &a.version).cmp(&(&b.id, &b.version)));
+    for chunk in undated.chunks(INSERT_CHUNK) {
+        let mut insert = Query::insert();
+        insert.into_table(SeenUpdates::Table).columns([
+            SeenUpdates::Manager,
+            SeenUpdates::UpdateId,
+            SeenUpdates::Version,
+            SeenUpdates::FirstSeenAt,
+            SeenUpdates::LastSeenAt,
+        ]);
+        for update in chunk {
+            insert.values_panic([
+                manager.as_str().into(),
+                storable(&update.id).into(),
+                storable_option(&update.version).unwrap_or_default().into(),
+                now.into(),
+                now.into(),
+            ]);
+        }
+        insert.on_conflict(
+            OnConflict::columns([
+                SeenUpdates::Manager,
+                SeenUpdates::UpdateId,
+                SeenUpdates::Version,
+            ])
+            .do_nothing()
+            .to_owned(),
+        );
+        executor.execute(&insert).await?;
+    }
+    Ok(())
+}
+
+/// Notes that the versions of `updates` are still reported, so they aren't
+/// forgotten. It writes each at most every [`SEEN_REFRESH_MS`], in a
+/// transaction of its own: devices that report the same updates at the same
+/// time don't wait for each other's.
+async fn keep_seen(
+    database: &Database,
+    manager: UpdateManager,
+    updates: &[PendingUpdate],
+    now: i64,
+) -> db::Result<()> {
+    for chunk in updates.chunks(INSERT_CHUNK) {
+        let versions = chunk
+            .iter()
+            .map(|update| storable_option(&update.version).unwrap_or_default());
+        // One update's version may match another's here, which only keeps a
+        // row longer.
+        let update = Query::update()
+            .table(SeenUpdates::Table)
+            .value(SeenUpdates::LastSeenAt, now)
+            .and_where(Expr::col(SeenUpdates::Manager).eq(manager.as_str()))
+            .and_where(
+                Expr::col(SeenUpdates::UpdateId)
+                    .is_in(chunk.iter().map(|update| storable(&update.id))),
+            )
+            .and_where(Expr::col(SeenUpdates::Version).is_in(versions))
+            .and_where(Expr::col(SeenUpdates::LastSeenAt).lt(now - SEEN_REFRESH_MS))
+            .to_owned();
+        database.execute(&update).await?;
+    }
+    Ok(())
+}
+
 /// Replaces the device's pending updates with `updates`, keeping when each
 /// one was first seen. Returns what the new list holds, for the status row.
 async fn replace_pending(
     executor: &mut impl Executor,
     device_id: &str,
+    manager: Option<UpdateManager>,
     updates: &[PendingUpdate],
+    rules: &DeviceRules,
     now: i64,
 ) -> db::Result<PendingCounts> {
+    if let Some(manager) = manager {
+        note_seen(executor, manager, updates, now).await?;
+    }
     let mut counts = PendingCounts::default();
     let seen: Vec<(String, i64)> = executor
         .fetch_all(
@@ -308,12 +430,15 @@ async fn replace_pending(
             DevicePendingUpdates::RebootRequired,
             DevicePendingUpdates::ReleasedAt,
             DevicePendingUpdates::Source,
+            DevicePendingUpdates::Packages,
             DevicePendingUpdates::FirstSeenAt,
+            DevicePendingUpdates::Blocked,
         ]);
         for update in chunk {
             let id = storable(&update.id);
             let first_seen = seen.get(&id).copied().unwrap_or(now);
-            counts.add(update.category, first_seen);
+            let blocked = rules.block(manager, update).is_some();
+            counts.add(update.category, first_seen, blocked);
             insert.values_panic([
                 device_id.into(),
                 id.into(),
@@ -330,7 +455,11 @@ async fn replace_pending(
                 update.reboot_required.into(),
                 update.released_at_unix_ms.into(),
                 storable_option(&update.source).into(),
+                (!update.packages.is_empty())
+                    .then(|| serde_json::to_string(&update.packages).expect("packages serialize"))
+                    .into(),
                 first_seen.into(),
+                blocked.into(),
             ]);
         }
         executor.execute(&insert).await?;
@@ -339,7 +468,7 @@ async fn replace_pending(
 }
 
 /// A pending update as the API returns it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Pending {
     pub id: String,
     pub title: String,
@@ -354,32 +483,145 @@ pub struct Pending {
     pub source: Option<String>,
     /// When a scan first listed it.
     pub first_seen_at: i64,
+    /// Since when it has been out, for policies that wait: its release
+    /// date, or when any device first reported this version.
+    pub available_at: i64,
+    /// The rule that blocks it on this device.
+    pub blocked: Option<Blocked>,
+    /// A rule lets policies that wait install it at once.
+    pub approved: bool,
+}
+
+/// Why an update is blocked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Blocked {
+    pub rule_id: String,
+    /// What the rule blocks, such as "openssl 3.0.13".
+    pub what: String,
+    pub note: String,
+}
+
+/// A stored pending update, with what tells when it came out.
+#[derive(sqlx::FromRow)]
+struct PendingRow {
+    device_id: String,
+    id: String,
+    title: String,
+    kb: Option<String>,
+    version: Option<String>,
+    current_version: Option<String>,
+    category: String,
+    severity: Option<String>,
+    size_bytes: Option<i64>,
+    reboot_required: bool,
+    released_at: Option<i64>,
+    source: Option<String>,
+    packages: Option<String>,
+    first_seen_at: i64,
+    blocked: bool,
+    manager: Option<String>,
+    seen_at: Option<i64>,
+}
+
+impl PendingRow {
+    fn manager(&self) -> Option<UpdateManager> {
+        self.manager.as_deref().and_then(UpdateManager::parse)
+    }
+
+    /// The update as rules and an install's holds match it.
+    fn update(&self) -> PendingUpdate {
+        PendingUpdate {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            kb: self.kb.clone(),
+            version: self.version.clone(),
+            current_version: None,
+            category: UpdateCategory::parse(&self.category).unwrap_or(UpdateCategory::Other),
+            severity: None,
+            size_bytes: None,
+            reboot_required: self.reboot_required,
+            released_at_unix_ms: self.released_at,
+            source: None,
+            packages: self
+                .packages
+                .as_deref()
+                .and_then(|packages| serde_json::from_str::<Vec<UpdatePackage>>(packages).ok())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Since when it has been out.
+    fn available_at(&self, now: i64) -> i64 {
+        usable_release(self.released_at, now)
+            .or(self.seen_at)
+            .unwrap_or(self.first_seen_at)
+    }
+}
+
+/// The devices' stored pending updates.
+async fn pending_rows(
+    executor: &mut impl Executor,
+    device_ids: &[String],
+) -> db::Result<Vec<PendingRow>> {
+    use DevicePendingUpdates as P;
+    executor
+        .fetch_all(
+            &Query::select()
+                .expr_as(Expr::col((P::Table, P::UpdateId)), "id")
+                .columns(
+                    [
+                        P::DeviceId,
+                        P::Title,
+                        P::Kb,
+                        P::Version,
+                        P::CurrentVersion,
+                        P::Category,
+                        P::Severity,
+                        P::SizeBytes,
+                        P::RebootRequired,
+                        P::ReleasedAt,
+                        P::Source,
+                        P::Packages,
+                        P::FirstSeenAt,
+                        P::Blocked,
+                    ]
+                    .map(|column| (P::Table, column)),
+                )
+                .column((DeviceUpdateStatus::Table, DeviceUpdateStatus::Manager))
+                .expr_as(
+                    Expr::col((SeenUpdates::Table, SeenUpdates::FirstSeenAt)),
+                    "seen_at",
+                )
+                .from(P::Table)
+                .left_join(
+                    DeviceUpdateStatus::Table,
+                    Expr::col((DeviceUpdateStatus::Table, DeviceUpdateStatus::DeviceId))
+                        .equals((P::Table, P::DeviceId)),
+                )
+                .left_join(
+                    SeenUpdates::Table,
+                    Cond::all()
+                        .add(
+                            Expr::col((SeenUpdates::Table, SeenUpdates::Manager))
+                                .equals((DeviceUpdateStatus::Table, DeviceUpdateStatus::Manager)),
+                        )
+                        .add(
+                            Expr::col((SeenUpdates::Table, SeenUpdates::UpdateId))
+                                .equals((P::Table, P::UpdateId)),
+                        )
+                        .add(Expr::col((SeenUpdates::Table, SeenUpdates::Version)).eq(
+                            Func::coalesce([Expr::col((P::Table, P::Version)), Expr::val("")]),
+                        )),
+                )
+                .and_where(Expr::col((P::Table, P::DeviceId)).is_in(device_ids.iter().cloned()))
+                .to_owned(),
+        )
+        .await
 }
 
 /// The device's pending updates: by category, then title.
 pub async fn pending(executor: &mut impl Executor, device_id: &str) -> db::Result<Vec<Pending>> {
-    let mut rows: Vec<Pending> = executor
-        .fetch_all(
-            &Query::select()
-                .expr_as(Expr::col(DevicePendingUpdates::UpdateId), "id")
-                .columns([
-                    DevicePendingUpdates::Title,
-                    DevicePendingUpdates::Kb,
-                    DevicePendingUpdates::Version,
-                    DevicePendingUpdates::CurrentVersion,
-                    DevicePendingUpdates::Category,
-                    DevicePendingUpdates::Severity,
-                    DevicePendingUpdates::SizeBytes,
-                    DevicePendingUpdates::RebootRequired,
-                    DevicePendingUpdates::ReleasedAt,
-                    DevicePendingUpdates::Source,
-                    DevicePendingUpdates::FirstSeenAt,
-                ])
-                .from(DevicePendingUpdates::Table)
-                .and_where(Expr::col(DevicePendingUpdates::DeviceId).eq(device_id))
-                .to_owned(),
-        )
-        .await?;
+    let mut rows = pending_rows(executor, &[device_id.to_owned()]).await?;
     rows.sort_by_cached_key(|row| {
         (
             UpdateCategory::parse(&row.category),
@@ -387,11 +629,154 @@ pub async fn pending(executor: &mut impl Executor, device_id: &str) -> db::Resul
             row.id.clone(),
         )
     });
-    Ok(rows)
+    let rules = DeviceRules::load(executor, device_id).await?;
+    let now = now_ms();
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let (manager, update) = (row.manager(), row.update());
+            Pending {
+                available_at: row.available_at(now),
+                blocked: rules
+                    .block(manager, &update)
+                    .map(|(rule_id, block)| Blocked {
+                        rule_id: rule_id.clone(),
+                        what: block.matching.label(),
+                        note: block.note.clone(),
+                    }),
+                approved: rules.approved(manager, &update),
+                id: row.id,
+                title: row.title,
+                kb: row.kb,
+                version: row.version,
+                current_version: row.current_version,
+                category: row.category,
+                severity: row.severity,
+                size_bytes: row.size_bytes,
+                reboot_required: row.reboot_required,
+                released_at: row.released_at,
+                source: row.source,
+                first_seen_at: row.first_seen_at,
+            }
+        })
+        .collect())
+}
+
+/// The device's pending updates and since when each has been out.
+pub(super) async fn available(
+    executor: &mut impl Executor,
+    device_id: &str,
+    now: i64,
+) -> db::Result<Vec<(PendingUpdate, i64)>> {
+    Ok(pending_rows(executor, &[device_id.to_owned()])
+        .await?
+        .iter()
+        .map(|row| (row.update(), row.available_at(now)))
+        .collect())
+}
+
+/// The devices with any pending update, blocked or not.
+pub(super) async fn devices_with_pending(executor: &mut impl Executor) -> db::Result<Vec<String>> {
+    let rows: Vec<(String,)> = executor
+        .fetch_all(
+            &Query::select()
+                .column(DeviceUpdateStatus::DeviceId)
+                .from(DeviceUpdateStatus::Table)
+                .cond_where(
+                    Cond::any()
+                        .add(Expr::col(DeviceUpdateStatus::PendingCount).gt(0))
+                        .add(Expr::col(DeviceUpdateStatus::BlockedCount).gt(0)),
+                )
+                .to_owned(),
+        )
+        .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+/// Those of `device_ids` with a pending update that is marked blocked and
+/// no longer is, or the other way around.
+pub(super) async fn outdated_blocks(
+    executor: &mut impl Executor,
+    device_ids: &[String],
+) -> db::Result<Vec<String>> {
+    let rules = rules::load(executor, None, false).await?;
+    let devices = if rules.is_empty() {
+        Vec::new()
+    } else {
+        targets::chosen(executor, device_ids).await?
+    };
+    let covering = devices
+        .iter()
+        .map(|device| (device.id.as_str(), DeviceRules::new(&rules, device)))
+        .collect::<HashMap<_, _>>();
+    let mut outdated = Vec::new();
+    for row in pending_rows(executor, device_ids).await? {
+        let blocked = covering
+            .get(row.device_id.as_str())
+            .is_some_and(|rules| rules.block(row.manager(), &row.update()).is_some());
+        if blocked != row.blocked && !outdated.contains(&row.device_id) {
+            outdated.push(row.device_id);
+        }
+    }
+    Ok(outdated)
+}
+
+/// Marks the device's pending updates blocked or not by the rules as they
+/// are now, with its counts. Returns whether any changed.
+pub(super) async fn mark_blocked(database: &Database, device_id: &str) -> db::Result<bool> {
+    let mut transaction = database.begin().await?;
+    // A scan being stored for the device finishes first, or waits.
+    let status: Option<(String,)> = transaction
+        .fetch_optional(
+            &Query::select()
+                .column(DeviceUpdateStatus::DeviceId)
+                .from(DeviceUpdateStatus::Table)
+                .and_where(Expr::col(DeviceUpdateStatus::DeviceId).eq(device_id))
+                .lock(LockType::Update)
+                .to_owned(),
+        )
+        .await?;
+    if status.is_none() {
+        return Ok(false);
+    }
+    let rules = DeviceRules::load(&mut transaction, device_id).await?;
+    let mut counts = PendingCounts::default();
+    let mut changed: [Vec<String>; 2] = Default::default();
+    for row in pending_rows(&mut transaction, &[device_id.to_owned()]).await? {
+        let update = row.update();
+        let blocked = rules.block(row.manager(), &update).is_some();
+        counts.add(update.category, row.first_seen_at, blocked);
+        if blocked != row.blocked {
+            changed[usize::from(blocked)].push(row.id);
+        }
+    }
+    for (blocked, ids) in [false, true].into_iter().zip(&changed) {
+        for chunk in ids.chunks(INSERT_CHUNK) {
+            transaction
+                .execute(
+                    &Query::update()
+                        .table(DevicePendingUpdates::Table)
+                        .value(DevicePendingUpdates::Blocked, blocked)
+                        .and_where(Expr::col(DevicePendingUpdates::DeviceId).eq(device_id))
+                        .and_where(
+                            Expr::col(DevicePendingUpdates::UpdateId).is_in(chunk.iter().cloned()),
+                        )
+                        .to_owned(),
+                )
+                .await?;
+        }
+    }
+    if changed.iter().all(Vec::is_empty) {
+        return Ok(false);
+    }
+    upsert_status(&mut transaction, device_id, counts.values().into()).await?;
+    transaction.commit().await?;
+    Ok(true)
 }
 
 /// For alert rules: each device's pending updates' categories and when they
-/// were first seen; of the `only` devices, or of every device.
+/// were first seen, without the blocked ones; of the `only` devices, or of
+/// every device.
 pub async fn pending_ages(
     executor: &mut impl Executor,
     only: Option<&[String]>,
@@ -403,7 +788,8 @@ pub async fn pending_ages(
             DevicePendingUpdates::Category,
             DevicePendingUpdates::FirstSeenAt,
         ])
-        .from(DevicePendingUpdates::Table);
+        .from(DevicePendingUpdates::Table)
+        .and_where(Expr::col(DevicePendingUpdates::Blocked).eq(false));
     if let Some(ids) = only {
         select.and_where(Expr::col(DevicePendingUpdates::DeviceId).is_in(ids.iter().cloned()));
     }
@@ -492,6 +878,8 @@ pub struct DeviceSummary {
     pub security: i64,
     pub critical: i64,
     pub oldest_pending_at: Option<i64>,
+    /// Pending updates a rule blocks, in none of the counts above.
+    pub blocked: i64,
     pub scanning: bool,
     pub installing: bool,
     pub last_install: Option<LastInstall>,
@@ -509,6 +897,8 @@ pub enum FleetStatus {
     Pending,
     /// A security or critical update pending.
     Security,
+    /// A pending update that a rule blocks.
+    Blocked,
     /// The latest install failed, partly or entirely, or never reported.
     Failed,
     /// The last scan said the device must restart.
@@ -538,6 +928,7 @@ pub struct FleetTotals {
     pub devices: i64,
     pub pending: i64,
     pub security: i64,
+    pub blocked: i64,
     pub failed: i64,
     pub reboot: i64,
     pub stale: i64,
@@ -570,6 +961,7 @@ struct SummaryRow {
     security_count: Option<i64>,
     critical_count: Option<i64>,
     oldest_pending_at: Option<i64>,
+    blocked_count: Option<i64>,
     last_install_id: Option<String>,
     last_install_status: Option<String>,
     last_install_created_at: Option<i64>,
@@ -607,6 +999,7 @@ struct CountsRow {
     matching: i64,
     pending: i64,
     security: i64,
+    blocked: i64,
     failed: i64,
     reboot: i64,
     stale: i64,
@@ -651,6 +1044,7 @@ fn summary_select() -> SelectStatement {
                 DeviceUpdateStatus::SecurityCount,
                 DeviceUpdateStatus::CriticalCount,
                 DeviceUpdateStatus::OldestPendingAt,
+                DeviceUpdateStatus::BlockedCount,
                 DeviceUpdateStatus::LastInstallId,
                 DeviceUpdateStatus::LastInstallStatus,
                 DeviceUpdateStatus::LastInstallCreatedAt,
@@ -700,6 +1094,7 @@ fn in_status(status: FleetStatus, now: i64) -> Condition {
         FleetStatus::Security => Cond::any()
             .add(status_column(S::SecurityCount).gt(0))
             .add(status_column(S::CriticalCount).gt(0)),
+        FleetStatus::Blocked => Cond::all().add(status_column(S::BlockedCount).gt(0)),
         FleetStatus::Failed => last_install_failed(now),
         FleetStatus::Reboot => Cond::all().add(status_column(S::RebootPending).eq(true)),
         FleetStatus::Stale => Cond::all()
@@ -783,6 +1178,7 @@ pub fn fleet_counts_query(filter: &FleetFilter, now: i64) -> SelectStatement {
         .expr_as(count_where(matches(filter, now)), "matching")
         .expr_as(state(FleetStatus::Pending), "pending")
         .expr_as(state(FleetStatus::Security), "security")
+        .expr_as(state(FleetStatus::Blocked), "blocked")
         .expr_as(state(FleetStatus::Failed), "failed")
         .expr_as(state(FleetStatus::Reboot), "reboot")
         .expr_as(state(FleetStatus::Stale), "stale")
@@ -854,6 +1250,7 @@ pub async fn fleet_page(
             devices: counts.devices,
             pending: counts.pending,
             security: counts.security,
+            blocked: counts.blocked,
             failed: counts.failed,
             reboot: counts.reboot,
             stale: counts.stale,
@@ -930,6 +1327,7 @@ async fn complete(
                 security: row.security_count.unwrap_or(0),
                 critical: row.critical_count.unwrap_or(0),
                 oldest_pending_at: row.oldest_pending_at,
+                blocked: row.blocked_count.unwrap_or(0),
                 scanning: busy(&row.id, "scan"),
                 installing: busy(&row.id, "install"),
                 last_install,

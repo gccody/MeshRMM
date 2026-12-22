@@ -130,6 +130,11 @@ pub async fn serve(
                                 updates::progress_reported(&state, &device_id, &run_id, &message, percent).await;
                             }
                         }
+                        Ok(AgentStatusMessage::UpdateRestart { run_id, restart_in_ms, postponed }) => {
+                            if state.agents.is_current(&device_id, connection.id) {
+                                updates::restart_reported(&state, &device_id, &run_id, restart_in_ms, postponed).await;
+                            }
+                        }
                         Ok(AgentStatusMessage::ApplicationActivity { run_ids }) => {
                             if state.agents.is_current(&device_id, connection.id) {
                                 crate::applications::activity_reported(&state, &device_id, &run_ids, connected_at).await;

@@ -56,6 +56,7 @@ export type Permission =
   | "tools.registry.manage"
   | "updates.view"
   | "updates.install"
+  | "updates.block"
   | "applications.view"
   | "applications.deploy"
   | "applications.manage"

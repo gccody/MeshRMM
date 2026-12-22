@@ -9,11 +9,12 @@ use meshrmm_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::remote::connection_approval::Question;
 use crate::remote::restart_notice::RestartNotice;
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// Bumped whenever a message changes; the coordinator refuses other helpers.
-pub(crate) const VERSION: u32 = 12;
+pub(crate) const VERSION: u32 = 13;
 /// A 2560x1600 keyframe is well under this.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -103,15 +104,19 @@ pub(crate) enum Request {
     StartAudio,
     StopAudio,
     SetDisplayBorder(bool),
-    /// Asks the user to accept a connection; the answer arrives as
-    /// `Event::ApprovalDecision`.
+    /// Asks the user to accept a connection, or whether to restart now; the
+    /// answer arrives as `Event::ApprovalDecision`. One prompt of each kind
+    /// may show.
     PromptApproval {
+        question: Question,
         text: String,
         reason: String,
         timeout_seconds: u32,
         lock_idle_seconds: u32,
     },
-    CancelApproval,
+    CancelApproval {
+        restart: bool,
+    },
     ClearClipboard,
     LockScreen,
     LogOut,
@@ -240,7 +245,10 @@ pub(crate) enum Event {
     /// System audio capture stopped on its own.
     AudioEnded,
     /// The answer to `Request::PromptApproval`, as `Decision::to_byte`.
-    ApprovalDecision(u8),
+    ApprovalDecision {
+        restart: bool,
+        decision: u8,
+    },
     /// The session pasted files onto `display_id` and asks the coordinator,
     /// which holds the uinput descriptors on Linux, to press Ctrl+V there.
     /// The coordinator honours it only for the helper on the console with a

@@ -146,7 +146,9 @@ its install, the server writes a window for it, set by the policy or the
 person who started the job, that holds back alerts and every scheduled
 automation. It ends when the install reports: at once, or for an install
 that scheduled a restart, 15 minutes after that restart's time, so the
-device's reboot and reconnect don't alert either. An install that never
+device's reboot and reconnect don't alert either. When the user
+[postpones the restart](patch-management.md#postponing-a-restart), the
+window's end moves with it. An install that never
 reports ends its window when the server stops waiting for its report.
 As above, the install's own failure still raises its alert.
 

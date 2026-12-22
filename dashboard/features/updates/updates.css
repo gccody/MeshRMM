@@ -7,6 +7,11 @@
 .fleet-updates td:nth-child(2) { max-width: 280px; }
 .dialog .action-choice { width: fit-content; max-width: 100%; height: auto; flex-wrap: wrap; }
 .dialog .action-choice button { min-height: 26px; }
+.blocked-choice { margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--warn-border); border-radius: var(--radius); color: var(--warn-text); background: var(--warn-soft); font-size: 13px; }
+.blocked-choice > p { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: inherit; }
+.blocked-choice > p svg { flex: 0 0 auto; margin-top: 1px; }
+.blocked-choice ul { margin: 6px 0 10px; padding-left: 40px; }
+.data-table td .blocked-reason { white-space: normal; }
 
 @media (max-width: 720px) {
   .data-table td.update-title { max-width: none; }

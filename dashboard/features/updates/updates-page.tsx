@@ -306,12 +306,13 @@ function FleetRow({ device, now, chosen, onToggle }: { device: DeviceUpdateSumma
       <td>
         {!device.supported ? <span>Not supported</span>
           : device.scanned_at === null ? <span>—</span>
-          : device.pending === 0 ? <span className="run-pill run-pill-success">Up to date</span>
+          : device.pending === 0 ? <span className="run-pill run-pill-success">{device.blocked > 0 ? "Nothing else pending" : "Up to date"}</span>
           : <>
             <strong className="numeric-strong">{device.pending}</strong>
             {device.security > 0 && <span className="badge update-category category-security">{device.security} security</span>}
             {device.critical > 0 && <span className="badge update-category category-critical">{device.critical} critical</span>}
           </>}
+        {device.blocked > 0 && <span className="badge badge-muted" title="Rules keep them off this device">{device.blocked} blocked</span>}
         {device.installing && <span className="run-pill run-pill-pending">Installing</span>}
         {device.scanning && !device.installing && <span className="run-pill run-pill-pending">Scanning</span>}
       </td>

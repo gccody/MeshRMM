@@ -47,6 +47,7 @@ mod tls;
 mod toolbox;
 mod tools;
 mod two_factor;
+mod update_rules;
 mod updates;
 mod users_and_roles;
 mod wake;

@@ -281,6 +281,16 @@ pub enum AgentStatusMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         percent: Option<u8>,
     },
+    /// When the computer now restarts after the install `run_id`: its user
+    /// postponed the restart or chose to restart now, or the Agent started
+    /// again and still has it to do.
+    UpdateRestart {
+        run_id: String,
+        /// How long from now, so the clocks needn't agree.
+        restart_in_ms: i64,
+        /// How many times its user has postponed it.
+        postponed: u32,
+    },
     /// What became of each packet of a [`AgentCommand::SendWakePackets`].
     WakePacketsSent {
         results: Vec<crate::WakePacketResult>,
@@ -584,12 +594,17 @@ mod tests {
                 },
                 reboot: crate::RebootBehavior::IfRequired,
                 reboot_delay_minutes: 5,
+                postpone: crate::RestartPostpone {
+                    times: 3,
+                    minutes: 60,
+                },
+                holds: crate::UpdateHolds::default(),
             },
         };
         let json = serde_json::to_string(&install).unwrap();
         assert_eq!(
             json,
-            r#"{"type":"install_updates","install":{"run_id":"run-1","selection":{"categories":["security"]},"reboot":"if_required","reboot_delay_minutes":5}}"#
+            r#"{"type":"install_updates","install":{"run_id":"run-1","selection":{"categories":["security"]},"reboot":"if_required","reboot_delay_minutes":5,"postpone":{"times":3,"minutes":60}}}"#
         );
         assert_eq!(
             serde_json::from_str::<AgentCommand>(&json).unwrap(),

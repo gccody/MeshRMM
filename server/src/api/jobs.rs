@@ -59,6 +59,12 @@ pub struct UpdatesJob {
     reboot: Option<RebootBehavior>,
     #[serde(default)]
     reboot_delay_minutes: Option<u32>,
+    /// How many times a signed-in user may postpone the restart, and for how
+    /// long each time.
+    #[serde(default)]
+    reboot_postpones: u32,
+    #[serde(default)]
+    reboot_postpone_minutes: Option<u32>,
     /// Puts each device in maintenance while it installs.
     #[serde(default)]
     maintenance: bool,
@@ -235,12 +241,21 @@ pub async fn start(
                 let mut categories = updates.categories;
                 categories.sort();
                 categories.dedup();
+                let reboot = updates
+                    .reboot
+                    .ok_or_else(|| jobs::invalid("choose when the computers restart"))?;
                 Payload::UpdateInstall {
                     categories,
-                    reboot: updates
-                        .reboot
-                        .ok_or_else(|| jobs::invalid("choose when the computers restart"))?,
+                    // Only policies wait.
+                    wait: Default::default(),
+                    reboot,
                     reboot_delay_minutes,
+                    postpone: crate::updates::runs::postpone(
+                        reboot,
+                        updates.reboot_postpones,
+                        updates.reboot_postpone_minutes,
+                    )
+                    .map_err(jobs::invalid)?,
                     maintenance: updates.maintenance,
                 }
             }

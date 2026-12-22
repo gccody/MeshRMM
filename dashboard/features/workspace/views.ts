@@ -6,7 +6,7 @@
 // Imports carry the .ts extension so node:test can load this module directly.
 import { type Account, type Permission, canAny } from "../auth/types.ts";
 
-export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "backups" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools" | "remote";
+export type View = "devices" | "device" | "companies" | "company" | "custom-fields" | "local-admin-passwords" | "tags" | "maintenance" | "deployment" | "software" | "security" | "updates" | "update-rules" | "applications" | "toolbox" | "alerts" | "alert-rules" | "reports" | "notification-channels" | "users" | "roles" | "authentication" | "settings" | "backups" | "audit" | "account" | "jobs" | "job" | "policies" | "terminal" | "files" | "tools" | "remote";
 
 // The sidebar's sections, top to bottom.
 export type NavSection = "main" | "manage" | "automate" | "configure" | "admin";
@@ -41,7 +41,8 @@ export const VIEWS: Record<View, ViewSpec> = {
   deployment: { path: "/deployment", title: "Deployment tokens", access: ["devices.enroll"] },
   software: { path: "/software", title: "Software", access: ["devices.view"] },
   security: { path: "/security", title: "Security", access: ["devices.view"] },
-  updates: { path: "/updates", title: "Updates", access: ["updates.view"] },
+  updates: { path: "/updates", title: "Updates", access: ["updates.view"], group: "updates", tab: "Devices" },
+  "update-rules": { path: "/update-rules", title: "Update rules", access: ["updates.block"], group: "updates", tab: "Rules" },
   applications: { path: "/applications", title: "Applications", access: ["applications.view"] },
   toolbox: { path: "/toolbox", title: "Toolbox", access: ["scripts.run", "scripts.manage_shared", "files.deliver", "files.manage_shared"] },
   alerts: { path: "/alerts", title: "Alerts", access: ["alerts.view"], group: "alerts" },

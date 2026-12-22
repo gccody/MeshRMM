@@ -20,7 +20,7 @@ use crate::{
             AgentInstallTokens, Agents, Alerts, ApiTokens, DeploymentTokenEnrollments,
             DeploymentTokens, DeviceApplicationChanges, DeviceMetrics, FileDeliveries, Invitations,
             JobDevices, Jobs, MaintenanceWindows, PasswordResets, RemoteHandoffs, RemoteSessions,
-            Reports, ScriptRuns, ToolboxFiles, UpdateRuns, UserSessions, WakeRequests,
+            Reports, ScriptRuns, SeenUpdates, ToolboxFiles, UpdateRuns, UserSessions, WakeRequests,
         },
     },
     realtime::metrics::HISTORY_MS,
@@ -106,6 +106,7 @@ pub fn spawn(database: Database, storage: Storage) -> tokio::task::JoinHandle<()
 /// older than [`crate::updates::SCAN_HISTORY_MS`] and installs (with their
 /// items) older than [`crate::updates::INSTALL_HISTORY_MS`], maintenance
 /// windows that ended more than [`crate::maintenance_windows::RETENTION_MS`]
+/// ago, updates last seen more than [`crate::updates::SEEN_RETENTION_MS`]
 /// ago, and generated reports past their `expires_at`
 /// ([`crate::reports::RETENTION_MS`]).
 ///
@@ -151,7 +152,7 @@ pub fn batch_statements(now_ms: i64) -> Vec<(String, DeleteStatement)> {
 
 /// Every table's due rows, in groups purged in order; a failure skips the
 /// rest of its group.
-fn due(now_ms: i64, batch_rows: u64) -> [Vec<Due>; 18] {
+fn due(now_ms: i64, batch_rows: u64) -> [Vec<Due>; 19] {
     let expired = now_ms - EXPIRED_GRACE_MS;
     let history = now_ms - TOOLBOX_HISTORY_MS;
     // Script runs hold up to a megabyte of output each, and installs have
@@ -300,6 +301,20 @@ fn due(now_ms: i64, batch_rows: u64) -> [Vec<Due>; 18] {
                 large_rows,
             ),
         ],
+        vec![Due {
+            key: vec![
+                SeenUpdates::Manager.into_iden(),
+                SeenUpdates::UpdateId.into_iden(),
+                SeenUpdates::Version.into_iden(),
+            ],
+            ..Due::before(
+                SeenUpdates::Table,
+                SeenUpdates::UpdateId,
+                SeenUpdates::LastSeenAt,
+                now_ms - crate::updates::SEEN_RETENTION_MS,
+                batch_rows,
+            )
+        }],
         vec![Due::before(
             WakeRequests::Table,
             WakeRequests::Id,
