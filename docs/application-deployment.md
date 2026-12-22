@@ -463,12 +463,13 @@ always fits a message to the server.
 
 Every time the Agent connects, it first says which scans and runs it is
 doing or has yet to report, including runs whose results it holds from
-before a restart. Any other the server asked for more than 30
-seconds before that connection is lost at once ("The device's Agent
+before a restart, and it says so again a minute later. Any other the server
+asked for before that connection is lost at once ("The device's Agent
 restarted, or the device did, before it finished"): the Agent restarted,
 the device rebooted, or the connection dropped before the Agent got it. (One
-asked for within those 30 seconds may be on its way on the new connection,
-so it waits for its report window.) The device is free for
+asked for within the last 30 seconds may be on its way on the new
+connection, so what the Agent says a minute later settles it.) The device is
+free for
 the next run, and **Scan now** asks for a new scan.
 
 ## Policies

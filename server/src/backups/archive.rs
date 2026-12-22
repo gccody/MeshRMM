@@ -29,7 +29,7 @@ pub const DATABASE: &str = "database";
 /// Agent and viewer builds, which the server signs again, stay out.
 pub const FOLDERS: [&str; 3] = ["toolbox", "reports", "acme"];
 /// Raised when an older server could no longer read what this one writes.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// scrypt's cost, as a power of two: 128 MiB of memory and about half a
 /// second for each guess of the passphrase, OWASP's recommendation.
 const WORK_FACTOR: u8 = 17;
@@ -49,6 +49,9 @@ pub struct Manifest {
     /// The PostgreSQL server's major version.
     pub postgres_version: Option<u32>,
     pub migrations: Vec<Migration>,
+    /// What asked for it, so a restored server can list the backup it came
+    /// from, which its database was copied too early to know.
+    pub request: super::Request,
 }
 
 /// A migration the backed up database has, with its checksum in hex.
@@ -65,6 +68,7 @@ impl Manifest {
         backend: Backend,
         postgres_version: Option<u32>,
         migrations: Vec<Migration>,
+        request: super::Request,
     ) -> Self {
         Self {
             format: FORMAT,
@@ -74,6 +78,7 @@ impl Manifest {
             backend,
             postgres_version,
             migrations,
+            request,
         }
     }
 }
@@ -434,6 +439,12 @@ mod tests {
                 version: 1,
                 checksum: "ab".into(),
             }],
+            crate::backups::Request {
+                trigger: crate::backups::Trigger::Schedule,
+                requested_by: "backup schedule".into(),
+                user_id: None,
+                started_at: 1_699_999_999_000,
+            },
         )
     }
 

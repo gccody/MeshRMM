@@ -195,6 +195,8 @@ export const CHANNEL_KINDS: Record<ChannelKind, {
   },
 };
 
+export const channelKindLabel = (kind: ChannelKind): string => CHANNEL_KINDS[kind]?.label ?? kind;
+
 // GET /v1/notification-channels
 export type Channel = {
   id: string;

@@ -537,6 +537,12 @@ same generation is what keeps the accounts authentication holds valid, so
 the bump that wakes a socket has already made its check read the user
 afresh.
 
+A check that the database can't answer stays due (`accounts::DueCheck`): it
+is made again every half second, and after ten seconds without an answer the
+socket or session ends, since access that can't be confirmed isn't granted.
+A remote session restored from the database, after a restart, starts with a
+check due.
+
 The generation is bumped by changes to a user, their roles or their second
 factors, and by anything else that can take access away, after they are
 committed:

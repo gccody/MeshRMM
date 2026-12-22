@@ -155,6 +155,10 @@ running session at once:
 - An Agent that is offline from the server at that moment learns of it as it
   reconnects. Until then a connection it already has to the viewer goes on
   as it was.
+- When the server can't read the new permissions from its database, it tries
+  again twice a second, and ends the session if it still can't after ten
+  seconds: a session never goes on for long with permissions the server
+  can't confirm.
 
 The `remote.session_create` audit event records what the session was
 granted (`grant`).

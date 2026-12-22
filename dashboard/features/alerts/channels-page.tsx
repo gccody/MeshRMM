@@ -7,7 +7,7 @@ import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { deleteChannel, fetchChannels, fetchRecipients, testChannel } from "./alerts-api";
 import { ChannelEditor } from "./channel-editor";
-import { CHANNEL_KINDS, type Channel, type ChannelKind, type Recipients, channelDestination } from "./model";
+import { type Channel, type ChannelKind, type Recipients, channelDestination, channelKindLabel } from "./model";
 
 const KIND_ICONS: Record<ChannelKind, typeof Mail> = {
   email: Mail,
@@ -162,7 +162,7 @@ export function ChannelsPage() {
 
 // What kind of channel it is, and whether it can deliver.
 function kindLabel(channel: Channel, emailAvailable: boolean) {
-  const label = CHANNEL_KINDS[channel.kind]?.label ?? channel.kind;
+  const label = channelKindLabel(channel.kind);
   if (channel.kind === "email") return emailAvailable ? label : `${label} · unavailable without SMTP`;
   if (channel.kind === "webhook" && channel.has_secret) return `${label} · signed`;
   return label;

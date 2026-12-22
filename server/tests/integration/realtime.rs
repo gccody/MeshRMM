@@ -367,6 +367,38 @@ async fn the_event_socket_needs_the_website_and_permission_to_see_devices() {
 }
 
 #[tokio::test]
+async fn a_change_the_database_cannot_confirm_closes_event_sockets() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let (viewer, _) =
+            user_with(&app, &mut admin, "viewer@example.com", &["devices.view"]).await;
+        let mut lost = viewer.events(&server).await.unwrap();
+        receive_json(&mut lost).await;
+
+        // Taken away while the database fails, and noticed once it answers.
+        common::hide_table(&app, "users", true).await;
+        app.state.presence.recheck_access();
+        quiet(&mut lost, Duration::from_millis(700)).await;
+        let take = "DELETE FROM role_permissions WHERE permission = 'devices.view'";
+        common::run_sql(&app, vec![take.into()]).await;
+        common::hide_table(&app, "users", false).await;
+        assert_eq!(receive_close(&mut lost).await, 4001, "{name}");
+
+        let mut unsure = admin.events(&server).await.unwrap();
+        receive_json(&mut unsure).await;
+        common::hide_table(&app, "users", true).await;
+        app.state.presence.recheck_access();
+        quiet(&mut unsure, Duration::from_secs(8)).await;
+        assert_eq!(receive_close(&mut unsure).await, 1011, "{name}");
+        common::hide_table(&app, "users", false).await;
+        receive_json(&mut admin.events(&server).await.unwrap()).await;
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn only_changes_to_access_make_sockets_check_it_again() {
     for app in apps().await {
         let name = app.name;

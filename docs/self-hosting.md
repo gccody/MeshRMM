@@ -939,8 +939,9 @@ certificate, too. They aren't in the backup.
 - **No half backups.** A backup is put together in the data directory, which
   needs free space for the database and the finished file, and gets its name
   at the destination only once it is whole. One that is cut short, or that
-  would leave less than 64 MB free, fails and is cleaned up. A file that was
-  damaged later doesn't restore.
+  would leave less than 64 MB free, fails and is cleaned up. One the server
+  stopped during is listed as failed when it starts again, as the scheduled
+  or manual backup it was. A file that was damaged later doesn't restore.
 - **One at a time**, whether the schedule, the website or the command line
   asks.
 - The file, `meshrmm-<host>-<time>.tar.gz.age`, is a compressed tar archive
@@ -1047,7 +1048,9 @@ things in place, the server refuses to start until it is run again with
 `--replace`.
 
 The restored server goes on from the moment of the backup: jobs that were
-waiting or scheduled then may run again.
+waiting or scheduled then may run again. The Backups page lists the backup it
+came from, and the schedule goes on from the restore, so the next scheduled
+backup is made at its usual time rather than at once.
 
 Devices enrolled after the backup was taken, and Agents whose credentials
 were rotated since, can't sign in with the restored database, and the server

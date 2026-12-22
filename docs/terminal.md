@@ -78,7 +78,8 @@ the shell and everything it started, when:
   by default). Output doesn't count, so a `tail -f` left alone is closed too;
 - the user signs out, is signed out, or loses the permission the terminal
   needs (checked every 30 seconds, and at once after a change that can take
-  access away: see [architecture](architecture.md#access-changes));
+  access away: see [architecture](architecture.md#access-changes)), or the
+  server can't check that for ten seconds after such a change;
 - the device goes offline, its Agent restarts or updates, or its terminal
   socket sends nothing, not even an answer to a ping, for 60 seconds.
   Automatic Agent updates wait while a terminal is open, as they do for
@@ -146,8 +147,8 @@ Each terminal is recorded on its device:
   `terminal_id`, `shell` and `run_as`.
 - `terminal.close` when it ends, with `reason` (`exited`, `failed`, `closed`,
   `browser_quiet`, `idle`, `signed_out`, `permission_removed`,
-  `device_offline`, `device_timeout`, `device_disconnected`, `device_quiet`
-  or `protocol_error`), the
+  `access_unknown`, `device_offline`, `device_timeout`,
+  `device_disconnected`, `device_quiet` or `protocol_error`), the
   `account` and `program` the Agent reported, the `exit_code`, the `error` of
   a shell that couldn't start, and `duration_ms`.
 
@@ -207,7 +208,8 @@ The browser socket closes with a code that says why: 1000 when the shell
 exited or couldn't start, or the terminal was closed; 1003 for a message a
 terminal doesn't take; 4001 sign in again; 4003 the permission was removed;
 4004 the device is offline or didn't open the terminal; 4008 idle; 4009 the
-device disconnected or stopped answering. The server pings both sockets
+device disconnected or stopped answering; 4503 the server couldn't check the
+user's permissions. The server pings both sockets
 every 20 seconds and judges each side only by what that side sends, pongs
 included, however busy the other side is: it gives up on a browser after 75
 seconds of nothing and on an Agent after 60.

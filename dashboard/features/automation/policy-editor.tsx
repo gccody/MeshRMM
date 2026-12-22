@@ -4,7 +4,7 @@ import { parameterValuesProblem } from "../toolbox/parameters";
 import { type FormEvent, type RefObject, useId, useMemo, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
-import type { Channel } from "../alerts/model";
+import { type Channel, channelKindLabel } from "../alerts/model";
 import { LANGUAGE_LABELS, RUN_AS_LABELS, type ToolboxScript, groupByFolder } from "../toolbox/model";
 import { CategoryChoice } from "../updates/bulk-install-dialog";
 import { TagTargetFields } from "../tags/tag-chip";
@@ -280,7 +280,7 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
               {channels.map((channel) => (
                 <label key={channel.id}>
                   <input type="checkbox" checked={draft.channelIds.includes(channel.id)} onChange={(event) => toggle("channelIds", channel.id, event.target.checked)} />
-                  <span><strong>{channel.name}{!channel.enabled && <span className="badge badge-muted">Off</span>}</strong>{channel.kind === "email" ? "Email" : "Webhook"}</span>
+                  <span><strong>{channel.name}{!channel.enabled && <span className="badge badge-muted">Off</span>}</strong>{channelKindLabel(channel.kind)}</span>
                 </label>
               ))}
             </fieldset>

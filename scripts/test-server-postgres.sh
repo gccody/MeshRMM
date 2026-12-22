@@ -48,10 +48,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-# Only this machine can reach the cluster, so it trusts every connection.
+# Only this machine can reach the cluster, so it trusts every connection. The
+# tests run one to a processor, and each opens several connections.
 initdb -D "$WORK/data" -U postgres -A trust --no-sync >/dev/null
 if ! pg_ctl -D "$WORK/data" -l "$WORK/postgres.log" -w start \
-    -o "-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c fsync=off" >/dev/null; then
+    -o "-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c fsync=off -c max_connections=1000" >/dev/null; then
     cat "$WORK/postgres.log" >&2
     echo "PostgreSQL did not start on port $PORT; set MESHRMM_TEST_POSTGRES_PORT to a free port." >&2
     exit 1

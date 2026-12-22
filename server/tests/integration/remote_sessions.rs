@@ -930,6 +930,113 @@ async fn a_role_change_reaches_the_running_session() {
     }
 }
 
+/// Takes a permission from every role without telling the server.
+const LOSE_CONTROL: &str = "DELETE FROM role_permissions WHERE permission = 'sessions.control'";
+
+#[tokio::test]
+async fn a_role_change_the_database_cannot_confirm_is_not_forgotten() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let (mut tech, _) = user_with(
+            &app,
+            &mut admin,
+            "tech@example.com",
+            &["devices.view", "sessions.connect", "sessions.control"],
+        )
+        .await;
+        let live = start(&app, &mut tech, &agent, &mut control).await;
+        assert_eq!(live.request["grant"], grant_of(&["control"]), "{name}");
+        let mut viewer = live.client(&server).await;
+
+        // The role loses control, and the database fails just then.
+        common::run_sql(&app, vec![LOSE_CONTROL.into()]).await;
+        common::hide_table(&app, "users", true).await;
+        app.state.presence.recheck_access();
+        quiet(&mut control, Duration::from_millis(700)).await;
+        // The change applies as soon as the database answers.
+        common::hide_table(&app, "users", false).await;
+        let renewed = receive_json(&mut control).await;
+        assert_eq!(renewed["session_id"], live.id.as_str(), "{name}");
+        assert_eq!(renewed["grant"], grant_of(&[]), "{name}");
+
+        // While it stays down the session ends, even though its row can't be
+        // removed.
+        common::hide_table(&app, "users", true).await;
+        common::hide_table(&app, "remote_sessions", true).await;
+        let asked = std::time::Instant::now();
+        app.state.presence.recheck_access();
+        quiet(&mut control, Duration::from_secs(8)).await;
+        assert_eq!(receive_json(&mut control).await, live.ended(), "{name}");
+        assert!(asked.elapsed() < Duration::from_secs(15), "{name}");
+        assert_eq!(receive_close(&mut viewer).await, 4001, "{name}");
+        common::hide_table(&app, "remote_sessions", false).await;
+        common::hide_table(&app, "users", false).await;
+        let resumed = live.post(&mut app.browser(), "resume").await;
+        assert_eq!(resumed.status, 410, "{name}: {:?}", resumed.body);
+        assert_eq!(
+            signal(&server, &live.id, "client", &live.client_token)
+                .await
+                .unwrap_err(),
+            410,
+            "{name}"
+        );
+        // Once the row is gone the device is free again.
+        let mut again = None;
+        for _ in 0..100 {
+            let token = handoff(&mut tech, &agent.device_id, false).await;
+            let redeemed = redeem(&app, &token).await;
+            if redeemed.status == 200 {
+                again = Some(redeemed);
+                break;
+            }
+            assert_eq!(redeemed.code(), "session_in_progress", "{name}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(again.is_some(), "{name}: the ended session kept the device");
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_stored_session_is_checked_before_it_goes_on() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let (mut tech, _) = user_with(
+            &app,
+            &mut admin,
+            "tech@example.com",
+            &["devices.view", "sessions.connect", "sessions.control"],
+        )
+        .await;
+        let live = start(&app, &mut tech, &agent, &mut control).await;
+        drop((control, server));
+        // Changed while the server was down.
+        common::run_sql(&app, vec![LOSE_CONTROL.into()]).await;
+        let restarted = app.restarted().await;
+        restarted
+            .state
+            .sessions
+            .restore(&restarted.state)
+            .await
+            .unwrap();
+        let server = restarted.serve().await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let replayed = receive_json(&mut control).await;
+        assert_eq!(replayed["session_id"], live.id.as_str(), "{name}");
+        assert_eq!(replayed["grant"], grant_of(&[]), "{name}");
+        restarted.finish().await;
+        app.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn sessions_survive_a_restart() {
     for app in apps().await {
@@ -1211,6 +1318,82 @@ async fn sessions_relay_through_the_built_in_turn_server() {
         for client in [viewer, peer, late] {
             client.close().await.unwrap();
         }
+        app.state.turn.stop().await;
+        app.finish().await;
+    }
+}
+
+/// What the server logged, as text.
+#[derive(Clone, Default)]
+struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn datagrams_after_a_session_ended_are_not_logged_as_errors() {
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let logged = Logged::default();
+    // This thread's log, which is the whole test's: its runtime has no other.
+    let _log = tracing_subscriber::fmt()
+        .with_env_filter("warn,turn::client=off,turn::server=debug")
+        .with_ansi(false)
+        .with_writer({
+            let logged = logged.clone();
+            move || logged.clone()
+        })
+        .finish()
+        .set_default();
+    for app in apps().await {
+        let address = app.state.turn.start(&turn_config()).await.unwrap().unwrap();
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let live = start(&app, &mut admin, &agent, &mut control).await;
+        let password = live.bootstrap["ice_servers"][1]["credential"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let viewer = turn_client(address, &live.id, &password).await;
+        let peer = turn_client(address, &live.id, &password).await;
+        let viewer_relay = viewer.allocate().await.unwrap();
+        let peer_relay = peer.allocate().await.unwrap();
+        assert!(relays_between(&viewer_relay, &peer_relay).await);
+
+        assert_eq!(live.post(&mut admin, "end").await.status, 204);
+        logged.0.lock().unwrap().clear();
+        // The peers still send for a moment, then let go of their relays.
+        assert!(!relays_between(&viewer_relay, &peer_relay).await);
+        let _ = viewer_relay.close().await;
+        for client in [viewer, peer] {
+            client.close().await.unwrap();
+        }
+        let text = || String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+        for expected in ["no allocation found", "no such user exists"] {
+            for _ in 0..100 {
+                if text().contains(expected) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert!(text().contains(expected), "{}: {}", app.name, text());
+        }
+        let after = text();
+        assert!(
+            !after.contains("ERROR") && !after.contains("WARN"),
+            "{}: {after}",
+            app.name
+        );
         app.state.turn.stop().await;
         app.finish().await;
     }

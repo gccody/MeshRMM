@@ -8,7 +8,7 @@
 //
 // The page reads `snapshot` through `subscribe`, and gives the session the
 // canvas to draw on and take input from.
-import { apiFetch, expectJson } from "../../lib/http";
+import { apiFetch, asSentence, expectJson } from "../../lib/http";
 import { readPreference, writePreference } from "../../lib/preferences";
 import type { Picked } from "../files/picked.ts";
 import { fromDrop } from "../files/picked.ts";
@@ -313,7 +313,7 @@ async function resume(bootstrap: SessionBootstrap): Promise<Resumed> {
     }
   }
   if ([400, 401, 403, 404, 410].includes(response.status)) {
-    return { ended: { kind: "ended", reason: response.status === 410 ? "" : await responseError(response) } };
+    return { ended: { kind: "ended", reason: await responseError(response) } };
   }
   await response.body?.cancel();
   return { reason: resumeFailureReason(response.status) };
@@ -1401,7 +1401,7 @@ export class RemoteSession {
     else if ("MaintenanceState" in message) {
       this.#update({ maintenance: { available: true, inputBlocked: message.MaintenanceState.agent_input_blocked, blackedOut: message.MaintenanceState.blacked_out } });
     } else if ("MaintenanceError" in message) {
-      this.#update({ notice: problemNotice(`Maintenance control failed: ${message.MaintenanceError.reason}`) });
+      this.#update({ notice: problemNotice(asSentence(message.MaintenanceError.reason)) });
     } else if ("Switching" in message) {
       attempt.drawnAtSwitch = attempt.presenter.stats.drawn;
       this.#update({ switching: message.Switching.reason });

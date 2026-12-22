@@ -11,6 +11,7 @@ import {
   channelForm,
   channelFormProblem,
   channelInput,
+  channelKindLabel,
   matchesAlertFilters,
   needsRefill,
   parseAlertEvent,
@@ -315,6 +316,12 @@ test("service channels ask for what their service needs", () => {
   assert.equal(channelDestination({ ...channel, kind: "ntfy", url: "https://ntfy.sh/alerts" }), "ntfy.sh/alerts");
   assert.equal(channelDestination({ ...channel, kind: "telegram", url: null, recipient: "@acme" }), "@acme");
   assert.equal(channelDestination({ ...channel, kind: "pushover", url: null, recipient: "uQiRzpo4DXghDmr9QzzfQu27cmVRsG" }), "Key ending VRsG");
+});
+
+test("each kind of channel has its own name", () => {
+  assert.deepEqual(["email", "webhook", "slack", "discord", "teams", "ntfy", "pushover", "telegram"].map(channelKindLabel), [
+    "Email", "Webhook", "Slack", "Discord", "Microsoft Teams", "ntfy", "Pushover", "Telegram",
+  ]);
 });
 
 const upsert = (alert) => ({ type: "alert_upsert", alert, counts });

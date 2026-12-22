@@ -216,6 +216,9 @@ export const candidateInit = (signal: Extract<Signal, { type: "ice_candidate" }>
 export const SESSION_ENDED_CLOSE_CODES: readonly number[] = [4001, 1008];
 export const SUPERSEDED_CLOSE_CODE = 4000;
 
+// What the server says of a session that ended when it no longer knows why.
+const ENDED_WITHOUT_REASON = "the remote session has ended";
+
 // Why an attempt to connect failed.
 export type Failure =
   // The Agent stopped the session, saying why.
@@ -309,8 +312,10 @@ export function failureText(failure: Failure): string {
       return signalErrorText(failure.message, failure.code);
     case "agent_left":
       return "The device left the session.";
-    case "ended":
-      return failure.reason.trim() ? `The session ended: ${failure.reason.trim().replace(/\.$/, "")}.` : "The session has ended.";
+    case "ended": {
+      const reason = failure.reason.trim().replace(/\.$/, "");
+      return reason && reason !== ENDED_WITHOUT_REASON ? `The session ended: ${reason}.` : "The session has ended.";
+    }
     case "superseded":
       return "The session was opened somewhere else.";
     case "signaling_lost":

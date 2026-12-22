@@ -25,6 +25,7 @@ import {
   type ThresholdUnit,
   UPDATE_CATEGORY_CHOICES,
   type UpdateCategoryChoice,
+  channelKindLabel,
   formRemediationChoices,
   ruleForm,
   ruleFormProblem,
@@ -212,7 +213,7 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
             {channels.map((channel) => (
               <label key={channel.id}>
                 <input type="checkbox" checked={form.channelIds.includes(channel.id)} onChange={(event) => toggle("channelIds", channel.id, event.target.checked)} />
-                <span><strong>{channel.name}{!channel.enabled && <span className="badge badge-muted">Off</span>}</strong>{channel.kind === "email" ? "Email" : "Webhook"}</span>
+                <span><strong>{channel.name}{!channel.enabled && <span className="badge badge-muted">Off</span>}</strong>{channelKindLabel(channel.kind)}</span>
               </label>
             ))}
           </fieldset>

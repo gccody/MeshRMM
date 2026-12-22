@@ -1,6 +1,6 @@
 /* A device's page: a line of facts under its name, its tabs, and the
    Overview's usage, sections and side cards; the Performance tab's charts. */
-.device-page { display: grid; gap: 14px; }
+.device-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .device-page > .device-tabs { margin: 2px 0 0; }
 
 /* What the device is, in a line that wraps on narrow screens. */

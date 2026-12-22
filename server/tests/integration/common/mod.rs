@@ -868,6 +868,24 @@ pub async fn refuse_writes(app: &App, event: &str, table: &str, refuse: bool) {
             format!("DROP FUNCTION {trigger}()"),
         ],
     };
+    run_sql(app, statements).await;
+}
+
+/// Makes every query that names `table` fail, as a database that is down
+/// would, or with `hide` false lets them work again.
+pub async fn hide_table(app: &App, table: &str, hide: bool) {
+    let away = format!("{table}_away");
+    let (from, to) = if hide {
+        (table, &*away)
+    } else {
+        (&*away, table)
+    };
+    run_sql(app, vec![format!("ALTER TABLE {from} RENAME TO {to}")]).await;
+}
+
+/// Runs `statements` over a connection of their own, behind the server's
+/// back.
+pub async fn run_sql(app: &App, statements: Vec<String>) {
     let url = app.state.config.database_url();
     if app.name == "sqlite" {
         let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();

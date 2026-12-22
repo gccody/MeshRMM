@@ -328,11 +328,17 @@ pub enum AgentStatusMessage {
         request_id: String,
         reply: Box<crate::FileReply>,
     },
-    /// Sent first on every control connection: the server's application
+    /// Sent first on every control connection, and again a minute later,
+    /// for what was asked just before it began: the server's application
     /// scans and runs (by run ID) this Agent is doing or has yet to report.
     /// Any other the server is waiting for from before the connection ended
     /// with a restart or a lost connection, and won't be reported.
     ApplicationActivity {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        run_ids: Vec<String>,
+    },
+    /// The same for update scans and installs.
+    UpdateActivity {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         run_ids: Vec<String>,
     },
@@ -752,6 +758,13 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<AgentStatusMessage>(&json).unwrap(),
             activity
+        );
+        let updates = AgentStatusMessage::UpdateActivity {
+            run_ids: vec!["run-1".into()],
+        };
+        assert_eq!(
+            serde_json::to_string(&updates).unwrap(),
+            r#"{"type":"update_activity","run_ids":["run-1"]}"#
         );
         assert_eq!(
             serde_json::from_str::<AgentStatusMessage>(r#"{"type":"application_activity"}"#)

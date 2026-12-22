@@ -794,26 +794,31 @@ async fn mark_lost(
 
 pub const INTERRUPTED: &str = "The device's Agent restarted, or the device did, before it finished; it may have done part of it";
 
-/// A run is handed to the Agent just after it's recorded. One recorded this
-/// close before a connection may have been handed to that connection, after
-/// the Agent said what it has; it's left to its report window.
-pub const HANDED_OVER_MS: i64 = 30 * SECOND_MS;
+/// How long after a run is recorded a connected Agent has surely been handed
+/// it.
+const HANDED_OVER_MS: i64 = 30 * SECOND_MS;
 
-/// The device's Agent reconnected and still has `known`, the scans and runs
-/// it is doing or has yet to report. Marks the device's other pending runs,
-/// asked for well before it connected at `connected_at`, as lost: a
-/// restart or a connection that dropped before it got them ended them. Runs
-/// asked for since are on the new connection. Returns them, with their
-/// actions.
+/// Runs recorded before this are either among those an Agent connected since
+/// `connected_at` says at `now` that it has, or not on it at all. One
+/// recorded just before it connected may be handed to it only after it first
+/// says so; it says so again a little later, which settles these.
+pub fn handed_over_before(connected_at: i64, now: i64) -> i64 {
+    Ord::min(connected_at, now - HANDED_OVER_MS)
+}
+
+/// The device's Agent still has `known`, the scans and runs it is doing or
+/// has yet to report. Marks the device's other pending runs from before
+/// `before` ([`handed_over_before`]) as lost: a restart or a connection that
+/// dropped before it got them ended them. Returns them, with their actions.
 pub async fn interrupted(
     executor: &mut impl Executor,
     device_id: &str,
     known: &[String],
-    connected_at: i64,
+    before: i64,
     now: i64,
 ) -> db::Result<Vec<(String, Action)>> {
     let mut lost = Vec::new();
-    for (id, action) in unknown(executor, device_id, known, connected_at).await? {
+    for (id, action) in unknown(executor, device_id, known, before).await? {
         if mark_lost(executor, &id, INTERRUPTED, now).await? {
             lost.push((id, action));
         }
@@ -822,12 +827,12 @@ pub async fn interrupted(
 }
 
 /// The runs [`interrupted`] would mark as lost now. Only these can be, since
-/// no run recorded from here on is recorded before `connected_at`.
+/// no run recorded from here on is recorded before `before`.
 pub async fn unknown(
     executor: &mut impl Executor,
     device_id: &str,
     known: &[String],
-    connected_at: i64,
+    before: i64,
 ) -> db::Result<Vec<(String, Action)>> {
     let pending: Vec<(String, String)> = executor
         .fetch_all(
@@ -836,7 +841,7 @@ pub async fn unknown(
                 .from(ApplicationRuns::Table)
                 .and_where(Expr::col(ApplicationRuns::DeviceId).eq(device_id))
                 .and_where(Expr::col(ApplicationRuns::Status).eq("pending"))
-                .and_where(Expr::col(ApplicationRuns::CreatedAt).lt(connected_at - HANDED_OVER_MS))
+                .and_where(Expr::col(ApplicationRuns::CreatedAt).lt(before))
                 .to_owned(),
         )
         .await?;
@@ -890,4 +895,24 @@ pub async fn purge(executor: &mut impl Executor, before: i64) -> db::Result<u64>
                 .to_owned(),
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_recorded_just_before_a_connection_is_settled_by_the_second_report() {
+        let connected_at = 100 * SECOND_MS;
+        // Said as it connected: only runs from well before it.
+        assert_eq!(
+            handed_over_before(connected_at, connected_at + 5),
+            connected_at + 5 - HANDED_OVER_MS
+        );
+        // Said a minute later: every one from before it, and none since.
+        assert_eq!(
+            handed_over_before(connected_at, connected_at + 60 * SECOND_MS),
+            connected_at
+        );
+    }
 }

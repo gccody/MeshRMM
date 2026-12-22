@@ -828,9 +828,8 @@ async fn changed(executor: &mut impl Executor, id: &str, now: i64) -> db::Result
     Ok(())
 }
 
-/// Marks runs the Agent never reported as lost, each with its job device
-/// and, for an install, its device's status row in one transaction. Returns
-/// them, with their devices and kinds.
+/// Marks runs the Agent never reported as lost, each in a transaction.
+/// Returns them, with their devices and kinds.
 pub async fn sweep_lost(database: &Database, now: i64) -> db::Result<Vec<(String, String, Kind)>> {
     let pending: Vec<(String, String, String, i64)> = database
         .fetch_all(
@@ -855,32 +854,78 @@ pub async fn sweep_lost(database: &Database, now: i64) -> db::Result<Vec<(String
             continue;
         }
         let mut transaction = database.begin().await?;
-        let updated = transaction
-            .execute(
-                &Query::update()
-                    .table(UpdateRuns::Table)
-                    .value(UpdateRuns::Status, "lost")
-                    .value(UpdateRuns::Progress, Option::<String>::None)
-                    .value(UpdateRuns::ProgressPercent, Option::<i64>::None)
-                    .value(UpdateRuns::Error, "The device never reported how it went")
-                    .value(UpdateRuns::CompletedAt, now)
-                    .and_where(Expr::col(UpdateRuns::Id).eq(id.as_str()))
-                    .and_where(Expr::col(UpdateRuns::Status).eq("pending"))
-                    .to_owned(),
-            )
-            .await?;
-        if updated == 1 {
-            changed(&mut transaction, &id, now).await?;
-        }
-        if updated == 1 && kind == Kind::Install {
-            store::install_ended(&mut transaction, &device_id, &id, "lost", now, (0, 0)).await?;
-        }
+        let marked = mark_lost(
+            &mut transaction,
+            (&id, &device_id, kind),
+            "The device never reported how it went",
+            now,
+        )
+        .await?;
         transaction.commit().await?;
-        if updated == 1 {
+        if marked {
             lost.push((id, device_id, kind));
         }
     }
     Ok(lost)
+}
+
+/// Marks a run, by its ID, device and kind, lost with why, in one
+/// transaction with its job device and, for an install, its device's status
+/// row when `executor` is one. False if it isn't pending.
+pub async fn mark_lost(
+    executor: &mut impl Executor,
+    (id, device_id, kind): (&str, &str, Kind),
+    error: &str,
+    now: i64,
+) -> db::Result<bool> {
+    let updated = executor
+        .execute(
+            &Query::update()
+                .table(UpdateRuns::Table)
+                .value(UpdateRuns::Status, "lost")
+                .value(UpdateRuns::Progress, Option::<String>::None)
+                .value(UpdateRuns::ProgressPercent, Option::<i64>::None)
+                .value(UpdateRuns::Error, error)
+                .value(UpdateRuns::CompletedAt, now)
+                .and_where(Expr::col(UpdateRuns::Id).eq(id))
+                .and_where(Expr::col(UpdateRuns::Status).eq("pending"))
+                .to_owned(),
+        )
+        .await?;
+    if updated != 1 {
+        return Ok(false);
+    }
+    changed(executor, id, now).await?;
+    if kind == Kind::Install {
+        store::install_ended(executor, device_id, id, "lost", now, (0, 0)).await?;
+    }
+    Ok(true)
+}
+
+/// The device's pending runs recorded before `before` that aren't among
+/// `known`, those its Agent still has.
+pub async fn unknown(
+    executor: &mut impl Executor,
+    device_id: &str,
+    known: &[String],
+    before: i64,
+) -> db::Result<Vec<(String, Kind)>> {
+    let pending: Vec<(String, String)> = executor
+        .fetch_all(
+            &Query::select()
+                .columns([UpdateRuns::Id, UpdateRuns::Kind])
+                .from(UpdateRuns::Table)
+                .and_where(Expr::col(UpdateRuns::DeviceId).eq(device_id))
+                .and_where(Expr::col(UpdateRuns::Status).eq("pending"))
+                .and_where(Expr::col(UpdateRuns::CreatedAt).lt(before))
+                .to_owned(),
+        )
+        .await?;
+    Ok(pending
+        .into_iter()
+        .filter(|(id, _)| !known.contains(id))
+        .filter_map(|(id, kind)| Some((id, Kind::parse(&kind)?)))
+        .collect())
 }
 
 #[cfg(test)]

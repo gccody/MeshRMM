@@ -330,8 +330,12 @@ fn unauthorized() -> ApiError {
 }
 
 pub fn ended() -> ApiError {
-    ApiError::new(axum::http::StatusCode::GONE, "the remote session has ended")
-        .with_code("session_ended")
+    ended_because("the remote session has ended")
+}
+
+/// Tells the session's viewer why it ended.
+fn ended_because(reason: &'static str) -> ApiError {
+    ApiError::new(axum::http::StatusCode::GONE, reason).with_code("session_ended")
 }
 
 fn device_offline() -> ApiError {
@@ -419,8 +423,8 @@ impl SessionHandle {
         .flatten()
     }
 
-    /// Hands the session a message from its `role` socket. Returns whether
-    /// the session is still live.
+    /// Hands the session a message from its `role` socket. Returns false once
+    /// the session is gone.
     pub async fn signal(&self, role: Role, peer: u64, text: String) -> bool {
         self.sender
             .send(Message::Signal { role, peer, text })
@@ -561,7 +565,7 @@ impl Sessions {
             }
             match Record::open(state, &row.id, &row.record_encrypted) {
                 Ok(record) => {
-                    let entry = self.spawn(state, record, row.expires_at);
+                    let entry = self.spawn(state, record, row.expires_at, true);
                     actors.insert(row.id, entry);
                     restored += 1;
                 }
@@ -622,7 +626,7 @@ impl Sessions {
                 sender: sender.clone(),
             }));
         }
-        let entry = self.spawn(state, record, row.expires_at);
+        let entry = self.spawn(state, record, row.expires_at, true);
         let handle = SessionHandle {
             sender: entry.1.clone(),
         };
@@ -767,7 +771,7 @@ impl Sessions {
         let request = record.agent_request.clone();
         let handle = {
             let mut actors = self.inner.actors.lock().await;
-            let entry = self.spawn(state, record, expires_at);
+            let entry = self.spawn(state, record, expires_at, false);
             let handle = SessionHandle {
                 sender: entry.1.clone(),
             };
@@ -809,16 +813,19 @@ impl Sessions {
         Ok(Some(old.session_id))
     }
 
+    /// Starts the session's actor. One `stored` earlier checks first what
+    /// the session may still do.
     fn spawn(
         &self,
         state: &AppState,
         record: Record,
         expires_at: i64,
+        stored: bool,
     ) -> (u64, mpsc::Sender<Message>) {
         let id = self.inner.next_actor.fetch_add(1, Ordering::Relaxed);
         let (sender, inbox) = mpsc::channel(INBOX);
         state.turn.session_started(&record.session_id);
-        let actor = SessionActor::new(state.clone(), self.clone(), id, record, expires_at);
+        let actor = SessionActor::new(state.clone(), self.clone(), id, record, expires_at, stored);
         tokio::spawn(actor.run(inbox));
         (id, sender)
     }
@@ -839,7 +846,9 @@ fn unix_ms(value: i64) -> u64 {
     u64::try_from(value).unwrap_or_default()
 }
 
-async fn delete(state: &AppState, session_id: &str) {
+/// Removes a session's row, or at least ends it there. Returns whether it
+/// did.
+async fn delete(state: &AppState, session_id: &str) -> bool {
     let deleted = state
         .database
         .execute(
@@ -850,7 +859,7 @@ async fn delete(state: &AppState, session_id: &str) {
         )
         .await;
     let Err(error) = deleted else {
-        return;
+        return true;
     };
     tracing::warn!(session_id, %error, "could not remove an ended remote session");
     // A row left with a future deadline would let the session be resumed.
@@ -867,7 +876,9 @@ async fn delete(state: &AppState, session_id: &str) {
         .await;
     if let Err(error) = expired {
         tracing::error!(session_id, %error, "could not mark an ended remote session expired");
+        return false;
     }
+    true
 }
 
 /// Serves a session's `role` signaling socket until it closes, the session

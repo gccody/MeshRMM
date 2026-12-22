@@ -65,7 +65,8 @@ application scan ([application deployment](application-deployment.md)).
 
 A scan the Agent hasn't reported 45 minutes after it was asked for is lost.
 The Agent gives a scan 30 minutes ([below](#time-limits)), so it reports a
-failed scan first.
+failed scan first. One that a restart ended is lost sooner
+([below](#installs-that-a-restart-ends)).
 
 ### Per platform
 
@@ -167,6 +168,18 @@ result is stored, and for a scan until it reaches the server. A
 device installs one thing at a time: a second install while one runs fails
 at once, and on the device page **Install** is refused (`409
 install_running`).
+
+#### Installs that a restart ends
+
+Every time the Agent connects, it first says which scans and installs it is
+doing or has yet to report, including installs whose results it holds from
+before a restart, and it says so again a minute later. Any other the server
+asked for before is lost at once ("The device's Agent restarted, or the
+device did, before it finished; it may have done part of it"), such as an
+install that was starting as the computer shut down. The device is then free
+for the next install, and a job or policy gets its answer. One asked for
+within the last 30 seconds may still be on its way to the Agent, so it is
+settled by what the Agent says a minute later.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
@@ -496,8 +509,9 @@ reboot_scheduled_at, reboot_error, created_at, completed_at, items}`. The event 
   `set_update_scan_schedule {schedule: {interval_hours?, last_scan?:
   {received_ms_ago, reboot_pending}}}` (on connecting with the last scan, on
   an interval change without), `scan_updates {run_id}` and `install_updates
-  {install}`; the Agent sends
-  `update_scan {run_ids, scan}`, `update_progress` and, when a restart is
+  {install}`; the Agent sends `update_activity {run_ids}`, the scans and
+  installs it still has, first on each connection and once more a minute
+  later, then `update_scan {run_ids, scan}`, `update_progress` and, when a restart is
   postponed, `update_restart {run_id, restart_in_ms, postponed}` on the control
   connection, where they wait in a queue that outlives reconnects; a scan
   three connections in a row fail to send is dropped, and its run is lost.

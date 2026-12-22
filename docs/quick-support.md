@@ -162,7 +162,8 @@ Under **Quick Support** in the [audit log](api.md#audit): the code's creation
 (`quick_support.create`), its use with the address and what the computer said
 of itself (`quick_support.join`), each answer (`quick_support.session_answer`),
 administrator access (`quick_support.elevate`), the offer to enroll and its
-answer, and the end with its reason (`quick_support.end`). Remote sessions
+answer, and the end with its reason (`quick_support.end`), which the
+technician's viewer shows too. Remote sessions
 record `remote.*` events as for devices. What the person does is recorded as
 "anonymous" with their address: nobody signed in.
 
