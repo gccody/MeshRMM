@@ -163,6 +163,8 @@ async fn agents_send_system_information_the_website_shows_and_searches() {
             receive_any_json(&mut control).await["type"],
             "set_update_scan_schedule"
         );
+        // And what its users' trays show.
+        assert_eq!(receive_any_json(&mut control).await["type"], "set_tray");
         receive_json(&mut events).await;
 
         let first = snapshot(
@@ -387,8 +389,8 @@ async fn agents_send_system_information_the_website_shows_and_searches() {
         receive_json(&mut events).await;
         let mut control = desk.connect(&server).await.unwrap();
         receive_json(&mut events).await;
-        // It is told the list the server holds and its update scan schedule
-        // only.
+        // It is told the list the server holds, its update scan schedule and
+        // its tray only.
         assert_eq!(
             receive_any_json(&mut control).await,
             stored_message(Some(&second_hash)),
@@ -398,7 +400,11 @@ async fn agents_send_system_information_the_website_shows_and_searches() {
         while let Ok(message) =
             tokio::time::timeout(Duration::from_millis(500), receive_any_json(&mut control)).await
         {
-            assert_eq!(message["type"], "set_update_scan_schedule", "{}", app.name);
+            assert!(
+                message["type"] == "set_update_scan_schedule" || message["type"] == "set_tray",
+                "{}: {message}",
+                app.name
+            );
         }
         drop(control);
         receive_json(&mut events).await;

@@ -72,6 +72,8 @@ export type ScriptRun = {
   /** The job the run is a device's part of. */
   job_id?: string;
   requested_by_you: boolean;
+  /** The device's user who ran it from the tray, for a self-service item. */
+  device_user?: string;
 };
 
 /** What the script editor holds. The timeout stays text while it is typed. */

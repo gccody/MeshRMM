@@ -1,14 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use meshrmm_protocol::{
-    ChromaMode, Codec, Display, DisplayId, HeadlessResolution, SessionGrant, SessionMessage,
-    VideoFormat, VideoProfile, VideoQuality, VideoStreamId,
+    ChromaMode, Codec, Display, DisplayId, HeadlessResolution, SessionMessage, VideoFormat,
+    VideoProfile, VideoQuality, VideoStreamId,
 };
 use tokio::sync::mpsc;
 use webrtc::data_channel::RTCDataChannel;
 
 use super::control_channel::send_control_message;
-use super::gate::offered_displays;
+use super::gate::Offer;
 use super::{
     CaptureStartup, ControlCommand, VideoPause, capture_cursor_for_session, lock_streamer,
 };
@@ -156,7 +156,7 @@ pub(super) async fn run_capture_control(
     let CaptureStartup {
         encoder_status,
         initial_display,
-        grant,
+        offer,
         session_close,
         video_pause,
     } = startup;
@@ -165,7 +165,7 @@ pub(super) async fn run_capture_control(
     let started = lock_streamer(&streamer)?.start(initial_display, stream_id, Arc::clone(&slot));
     let started = match started {
         Ok(started) => StartedScreen {
-            displays: offered_displays(grant, started.displays),
+            displays: offer.of(started.displays),
             ..started
         },
         Err(error) => {
@@ -188,7 +188,7 @@ pub(super) async fn run_capture_control(
         slot,
         control_channel,
         encoder_status,
-        grant,
+        offer,
         stream_id,
         displays: started.displays.clone(),
         active_display: started.active_display.clone(),
@@ -257,7 +257,7 @@ struct CaptureControl {
     slot: Arc<LatestFrameSlot>,
     control_channel: Arc<RTCDataChannel>,
     encoder_status: Arc<EncoderStatus>,
-    grant: SessionGrant,
+    offer: Offer,
     stream_id: VideoStreamId,
     /// The displays the viewer may choose from.
     displays: Vec<Display>,
@@ -435,7 +435,7 @@ impl CaptureControl {
     }
 
     fn adopt(&mut self, started: StartedScreen) {
-        self.displays = offered_displays(self.grant, started.displays);
+        self.displays = self.offer.of(started.displays);
         self.active_display = started.active_display;
         let profile = started.format.profile();
         // The plan follows the picture's full size; a stream the plan scaled
@@ -899,7 +899,7 @@ impl CaptureControl {
         let Some(displays) = lock_streamer(&self.streamer)?.take_display_catalog() else {
             return Ok(None);
         };
-        let displays = offered_displays(self.grant, displays);
+        let displays = self.offer.of(displays);
         if !displays
             .iter()
             .any(|display| display.id == self.active_display.id)

@@ -132,6 +132,9 @@ retry. The connection is accepted without an answer when:
   asking, on the user's desktop, until it has been idle that long, the user
   unlocks it and answers, or the time runs out.
 
+A session that answers the user's own [request for
+help](request-help.md#connecting-from-a-request) doesn't ask at all.
+
 The policy applies to every new session, including background mode, but
 not to [remote terminals](terminal.md#what-the-computers-user-sees) or the
 [file browser](files.md#what-the-computers-user-sees), which never show or

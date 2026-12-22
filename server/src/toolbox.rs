@@ -33,6 +33,7 @@ use crate::{
     http::{ApiError, AppState},
     rbac::{Permission, Permissions},
     realtime::{Reserved, Unsent},
+    support::self_service::Asked,
     time::{MINUTE_MS, SECOND_MS, now_ms},
     users::new_id,
 };
@@ -332,6 +333,8 @@ pub enum Source {
     Job,
     /// An alert rule's self-healing.
     Remediation,
+    /// A device's user, from the tray.
+    SelfService,
 }
 
 impl Source {
@@ -341,6 +344,7 @@ impl Source {
             Self::Session => "session",
             Self::Job => "job",
             Self::Remediation => "remediation",
+            Self::SelfService => "self_service",
         }
     }
 }
@@ -358,6 +362,8 @@ pub struct NewRun<'a> {
     pub run_as: RunAs,
     pub timeout_seconds: i64,
     pub job_id: Option<&'a str>,
+    /// The device's user who ran it from the tray.
+    pub device_user: Option<&'a str>,
     pub created_at: i64,
 }
 
@@ -377,6 +383,7 @@ pub async fn insert_run(executor: &mut impl Executor, run: NewRun<'_>) -> db::Re
                     ScriptRuns::RunAs,
                     ScriptRuns::TimeoutSeconds,
                     ScriptRuns::JobId,
+                    ScriptRuns::DeviceUser,
                     ScriptRuns::CreatedAt,
                 ])
                 .values_panic([
@@ -390,6 +397,7 @@ pub async fn insert_run(executor: &mut impl Executor, run: NewRun<'_>) -> db::Re
                     run.run_as.as_str().into(),
                     run.timeout_seconds.into(),
                     run.job_id.into(),
+                    run.device_user.into(),
                     run.created_at.into(),
                 ])
                 .to_owned(),
@@ -472,7 +480,9 @@ fn unix_ms(value: i64) -> u64 {
 
 /// Starts one of the user's scripts on `device_id` with `values` for its
 /// parameters and returns the run. The run is recorded, and audited, before
-/// the Agent gets it.
+/// the Agent gets it. `asked` is the device's user who ran it from the
+/// tray, with `user`'s access.
+#[allow(clippy::too_many_arguments)]
 pub async fn start_script_run(
     state: &AppState,
     user: &ToolboxUser,
@@ -481,6 +491,7 @@ pub async fn start_script_run(
     run_as: RunAs,
     values: &ParameterValues,
     source: Source,
+    asked: Option<&Asked>,
 ) -> Result<ScriptRun, ApiError> {
     user.require(Permission::ScriptsRun)?;
     let mut transaction = state.database.begin().await?;
@@ -519,23 +530,26 @@ pub async fn start_script_run(
             run_as,
             timeout_seconds: script.timeout_seconds,
             job_id: None,
+            device_user: Asked::device_user(asked),
             created_at: now,
         },
     )
     .await?;
-    audit::record(
-        &mut transaction,
-        &user.actor,
-        "script.run",
-        Target::device(device_id),
-        json!({
+    let mut metadata = json!({
             "run_id": run_id,
             "script_id": script.id,
             "script_name": script.name,
             "run_as": run_as.as_str(),
             "parameters": masked_values(&parameters),
             "source": source.as_str(),
-        }),
+    });
+    Asked::audit(asked, &mut metadata);
+    audit::record(
+        &mut transaction,
+        &user.actor,
+        "script.run",
+        Target::device(device_id),
+        metadata,
     )
     .await?;
     let fields =
@@ -555,6 +569,7 @@ pub async fn start_script_run(
             fields,
             parameters,
             device,
+            self_service: asked.map(|asked| asked.run.clone()),
         },
     };
     if !place.is_some_and(|place| place.send(command)) {
@@ -703,6 +718,7 @@ pub struct RunRow {
     pub completed_at: Option<i64>,
     pub requested_by_user_id: String,
     pub job_id: Option<String>,
+    pub device_user: Option<String>,
 }
 
 /// A run as the website shows it.
@@ -710,11 +726,14 @@ pub struct RunRow {
 pub struct RunView {
     #[serde(flatten)]
     pub run: ScriptRun,
-    /// `dashboard`, `session` or `job`.
+    /// `dashboard`, `session`, `job`, `remediation` or `self_service`.
     pub source: String,
     /// The job it is a device's part of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
+    /// The device's user who ran it from the tray.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_user: Option<String>,
     pub requested_by_you: bool,
 }
 
@@ -782,11 +801,14 @@ impl RunRow {
     pub fn into_view(mut self, user_id: &str, now: i64) -> Result<RunView, ApiError> {
         let source = self.source.clone();
         let job_id = self.job_id.take();
-        let requested_by_you = self.requested_by_user_id == user_id;
+        let device_user = self.device_user.take();
+        // One a device's user started isn't its owner's doing.
+        let requested_by_you = device_user.is_none() && self.requested_by_user_id == user_id;
         Ok(RunView {
             run: self.into_run(now)?,
             source,
             job_id,
+            device_user,
             requested_by_you,
         })
     }
@@ -823,6 +845,7 @@ pub fn run_select(with_output: bool) -> sea_query::SelectStatement {
             ScriptRuns::CompletedAt,
             ScriptRuns::RequestedByUserId,
             ScriptRuns::JobId,
+            ScriptRuns::DeviceUser,
         ])
         .from(ScriptRuns::Table)
         .order_by(ScriptRuns::CreatedAt, Order::Desc)

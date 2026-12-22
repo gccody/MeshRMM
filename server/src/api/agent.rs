@@ -290,7 +290,7 @@ fn bounded(text: Option<String>, max_chars: usize) -> Option<String> {
 
 /// Authenticates the Agent and checks the ID of the run or delivery it
 /// reports on.
-async fn reporting_agent(
+pub(super) async fn reporting_agent(
     state: &AppState,
     headers: &HeaderMap,
     device_id: &str,

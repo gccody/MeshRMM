@@ -444,15 +444,31 @@ impl SessionActor {
         else {
             return Ok(Err("the technician's account was disabled"));
         };
+        let for_help = self.record.agent_request.help_request_id.is_some();
         // Moving the device out of the technician's companies ends it too.
         if !remote
-            .required_permissions(self.record.agent_request.start_in_background)
+            .required_permissions(self.record.agent_request.start_in_background, for_help)
             .iter()
             .all(|permission| account.access.covers(*permission, company_id.as_deref()))
         {
             return Ok(Err("the technician may no longer connect"));
         }
-        Ok(Ok(remote.grant(&account.access, company_id.as_deref())))
+        if let Some(id) = &self.record.agent_request.help_request_id
+            && !crate::support::help_requests::held_by(
+                &mut &self.state.database,
+                id,
+                remote.id(),
+                &self.record.user_id,
+            )
+            .await?
+        {
+            return Ok(Err("the help request is over"));
+        }
+        Ok(Ok(remote.grant(
+            &account.access,
+            company_id.as_deref(),
+            for_help,
+        )))
     }
 
     /// Ends the session: its row, its TURN relays, both sockets, and the

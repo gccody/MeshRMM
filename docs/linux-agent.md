@@ -109,7 +109,9 @@ With a graphical session on the computer's screen, remote sessions too:
 - **Tray icon.** The Agent's icon stays in the desktop's tray while it
   runs, where the desktop shows StatusNotifierItems, as KDE Plasma and Ubuntu's
   GNOME do. During a session, clicking it, or its
-  menu's **Chat** item, opens the chat window.
+  menu's **Chat** item, opens the chat window. Its menu, and the **MeshRMM
+  Support** application for desktops without a tray, ask for
+  [help and run self-service items](request-help.md).
 - **Company policy.** The session banner is a notification that stays until
   the session ends. The connection notification is a notification too, and
   the approval prompt a window of the helper's own, like the chat window.

@@ -519,6 +519,7 @@ pub enum RemoteHandoffs {
     UserId,
     StartInBackground,
     Reason,
+    HelpRequestId,
     CreatedAt,
     ExpiresAt,
     UsedAt,
@@ -591,6 +592,7 @@ pub enum ScriptRuns {
     CreatedAt,
     CompletedAt,
     JobId,
+    DeviceUser,
 }
 
 #[derive(Iden)]
@@ -1329,4 +1331,82 @@ pub enum LocalAdminRotations {
     Attempts,
     StartedAt,
     FinishedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum TraySettings {
+    Table,
+    Id,
+    CompanyId,
+    HelpRequests,
+    Screenshots,
+    ShowDevice,
+    Links,
+    UpdatedAt,
+    UpdatedByUserId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum TraySettingsChannels {
+    Table,
+    SettingsId,
+    ChannelId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum HelpRequests {
+    Table,
+    Id,
+    DeviceId,
+    UserKey,
+    UserName,
+    Message,
+    Status,
+    AskedAt,
+    ReceivedAt,
+    ClaimedByUserId,
+    ClaimedAt,
+    ClosedByUserId,
+    EndedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum HelpRequestScreenshots {
+    Table,
+    RequestId,
+    JpegEncrypted,
+    ExpiresAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum SelfServiceItems {
+    Table,
+    Id,
+    Name,
+    Description,
+    Enabled,
+    Kind,
+    ScriptId,
+    RunAs,
+    ScriptParameters,
+    ApplicationId,
+    Target,
+    TagMatch,
+    OwnerUserId,
+    CreatedAt,
+    UpdatedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum SelfServiceItemCompanies {
+    Table,
+    ItemId,
+    CompanyId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub enum SelfServiceItemTags {
+    Table,
+    ItemId,
+    TagId,
 }

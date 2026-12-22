@@ -49,10 +49,11 @@ Everything else in the competitor research comes after 1.0.
    round trip, decode, queue wait, present time and capture-to-present in
    the diagnostics overlay, to measure and tune video before the release.~~
    Done; see [latency](video.md#latency).
-7. **Request help in the tray**
+7. ~~**Request help in the tray**
    ([B4](competitor-research.md#b4-request-help-and-self-service-in-the-tray-menu)):
    help requests into a queue technicians claim, approved scripts and apps
-   the user can run, and the device's name and IP.
+   the user can run, and the device's name and IP.~~ Done: see
+   [request help and self-service](request-help.md).
 8. ~~**Quick Support without enrollment**
    ([B3](competitor-research.md#b3-quick-support-without-enrollment)): a
    portable signed build that joins by code or link. Last because it is the

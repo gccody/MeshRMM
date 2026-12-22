@@ -33,7 +33,7 @@ pub(crate) fn console_logon() -> anyhow::Result<(u32, u64, String)> {
 }
 
 /// When `uid`'s loginwindow, which lives as long as their sign-in, started.
-fn loginwindow_start(uid: u32) -> Option<u64> {
+pub(crate) fn loginwindow_start(uid: u32) -> Option<u64> {
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let mut pids = vec![0 as libc::pid_t; usize::try_from(count).ok()? + 64];
     // SAFETY: the buffer holds as many bytes as passed.

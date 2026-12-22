@@ -1,9 +1,18 @@
 //! Notification-area UI. Runs as the signed-in user, without agent config.
 //! During a remote session its icon opens the session chat, which the session
 //! notice window owns, possibly in a LocalSystem helper on the same desktop.
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+//! Otherwise, and on a right click, it opens a menu of what the user can do
+//! (`remote/support/menu.rs`), which the SYSTEM worker gives it over a pipe.
+use crate::remote::support::client::{self, Client};
+use crate::remote::support::menu::{self, Action, Entry, FromTray};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -20,6 +29,12 @@ pub(crate) const CHAT_TOGGLE: usize = 1;
 pub(crate) const CHAT_STATUS_REQUEST: usize = 2;
 static CHAT_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static LAST_KEY_SELECT: AtomicI32 = AtomicI32::new(0);
+/// The user's link to the Agent's service.
+static SUPPORT: OnceLock<Arc<Client>> = OnceLock::new();
+/// The tray's window, for threads that show a notice.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// How long the menu takes to leave the screen before it is photographed.
+const OFF_SCREEN: Duration = Duration::from_millis(400);
 
 /// Sent by the tray to session windows; `WPARAM` is `CHAT_TOGGLE` or
 /// `CHAT_STATUS_REQUEST`.
@@ -81,6 +96,9 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
     unsafe {
+        // The menu and the help window are sharp, and the icon's place is
+        // given in physical pixels.
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let instance = GetModuleHandleW(None)?;
         let class = TRAY_CLASS;
         let definition = WNDCLASSW {
@@ -110,6 +128,9 @@ pub fn run() -> anyhow::Result<()> {
         )?;
         let icon = load_icon()?;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, icon.0 as isize);
+        WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
+        let support = SUPPORT.get_or_init(Client::new);
+        crate::remote::support::pipe::connect(Arc::clone(support), show_notice);
         // Retry while Explorer is starting, and recover after Explorer restarts.
         SetTimer(Some(hwnd), 1, 2_000, None);
         add_icon(hwnd, icon);
@@ -197,6 +218,183 @@ unsafe fn add_icon(hwnd: HWND, icon: HICON) {
     }
 }
 
+/// Shows a notice from the Agent's service at the icon.
+fn show_notice(title: &str, text: &str) {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: HWND(WINDOW.load(Ordering::Relaxed) as *mut _),
+        uID: ICON_ID,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    // Each keeps the zero at its end.
+    copy_text(&mut data.szInfoTitle, title);
+    copy_text(&mut data.szInfo, text);
+    if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+        tracing::debug!("could not show a notice at the tray icon");
+    }
+}
+
+/// Copies as much of `text` as fits before the buffer's last, zero, unit.
+fn copy_text(buffer: &mut [u16], text: &str) {
+    let room = buffer.len() - 1;
+    let mut used = 0;
+    for character in text.chars() {
+        let length = character.len_utf16();
+        if used + length > room {
+            break;
+        }
+        character.encode_utf16(&mut buffer[used..]);
+        used += length;
+    }
+}
+
+/// Opens the menu at `(x, y)` and does what the user chooses.
+unsafe fn show_menu(hwnd: HWND, (x, y): (i32, i32)) {
+    let Some(support) = SUPPORT.get() else {
+        return;
+    };
+    let entries = menu::entries(&support.menu(), CHAT_AVAILABLE.load(Ordering::Relaxed));
+    let mut actions = Vec::new();
+    let chosen = unsafe {
+        let Ok(popup) = build_menu(&entries, &mut actions) else {
+            return;
+        };
+        // Without the foreground, the menu would stay after a click elsewhere.
+        let _ = SetForegroundWindow(hwnd);
+        let chosen = TrackPopupMenuEx(
+            popup,
+            (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON).0,
+            x,
+            y,
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(popup);
+        chosen.0
+    };
+    let action = usize::try_from(chosen)
+        .ok()
+        .and_then(|chosen| chosen.checked_sub(1))
+        .and_then(|index| actions.into_iter().nth(index));
+    if let Some(action) = action {
+        act(Arc::clone(support), action, (x, y));
+    }
+}
+
+/// A popup menu of `entries`. The command of each it can run is its place in
+/// `actions`, counted from one.
+unsafe fn build_menu(entries: &[Entry], actions: &mut Vec<Action>) -> windows::core::Result<HMENU> {
+    let popup = unsafe { CreatePopupMenu() }?;
+    let filled = entries.iter().try_for_each(|entry| {
+        // An ampersand marks an access key unless it is doubled.
+        let label = |text: &str| crate::win32::wide(text.replace('&', "&&"));
+        unsafe {
+            match entry {
+                Entry::Item(text, action) => {
+                    actions.push(action.clone());
+                    let text = label(text);
+                    AppendMenuW(popup, MF_STRING, actions.len(), PCWSTR(text.as_ptr()))
+                }
+                Entry::Text(text) => {
+                    let text = label(text);
+                    AppendMenuW(popup, MF_STRING | MF_GRAYED, 0, PCWSTR(text.as_ptr()))
+                }
+                Entry::Submenu(text, entries) => {
+                    let submenu = build_menu(entries, actions)?;
+                    let text = label(text);
+                    // The menu frees its submenus.
+                    AppendMenuW(popup, MF_POPUP, submenu.0 as usize, PCWSTR(text.as_ptr()))
+                        .inspect_err(|_| drop(DestroyMenu(submenu)))
+                }
+                Entry::Separator => AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null()),
+            }
+        }
+    });
+    match filled {
+        Ok(()) => Ok(popup),
+        Err(error) => {
+            let _ = unsafe { DestroyMenu(popup) };
+            Err(error)
+        }
+    }
+}
+
+/// Does what the user chose, off the icon's thread when it takes a window.
+fn act(support: Arc<Client>, action: Action, (x, y): (i32, i32)) {
+    let work: Box<dyn FnOnce() + Send> = match action {
+        Action::Chat => {
+            let point = (y as u32 & 0xffff) << 16 | (x as u32 & 0xffff);
+            post_to_sessions(CHAT_TOGGLE, LPARAM(point as isize));
+            return;
+        }
+        Action::CancelHelp => {
+            support.send(FromTray::Cancel);
+            return;
+        }
+        Action::Help => Box::new(move || {
+            use crate::remote::support::window;
+            if window::raise() {
+                return;
+            }
+            let screenshot = support
+                .menu()
+                .screenshots
+                .then(|| {
+                    std::thread::sleep(OFF_SCREEN);
+                    client::screenshot(crate::remote::support::screenshot)
+                })
+                .flatten();
+            if let Err(error) = window::ask(support, screenshot) {
+                tracing::error!(error = ?error, "could not show the help window");
+            }
+        }),
+        Action::Run(item) => Box::new(move || {
+            let text = crate::win32::wide(menu::confirmation(&item));
+            let answer = unsafe {
+                MessageBoxW(
+                    None,
+                    PCWSTR(text.as_ptr()),
+                    w!("MeshRMM self-service"),
+                    MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+                )
+            };
+            if answer == IDYES {
+                support.send(FromTray::Run(item.id));
+            }
+        }),
+        Action::Open(url) => Box::new(move || open_link(&url)),
+    };
+    std::thread::spawn(work);
+}
+
+/// Opens an administrator's link in the user's browser.
+fn open_link(url: &str) {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    // Checked by the server and the service too: nothing but a web page or a
+    // mail address may reach the shell, which would run a program.
+    if !meshrmm_protocol::valid_tray_url(url) {
+        return;
+    }
+    let url = crate::win32::wide(url);
+    unsafe {
+        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(url.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        if initialized {
+            CoUninitialize();
+        }
+    }
+}
+
 fn post_to_sessions(command: usize, lp: LPARAM) -> bool {
     let message = chat_command_message();
     let sessions = windows_of_class(SESSION_CLASS);
@@ -246,12 +444,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 let time = GetMessageTime();
                 time.wrapping_sub(LAST_KEY_SELECT.swap(time, Ordering::Relaxed)) < 200
             };
-            if (event == NIN_SELECT || key)
-                && !repeated
-                && !post_to_sessions(CHAT_TOGGLE, LPARAM(wp.0 as u32 as isize))
-            {
+            let point = (
+                i32::from(wp.0 as u16 as i16),
+                i32::from((wp.0 >> 16) as u16 as i16),
+            );
+            if event == WM_CONTEXTMENU {
+                show_menu(hwnd, point);
+            } else if (event == NIN_SELECT || key) && !repeated {
+                if CHAT_AVAILABLE.load(Ordering::Relaxed)
+                    && post_to_sessions(CHAT_TOGGLE, LPARAM(wp.0 as u32 as isize))
+                {
+                    return LRESULT(0);
+                }
                 // A session helper that exited abruptly never reported its end.
                 set_chat_available(hwnd, icon, false);
+                show_menu(hwnd, point);
             }
             return LRESULT(0);
         }
@@ -272,6 +479,43 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notice_is_cut_between_characters() {
+        let mut buffer = [0; 4];
+        copy_text(&mut buffer, "ab😀");
+        assert_eq!(buffer, [b'a'.into(), b'b'.into(), 0, 0]);
+        copy_text(&mut buffer, "a😀");
+        assert_eq!(buffer[3], 0);
+        assert_eq!(
+            char::decode_utf16(buffer[1..3].iter().copied()).next(),
+            Some(Ok('😀'))
+        );
+    }
+
+    #[test]
+    fn the_menu_numbers_what_can_be_chosen() {
+        let entries = [
+            Entry::Text("Running".into()),
+            Entry::Submenu("R&D".into(), vec![Entry::Item("Help".into(), Action::Help)]),
+            Entry::Separator,
+            Entry::Item("Chat".into(), Action::Chat),
+        ];
+        let mut actions = Vec::new();
+        unsafe {
+            let popup = build_menu(&entries, &mut actions).unwrap();
+            assert_eq!(actions, [Action::Help, Action::Chat]);
+            assert_eq!(GetMenuItemCount(Some(popup)), 4);
+            assert_eq!(GetMenuItemID(popup, 3), 2);
+            assert_eq!(GetMenuItemID(GetSubMenu(popup, 1), 0), 1);
+            let mut text = [0; 16];
+            let length = GetMenuStringW(popup, 1, Some(&mut text), MF_BYPOSITION) as usize;
+            assert_eq!(String::from_utf16_lossy(&text[..length]), "R&&D");
+            DestroyMenu(popup).unwrap();
+        }
+    }
+
     #[test]
     fn embedded_icon_loads() {
         let icon = super::load_icon().expect("embedded tray icon must be a valid Windows icon");

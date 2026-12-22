@@ -11,10 +11,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::remote::connection_approval::Question;
 use crate::remote::restart_notice::RestartNotice;
+use crate::remote::support::menu::{FromTray, ToTray};
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// Bumped whenever a message changes; the coordinator refuses other helpers.
-pub(crate) const VERSION: u32 = 13;
+pub(crate) const VERSION: u32 = 14;
 /// A 2560x1600 keyframe is well under this.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -136,6 +137,8 @@ pub(crate) enum Request {
     /// autofill. What they type, or nothing when they cancel, arrives as
     /// `Event::CredentialsEntered`; a session's end cancels the dialog.
     PromptCredentials,
+    /// What this user's tray shows, or something to tell them.
+    Tray(ToTray),
 }
 
 /// A username and password for a prompt. Its `Debug` leaves the password
@@ -260,6 +263,9 @@ pub(crate) enum Event {
     /// The answer to `Request::PromptCredentials`: what the user typed, or
     /// `None` when they cancelled. The coordinator checks it before saving.
     CredentialsEntered(Option<Credential>),
+    /// What the user chose in the tray. The coordinator trusts none of it
+    /// (`support/mod.rs`).
+    Tray(FromTray),
 }
 
 pub(crate) fn write<T: Serialize>(writer: &mut impl Write, message: &T) -> anyhow::Result<()> {

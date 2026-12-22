@@ -20,6 +20,7 @@ import { MaintenancePage } from "../features/maintenance/maintenance-page";
 import { DeploymentPage } from "../features/deployment/deployment-page";
 import { AuditPanel } from "../features/audit/audit-panel";
 import { AuthenticationPanel } from "../features/authentication/authentication-panel";
+import { HelpRequestsPage } from "../features/help-requests/help-requests-page";
 import { InvitePage } from "../features/auth/invite-page";
 import { LoginPage } from "../features/auth/login-page";
 import { AuthCard, PublicLayout } from "../features/auth/public-layout";
@@ -37,6 +38,7 @@ import { TerminalPage } from "../features/terminal/terminal-page";
 import { FilesPage } from "../features/files/files-page";
 import { ToolsPage } from "../features/tools/tools-page";
 import { RemotePage, SupportRemotePage } from "../features/remote/remote-page";
+import { TrayPage } from "../features/tray/tray-page";
 import { ToolboxPanel } from "../features/toolbox/toolbox-panel";
 import { UpdateRulesPage } from "../features/updates/update-rules-page";
 import { UpdatesPage } from "../features/updates/updates-page";
@@ -75,6 +77,8 @@ const PAGE_CONTENT: Record<View, ReactNode> = {
   alerts: <AlertsPage />,
   "alert-rules": <RulesPage />,
   "notification-channels": <ChannelsPage />,
+  "help-requests": <HelpRequestsPage />,
+  tray: <TrayPage />,
   reports: <ReportsPage />,
   users: <UsersPanel />,
   roles: <RolesPanel />,

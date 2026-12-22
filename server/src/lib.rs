@@ -40,6 +40,7 @@ pub mod security;
 pub mod serve;
 pub mod settings;
 pub mod storage;
+pub mod support;
 pub mod system_info;
 pub mod tags;
 pub mod targets;
@@ -120,6 +121,7 @@ pub async fn prepare(config: Config) -> anyhow::Result<AppState> {
         alerts: alerts::Engine::default(),
         monitors: monitors::Engine::default(),
         automation: automation::Engine::default(),
+        support: support::Engine::default(),
         notifications: notifications::queue::Queues::default(),
         updates: updates::Engine::default(),
         wake: wake::Engine::default(),
@@ -199,6 +201,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let alerting = alerts::spawn(state.clone());
     let monitoring = monitors::spawn(state.clone());
     let automating = automation::spawn(state.clone());
+    let supporting = support::spawn(state.clone());
     let updating = updates::spawn(state.clone());
     let applying = applications::spawn(state.clone());
     let rotating = local_admin::spawn(state.clone());
@@ -206,7 +209,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let windows = maintenance_windows::spawn(state.clone());
     let exporting_audit = audit_export::spawn(state.clone());
     let backing_up = backups::spawn(state.clone());
-    let supporting = quick_support::spawn(state.clone());
+    let quick_supporting = quick_support::spawn(state.clone());
     let storing_metrics = state.metrics.spawn_writer();
     let handle = Handle::<serve::Endpoint>::new();
     tokio::spawn({
@@ -228,6 +231,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     alerting.abort();
     monitoring.abort();
     automating.abort();
+    quick_supporting.abort();
     updating.abort();
     applying.abort();
     rotating.abort();

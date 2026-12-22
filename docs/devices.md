@@ -551,4 +551,6 @@ entry on the website too.
   `agent.json`; the Agent caps the bitrate at 40 Mbps. The same settings are command-line flags for
   development.
 - The tray icon, one per signed-in user, shows that the service is running.
-  During a session it opens the chat.
+  Its menu asks for help, runs what an administrator approved, and shows the
+  device's name and address; see [Request help and
+  self-service](request-help.md). During a session it opens the chat.

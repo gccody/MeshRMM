@@ -1252,8 +1252,8 @@ async fn agents_are_told_the_scan_schedule_and_asked_only_for_scans_people_want(
         assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
         for control in [&mut control, &mut other] {
             assert_eq!(
-                receive_any_json(control).await,
-                json!({ "type": "set_update_scan_schedule", "schedule": { "interval_hours": 6 } }),
+                schedule_of(control).await,
+                json!({ "interval_hours": 6 }),
                 "{name}"
             );
         }

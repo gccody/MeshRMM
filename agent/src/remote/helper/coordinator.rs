@@ -37,6 +37,7 @@ use crate::remote::autofill::{Autofill, Saved};
 use crate::remote::connection_approval::{ApprovalPrompt, Decision, Question};
 use crate::remote::platform::ScreenInput;
 use crate::remote::restart_notice::RestartNotice;
+use crate::remote::support::menu::FromTray;
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// How long a helper may take to answer a request. Starting capture is the
@@ -343,9 +344,11 @@ impl Registry {
             approval: Mutex::default(),
             restart_prompt: Mutex::default(),
             credentials: Mutex::default(),
+            tray: Mutex::default(),
             #[cfg(target_os = "linux")]
             server: OnceLock::new(),
         });
+        connection.connect_tray();
         tracing::info!(
             uid,
             login_window = hello.login_window,
@@ -600,6 +603,9 @@ pub(crate) struct Connection {
     /// dialog the coordinator asked for is answered: a helper can't save a
     /// credential nobody requested.
     credentials: Mutex<Option<mpsc::Sender<Option<protocol::Credential>>>>,
+    /// Where what the user chooses in the tray goes, until the helper is
+    /// gone.
+    tray: Mutex<Option<mpsc::SyncSender<FromTray>>>,
     /// The display server of the helper's session, as the session
     /// supervisor gave it to the helper: what a screen locker the helper
     /// finds must be a client of.
@@ -608,6 +614,44 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
+    /// Gives the user of this helper their tray. Who they are and which
+    /// sign-in theirs is come from the system, not from the helper.
+    fn connect_tray(self: &Arc<Self>) {
+        if self.login_window {
+            return;
+        }
+        let Some(support) = crate::remote::support::get() else {
+            return;
+        };
+        let name = crate::remote::user_database::UserEntry::of(self.uid)
+            .map_or_else(|| format!("user {}", self.uid), |entry| entry.name);
+        let user = meshrmm_protocol::DeviceUser {
+            id: self.uid.to_string(),
+            name: meshrmm_protocol::device_user_name(&name),
+        };
+        #[cfg(target_os = "macos")]
+        let sign_in = crate::remote::support::sign_in::of_mac_user(self.uid);
+        #[cfg(target_os = "linux")]
+        let sign_in = self
+            .login_session
+            .as_deref()
+            .and_then(|id| crate::remote::support::sign_in::of_logind_session(self.uid, id));
+        let helper = Arc::downgrade(self);
+        match support.serve(user, sign_in, move |message| {
+            helper.upgrade().is_some_and(|helper| {
+                helper.notify(Request::Tray(message));
+                !helper.closed.load(Ordering::SeqCst)
+            })
+        }) {
+            Ok(sender) => {
+                *self.tray.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
+            }
+            Err(error) => {
+                tracing::warn!(uid = self.uid, error = ?error, "a user's tray has no menu");
+            }
+        }
+    }
+
     /// Records the display server of the helper's session, which the
     /// session supervisor started it on.
     #[cfg(target_os = "linux")]
@@ -678,6 +722,13 @@ impl Connection {
                         let _ = answer.send(entered);
                     }
                 }
+                // Never waits: what a user sends faster than it is handled
+                // is dropped.
+                Event::Tray(message) => {
+                    if let Some(tray) = &*self.tray.lock().unwrap_or_else(|e| e.into_inner()) {
+                        let _ = tray.try_send(message);
+                    }
+                }
                 event => {
                     let session = self
                         .session
@@ -700,6 +751,8 @@ impl Connection {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        // The user's tray is gone.
+        self.tray.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Waiting calls fail at once.
         self.pending
             .lock()
@@ -988,7 +1041,8 @@ impl SessionEvents {
             Event::Reply { .. }
             | Event::ApprovalDecision { .. }
             | Event::RequestPaste(_)
-            | Event::CredentialsEntered(_) => {}
+            | Event::CredentialsEntered(_)
+            | Event::Tray(_) => {}
         }
         false
     }

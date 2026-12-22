@@ -744,6 +744,16 @@ const PURGE_INDEXES: &[(&str, &str, &[&str])] = &[
         "the purge of old maintenance windows",
         &["idx_maintenance_windows_ends"],
     ),
+    (
+        "help_request_screenshots",
+        "the purge of help requests' expired screenshots",
+        &["idx_help_request_screenshots_expires"],
+    ),
+    (
+        "help_requests",
+        "the purge of old help requests",
+        &["idx_help_requests_received"],
+    ),
 ];
 
 async fn sqlite_plan(connection: &mut SqliteConnection, statement: &Statement) -> String {

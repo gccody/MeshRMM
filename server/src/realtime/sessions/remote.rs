@@ -48,7 +48,7 @@ impl Remote {
         Self::Guest(id.to_owned())
     }
 
-    pub(super) fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         match self {
             Self::Device(id) | Self::Guest(id) => id,
         }
@@ -70,30 +70,39 @@ impl Remote {
     }
 
     /// The permissions a technician needs for a session, whatever it may do
-    /// once it runs.
-    pub fn required_permissions(&self, start_in_background: bool) -> &'static [Permission] {
+    /// once it runs. One from a help request never starts in the background.
+    pub fn required_permissions(
+        &self,
+        start_in_background: bool,
+        from_help_request: bool,
+    ) -> &'static [Permission] {
         match self {
             Self::Device(_) if start_in_background => &[
                 Permission::SessionsConnect,
                 Permission::SessionsControl,
                 Permission::SessionsConnectBackground,
             ],
+            Self::Device(_) if from_help_request => {
+                &[Permission::SessionsConnect, Permission::HelpRequestsRespond]
+            }
             Self::Device(_) => &[Permission::SessionsConnect],
             Self::Guest(_) => &[Permission::SessionsQuickSupport],
         }
     }
 
     /// What a technician with `access` may do in a session with it. A person
-    /// who asked for help sees everything done, so a guest has no background
-    /// desktop.
-    pub fn grant(&self, access: &Access, company_id: Option<&str>) -> SessionGrant {
+    /// who asked for help sees everything done, so neither a guest nor a
+    /// session from a help request has a background desktop.
+    pub fn grant(
+        &self,
+        access: &Access,
+        company_id: Option<&str>,
+        from_help_request: bool,
+    ) -> SessionGrant {
         let grant = access.session_grant(company_id);
-        match self {
-            Self::Device(_) => grant,
-            Self::Guest(_) => SessionGrant {
-                background: false,
-                ..grant
-            },
+        SessionGrant {
+            background: grant.background && !from_help_request && matches!(self, Self::Device(_)),
+            ..grant
         }
     }
 

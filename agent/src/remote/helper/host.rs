@@ -18,6 +18,7 @@ use super::platform::local::{LocalInput, LocalScreen};
 use super::protocol::{self, Call, Event, Frame, Hello, Reply, Request, StreamSettings};
 use crate::remote::connection_approval::Question;
 use crate::remote::platform::ScreenInput;
+use crate::remote::support::client::Client;
 use crate::remote::video::with_codec_config;
 
 #[cfg(target_os = "macos")]
@@ -37,17 +38,18 @@ pub fn run(socket: &Path) -> anyhow::Result<()> {
     // The login window's helper runs as root; users' helpers run as them.
     // SAFETY: geteuid has no preconditions.
     let login_window = unsafe { libc::geteuid() } == 0;
+    let support = Client::new();
     if !login_window {
         request_permissions();
         // The login window has no menu bar of its own to show it in.
-        crate::remote::macos::ui::show_agent_item();
+        crate::remote::macos::ui::show_agent_item(Arc::clone(&support));
     }
     let input = Arc::new(LocalInput::new()?);
     tracing::info!(login_window, socket = %socket.display(), "session helper started");
     loop {
         match UnixStream::connect(socket) {
             Ok(stream) => {
-                if let Err(error) = serve(stream, &input, login_window) {
+                if let Err(error) = serve(stream, &input, login_window, &support) {
                     tracing::warn!(error = ?error, "the coordinator connection ended");
                 }
                 input.end_session();
@@ -68,16 +70,21 @@ pub fn run_started(stream: UnixStream, login_window: bool) -> anyhow::Result<()>
     if super::platform::display::takes_input() {
         input.inject_into_display_server();
     }
+    let support = Client::new();
     // The login screen has no tray, and nobody to chat with there.
     let _tray = (!login_window)
         .then(|| {
-            crate::remote::linux::tray::Tray::start(Arc::clone(&input) as _)
+            let window = crate::remote::linux::support_window::SupportWindow::new(
+                Arc::clone(&support),
+                Arc::clone(&input) as _,
+            );
+            crate::remote::linux::tray::Tray::start(window)
                 .inspect_err(|error| tracing::warn!(error = ?error, "could not show the tray icon"))
                 .ok()
         })
         .flatten();
     tracing::info!(login_window, "session helper started");
-    let result = serve(stream, &input, login_window);
+    let result = serve(stream, &input, login_window, &support);
     input.end_session();
     result
 }
@@ -110,7 +117,12 @@ fn request_permissions() {
     }
 }
 
-fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> anyhow::Result<()> {
+fn serve(
+    stream: UnixStream,
+    input: &Arc<LocalInput>,
+    login_window: bool,
+    support: &Arc<Client>,
+) -> anyhow::Result<()> {
     // A Linux helper's socket comes from the coordinator that started it.
     #[cfg(target_os = "macos")]
     {
@@ -144,6 +156,8 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
                 }
             }
         })?;
+    let chosen = events.clone();
+    support.connected(move |message| chosen.send(Event::Tray(message)).is_ok());
     let screen = Arc::new(Mutex::new(LocalScreen::new(Arc::clone(input))));
     let audio = Arc::new(Mutex::new(None::<meshrmm_audio::Capture>));
     let approval = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
@@ -186,6 +200,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
             credential_dialog: Arc::clone(&credential_dialog),
             prompts: Arc::clone(&prompts),
             sequence: Arc::clone(&sequence),
+            support: Arc::clone(support),
             events: events.clone(),
         };
         if matches!(call.request, Request::Thumbnail(_)) {
@@ -217,6 +232,7 @@ fn serve(stream: UnixStream, input: &Arc<LocalInput>, login_window: bool) -> any
         }
     };
     stopped.store(true, Ordering::SeqCst);
+    support.disconnected();
     for dialog in [&approval, &restart_prompt, &credential_dialog] {
         dialog
             .lock()
@@ -246,6 +262,8 @@ struct Served {
     credential_dialog: Arc<Mutex<Arc<AtomicBool>>>,
     prompts: Arc<Mutex<super::platform::prompt::Prompts>>,
     sequence: Arc<AtomicU64>,
+    /// The user's tray.
+    support: Arc<Client>,
     events: mpsc::SyncSender<Event>,
 }
 
@@ -494,6 +512,11 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
             audio.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
         Request::PromptCredentials => served.prompt_credentials()?,
+        Request::Tray(message) => {
+            if let Some((title, text)) = served.support.receive(message) {
+                show_support_notice(title, text);
+            }
+        }
         Request::FillCredential(credential) => {
             anyhow::ensure!(
                 active.load(Ordering::SeqCst),
@@ -527,6 +550,21 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         }
     }
     Ok(Reply::Done)
+}
+
+/// Tells the user something about their request for help or a self-service
+/// item, from a thread of its own: the desktop may take a moment to show it.
+fn show_support_notice(title: String, text: String) {
+    let spawned = std::thread::Builder::new()
+        .name("meshrmm-support-notice".into())
+        .spawn(move || {
+            if let Err(error) = super::platform::ui::support_notice(&title, &text) {
+                tracing::warn!(error = ?error, "could not tell the user about their request");
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not tell the user about their request");
+    }
 }
 
 /// The name of the user this helper runs as, which the credential dialog

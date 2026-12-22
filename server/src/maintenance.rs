@@ -18,9 +18,10 @@ use crate::{
         self, Database,
         tables::{
             AgentInstallTokens, Agents, Alerts, ApiTokens, DeploymentTokenEnrollments,
-            DeploymentTokens, DeviceApplicationChanges, DeviceMetrics, FileDeliveries, Invitations,
-            JobDevices, Jobs, MaintenanceWindows, PasswordResets, RemoteHandoffs, RemoteSessions,
-            Reports, ScriptRuns, SeenUpdates, ToolboxFiles, UpdateRuns, UserSessions, WakeRequests,
+            DeploymentTokens, DeviceApplicationChanges, DeviceMetrics, FileDeliveries,
+            HelpRequestScreenshots, HelpRequests, Invitations, JobDevices, Jobs,
+            MaintenanceWindows, PasswordResets, RemoteHandoffs, RemoteSessions, Reports,
+            ScriptRuns, SeenUpdates, ToolboxFiles, UpdateRuns, UserSessions, WakeRequests,
         },
     },
     realtime::metrics::HISTORY_MS,
@@ -107,8 +108,10 @@ pub fn spawn(database: Database, storage: Storage) -> tokio::task::JoinHandle<()
 /// items) older than [`crate::updates::INSTALL_HISTORY_MS`], maintenance
 /// windows that ended more than [`crate::maintenance_windows::RETENTION_MS`]
 /// ago, updates last seen more than [`crate::updates::SEEN_RETENTION_MS`]
-/// ago, and generated reports past their `expires_at`
-/// ([`crate::reports::RETENTION_MS`]).
+/// ago, generated reports past their `expires_at`
+/// ([`crate::reports::RETENTION_MS`]), and help requests' screenshots past
+/// theirs and requests older than
+/// [`crate::support::help_requests::HISTORY_MS`].
 ///
 /// Each table is purged in batches of [`BATCH_ROWS`]. A table that fails is
 /// logged and left for the next run, and the purge goes on to the next.
@@ -152,7 +155,7 @@ pub fn batch_statements(now_ms: i64) -> Vec<(String, DeleteStatement)> {
 
 /// Every table's due rows, in groups purged in order; a failure skips the
 /// rest of its group.
-fn due(now_ms: i64, batch_rows: u64) -> [Vec<Due>; 19] {
+fn due(now_ms: i64, batch_rows: u64) -> [Vec<Due>; 20] {
     let expired = now_ms - EXPIRED_GRACE_MS;
     let history = now_ms - TOOLBOX_HISTORY_MS;
     // Script runs hold up to a megabyte of output each, and installs have
@@ -338,6 +341,22 @@ fn due(now_ms: i64, batch_rows: u64) -> [Vec<Due>; 19] {
             now_ms - crate::maintenance_windows::RETENTION_MS,
             batch_rows,
         )],
+        vec![
+            Due::before(
+                HelpRequestScreenshots::Table,
+                HelpRequestScreenshots::RequestId,
+                HelpRequestScreenshots::ExpiresAt,
+                now_ms,
+                large_rows,
+            ),
+            Due::before(
+                HelpRequests::Table,
+                HelpRequests::Id,
+                HelpRequests::ReceivedAt,
+                now_ms - crate::support::help_requests::HISTORY_MS,
+                batch_rows,
+            ),
+        ],
     ]
 }
 

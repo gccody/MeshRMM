@@ -495,7 +495,7 @@ Roles are built from these permissions (`server/src/rbac.rs`):
 `files.browse`, `files.manage`, `files.system`,
 `jobs.run_wide`, `automation.manage`, `updates.view`, `updates.install`, `updates.block`,
 `applications.view`, `applications.deploy`, `applications.manage`,
-`alerts.view`, `alerts.respond`, `alerts.manage`, `reports.view`, `reports.manage`, `users.manage`, `roles.manage`, `settings.manage`, `backups.manage`, `authentication.manage`,
+`alerts.view`, `alerts.respond`, `alerts.manage`, `help_requests.view`, `help_requests.respond`, `help_requests.screenshots`, `tray.manage`, `reports.view`, `reports.manage`, `users.manage`, `roles.manage`, `settings.manage`, `backups.manage`, `authentication.manage`,
 `api_tokens.manage`, `audit.view`.
 
 Each role covers every company or only chosen ones. `server/src/access.rs`
@@ -583,7 +583,9 @@ arguments:
   and banner, file transfer (as the signed-in user, so pickers and shell
   actions use their profile), the connection notification and approval
   prompts, and the tray icon. When the technician switches to another
-  Windows session the helpers move together.
+  Windows session the helpers move together. The tray icon's process runs as
+  the user and talks to the worker over a named pipe, which trusts it with
+  nothing: see [Request help](request-help.md#threat-model).
 - **Background helpers** in Session 0 for [background mode](background-mode.md).
 
 `--console` runs everything in the current session for development. A build

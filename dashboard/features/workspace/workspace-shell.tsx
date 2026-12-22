@@ -12,6 +12,8 @@ import { topSeverity } from "../alerts/model";
 import { type AlertFeed, useAlertCounts, useAlertFeed } from "../alerts/use-alert-feed";
 import { useJobFeed } from "../automation/use-job-feed";
 import { useUpdateFeed } from "../updates/use-update-feed";
+import { waiting } from "../help-requests/model";
+import { type HelpFeed, useHelpFeed, useHelpQueue } from "../help-requests/use-help-feed";
 import type { InventoryConnection } from "../agents/inventory-stream";
 import type { Agent } from "../agents/types";
 import { loginPath } from "../auth/next-path";
@@ -121,17 +123,24 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
   const alerts = useAlertFeed({ enabled: can("alerts.view") && !enrolling, authorizedFetch });
   const jobs = useJobFeed();
   const updates = useUpdateFeed();
+  const help = useHelpFeed({ enabled: can("help_requests.view") && !enrolling, authorizedFetch });
   const inventory = useAgentInventory({
     enabled: can("devices.view") && !enrolling,
     authorizedFetch,
     onAlerts: alerts.handle,
     onJobs: jobs.handle,
     onUpdates: updates.handle,
+    onHelp: help.handle,
     // A refused or revoked socket means the session or the user's access
     // changed; the account says which.
     onRefused: useCallback(() => void refresh().catch(() => {}), [refresh]),
   });
   const { devices, hasData, status: inventoryStatus, connection, reset: resetInventory } = inventory;
+  // The socket brings what changes while it is open, not what it missed.
+  const reloadHelp = help.reload;
+  useEffect(() => {
+    if (connection === "live") void reloadHelp();
+  }, [connection, reloadHelp]);
   const reportActionError = useCallback(
     (source: ActionErrorSource, message: string | null) => dispatchActionError({ source, message }),
     [],
@@ -192,6 +201,7 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
     alerts,
     jobs,
     updates,
+    help,
     remote,
     deleteAgent,
     deletingId,
@@ -204,7 +214,7 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
     settingsDraft,
     headerSlot,
     setPageTitle,
-  }), [account, actionErrors, alerts, authorizedFetch, can, deleteAgent, deletingId, devicesSearch, headerSlot, instanceName, inventory, jobs, refreshAccount, remote, reportActionError, setPageTitle, settings, settingsDraft, updates]);
+  }), [account, actionErrors, alerts, authorizedFetch, can, deleteAgent, deletingId, devicesSearch, headerSlot, help, instanceName, inventory, jobs, refreshAccount, remote, reportActionError, setPageTitle, settings, settingsDraft, updates]);
 
   if (enrolling && view !== "account") return <Navigate to={VIEW_PATHS.account} replace />;
   if (!canView(account, view) && view === "devices") {
@@ -223,7 +233,7 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
         instanceName={instanceName}
         status={status}
         statusState={inventoryStatus === "stale" ? "stale" : inventoryStatus === "live" ? "live" : ""}
-        navigation={<Navigation account={account} current={navViewFor(view)} disabled={enrolling} devicesSearch={devicesSearch} devices={hasData ? devices : null} alerts={alerts} collapsed={collapsed} />}
+        navigation={<Navigation account={account} current={navViewFor(view)} disabled={enrolling} devicesSearch={devicesSearch} devices={hasData ? devices : null} alerts={alerts} help={help} collapsed={collapsed} />}
         collapsed={collapsed}
         onCollapse={(next) => setSidebar(next ? "collapsed" : "expanded")}
         navOpen={isNavOpen}
@@ -245,13 +255,14 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
 
 // The sidebar's sections and entries, those the user may open. A section
 // folds away with its heading, unless it holds the page that's open.
-function Navigation({ account, current, disabled, devicesSearch, devices, alerts, collapsed }: {
+function Navigation({ account, current, disabled, devicesSearch, devices, alerts, help, collapsed }: {
   account: Account;
   current: View;
   disabled: boolean;
   devicesSearch: string;
   devices: DeviceStore | null;
   alerts: AlertFeed;
+  help: HelpFeed;
   collapsed: boolean;
 }) {
   const [folded, setFolded] = usePreference("nav-folded", (value) => parseNames(value).join(","));
@@ -283,6 +294,7 @@ function Navigation({ account, current, disabled, devicesSearch, devices, alerts
                     <NavItem view={candidate} current={current} disabled={disabled} collapsed={collapsed} search={candidate === "devices" ? devicesSearch : ""}>
                       {candidate === "devices" && devices ? <DeviceCount devices={devices} /> : null}
                       {candidate === "alerts" ? <AlertCount feed={alerts} /> : null}
+                      {candidate === "help-requests" ? <HelpCount feed={help} /> : null}
                     </NavItem>
                   </li>
                 ))}
@@ -305,6 +317,12 @@ function AlertCount({ feed }: { feed: AlertFeed }) {
   const counts = useAlertCounts(feed);
   if (!counts || counts.open <= 0) return null;
   return <em className={`nav-count alert-count ${topSeverity(counts) ?? ""}`} aria-label={`${counts.open} open`}>{counts.open}</em>;
+}
+
+function HelpCount({ feed }: { feed: HelpFeed }) {
+  const count = waiting(useHelpQueue(feed).requests ?? []);
+  if (!count) return null;
+  return <em className="nav-count alert-count warning" aria-label={`${count} waiting`}>{count}</em>;
 }
 
 function Frame({ instanceName, status, statusState = "", navigation, collapsed = false, onCollapse, navOpen = false, onNav, search, tools, children }: {

@@ -2,14 +2,17 @@
 //! the Windows Agent keeps one in the notification area. It is a
 //! StatusNotifierItem, which KDE Plasma, Ubuntu's GNOME (through its
 //! AppIndicator extension) and other StatusNotifierItem trays show.
-//! During a remote session, clicking it, or its menu's Chat item, opens the
-//! chat window. The menu is a `com.canonical.dbusmenu`, which GNOME
-//! opens on a click.
+//! During a remote session, clicking it opens the chat window, and otherwise
+//! the support window. Its menu has what the user can do
+//! (`support/menu.rs`), as a `com.canonical.dbusmenu`, which GNOME opens on
+//! a click.
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use super::support_window::SupportWindow;
+use crate::remote::support::menu::{Action, Entry};
 use anyhow::Context;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Type, Value};
@@ -17,12 +20,9 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Type, Value};
 pub(super) const ICON: &[u8] = include_bytes!("../../../assets/tray.ico");
 const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
-/// The menu's items: what it is, and the chat.
-const RUNNING_ITEM: i32 = 1;
-const CHAT_ITEM: i32 = 2;
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
-/// How often chat availability is checked for the tooltip.
+/// How often a changed menu or chat is looked for.
 const CHAT_CHECK: Duration = Duration::from_secs(1);
 
 /// What a click on the icon does, and whether it can do it now.
@@ -36,7 +36,7 @@ pub(crate) trait TrayChat: Send + Sync + 'static {
 type Pixmap = (i32, i32, Vec<u8>);
 
 struct Item {
-    chat: Arc<dyn TrayChat>,
+    support: Arc<SupportWindow>,
     icon: Vec<Pixmap>,
 }
 
@@ -101,7 +101,7 @@ impl Item {
             String::new(),
             Vec::new(),
             "MeshRMM Agent".to_owned(),
-            tooltip(self.chat.chat_available()).to_owned(),
+            tooltip(self.support.chat_available()).to_owned(),
         )
     }
 
@@ -116,8 +116,10 @@ impl Item {
     }
 
     fn activate(&self, _x: i32, _y: i32) {
-        if self.chat.chat_available() {
-            self.chat.open_chat();
+        if self.support.chat_available() {
+            self.support.act(Action::Chat);
+        } else {
+            self.support.open();
         }
     }
 
@@ -141,55 +143,119 @@ struct Layout {
     children: Vec<OwnedValue>,
 }
 
-fn item_properties(label: &str, enabled: bool) -> HashMap<String, OwnedValue> {
-    HashMap::from([
-        (
-            "label".to_owned(),
-            OwnedValue::from(zbus::zvariant::Str::from(label.to_owned())),
-        ),
-        ("enabled".to_owned(), OwnedValue::from(enabled)),
-    ])
+fn text(value: &str) -> OwnedValue {
+    OwnedValue::from(zbus::zvariant::Str::from(value.to_owned()))
 }
 
-/// Each item's properties: the chat is enabled only while the session
-/// offers it.
-fn items(chat_available: bool) -> [(i32, HashMap<String, OwnedValue>); 2] {
-    [
-        (
-            RUNNING_ITEM,
-            item_properties("MeshRMM Agent is running", false),
-        ),
-        (CHAT_ITEM, item_properties("Chat…", chat_available)),
-    ]
+/// The properties of the item an entry becomes.
+fn properties(entry: &Entry) -> HashMap<String, OwnedValue> {
+    // An underscore marks an access key unless it is doubled.
+    let labelled = |label: &str, enabled: bool| {
+        HashMap::from([
+            ("label".to_owned(), text(&label.replace('_', "__"))),
+            ("enabled".to_owned(), OwnedValue::from(enabled)),
+        ])
+    };
+    match entry {
+        Entry::Item(label, _) => labelled(label, true),
+        Entry::Text(label) => labelled(label, false),
+        Entry::Submenu(label, _) => {
+            let mut properties = labelled(label, true);
+            properties.insert("children-display".to_owned(), text("submenu"));
+            properties
+        }
+        Entry::Separator => HashMap::from([("type".to_owned(), text("separator"))]),
+    }
 }
 
-/// The menu's root and its items.
-fn layout(chat_available: bool) -> Layout {
-    let children = items(chat_available)
-        .into_iter()
-        .filter_map(|(id, properties)| {
-            OwnedValue::try_from(Value::from(Layout {
-                id,
-                properties,
-                children: Vec::new(),
-            }))
-            .ok()
-        })
-        .collect();
+/// The menu's root, as an entry.
+fn root(entries: Vec<Entry>) -> Entry {
+    Entry::Submenu(String::new(), entries)
+}
+
+/// The layout of `entry`, whose ID is `id` and whose children's start at
+/// `*next`.
+fn layout(entry: &Entry, id: i32, next: &mut i32) -> Layout {
     Layout {
-        id: 0,
-        properties: HashMap::from([(
-            "children-display".to_owned(),
-            OwnedValue::from(zbus::zvariant::Str::from_static("submenu")),
-        )]),
-        children,
+        id,
+        properties: properties(entry),
+        children: match entry {
+            Entry::Submenu(_, entries) => entries
+                .iter()
+                .filter_map(|entry| {
+                    let id = *next;
+                    *next += 1;
+                    OwnedValue::try_from(Value::from(layout(entry, id, next))).ok()
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+    }
+}
+
+/// `entry` and the ones in it, in the order [`layout`] numbers them.
+fn flattened(entry: &Entry) -> Vec<&Entry> {
+    let mut all = vec![entry];
+    if let Entry::Submenu(_, entries) = entry {
+        all.extend(entries.iter().flat_map(flattened));
+    }
+    all
+}
+
+/// The entries a host was last given, and their IDs.
+struct Shown {
+    root: Entry,
+    /// What the IDs are counted from; the root's is always 0. Changed
+    /// entries get new ones: Plasma keeps what it knows of an ID, so a used
+    /// one would show the old item, and a late click would do the wrong
+    /// thing.
+    base: i32,
+}
+
+impl Shown {
+    fn new(entries: Vec<Entry>) -> Self {
+        Self {
+            root: root(entries),
+            base: 0,
+        }
+    }
+
+    fn update(&mut self, entries: Vec<Entry>) {
+        let root = root(entries);
+        if root != self.root {
+            let used = self.base + flattened(&self.root).len() as i32;
+            *self = Self { root, base: used };
+        }
+    }
+
+    /// Every entry with its ID.
+    fn entries(&self) -> impl Iterator<Item = (i32, &Entry)> {
+        let ids = std::iter::once(0).chain(self.base + 1..);
+        ids.zip(flattened(&self.root))
+    }
+
+    fn find(&self, id: i32) -> Option<&Entry> {
+        self.entries()
+            .find_map(|(other, entry)| (other == id).then_some(entry))
+    }
+
+    fn layout(&self, id: i32) -> Option<Layout> {
+        let mut next = if id == 0 { self.base } else { id } + 1;
+        Some(layout(self.find(id)?, id, &mut next))
     }
 }
 
 struct Menu {
-    chat: Arc<dyn TrayChat>,
+    support: Arc<SupportWindow>,
+    shown: Mutex<Shown>,
     /// Counts layout changes, which hosts fetch again.
     revision: Arc<AtomicU32>,
+}
+
+impl Menu {
+    fn shown(&self) -> MutexGuard<'_, Shown> {
+        self.shown.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 #[zbus::interface(name = "com.canonical.dbusmenu")]
@@ -200,16 +266,17 @@ impl Menu {
         _recursion_depth: i32,
         _property_names: Vec<String>,
     ) -> (u32, Layout) {
-        let mut layout = layout(self.chat.chat_available());
-        if parent_id != 0 {
-            // Items have no children of their own.
-            layout = Layout {
-                id: parent_id,
-                properties: HashMap::new(),
-                children: Vec::new(),
-            };
+        let revision = self.revision.load(Ordering::SeqCst);
+        let mut shown = self.shown();
+        if parent_id == 0 {
+            shown.update(self.support.entries());
         }
-        (self.revision.load(Ordering::SeqCst), layout)
+        let layout = shown.layout(parent_id).unwrap_or_else(|| Layout {
+            id: parent_id,
+            properties: HashMap::new(),
+            children: Vec::new(),
+        });
+        (revision, layout)
     }
 
     fn get_group_properties(
@@ -217,26 +284,31 @@ impl Menu {
         ids: Vec<i32>,
         _property_names: Vec<String>,
     ) -> Vec<(i32, HashMap<String, OwnedValue>)> {
-        items(self.chat.chat_available())
-            .into_iter()
+        self.shown()
+            .entries()
             .filter(|(id, _)| ids.is_empty() || ids.contains(id))
+            .map(|(id, entry)| (id, properties(entry)))
             .collect()
     }
 
     fn get_property(&self, id: i32, name: &str) -> zbus::fdo::Result<OwnedValue> {
-        items(self.chat.chat_available())
-            .into_iter()
-            .find(|(item, _)| *item == id)
-            .and_then(|(_, mut properties)| properties.remove(name))
+        self.shown()
+            .find(id)
+            .and_then(|entry| properties(entry).remove(name))
             .ok_or_else(|| {
                 zbus::fdo::Error::InvalidArgs(format!("no property {name} on item {id}"))
             })
     }
 
     fn event(&self, id: i32, event_id: &str, _data: OwnedValue, _timestamp: u32) {
-        if id == CHAT_ITEM && event_id == "clicked" && self.chat.chat_available() {
-            self.chat.open_chat();
+        if event_id != "clicked" {
+            return;
         }
+        let action = match self.shown().find(id) {
+            Some(Entry::Item(_, action)) => action.clone(),
+            _ => return,
+        };
+        self.support.act(action);
     }
 
     fn event_group(&self, events: Vec<(i32, String, OwnedValue, u32)>) -> Vec<i32> {
@@ -290,15 +362,16 @@ pub(crate) struct Tray {
 
 impl Tray {
     /// Puts the icon in the tray, now and whenever a tray host starts again.
-    pub(crate) fn start(chat: Arc<dyn TrayChat>) -> anyhow::Result<Self> {
+    pub(crate) fn start(support: Arc<SupportWindow>) -> anyhow::Result<Self> {
         let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
         let item = Item {
-            chat: Arc::clone(&chat),
+            support: Arc::clone(&support),
             icon: icon_pixmaps(),
         };
         let revision = Arc::new(AtomicU32::new(1));
         let menu = Menu {
-            chat: Arc::clone(&chat),
+            support: Arc::clone(&support),
+            shown: Mutex::new(Shown::new(support.entries())),
             revision: Arc::clone(&revision),
         };
         let connection = zbus::blocking::connection::Builder::session()?
@@ -307,6 +380,11 @@ impl Tray {
             .serve_at(MENU_PATH, menu)?
             .build()
             .context("could not connect to the session's D-Bus")?;
+        // Another session of the same user may have it already.
+        if let Err(error) = super::support_window::serve_launcher(&connection, Arc::clone(&support))
+        {
+            tracing::info!(%error, "the application launcher opens another session's window");
+        }
         let stopped = Arc::new(AtomicBool::new(false));
         // The watcher may start after the helper, or restart with the shell.
         let changes = zbus::blocking::fdo::DBusProxy::new(&connection)?
@@ -326,24 +404,28 @@ impl Tray {
         std::thread::Builder::new()
             .name("meshrmm-tray-tooltip".into())
             .spawn(move || {
-                let mut available = chat.chat_available();
+                let mut available = support.chat_available();
+                let mut menu = 0;
+                support.client().changed(&mut menu);
                 while !running.load(Ordering::SeqCst) {
                     std::thread::sleep(CHAT_CHECK);
-                    let now = chat.chat_available();
-                    if now != available {
-                        available = now;
-                        let server = updating.object_server();
-                        if let Ok(item) = server.interface::<_, Item>(ITEM_PATH) {
-                            let _ = zbus::block_on(Item::new_tool_tip(item.signal_emitter()));
-                        }
-                        let revision = revision.fetch_add(1, Ordering::SeqCst) + 1;
-                        if let Ok(menu) = server.interface::<_, Menu>(MENU_PATH) {
-                            let _ = zbus::block_on(Menu::layout_updated(
-                                menu.signal_emitter(),
-                                revision,
-                                0,
-                            ));
-                        }
+                    let now = support.chat_available();
+                    let chat_changed = std::mem::replace(&mut available, now) != now;
+                    let menu_changed = support.client().changed(&mut menu);
+                    let server = updating.object_server();
+                    if chat_changed && let Ok(item) = server.interface::<_, Item>(ITEM_PATH) {
+                        let _ = zbus::block_on(Item::new_tool_tip(item.signal_emitter()));
+                    }
+                    if !(chat_changed || menu_changed) {
+                        continue;
+                    }
+                    let revision = revision.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Ok(menu) = server.interface::<_, Menu>(MENU_PATH) {
+                        let _ = zbus::block_on(Menu::layout_updated(
+                            menu.signal_emitter(),
+                            revision,
+                            0,
+                        ));
                     }
                 }
             })?;
@@ -474,17 +556,50 @@ mod tests {
     #[test]
     fn the_menu_layout_has_the_dbusmenu_shape() {
         assert_eq!(Layout::SIGNATURE.to_string(), "(ia{sv}av)");
-        let menu = layout(false);
-        assert_eq!((menu.id, menu.children.len()), (0, 2));
-        let chat = |available| {
-            items(available)
-                .into_iter()
-                .find(|(id, _)| *id == CHAT_ITEM)
-                .and_then(|(_, properties)| properties.get("enabled").cloned())
-                .and_then(|enabled| bool::try_from(enabled).ok())
-        };
-        assert_eq!(chat(false), Some(false));
-        assert_eq!(chat(true), Some(true));
+        let entries = vec![
+            Entry::Text("Running".into()),
+            Entry::Submenu(
+                "Self-service".into(),
+                vec![Entry::Item("Fix_it".into(), Action::Help)],
+            ),
+            Entry::Separator,
+            Entry::Item("Chat…".into(), Action::Chat),
+        ];
+        let mut menu = Shown::new(entries.clone());
+        let made = menu.layout(0).unwrap();
+        assert_eq!((made.id, made.children.len()), (0, 4));
+        let children: Vec<Layout> = made
+            .children
+            .into_iter()
+            .map(|child| Layout::try_from(child).unwrap())
+            .collect();
+        // Numbered in order, a submenu's items after it.
+        assert_eq!(
+            children.iter().map(|child| child.id).collect::<Vec<_>>(),
+            [1, 2, 4, 5]
+        );
+        assert!(matches!(menu.find(3), Some(Entry::Item(_, Action::Help))));
+        assert!(matches!(menu.find(5), Some(Entry::Item(_, Action::Chat))));
+        assert!(menu.find(6).is_none() && menu.find(-1).is_none());
+        // A host that asks for one submenu gets it with the same numbers.
+        let submenu = menu.layout(2).unwrap();
+        let item = Layout::try_from(submenu.children[0].clone()).unwrap();
+        assert_eq!(item.id, 3);
+        let property = |id: i32, name: &str| properties(menu.find(id).unwrap()).remove(name);
+        assert_eq!(property(3, "label"), Some(text("Fix__it")));
+        assert_eq!(property(1, "enabled"), Some(OwnedValue::from(false)));
+        assert_eq!(property(4, "type"), Some(text("separator")));
+        assert_eq!(property(2, "children-display"), Some(text("submenu")));
+
+        // The same entries keep their IDs, and changed ones get unused ones.
+        menu.update(entries);
+        assert!(menu.find(5).is_some());
+        menu.update(vec![Entry::Item("Chat…".into(), Action::Chat)]);
+        let made = menu.layout(0).unwrap();
+        let item = Layout::try_from(made.children[0].clone()).unwrap();
+        assert_eq!((made.id, item.id), (0, 7));
+        assert!(matches!(menu.find(7), Some(Entry::Item(_, Action::Chat))));
+        assert!((1..=6).all(|id| menu.find(id).is_none()));
     }
 
     #[test]

@@ -174,6 +174,11 @@ pub async fn serve(
                                 crate::security::reported(&state, &device_id, *posture).await;
                             }
                         }
+                        Ok(AgentStatusMessage::RunSelfService { request }) => {
+                            if state.agents.is_current(&device_id, connection.id) {
+                                crate::support::self_service::run(&state, &device_id, request).await;
+                            }
+                        }
                         // Only a deleted device's Agent uninstalls.
                         Ok(AgentStatusMessage::UninstallScheduled) => {}
                         Err(_) => {
@@ -314,6 +319,17 @@ async fn greet(
             "could not read the device's monitors"
         ),
     }
+    match crate::support::greeting(state, device_id).await {
+        Ok(Some(command)) => {
+            let message = ToAgent::Command(command).to_json();
+            socket
+                .send(Message::Text(message.into()))
+                .await
+                .map_err(drop)?;
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(device_id, %error, "could not read the device's tray"),
+    }
     // A local admin password sent on a connection that ended goes again,
     // through the hub, after what this greeting sends.
     local_admin::device_connected(state, device_id, connected_at).await;
@@ -389,6 +405,7 @@ mod tests {
             connection_notification_message: String::new(),
             connection_approval: None,
             connection_reason: String::new(),
+            help_request_id: None,
             viewer_name: "Ada Lovelace".into(),
             session_id: RemoteSessionId::new("one"),
             signaling_token: token.into(),

@@ -1,6 +1,7 @@
 //! What the Mac's user sees of the Agent and a session: the menu bar item,
-//! which shows the Agent runs and opens the chat during a session, the session banner, the connection and restart notices, the display border
-//! and the technician's annotations.
+//! which shows the Agent runs, opens the user's menu (`support_ui.rs`) and,
+//! during a session, the chat, the session banner, the connection and restart
+//! notices, the display border and the technician's annotations.
 //!
 //! AppKit objects live on the main thread, in a registry keyed by the IDs the
 //! handles here hold; dropping a handle closes its windows there.
@@ -48,6 +49,8 @@ thread_local! {
     /// The Agent's menu bar item, shown while a user's helper runs. A
     /// session's indicator takes it over.
     static AGENT_ITEM: RefCell<Option<Retained<NSStatusItem>>> = const { RefCell::new(None) };
+    /// The running session's indicator, whose chat the menu opens.
+    static SESSION: RefCell<Option<Retained<IndicatorTarget>>> = const { RefCell::new(None) };
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -386,6 +389,17 @@ pub(crate) fn restart_notice(title: &str, text: &str, stays: bool) -> anyhow::Re
     Notice::show(title, text, (!stays).then_some(NOTIFICATION_VISIBLE_FOR))
 }
 
+/// Tells the user how their request for help or a self-service item goes, in
+/// place of what they were told before.
+pub(crate) fn support_notice(title: &str, text: &str) -> anyhow::Result<()> {
+    static SHOWN: Mutex<Option<Notice>> = Mutex::new(None);
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    // The old one leaves before the new one takes its place.
+    shown.take();
+    *shown = Some(Notice::show(title, text, Some(NOTIFICATION_VISIBLE_FOR))?);
+    Ok(())
+}
+
 impl Notice {
     /// Shows `title` and `text`, closing by itself after `visible_for`.
     fn show(title: &str, text: &str, visible_for: Option<Duration>) -> anyhow::Result<Self> {
@@ -481,7 +495,10 @@ define_class!(
     impl IndicatorTarget {
         #[unsafe(method(toggleChat:))]
         fn toggle_chat(&self, _sender: Option<&AnyObject>) {
-            self.toggle();
+            let button = self.ivars().button.borrow().clone();
+            if !button.is_some_and(|button| super::support_ui::right_clicked(self.mtm(), &button)) {
+                self.toggle();
+            }
         }
 
         #[unsafe(method(checkChat:))]
@@ -504,6 +521,14 @@ impl IndicatorTarget {
     }
 }
 
+/// Opens or closes the running session's chat.
+pub(super) fn open_session_chat() {
+    let session = SESSION.with(|session| session.borrow().clone());
+    if let Some(session) = session {
+        session.toggle();
+    }
+}
+
 struct Indicator {
     item: Retained<NSStatusItem>,
     /// The item is the Agent's own, which stays after the session.
@@ -514,9 +539,10 @@ struct Indicator {
 }
 
 /// Shows the Agent's menu bar item for as long as this process runs, as the
-/// Windows Agent keeps its icon in the notification area.
-pub(crate) fn show_agent_item() {
-    on_main(|mtm| {
+/// Windows Agent keeps its icon in the notification area. Its menu is what
+/// `support` last received.
+pub(crate) fn show_agent_item(support: Arc<crate::remote::support::client::Client>) {
+    on_main(move |mtm| {
         AGENT_ITEM.with(|item| {
             let mut item = item.borrow_mut();
             if item.is_some() {
@@ -526,6 +552,7 @@ pub(crate) fn show_agent_item() {
                 NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
             if let Some(button) = created.button(mtm) {
                 set_button(&button, IDLE_SYMBOL, IDLE_TOOLTIP);
+                super::support_ui::attach(mtm, &button, support);
             }
             *item = Some(created);
         });
@@ -597,6 +624,7 @@ impl SessionIndicator {
                     true,
                 )
             };
+            SESSION.with(|session| *session.borrow_mut() = Some(target.clone()));
             let banner = show_banner.then(|| banner(mtm, &name));
             Ok(Indicator {
                 item,
@@ -615,17 +643,18 @@ impl Drop for SessionIndicator {
         self.0.with(|indicator: &mut Indicator| {
             indicator.timer.invalidate();
             indicator.target.ivars().popup.borrow_mut().take();
+            SESSION.with(|session| {
+                // A session that replaced this one may have its own already.
+                session
+                    .borrow_mut()
+                    .take_if(|session| std::ptr::eq(&**session, &*indicator.target));
+            });
             if !indicator.shared_item {
                 NSStatusBar::systemStatusBar().removeStatusItem(&indicator.item);
             } else if let Some(button) =
                 MainThreadMarker::new().and_then(|mtm| indicator.item.button(mtm))
             {
-                // Back to the Agent's idle item, which does nothing when clicked.
-                // SAFETY: clearing the target and action is always valid.
-                unsafe {
-                    button.setTarget(None);
-                    button.setAction(None);
-                }
+                super::support_ui::take_back(&button);
                 set_button(&button, IDLE_SYMBOL, IDLE_TOOLTIP);
             }
             if let Some(banner) = &indicator.banner {

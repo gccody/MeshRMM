@@ -87,6 +87,12 @@ pub struct AgentSessionRequest {
     /// Empty when they gave no reason.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub connection_reason: String,
+    /// The help request the technician claimed and connects from. If the
+    /// Agent finds that the user in front of the screen made it, and lately,
+    /// it doesn't ask them again; otherwise `connection_approval` applies.
+    /// See docs/request-help.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help_request_id: Option<String>,
     #[serde(default)]
     pub viewer_name: String,
     pub session_id: RemoteSessionId,
@@ -259,6 +265,17 @@ pub enum AgentCommand {
     ReplaceRecoveryKeys {
         key_ids: Vec<String>,
     },
+    /// Everything the tray shows, in place of what it showed; see
+    /// [`crate::Tray`]. Sent when the Agent connects and when it changes.
+    SetTray {
+        tray: Box<crate::Tray>,
+    },
+    /// Why the server won't run a self-service item
+    /// ([`AgentStatusMessage::RunSelfService`]), for the user who asked.
+    SelfServiceRefused {
+        request_id: String,
+        error: String,
+    },
 }
 
 /// Agent-to-coordinator lifecycle notifications and reports.
@@ -349,6 +366,12 @@ pub enum AgentStatusMessage {
     /// ([`AgentCommand::CheckSecurity`]). See [`crate::SecurityPosture`].
     SecurityPosture {
         posture: Box<crate::SecurityPosture>,
+    },
+    /// A user of the device asks to run a self-service item. The server
+    /// answers with the run ([`crate::SelfServiceRun`]) or with
+    /// [`AgentCommand::SelfServiceRefused`].
+    RunSelfService {
+        request: crate::SelfServiceRequest,
     },
 }
 
@@ -659,6 +682,7 @@ mod tests {
                         held: vec![],
                     },
                 },
+                self_service: None,
             },
         };
         let json = serde_json::to_string(&run).unwrap();
@@ -692,6 +716,7 @@ mod tests {
                         }],
                     }],
                 },
+                self_service: None,
             },
         };
         let json = serde_json::to_string(&install).unwrap();
@@ -748,6 +773,7 @@ mod tests {
                 fields: Vec::new(),
                 parameters: Vec::new(),
                 device: None,
+                self_service: None,
             },
         };
         let json = serde_json::to_string(&run).unwrap();
@@ -783,6 +809,7 @@ mod tests {
                 name: "FRONT-DESK".into(),
                 company: String::new(),
             }),
+            self_service: None,
         };
         let fields_json = serde_json::to_string(&with_fields).unwrap();
         assert!(

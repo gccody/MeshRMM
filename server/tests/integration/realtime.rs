@@ -944,8 +944,9 @@ async fn make_idle(
 /// the monitor rules read: authenticating, looking for wake requests, the
 /// address, the presence refresh (five), the remote session, a rotated
 /// credential, the update status for the scan schedule, the rules (four),
-/// the local admin password, and the application runs to settle.
-const IDLE_CONNECT_STATEMENTS: u64 = 17;
+/// the tray (seven), the local admin password, and the application runs to
+/// settle.
+const IDLE_CONNECT_STATEMENTS: u64 = 24;
 
 #[tokio::test]
 async fn an_idle_device_connects_in_few_statements_without_the_write_lock() {
@@ -957,9 +958,11 @@ async fn an_idle_device_connects_in_few_statements_without_the_write_lock() {
         let mut presence = app.state.presence.subscribe();
         make_idle(&app, &server, &mut presence, &desk).await;
 
-        // The monitor rules are kept for a few seconds; forgetting them makes
-        // every measured connect read them, however slow the runner.
+        // The monitor rules and what trays are made from are kept for a few
+        // seconds; forgetting them makes every measured connect read them,
+        // however slow the runner.
         app.state.monitors.wake();
+        app.state.support.wake();
         let before = app.db().counts();
         let control = connect_settled(&app, &server, &desk).await;
         let alone = app.db().counts() - before;
@@ -979,6 +982,7 @@ async fn an_idle_device_connects_in_few_statements_without_the_write_lock() {
             .map(|n| app.state.agents.connect(&format!("other-{n}")))
             .collect::<Vec<_>>();
         app.state.monitors.wake();
+        app.state.support.wake();
         let before = app.db().counts();
         let control = connect_settled(&app, &server, &desk).await;
         assert_eq!(app.db().counts() - before, alone, "{name}");

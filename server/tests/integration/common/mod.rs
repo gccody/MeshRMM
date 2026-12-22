@@ -1159,14 +1159,15 @@ pub enum Received {
 /// Messages that only their own tests check: the alert counts the event
 /// socket sends after each snapshot, the request for a system information
 /// snapshot a newly enrolled Agent gets, the application list the server
-/// says it holds, the update scan schedule every Agent gets when it
-/// connects, and the update summaries the event socket sends as devices come
-/// and go.
+/// says it holds, the update scan schedule and the tray every Agent gets
+/// when it connects, and the update summaries the event socket sends as
+/// devices come and go.
 fn incidental(value: &serde_json::Value) -> bool {
     value["type"] == "alert_counts"
         || value["type"] == "collect_system_info"
         || value["type"] == "stored_applications"
         || value["type"] == "set_update_scan_schedule"
+        || value["type"] == "set_tray"
         || reporting_interval(value)
         || value["type"] == "device_updates"
 }

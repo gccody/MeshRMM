@@ -55,6 +55,7 @@ pub async fn start_run(
         request.run_as,
         &request.parameters,
         Source::Dashboard,
+        None,
     )
     .await?;
     Ok((
@@ -63,6 +64,7 @@ pub async fn start_run(
             run,
             source: Source::Dashboard.as_str().to_owned(),
             job_id: None,
+            device_user: None,
             requested_by_you: true,
         }),
     ))

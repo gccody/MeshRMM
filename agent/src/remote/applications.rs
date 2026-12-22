@@ -323,12 +323,19 @@ impl Applications {
         request: ApplicationRunRequest,
         activity: ActivityGuard,
     ) {
+        let support = request
+            .self_service
+            .clone()
+            .zip(crate::remote::support::get());
         let mut waiting = lock(&self.waiting);
         if let Some((running, _)) = &waiting.run {
             let result = ApplicationRunResult::failed(format!(
                 "The device is already installing applications (run {running}). Try again when it finishes."
             ));
             drop(waiting);
+            if let Some((asked, support)) = &support {
+                support.finished(asked, false);
+            }
             self.outbox.add(
                 Final::ApplicationRun {
                     run_id: request.run_id,
@@ -354,6 +361,9 @@ impl Applications {
                     run_id: request.run_id.clone(),
                     sender: sender.clone(),
                 };
+                if let Some((asked, support)) = &support {
+                    support.started(asked);
+                }
                 let (result, scan) = {
                     let _one_at_a_time = lock(&OPERATION);
                     run_now(&config, mode, &request, &progress)
@@ -366,6 +376,9 @@ impl Applications {
                     error = ?result.error,
                     "application run finished"
                 );
+                if let Some((asked, support)) = &support {
+                    support.finished(asked, result.status == RunStatus::Succeeded);
+                }
                 // Stored before the run is cleared, so a connection made
                 // meanwhile says the Agent still has it (see `activity`).
                 outbox.add(
@@ -1277,6 +1290,7 @@ mod tests {
         let request = ApplicationRunRequest {
             run_id: "run".into(),
             operation: ApplicationOperation::Uninstall { items: vec![] },
+            self_service: None,
         };
         let next = |applications: &mut Applications| {
             tokio::runtime::Builder::new_current_thread()

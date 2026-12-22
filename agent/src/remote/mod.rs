@@ -87,6 +87,8 @@ pub(crate) mod session_close;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod signaling;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) mod support;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) mod system_info;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) mod terminal;
@@ -249,6 +251,23 @@ fn report_wake_results(
     }
 }
 
+/// Asks the server to run what a user chose in their tray. One that can't be
+/// queued is lost, and the user is told that nothing started.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn report_self_service(
+    socket: &SignalingConnection,
+    request: meshrmm_protocol::SelfServiceRequest,
+) {
+    let status = AgentStatusMessage::RunSelfService { request };
+    let queued = match serde_json::to_string(&status) {
+        Ok(text) => socket.queue(Message::Text(text.into())),
+        Err(error) => Err(error.into()),
+    };
+    if let Err(error) = queued {
+        tracing::warn!(error = %error, "could not ask the server for a self-service item");
+    }
+}
+
 /// Sends monitor results and self-healing outcomes without waiting for them
 /// to be written. Those that can't be queued go again.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -372,6 +391,13 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
         let https = outbox::Https::new(&config);
         let results_credential = https.credential();
         outbox.spawn(https);
+        // What the users of this computer do from their trays; see
+        // docs/request-help.md.
+        let (support, self_service) = support::start(&outbox);
+        #[cfg(windows)]
+        if mode == ExecutionMode::Worker {
+            support::pipe::listen(std::sync::Arc::clone(&support));
+        }
         // Snapshots go over HTTPS too, on a thread of their own.
         let (snapshots, receipts) = system_info::upload::Snapshots::new(jittered);
         snapshots.spawn(system_info::upload::Https::new(
@@ -430,6 +456,8 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
             writing_update: None,
             writing_application: None,
             outbox,
+            support,
+            self_service,
             results_credential,
             script_fields,
             config,
@@ -470,6 +498,9 @@ struct Coordinator {
     /// The final results the Agent owes the server, which a thread of its
     /// own delivers over HTTPS.
     outbox: std::sync::Arc<outbox::Outbox>,
+    /// The users' trays, and the self-service items they ask to run.
+    support: std::sync::Arc<support::Support>,
+    self_service: tokio::sync::mpsc::UnboundedReceiver<meshrmm_protocol::SelfServiceRequest>,
     /// The credential that thread delivers with.
     results_credential: std::sync::Arc<std::sync::Mutex<String>>,
     /// Where running scripts set custom fields, if it could be opened.
@@ -575,7 +606,9 @@ impl Coordinator {
     /// Handles the server's messages until the connection ends, returning whether the Agent is
     /// stopping.
     async fn serve(&mut self, socket: &mut SignalingConnection) -> anyhow::Result<bool> {
+        self.support.set_online(true);
         let ended = self.serve_messages(socket).await;
+        self.support.set_online(false);
         // A report still being written when the connection ended goes first
         // on the next, unless it got through.
         use futures_util::FutureExt;
@@ -666,6 +699,7 @@ impl Coordinator {
                 (request_id, reply) = self.tools.next() => report_tool_reply(socket, request_id, reply),
                 (request_id, reply) = self.credential_fills.next() => report_tool_reply(socket, request_id, reply),
                 messages = self.monitors.next() => report_monitors(socket, &self.monitors, messages),
+                Some(request) = self.self_service.recv() => report_self_service(socket, request),
                 () = self.update_schedule.due() => {
                     tracing::info!("starting the scheduled update scan");
                     self.update_schedule.started(updates::now_unix_ms());
@@ -865,6 +899,15 @@ impl Coordinator {
                     tracing::info!(run_id = %run.run_id, operation = ?run.operation, "the server asked for an application run");
                     self.applications
                         .run(&self.config, self.mode, run, self.link.activity());
+                    return Ok(ControlFlow::Continue(()));
+                }
+                AgentCommand::SetTray { tray } => {
+                    self.support.set_tray(*tray, updates::now_unix_ms());
+                    return Ok(ControlFlow::Continue(()));
+                }
+                AgentCommand::SelfServiceRefused { request_id, error } => {
+                    tracing::info!(%request_id, %error, "the server refused a self-service item");
+                    self.support.refused(&request_id, &error);
                     return Ok(ControlFlow::Continue(()));
                 }
                 AgentCommand::SetMonitors { monitors, known } => {

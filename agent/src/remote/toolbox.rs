@@ -159,7 +159,7 @@ mod shared {
 
     use anyhow::Context;
     use meshrmm_protocol::{
-        FileDeliveryReport, FileDeliveryRequest, FileDeliveryStatus, ScriptRunReport,
+        FileDeliveryReport, FileDeliveryRequest, FileDeliveryStatus, RunAs, ScriptRunReport,
         ScriptRunRequest, ScriptRunStatus,
     };
     use sha2::{Digest, Sha256};
@@ -235,6 +235,10 @@ mod shared {
         let spawned = std::thread::Builder::new()
             .name("meshrmm-toolbox-script".into())
             .spawn(move || {
+                let support = run.self_service.as_ref().zip(crate::remote::support::get());
+                if let Some((asked, support)) = &support {
+                    support.started(asked);
+                }
                 let report = match slot {
                     _ if !platform::runs(run.language) => failed(
                         platform::own_account(),
@@ -265,10 +269,37 @@ mod shared {
                     "toolbox script finished"
                 );
                 send(&run.run_id, &report);
+                if let Some((asked, support)) = &support {
+                    support.finished(
+                        asked,
+                        report.status == ScriptRunStatus::Completed && report.exit_code == Some(0),
+                    );
+                }
                 drop(activity);
             });
         if let Err(error) = spawned {
             tracing::error!(%error, "could not start a thread for a toolbox script");
+        }
+    }
+
+    /// Which user `run` runs as: the one `asked` finds for a self-service
+    /// item, or the one `signed_in` finds. `None` is the Agent's own account,
+    /// which a self-service item for its user never falls back to.
+    pub(super) fn run_as<User>(
+        run: &ScriptRunRequest,
+        signed_in: impl FnOnce() -> Option<User>,
+        asked: impl FnOnce(&str) -> Option<User>,
+    ) -> Result<Option<User>, ScriptRunReport> {
+        match (run.run_as, &run.self_service) {
+            (RunAs::System, _) => Ok(None),
+            (RunAs::User, None) => Ok(signed_in()),
+            (RunAs::User, Some(service)) => match asked(&service.user.id) {
+                Some(user) => Ok(Some(user)),
+                None => Err(failed(
+                    service.user.name.clone(),
+                    "The user who asked for this is no longer signed in.",
+                )),
+            },
         }
     }
 
@@ -500,6 +531,7 @@ mod tests {
                 fields: Vec::new(),
                 parameters: Vec::new(),
                 device: None,
+                self_service: None,
             },
             &[],
         )
@@ -644,6 +676,7 @@ mod tests {
                 fields: Vec::new(),
                 parameters: Vec::new(),
                 device: None,
+                self_service: None,
             },
             link.activity(),
             move |run_id, report| {

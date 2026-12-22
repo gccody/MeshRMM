@@ -376,7 +376,7 @@ function RunHistory({ version, onOpen }: { version: number; onOpen: (run: Script
       <tbody>
         {runs.map((run) => (
           <tr key={run.id}>
-            <td><strong>{run.script_name}</strong>{run.job_id ? <span><Link to={`/job?id=${encodeURIComponent(run.job_id)}`}>Part of a job</Link></span> : !run.requested_by_you && <span>By a teammate</span>}</td>
+            <td><strong>{run.script_name}</strong>{run.job_id ? <span><Link to={`/job?id=${encodeURIComponent(run.job_id)}`}>Part of a job</Link></span> : run.device_user ? <span>By {run.device_user} on the device</span> : !run.requested_by_you && <span>By a teammate</span>}</td>
             <td>{names.get(run.device_id) ?? run.device_id}</td>
             <td>{ranAsLabel(run)}</td>
             <td><span className={`run-pill run-pill-${runTone(run)}`}>{runOutcome(run)}</span></td>

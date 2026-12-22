@@ -182,7 +182,7 @@ CREATE TABLE role_permissions (
 -- is an editable default.
 INSERT INTO roles (id, name, description, builtin, created_at, updated_at) VALUES
   ('administrator', 'Administrator', 'Every permission, including users, roles and settings.', 'administrator', 0, 0),
-  ('technician', 'Technician', 'Enrolls, connects to and wakes devices, tags devices, keeps their notes and puts them in maintenance, opens terminals, browses and manages their files, runs toolbox scripts and files, installs updates, deploys and updates applications, and responds to alerts.', 'technician', 0, 0);
+  ('technician', 'Technician', 'Enrolls, connects to and wakes devices, tags devices, keeps their notes and puts them in maintenance, opens terminals, browses and manages their files, runs toolbox scripts and files, installs updates, deploys and updates applications, and responds to alerts and help requests.', 'technician', 0, 0);
 
 INSERT INTO role_permissions (role_id, permission) VALUES
   ('technician', 'devices.view'),
@@ -211,6 +211,9 @@ INSERT INTO role_permissions (role_id, permission) VALUES
   ('technician', 'tools.registry.manage'),
   ('technician', 'scripts.run'),
   ('technician', 'files.deliver'),
+  ('technician', 'help_requests.view'),
+  ('technician', 'help_requests.respond'),
+  ('technician', 'help_requests.screenshots'),
   ('technician', 'alerts.view'),
   ('technician', 'alerts.respond'),
   ('technician', 'updates.view'),
@@ -933,6 +936,8 @@ CREATE TABLE remote_handoffs (
   user_id TEXT NOT NULL,
   start_in_background INTEGER NOT NULL DEFAULT 0 CHECK (start_in_background IN (0, 1)),
   reason TEXT NOT NULL DEFAULT '',
+  -- The help request the technician claimed and connects from.
+  help_request_id TEXT,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   used_at INTEGER,
@@ -1002,8 +1007,10 @@ CREATE TABLE script_runs (
   language TEXT NOT NULL CHECK (language IN ('powershell', 'cmd', 'shell')),
   requested_by_user_id TEXT NOT NULL,
   -- 'job' for a device's run of a job (jobs.id in job_id).
-  source TEXT NOT NULL CHECK (source IN ('dashboard', 'session', 'job', 'remediation')),
+  source TEXT NOT NULL CHECK (source IN ('dashboard', 'session', 'job', 'remediation', 'self_service')),
   job_id TEXT,
+  -- For 'self_service': the device's user who ran it from the tray.
+  device_user TEXT,
   run_as TEXT NOT NULL CHECK (run_as IN ('system', 'user')),
   timeout_seconds INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'failed', 'timed_out', 'lost')),
@@ -1710,6 +1717,9 @@ CREATE TABLE application_runs (
   summary TEXT NOT NULL,
   request TEXT,
   requested_by_user_id TEXT NOT NULL,
+  -- The device's user who ran it from the tray, if one did; it then has
+  -- the access of requested_by_user_id, the self-service item's owner.
+  device_user TEXT,
   policy_name TEXT,
   job_id TEXT,
   -- 'lost': the Agent never reported. 'skipped': none of its applications
@@ -2003,3 +2013,106 @@ CREATE INDEX idx_maintenance_windows_device ON maintenance_windows (device_id, s
 CREATE INDEX idx_maintenance_windows_ends ON maintenance_windows (ends_at);
 CREATE INDEX idx_maintenance_windows_policy ON maintenance_windows (policy_id, created_at);
 CREATE INDEX idx_maintenance_windows_install ON maintenance_windows (update_run_id) WHERE update_run_id IS NOT NULL AND ended_by IS NULL;
+
+-- What the tray shows a company's users, besides self-service items: whether
+-- they may ask for help and add a screenshot, whether it shows the device's
+-- name and address, and links, a JSON array of {label, url}. The row without
+-- a company is the default; a company's row replaces all of it. See
+-- docs/request-help.md.
+CREATE TABLE tray_settings (
+  id TEXT NOT NULL PRIMARY KEY,
+  company_id TEXT UNIQUE REFERENCES companies (id) ON DELETE CASCADE,
+  help_requests INTEGER NOT NULL CHECK (help_requests IN (0, 1)),
+  screenshots INTEGER NOT NULL CHECK (screenshots IN (0, 1)),
+  show_device INTEGER NOT NULL CHECK (show_device IN (0, 1)),
+  links TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL,
+  updated_by_user_id TEXT,
+  CHECK ((id = 'default') = (company_id IS NULL))
+);
+
+INSERT INTO tray_settings (id, help_requests, screenshots, show_device, updated_at) VALUES ('default', 1, 1, 1, 0);
+
+-- The channels that hear of a new help request.
+CREATE TABLE tray_settings_channels (
+  settings_id TEXT NOT NULL REFERENCES tray_settings (id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES notification_channels (id) ON DELETE CASCADE,
+  PRIMARY KEY (settings_id, channel_id)
+);
+
+-- What users of managed computers asked for help with from the tray. The
+-- Agent makes the ID. Kept for a year after it is made.
+CREATE TABLE help_requests (
+  id TEXT NOT NULL PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+  -- The account's SID or numeric user ID, and its name.
+  user_key TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  message TEXT NOT NULL CHECK (length(message) BETWEEN 1 AND 2000),
+  -- 'claimed': a technician (claimed_by_user_id) works on it. 'closed': one
+  -- finished it. 'cancelled': its user took it back.
+  status TEXT NOT NULL CHECK (status IN ('open', 'claimed', 'closed', 'cancelled')),
+  -- When its user asked, by which the approval it gives runs out, and when
+  -- the server got it, which is later when the device was offline.
+  asked_at INTEGER NOT NULL,
+  received_at INTEGER NOT NULL,
+  claimed_by_user_id TEXT,
+  claimed_at INTEGER,
+  closed_by_user_id TEXT,
+  ended_at INTEGER,
+  CHECK (status <> 'claimed' OR claimed_by_user_id IS NOT NULL)
+);
+
+CREATE INDEX idx_help_requests_device ON help_requests (device_id, received_at);
+CREATE INDEX idx_help_requests_status ON help_requests (status, received_at);
+CREATE INDEX idx_help_requests_received ON help_requests (received_at);
+
+-- The screenshot sent with a request: a JPEG sealed with the instance key,
+-- bound to the request (help-request-screenshot:<id>). Deleted at
+-- expires_at: 30 days after it came, or 7 after the request ended.
+CREATE TABLE help_request_screenshots (
+  request_id TEXT NOT NULL PRIMARY KEY REFERENCES help_requests (id) ON DELETE CASCADE,
+  jpeg_encrypted BLOB NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_help_request_screenshots_expires ON help_request_screenshots (expires_at);
+
+-- The shared scripts and library applications users may run from the tray.
+-- They run with the access of the owner, who saved the item last.
+CREATE TABLE self_service_items (
+  id TEXT NOT NULL PRIMARY KEY,
+  -- What users read.
+  name TEXT NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 60),
+  description TEXT NOT NULL DEFAULT '' CHECK (length(description) <= 300),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  kind TEXT NOT NULL CHECK (kind IN ('script', 'application')),
+  script_id TEXT,
+  run_as TEXT CHECK (run_as IS NULL OR run_as IN ('system', 'user')),
+  -- The values it gives the script's parameters, as a JSON object; never
+  -- secrets, which are kept in secret custom fields.
+  script_parameters TEXT,
+  application_id TEXT,
+  -- Every device, the companies in self_service_item_companies, or the
+  -- devices with any or all (tag_match) of the tags in
+  -- self_service_item_tags. Resolved each time it is used.
+  target TEXT NOT NULL CHECK (target IN ('companies', 'tags', 'all')),
+  tag_match TEXT NOT NULL DEFAULT 'any' CHECK (tag_match IN ('any', 'all')),
+  owner_user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK ((kind = 'script') = (script_id IS NOT NULL AND run_as IS NOT NULL)),
+  CHECK ((kind = 'application') = (application_id IS NOT NULL))
+);
+
+CREATE TABLE self_service_item_companies (
+  item_id TEXT NOT NULL REFERENCES self_service_items (id) ON DELETE CASCADE,
+  company_id TEXT NOT NULL REFERENCES companies (id) ON DELETE CASCADE,
+  PRIMARY KEY (item_id, company_id)
+);
+
+CREATE TABLE self_service_item_tags (
+  item_id TEXT NOT NULL REFERENCES self_service_items (id) ON DELETE CASCADE,
+  tag_id TEXT NOT NULL REFERENCES tags (id) ON DELETE CASCADE,
+  PRIMARY KEY (item_id, tag_id)
+);

@@ -15,6 +15,7 @@ pub(crate) mod local;
 pub(crate) mod prompt;
 pub(crate) mod session_close;
 pub(crate) mod snapshot;
+mod support_ui;
 pub(crate) mod ui;
 mod virtual_display;
 mod wallpaper;

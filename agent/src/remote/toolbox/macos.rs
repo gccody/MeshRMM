@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use meshrmm_protocol::{
-    FileDeliveryDestination, FileDeliveryRequest, RunAs, ScriptLanguage, ScriptRunReport,
+    FileDeliveryDestination, FileDeliveryRequest, ScriptLanguage, ScriptRunReport,
     ScriptRunRequest, ScriptRunStatus,
 };
 
@@ -106,7 +106,21 @@ fn signed_in_user(mode: ExecutionMode) -> Option<User> {
     if mode == ExecutionMode::Console || !running_as_root() {
         return None;
     }
-    let uid = crate::remote::macos::session_close::console_user()?;
+    account(crate::remote::macos::session_close::console_user()?)
+}
+
+/// The user with this ID, while they are signed in to a desktop.
+fn user_with_id(mode: ExecutionMode, id: &str) -> Option<User> {
+    if mode == ExecutionMode::Console || !running_as_root() {
+        return None;
+    }
+    crate::remote::support::get()?
+        .signed_in(id)
+        .then(|| account(id.parse().ok()?))
+        .flatten()
+}
+
+fn account(uid: u32) -> Option<User> {
     // SAFETY: getpwuid returns static storage or null.
     let entry = unsafe { libc::getpwuid(uid).as_ref() }?;
     // SAFETY: a password entry's name and home are NUL-terminated.
@@ -161,10 +175,11 @@ pub(super) fn execute_script(
     run: &ScriptRunRequest,
     variables: &[(String, String)],
 ) -> ScriptRunReport {
-    let user = match run.run_as {
-        RunAs::User => signed_in_user(mode),
-        RunAs::System => None,
-    };
+    let user =
+        match super::shared::run_as(run, || signed_in_user(mode), |id| user_with_id(mode, id)) {
+            Ok(user) => user,
+            Err(report) => return report,
+        };
     let ran_as = user
         .as_ref()
         .map_or_else(own_account, |user| user.name.clone());

@@ -25,6 +25,8 @@ export type ViewerLaunch = {
   background: boolean;
   // Why the technician connected, for the device user's approval prompt.
   reason: string;
+  // The claimed help request it answers, whose user isn't asked again.
+  helpRequestId?: string;
   phase: "opening" | ViewerLaunchOutcome;
 };
 
@@ -32,10 +34,10 @@ type Handoff = { handoff_token: string; api_url: string };
 
 // A single-use handoff that starts a remote session with the computer, for
 // the native viewer or the browser's.
-export async function requestHandoff(authorizedFetch: AuthorizedFetch, target: Pick<RemoteTarget, "id" | "support">, startInBackground: boolean, reason: string) {
+export async function requestHandoff(authorizedFetch: AuthorizedFetch, target: Pick<RemoteTarget, "id" | "support">, startInBackground: boolean, reason: string, helpRequestId?: string) {
   const response = target.support
     ? await authorizedFetch(`/v1/quick-support/${encodeURIComponent(target.id)}/handoff`, jsonBody({ reason }))
-    : await authorizedFetch("/v1/remote/handoffs", jsonBody({ device_id: target.id, start_in_background: startInBackground, reason }));
+    : await authorizedFetch("/v1/remote/handoffs", jsonBody({ device_id: target.id, start_in_background: startInBackground, reason, help_request_id: helpRequestId }));
   return expectJson<Handoff>(response, "The remote session could not be started.");
 }
 
@@ -82,16 +84,16 @@ export function useRemoteHandoff({ authorizedFetch, reportError }: Options) {
     cancelWatch.current = null;
   }, []);
 
-  const connect = useCallback(async (agent: RemoteTarget, startInBackground = false, reason = "") => {
+  const connect = useCallback(async (agent: RemoteTarget, startInBackground = false, reason = "", helpRequestId?: string) => {
     setSessionNotice(null);
     if (!agent.connected) return;
     cancelWatch.current?.();
     cancelWatch.current = null;
     const attempt = ++attempts.current;
-    setLaunch({ attempt, agentId: agent.id, agentName: agent.name, support: agent.support === true, background: startInBackground, reason, phase: "opening" });
+    setLaunch({ attempt, agentId: agent.id, agentName: agent.name, support: agent.support === true, background: startInBackground, reason, helpRequestId, phase: "opening" });
     reportError(null);
     try {
-      const handoff = await requestHandoff(authorizedFetch, agent, startInBackground, reason);
+      const handoff = await requestHandoff(authorizedFetch, agent, startInBackground, reason, helpRequestId);
       if (attempt !== attempts.current) return;
       // Watch first: a viewer that is already running can take focus before
       // assign() returns.
@@ -125,7 +127,7 @@ export function useRemoteHandoff({ authorizedFetch, reportError }: Options) {
       reportError(`${agent?.name ?? launch.agentName} is not online, so a remote session cannot start. Connect when it is back online.`);
       return;
     }
-    void connect(agent, launch.background, launch.reason);
+    void connect(agent, launch.background, launch.reason, launch.helpRequestId);
   }, [connect, dismissLaunch, launch, reportError]);
 
   const opening = launch?.phase === "opening" ? launch : null;

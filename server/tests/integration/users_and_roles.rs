@@ -58,11 +58,14 @@ async fn custom_roles_grant_their_permissions() {
                 "applications.view",
                 "applications.deploy",
                 "alerts.view",
-                "alerts.respond"
+                "alerts.respond",
+                "help_requests.view",
+                "help_requests.respond",
+                "help_requests.screenshots"
             ])
         );
         let permissions = admin.get("/v1/permissions").await;
-        assert_eq!(permissions.body.as_array().unwrap().len(), 60);
+        assert_eq!(permissions.body.as_array().unwrap().len(), 64);
 
         let invalid = admin
             .post(

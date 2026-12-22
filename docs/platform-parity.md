@@ -845,6 +845,7 @@ yet.
 | [Credential passthrough](credential-passthrough.md) | Sign-in, lock screen and UAC prompts | Login window, lock screen and authorization dialogs | Partly: login and lock screens, and polkit dialogs other than GNOME's |
 | [Credential autofill](credential-autofill.md) | Yes | Yes | Yes, filling only the prompts of the user who typed it and login screens |
 | Tray icon while the Agent runs | Yes | Yes, in the menu bar | Yes, where the desktop shows StatusNotifierItems |
+| [Request help and self-service](request-help.md) | Tray menu | Menu bar menu | Tray menu, and the MeshRMM support application |
 
 - **Safe Mode.** Apple silicon Macs enter Safe Mode only from the startup
   options a person holds the power button for, and the Agent would not run
@@ -893,6 +894,10 @@ yet.
   **Chat** item, opens the chat window during a session. Each Mac user's
   helper keeps a menu bar item, which opens the chat during a session
   (`agent/src/remote/macos/ui.rs`); the login window shows none.
+- **Request help and self-service.** Every tray has the same menu
+  (`agent/src/remote/support/menu.rs`). A GNOME without the AppIndicator
+  extension shows no tray, so the Linux installer adds a MeshRMM support
+  application (`agent/src/remote/linux/support_window.rs`) with the same.
 
 ## Quick Support
 

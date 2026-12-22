@@ -12,7 +12,7 @@ use super::signaling::SessionUrls;
 
 pub async fn run(
     config: &Config,
-    request: AgentSessionRequest,
+    mut request: AgentSessionRequest,
     mode: ExecutionMode,
     session_close: Arc<SessionClose>,
     input: super::credential_fills::SessionInput,
@@ -20,17 +20,36 @@ pub async fn run(
     let session_id = request.session_id.clone();
     let urls = SessionUrls::new(config.server.as_str(), session_id.as_str(), "agent")?;
     tracing::info!(session_id = %session_id, "remote session requested");
-    if let Some(approval) = super::connection_approval::ConnectionApproval::for_request(&request)
-        && !super::connection_approval::obtain(
+    let help_request = request
+        .help_request_id
+        .clone()
+        .filter(|_| !request.start_in_background);
+    if help_request.is_some() {
+        // Its user isn't asked, so they see that it runs, whatever company
+        // policy shows otherwise.
+        request.session_banner = true;
+        request.connection_notification = true;
+    }
+    // The help request this session runs under instead of an answer.
+    let mut approved_by = None;
+    if let Some(approval) = super::connection_approval::ConnectionApproval::for_request(&request) {
+        if approval.previous_answer().is_none()
+            && let Some(id) = help_request
+            && super::support::approved(&id).await
+        {
+            tracing::info!(session_id = %session_id, help_request_id = %id, "the user asked for this remote session");
+            approved_by = Some(id);
+        } else if !super::connection_approval::obtain(
             &approval,
             &urls.signal,
             &request.signaling_token,
             mode,
         )
         .await?
-    {
-        tracing::info!(session_id = %session_id, "the user declined the remote session");
-        return Ok(());
+        {
+            tracing::info!(session_id = %session_id, "the user declined the remote session");
+            return Ok(());
+        }
     }
     let bitrate_bits_per_second = config
         .bitrate_bits_per_second
@@ -93,21 +112,38 @@ pub async fn run(
     );
     let mut backoff = ReconnectBackoff::new(Duration::from_secs(1), Duration::from_secs(15));
     let progress = SenderProgress::default();
+    // Only the user at the console asked for it.
+    let console_only = approved_by.is_some();
+    let approval_ended = async {
+        match approved_by {
+            Some(id) => super::support::approval_ended(id).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(approval_ended);
     loop {
-        match super::transport::run_sender(
+        let sender = super::transport::run_sender(
             &urls,
             request.signaling_token.as_str(),
             request.ice_servers.clone(),
             Arc::clone(&streamer),
             session_id.clone(),
             request.grant,
+            console_only,
             request.idle_policy,
             request.start_in_background,
             Arc::clone(&session_close),
             &progress,
-        )
-        .await
-        {
+        );
+        let sent = tokio::select! {
+            sent = sender => sent,
+            // The viewer resumes the session, and the user is asked then.
+            () = &mut approval_ended => {
+                tracing::info!(session_id = %session_id, "the help request no longer allows the remote session");
+                return Ok(());
+            }
+        };
+        match sent {
             Ok(()) => return Ok(()),
             Err(error) if is_terminal_websocket_error(&error) => {
                 // The server revoked or expired the session, so it cannot resume.

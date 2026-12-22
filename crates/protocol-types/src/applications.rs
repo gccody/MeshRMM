@@ -586,6 +586,9 @@ pub enum ApplicationOperation {
 pub struct ApplicationRunRequest {
     pub run_id: String,
     pub operation: ApplicationOperation,
+    /// The user who asked for it from the tray, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_service: Option<crate::SelfServiceRun>,
 }
 
 /// A package manager the Agent found, and whether its scan worked.

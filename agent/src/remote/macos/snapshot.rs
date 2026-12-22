@@ -1,6 +1,6 @@
 //! One still image of the main display, as a JPEG for the dashboard's
-//! thumbnail. A short ScreenCaptureKit stream delivers a frame already
-//! scaled to the thumbnail's size, which AppKit encodes.
+//! thumbnail or a request for help. A short ScreenCaptureKit stream delivers a frame already
+//! scaled to the picture's size, which AppKit encodes.
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -26,7 +26,10 @@ use objc2_screen_capture_kit::{
     SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType,
 };
 
-use crate::remote::thumbnail::{Capture, Layout, Pixels, Signature, encode_if_changed};
+use crate::remote::support::client::Screenshot;
+use crate::remote::thumbnail::{
+    Capture, Layout, MAX_HEIGHT, MAX_WIDTH, Pixels, Signature, encode_if_changed, fitted,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const JPEG_QUALITY: f64 = 0.7;
@@ -73,12 +76,22 @@ impl SnapshotOutput {
 /// The main display, scaled to fit the thumbnail box, as a JPEG unless it
 /// looks like `previous`.
 pub(crate) fn main_display(previous: Option<&Signature>) -> anyhow::Result<Capture> {
+    let frame = grab((MAX_WIDTH, MAX_HEIGHT))?;
+    encode_if_changed(signature(&frame)?, previous, || encode_jpeg(&frame))
+}
+
+/// The main display, scaled to fit `size`, for a request for help.
+pub(crate) fn screenshot(size: (u32, u32)) -> anyhow::Result<Screenshot> {
+    Ok(Screenshot {
+        jpeg: encode_jpeg(&*grab(size)?)?,
+    })
+}
+
+fn grab(size: (u32, u32)) -> anyhow::Result<CFRetained<CVPixelBuffer>> {
     let displays = super::display::enumerate()?;
     let display = super::display::choose(&displays, None)?;
-    let (width, height) = super::display::pixel_size(&display);
-    let (width, height) = crate::remote::thumbnail::scaled_size(width, height);
-    let frame = capture_frame(display.id.0, width, height)?;
-    encode_if_changed(signature(&frame)?, previous, || encode_jpeg(&frame))
+    let (width, height) = fitted(super::display::pixel_size(&display), size);
+    capture_frame(display.id.0, width, height)
 }
 
 /// What the BGRA frame looks like, read while its pixels are locked.

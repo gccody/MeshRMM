@@ -6,14 +6,16 @@ import { ViewerLaunchNotice } from "./viewer-launch-notice";
 
 // Connecting to a device from any page: straight away, or, where the
 // device's user must approve connections, after asking for a reason.
-// `dialog` is that question, for the page to show while it's asked.
-export function useConnectFlow(): { connect: (agent: RemoteTarget, background: boolean) => void; dialog: ReactNode } {
+// `dialog` is that question, for the page to show while it's asked. A
+// session that answers a claimed help request needs neither.
+export function useConnectFlow(): { connect: (agent: RemoteTarget, background: boolean, helpRequestId?: string) => void; dialog: ReactNode } {
   const { account, remote } = useWorkspace();
   const [pending, setPending] = useState<{ agent: RemoteTarget; background: boolean } | null>(null);
   const approval = account.connection_approval;
   const { connect: handOff } = remote;
-  const connect = useCallback((agent: RemoteTarget, background: boolean) => {
-    if (approval) setPending({ agent, background });
+  const connect = useCallback((agent: RemoteTarget, background: boolean, helpRequestId?: string) => {
+    if (helpRequestId) void handOff(agent, background, "", helpRequestId);
+    else if (approval) setPending({ agent, background });
     else void handOff(agent, background);
   }, [approval, handOff]);
   const dialog = pending && (

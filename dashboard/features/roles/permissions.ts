@@ -17,6 +17,8 @@ const GROUP_LABELS: Record<string, string> = {
   jobs: "Jobs",
   automation: "Automation",
   alerts: "Alerts",
+  help_requests: "Help requests",
+  tray: "Tray and self-service",
   users: "Users",
   roles: "Roles",
   settings: "Settings",

@@ -39,7 +39,9 @@
 //! `jobs_resync` if they missed some. A user who may see updates gets
 //! `device_updates` with each device whose update status changes and
 //! `update_run` with each scan or install that starts, progresses or ends,
-//! and `updates_resync` if they missed some. The socket stays authorized by
+//! and `updates_resync` if they missed some. A user who may see help
+//! requests gets `help_request` with each that comes or changes, and
+//! `help_requests_resync` if they missed some. The socket stays authorized by
 //! the session cookie it opened with: it checks the session and the
 //! `devices.view` permission again every half minute, and at once after a
 //! change that can take access away (to users, roles, sessions or sign-in
@@ -85,6 +87,7 @@ use crate::{
         send,
         shared::Shared,
     },
+    support::SupportEvent,
     updates::UpdatesEvent,
 };
 
@@ -167,6 +170,7 @@ async fn serve(
     let mut alert_events = state.alerts.subscribe();
     let mut job_events = state.automation.subscribe();
     let mut update_events = state.updates.subscribe();
+    let mut support_events = state.support.subscribe();
     let mut access = state.presence.access_changes();
     let mut usage = state.metrics.subscribe();
     let mut filter = allowed.filter();
@@ -305,6 +309,21 @@ async fn serve(
                     return;
                 }
             }
+            event = support_events.recv(), if allowed.help_requests.is_some() => {
+                let Some(reach) = &allowed.help_requests else { continue };
+                let sent = match event {
+                    Ok(event) => {
+                        let SupportEvent::HelpRequest { request } = &*event;
+                        !reach.covers(request.company_id.as_deref())
+                            || send(&mut socket, event.message()).await
+                    }
+                    Err(RecvError::Lagged(_)) => send_json(&mut socket, &json!({ "type": "help_requests_resync" })).await,
+                    Err(RecvError::Closed) => return,
+                };
+                if !sent {
+                    return;
+                }
+            }
             changed = access.changed() => {
                 let current = allowed.clone();
                 let Some(now_allowed) = changed.ok().and(still_allowed(&state, &token, ip, current).await) else {
@@ -360,6 +379,8 @@ struct Allowed {
     jobs: Option<Viewer>,
     /// Update events, of devices in these companies.
     updates: Option<CompanySet>,
+    /// Help requests, from devices in these companies.
+    help_requests: Option<CompanySet>,
 }
 
 impl Allowed {
@@ -369,18 +390,20 @@ impl Allowed {
             devices: actor.companies(Permission::DevicesView),
             alerts: reach(Permission::AlertsView),
             updates: reach(Permission::UpdatesView),
+            help_requests: reach(Permission::HelpRequestsView),
             jobs: Viewer::may_list(&actor.permissions)
                 .then(|| Viewer::new(&actor.user.id, &actor.access)),
         }
     }
 
     /// The companies each kind of event reaches, to tell when they change.
-    fn reach(&self) -> [Option<&CompanySet>; 4] {
+    fn reach(&self) -> [Option<&CompanySet>; 5] {
         [
             Some(&self.devices),
             self.alerts.as_ref(),
             self.updates.as_ref(),
             self.jobs.as_ref().map(|viewer| &viewer.within),
+            self.help_requests.as_ref(),
         ]
     }
 

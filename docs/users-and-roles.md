@@ -129,6 +129,7 @@ while "Only some companies" is chosen. If one is on a limited role anyway
 | `automation.manage` | Policies run on any device. |
 | `applications.manage` | The application library and its custom installers are shared. |
 | `alerts.manage` | Alert rules and notification channels cover every company. |
+| `tray.manage` | Self-service items can run on any company's devices, and the tray's default covers them all. |
 | `reports.manage` | Report schedules run on any company's devices and email anyone. |
 | `users.manage`, `roles.manage` | Change who may do what everywhere. |
 | `settings.manage`, `authentication.manage` | Instance settings and sign-in policy. |
@@ -143,7 +144,8 @@ company); `GET /v1/permissions` lists each with its `reach`, `company` or
 
 Some actions lend a permission to something that later runs on any device,
 so they need the lent permission in every company, not just one:
-saving an automation policy, an alert rule that runs a script, and an
+saving an automation policy, a [self-service item](request-help.md#self-service),
+an alert rule that runs a script, and an
 application with a custom installer (which runs as SYSTEM or root). Turning
 such a rule off is always allowed.
 

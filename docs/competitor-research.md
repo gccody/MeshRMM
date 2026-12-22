@@ -229,13 +229,14 @@ High value, medium or large effort.
   ([Datto](https://rmm.datto.com/help/en/Content/5AGENT/AgentTicketing.htm)).
   Splashtop's service desk queues and routes requests
   ([blog](https://www.splashtop.com/blog/enhanced-remote-support-service-desk-capabilities)).
-- **MeshRMM:** the tray icon shows the service is running, plus chat during
-  a session (`docs/devices.md:549`).
+- **MeshRMM:** the tray icon showed the service is running, plus chat during
+  a session.
 - **Do:** per-company tray menu with **Request help** (text and optional
   screenshot, into a queue technicians claim, with approval already given
   because the user asked, and a webhook or email), approved toolbox scripts
   and apps the user can run or install with audit, links, and the device's
   name and IP for phone support.
+- **Status:** done; see [request help and self-service](request-help.md).
 
 ### B5. Smart tags and saved views
 

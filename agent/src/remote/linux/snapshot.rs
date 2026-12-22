@@ -1,5 +1,5 @@
-//! A JPEG of the main display for the dashboard's thumbnail, from one frame
-//! of a short capture.
+//! A JPEG of the main display for the dashboard's thumbnail or a request for
+//! help, from one frame of a short capture.
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -7,14 +7,47 @@ use anyhow::Context;
 
 use super::capture::{self, CaptureSettings};
 use super::encoder::{PixelLayout, RawFrame};
-use crate::remote::thumbnail::{Capture, Layout, Pixels, Signature, encode_if_changed};
+use crate::remote::support::client::Screenshot;
+use crate::remote::thumbnail::{
+    Capture, Layout, MAX_HEIGHT, MAX_WIDTH, Pixels, Signature, encode_if_changed,
+};
 
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const QUALITY: u8 = 70;
 
+/// A picture as RGB: its width, height and pixels.
+type Rgb = (u16, u16, Vec<u8>);
+
 /// The main display, scaled to fit the thumbnail box, as a JPEG unless it
 /// looks like `previous`.
 pub(crate) fn main_display(previous: Option<&Signature>) -> anyhow::Result<Capture> {
+    let image = grab((MAX_WIDTH, MAX_HEIGHT))?;
+    let (columns, rows) = (usize::from(image.0), usize::from(image.1));
+    let pixels = Pixels::new(&image.2, columns, rows, columns * 3, Layout::RGB)?;
+    encode_if_changed(Signature::of(&pixels), previous, || encode(&image))
+}
+
+/// The main display, scaled to fit `size`, for a request for help.
+pub(crate) fn screenshot(size: (u32, u32)) -> anyhow::Result<Screenshot> {
+    let image = grab(size)?;
+    Ok(Screenshot {
+        jpeg: encode(&image)?,
+        width: image.0.into(),
+        height: image.1.into(),
+        pixels: image.2,
+    })
+}
+
+fn encode((width, height, rgb): &Rgb) -> anyhow::Result<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, QUALITY)
+        .encode(rgb, *width, *height, jpeg_encoder::ColorType::Rgb)
+        .context("could not encode the picture of the screen")?;
+    Ok(jpeg)
+}
+
+/// One frame of the main display, scaled to fit `size`.
+fn grab(size: (u32, u32)) -> anyhow::Result<Rgb> {
     let mut backend = capture::detect()?;
     let outputs = backend.outputs()?;
     let output = super::display::choose(&outputs, None)?;
@@ -29,30 +62,21 @@ pub(crate) fn main_display(previous: Option<&Signature>) -> anyhow::Result<Captu
         },
         Arc::new(move |frame: &RawFrame<'_>| {
             if let Some(sender) = sender.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let _ = sender.send(scale(frame));
+                let _ = sender.send(scale(frame, size));
             }
         }),
     )?;
     let image = frames
         .recv_timeout(FIRST_FRAME_TIMEOUT)
-        .context("the display server sent no frame for the thumbnail")?;
+        .context("the display server sent no frame for the picture")?;
     drop(stream);
-    let (width, height, rgb) = image;
-    let (columns, rows) = (usize::from(width), usize::from(height));
-    let pixels = Pixels::new(&rgb, columns, rows, columns * 3, Layout::RGB)?;
-    encode_if_changed(Signature::of(&pixels), previous, || {
-        let mut jpeg = Vec::new();
-        jpeg_encoder::Encoder::new(&mut jpeg, QUALITY)
-            .encode(&rgb, width, height, jpeg_encoder::ColorType::Rgb)
-            .context("could not encode the thumbnail")?;
-        Ok(jpeg)
-    })
+    Ok(image)
 }
 
-/// The frame fitted in the thumbnail box, as RGB, by averaging the source
-/// pixels under each thumbnail pixel.
-fn scale(frame: &RawFrame<'_>) -> (u16, u16, Vec<u8>) {
-    let (width, height) = crate::remote::thumbnail::scaled_size(frame.width, frame.height);
+/// The frame fitted in `size`, as RGB, by averaging the source pixels under
+/// each of the picture's.
+fn scale(frame: &RawFrame<'_>, size: (u32, u32)) -> Rgb {
+    let (width, height) = crate::remote::thumbnail::fitted((frame.width, frame.height), size);
     let (red, green, blue) = match frame.layout {
         PixelLayout::Bgrx => (2, 1, 0),
         PixelLayout::Rgbx => (0, 1, 2),
@@ -299,14 +323,17 @@ mod tests {
         for row in data.chunks_exact_mut(width as usize * 4) {
             row[..width as usize * 2].fill(255);
         }
-        let (scaled_width, scaled_height, rgb) = scale(&RawFrame {
-            data: &data,
-            width,
-            height,
-            stride: width as usize * 4,
-            layout: PixelLayout::Bgrx,
-            timestamp_us: 0,
-        });
+        let (scaled_width, scaled_height, rgb) = scale(
+            &RawFrame {
+                data: &data,
+                width,
+                height,
+                stride: width as usize * 4,
+                layout: PixelLayout::Bgrx,
+                timestamp_us: 0,
+            },
+            (MAX_WIDTH, MAX_HEIGHT),
+        );
         assert_eq!((scaled_width, scaled_height), (640, 400));
         assert_eq!(&rgb[..3], &[255, 255, 255]);
         assert_eq!(&rgb[rgb.len() - 3..], &[0, 0, 0]);
