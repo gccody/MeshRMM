@@ -410,9 +410,7 @@ pub fn toolbox_menu(snapshot: &crate::toolbox::Snapshot) -> Vec<MenuEntry> {
         Some(listing) => {
             entries.push(status("Run a script"));
             if listing.scripts.is_empty() {
-                entries.push(status(
-                    "No scripts you can run on this device.",
-                ));
+                entries.push(status("No scripts you can run on this device."));
             }
             let mut scripts = FolderTree::default();
             for (index, script) in listing.scripts.iter().enumerate() {
@@ -447,9 +445,7 @@ pub fn toolbox_menu(snapshot: &crate::toolbox::Snapshot) -> Vec<MenuEntry> {
             entries.push(MenuEntry::Separator);
             entries.push(status("Send a file to Documents"));
             if listing.files.is_empty() {
-                entries.push(status(
-                    "No library files you can send.",
-                ));
+                entries.push(status("No library files you can send."));
             }
             let mut files = FolderTree::default();
             for (index, file) in listing.files.iter().enumerate() {
