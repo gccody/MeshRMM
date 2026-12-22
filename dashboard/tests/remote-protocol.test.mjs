@@ -82,10 +82,8 @@ test("the fixture has every kind of message the browser viewer handles", () => {
 });
 
 test("messages the browser viewer doesn't handle are skipped", () => {
-  // SetBitrate (5), Stats (6), and a kind newer than this viewer (200, a
-  // two-byte index).
+  // SetBitrate (5), and a kind newer than this viewer (200, a two-byte index).
   assert.equal(decodeMessage(Uint8Array.of(5, 0x80, 0x01)), null);
-  assert.equal(decodeMessage(Uint8Array.of(6)), null);
   assert.equal(decodeMessage(Uint8Array.of(0xc8, 0x01, 1, 2, 3)), null);
 });
 

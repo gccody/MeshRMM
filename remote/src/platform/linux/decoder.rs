@@ -13,6 +13,8 @@ use openh264::formats::YUVSource;
 
 use super::app::{self, SessionCommand, UiEvent};
 use super::presenter::{QueuedFrame, Shared};
+use crate::latency::FrameTiming;
+use crate::platform::monotonic_timestamp_us;
 
 /// Keyframes in a row the decoder may refuse before the stream is given up.
 const MAX_FAILED_KEYFRAMES: u32 = 3;
@@ -28,8 +30,7 @@ pub(super) struct Picture {
     pub(super) y: Vec<u8>,
     pub(super) u: Vec<u8>,
     pub(super) v: Vec<u8>,
-    /// When its frame arrived, in the viewer's monotonic microseconds.
-    pub(super) received_at_us: u64,
+    pub(super) timing: FrameTiming,
 }
 
 /// Copies `rows` rows of `width` bytes out of a plane `stride` bytes wide.
@@ -209,12 +210,15 @@ fn run(shared: &Shared) {
             .pop()
             .unwrap_or_default();
         let started = Instant::now();
+        let mut timing = FrameTiming::new(frame, queued.received_at_us);
+        timing.decode_started_us = monotonic_timestamp_us();
         match decode(active, &frame.data, &mut picture) {
             Ok(true) => {
                 statistics.record(shared, started.elapsed());
                 waiting_for_keyframe = false;
                 failed_keyframes = 0;
-                picture.received_at_us = queued.received_at_us;
+                timing.decoded_us = monotonic_timestamp_us();
+                picture.timing = timing;
                 shared.decoded.fetch_add(1, Ordering::Relaxed);
                 let replaced = shared
                     .picture

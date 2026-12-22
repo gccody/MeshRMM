@@ -66,7 +66,7 @@ impl IdleDisconnect {
 /// the session, so that it restarts the idle time. Only a person's action
 /// sends these: keyboard and pointer input, drawing, and the toolbar, menu
 /// and settings commands. What the viewer sends by itself (keyframe
-/// requests, bitrate feedback, statistics, clipboard synchronisation, file
+/// requests, bitrate feedback, clock probes, clipboard synchronisation, file
 /// transfer traffic, negotiation) is not activity, and neither is anything
 /// only the Agent sends. When the viewer sends one of the person's message
 /// types on its own, such as releasing held keys, it does so through
@@ -99,7 +99,7 @@ pub fn is_activity(message: &SessionMessage) -> bool {
         // The viewer sends these by itself.
         SessionMessage::RequestKeyframe { .. }
         | SessionMessage::SetBitrate { .. }
-        | SessionMessage::Stats(_)
+        | SessionMessage::ClockSync(_)
         | SessionMessage::Start { .. }
         | SessionMessage::Stop { .. }
         // Minimising a window is not using the session, so a session left
@@ -177,11 +177,10 @@ mod tests {
     #[test]
     fn only_messages_a_person_causes_are_activity() {
         use meshrmm_protocol::{
-            Annotation, AudioFormat, ChromaMode, Codec, ConnectionStats, CredentialState,
-            CursorShape, DesktopSession, DevicePlatform, Display, DisplayId, FileMessage,
-            HeadlessResolution, PixelFormat, PointerButton, QualityPreset, RemoteInput,
-            RemoteSessionId, SessionCloseAction, VideoFormat, VideoProfile, VideoQuality,
-            VideoStreamId,
+            Annotation, AudioFormat, ChromaMode, ClockSync, Codec, CredentialState, CursorShape,
+            DesktopSession, DevicePlatform, Display, DisplayId, FileMessage, HeadlessResolution,
+            PixelFormat, PointerButton, QualityPreset, RemoteInput, RemoteSessionId,
+            SessionCloseAction, VideoFormat, VideoProfile, VideoQuality, VideoStreamId,
         };
         let stream_id = VideoStreamId(1);
         let display_id = DisplayId(1);
@@ -268,7 +267,7 @@ mod tests {
             SessionMessage::SetBitrate {
                 bits_per_second: 4_000_000,
             },
-            SessionMessage::Stats(ConnectionStats::default()),
+            SessionMessage::ClockSync(ClockSync::Probe { sent_us: 1 }),
             SessionMessage::Start {
                 session_id: RemoteSessionId::new("session"),
                 format,

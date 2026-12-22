@@ -2,6 +2,8 @@
 // as the native viewer's does (remote/src/debug.rs): the route WebRTC
 // chose, its round trip and bitrate, and what became of the frames.
 
+import { latencyLines, type LatencyReport } from "./latency.ts";
+
 type Report = Record<string, unknown>;
 
 export type Candidate = { type: string; protocol: string; address: string; relayProtocol: string | null };
@@ -107,7 +109,7 @@ export type DiagnosticsInput = {
   frames: { received: number; drawn: number };
   drops: { incomplete: number; stale: number; restarts: number };
   packets: { duplicate: number; invalid: number };
-  encodeMs: number | null;
+  latency: LatencyReport;
   audio: string;
 };
 
@@ -120,7 +122,7 @@ export function diagnosticsLines(input: DiagnosticsInput): string[] {
     `Local: ${candidateLabel(network?.local ?? null)}`,
     `Remote: ${candidateLabel(network?.remote ?? null)}`,
     `Channels: ${input.channels}`,
-    `RTT: ${network?.rttMs == null ? "--" : `${network.rttMs.toFixed(1)} ms`}  Bandwidth: receive=${mbps(input.receiveBps)} available=${mbps(network?.availableBps ?? null)}`,
+    `ICE RTT: ${network?.rttMs == null ? "--" : `${network.rttMs.toFixed(1)} ms`}  Bandwidth: receive=${mbps(input.receiveBps)} available=${mbps(network?.availableBps ?? null)}`,
     `Network received: ${network?.packets ?? 0} packets / ${formatBytes(network?.bytes ?? 0)}`,
     `Display: ${input.display}  Stream: ${input.stream}`,
     `Codec: ${input.codec}`,
@@ -128,7 +130,7 @@ export function diagnosticsLines(input: DiagnosticsInput): string[] {
     `Frames: received=${input.frames.received} presented=${input.frames.drawn}`,
     `Drops: network=${input.drops.incomplete} stale=${input.drops.stale} decoder restarts=${input.drops.restarts}`,
     `Packet errors: duplicate=${input.packets.duplicate} invalid=${input.packets.invalid}`,
-    `Latest remote encode: ${input.encodeMs === null ? "--" : `${input.encodeMs.toFixed(1)} ms`}`,
+    ...latencyLines(input.latency),
     `Audio: ${input.audio}`,
   ];
 }

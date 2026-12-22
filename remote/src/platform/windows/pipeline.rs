@@ -4,6 +4,7 @@ mod upload;
 use super::frame_schedule::{Decoded, VideoPipeline};
 use super::renderer::PresentKind;
 use super::*;
+use crate::latency::FrameTiming;
 use crate::stream_reset::ResetPlan;
 use transform::{
     Transform, attach_device, codec_subtype, decoded_subtype, output_size, provides_samples,
@@ -264,7 +265,10 @@ impl VideoPipeline for WorkerPipeline {
     }
 
     unsafe fn present(&mut self, frame: DecodedFrame, overdue: bool) -> anyhow::Result<()> {
-        let receive_to_decode_start_us = frame.decode_start_us.saturating_sub(frame.received_at_us);
+        let receive_to_decode_start_us = frame
+            .timing
+            .decode_started_us
+            .saturating_sub(frame.received_at_us);
         let render_start = monotonic_timestamp_us();
         unsafe {
             self.presentation.renderer.present(
@@ -278,6 +282,9 @@ impl VideoPipeline for WorkerPipeline {
             )?
         };
         let presentation_us = monotonic_timestamp_us();
+        self.debug
+            .latency
+            .frame_presented(&frame.timing, presentation_us);
         self.first_presented.get_or_init(std::time::Instant::now);
         self.presented += 1;
         self.interval_presented += 1;
@@ -285,8 +292,9 @@ impl VideoPipeline for WorkerPipeline {
             frame_id = frame.frame_id,
             receive_to_decode_start_us,
             decode_us = frame
-                .decode_complete_us
-                .saturating_sub(frame.decode_start_us),
+                .timing
+                .decoded_us
+                .saturating_sub(frame.timing.decode_started_us),
             receive_to_present_us = presentation_us.saturating_sub(frame.received_at_us),
             render_present_us = presentation_us.saturating_sub(render_start),
             frames_decoded = self.decoded,
@@ -442,7 +450,7 @@ pub(super) unsafe fn supported_video_profiles(format: VideoFormat) -> Vec<VideoP
 struct PendingMetadata {
     frame_id: u64,
     received_at_us: u64,
-    decode_start_us: u64,
+    timing: FrameTiming,
 }
 
 pub(super) struct DecodedFrame {
@@ -453,8 +461,7 @@ pub(super) struct DecodedFrame {
     subresource: u32,
     frame_id: u64,
     received_at_us: u64,
-    decode_start_us: u64,
-    decode_complete_us: u64,
+    timing: FrameTiming,
 }
 
 struct DecodeResult {
@@ -767,7 +774,8 @@ impl Decoder {
                 frames: decoded,
             });
         }
-        let decode_start_us = monotonic_timestamp_us();
+        let mut timing = FrameTiming::new(&queued.frame, queued.received_at_us);
+        timing.decode_started_us = monotonic_timestamp_us();
         if !self.first_input_logged {
             tracing::info!(
                 frame_id = queued.frame.frame_id,
@@ -826,7 +834,7 @@ impl Decoder {
         self.pending.push_back(PendingMetadata {
             frame_id: queued.frame.frame_id,
             received_at_us: queued.received_at_us,
-            decode_start_us,
+            timing,
         });
         if self.asynchronous {
             decoded.extend(unsafe { self.poll()? });
@@ -910,18 +918,18 @@ impl Decoder {
                 None,
             ),
         };
-        let metadata = self
+        let mut metadata = self
             .pending
             .pop_front()
             .context("decoder output had no input metadata")?;
+        metadata.timing.decoded_us = monotonic_timestamp_us();
         Ok(Some(DecodedFrame {
             _sample: sample,
             texture,
             subresource,
             frame_id: metadata.frame_id,
             received_at_us: metadata.received_at_us,
-            decode_start_us: metadata.decode_start_us,
-            decode_complete_us: monotonic_timestamp_us(),
+            timing: metadata.timing,
         }))
     }
 }

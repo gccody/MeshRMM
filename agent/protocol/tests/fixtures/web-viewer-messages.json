@@ -857,5 +857,27 @@
       }
     },
     "postcard": "2901"
+  },
+  {
+    "message": {
+      "ClockSync": {
+        "Probe": {
+          "sent_us": 12345678
+        }
+      }
+    },
+    "postcard": "0600cec2f105"
+  },
+  {
+    "message": {
+      "ClockSync": {
+        "Reply": {
+          "probe_sent_us": 12345678,
+          "received_us": 9876543210123,
+          "sent_us": 9876543210456
+        }
+      }
+    },
+    "postcard": "0601cec2f1058b85e6feb89f02d887e6feb89f02"
   }
 ]

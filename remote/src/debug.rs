@@ -3,6 +3,9 @@ use std::time::{Duration, Instant};
 
 use meshrmm_protocol::Codec;
 
+use crate::latency::Latency;
+use crate::platform::monotonic_timestamp_us;
+
 /// Periodic statistics refresh the diagnostics overlay every two seconds but
 /// reach the log only this often, so a long session does not fill it.
 const STATISTICS_LOG_INTERVAL: Duration = Duration::from_secs(30);
@@ -35,6 +38,8 @@ impl StatisticsLog {
 #[derive(Clone)]
 pub struct DebugInfo {
     state: Arc<Mutex<DebugState>>,
+    /// Kept apart, so drawing the overlay never holds up a frame.
+    pub latency: Latency,
 }
 
 struct DebugState {
@@ -65,7 +70,6 @@ struct DebugState {
     presenter_frames_dropped: u64,
     decoded_frames_dropped: u64,
     frames_presented: u64,
-    last_encode_ms: f64,
     received_window_started: Instant,
     received_window_frames: u64,
     network_sample: Option<(Instant, u64)>,
@@ -103,11 +107,11 @@ impl DebugInfo {
                 presenter_frames_dropped: 0,
                 decoded_frames_dropped: 0,
                 frames_presented: 0,
-                last_encode_ms: 0.0,
                 received_window_started: now,
                 received_window_frames: 0,
                 network_sample: None,
             })),
+            latency: Latency::default(),
         }
     }
 
@@ -188,10 +192,8 @@ impl DebugInfo {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn record_received_frame(
         &self,
-        encode_us: u64,
         frames_received: u64,
         incomplete_frames_dropped: u64,
         stale_packets_dropped: u64,
@@ -204,7 +206,6 @@ impl DebugInfo {
             debug.stale_packets_dropped = stale_packets_dropped;
             debug.duplicate_packets = duplicate_packets;
             debug.invalid_packets = invalid_packets;
-            debug.last_encode_ms = encode_us as f64 / 1_000.0;
             debug.received_window_frames += 1;
             let elapsed = debug.received_window_started.elapsed();
             if elapsed >= Duration::from_secs(1) {
@@ -242,6 +243,7 @@ impl DebugInfo {
     }
 
     pub fn render(&self) -> String {
+        let latency = self.latency.render(monotonic_timestamp_us());
         let Ok(debug) = self.state.lock() else {
             return "MeshRMM debug information unavailable".into();
         };
@@ -272,7 +274,7 @@ impl DebugInfo {
              Frames: received={} presented={}\n\
              Drops: network={} stale={} presenter={} decoder={}\n\
              Packet errors: duplicate={} invalid={}\n\
-             Latest remote encode: {:.1} ms",
+             {}",
             debug.session_id,
             format_duration(debug.started.elapsed()),
             debug.connection_state,
@@ -300,7 +302,7 @@ impl DebugInfo {
             debug.decoded_frames_dropped,
             debug.duplicate_packets,
             debug.invalid_packets,
-            debug.last_encode_ms,
+            latency,
         )
     }
 }
@@ -344,6 +346,7 @@ mod tests {
         assert!(text.contains("Bandwidth: receive=--\n"));
         assert!(text.contains("FPS:"));
         assert!(text.contains("Drops:"));
+        assert!(text.contains("\nLatency in ms, typical / 95th percentile:\n"));
     }
 
     #[test]

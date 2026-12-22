@@ -25,7 +25,7 @@ const bytes = (text) => new TextEncoder().encode(text);
 
 // A frame of stream 7, a keyframe when it is frame 1, as in the Rust tests.
 function frame(id, data, overrides = {}) {
-  return { streamId: 7, frameId: id, captureUs: 100, keyframe: id === 1, data: typeof data === "string" ? bytes(data) : data, ...overrides };
+  return { streamId: 7, frameId: id, captureUs: 100, encodedUs: 110, sentUs: 120, keyframe: id === 1, data: typeof data === "string" ? bytes(data) : data, ...overrides };
 }
 
 function fragments(source, size = 3) {
@@ -34,8 +34,8 @@ function fragments(source, size = 3) {
     streamId: source.streamId,
     frameId: source.frameId,
     captureUs: source.captureUs,
-    encodedUs: 110,
-    sentUs: 120,
+    encodedUs: source.encodedUs,
+    sentUs: source.sentUs,
     keyframe: source.keyframe,
     index,
     count,

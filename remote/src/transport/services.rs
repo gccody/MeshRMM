@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context;
-use meshrmm_protocol::SessionMessage;
+use meshrmm_protocol::{ClockSync, SessionMessage};
 use meshrmm_session_transport::{
     CHAT_CHANNEL, CLIPBOARD_CHANNEL, FILE_CHANNEL, SERVICE_CHANNELS, ServiceChannel, ServiceRoute,
 };
@@ -16,8 +16,10 @@ use webrtc::data_channel::data_channel_state::RTCDataChannelState;
 use super::ReceiverLifecycle;
 use super::control::ViewerControlQueue;
 use crate::clipboard::ClipboardSync;
+use crate::platform::monotonic_timestamp_us;
 
 const CLIPBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+const CLOCK_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone, Default)]
 pub(super) struct ServiceInbox {
@@ -85,6 +87,9 @@ pub(super) fn start_viewer_services(
         lifecycle.presentation_failure.clone(),
     );
     owner.tasks.push(writer.abort_handle());
+    owner
+        .tasks
+        .push(spawn_clock_probes(control.clone()).abort_handle());
     let mut inbox = HashMap::new();
     let mut routes = HashMap::new();
     for label in SERVICE_CHANNELS {
@@ -153,6 +158,33 @@ fn spawn_control_writer(
             if let Err(error) = sent {
                 let _ = errors.send(format!("input/control send failed: {error:#}"));
                 break;
+            }
+        }
+    })
+}
+
+/// Asks the device for its clock once a second (see [`ClockSync`]). Not through
+/// the control writer's queue, whose wait would count as the network's. A
+/// write that fails is the control writer's to report.
+fn spawn_clock_probes(
+    control: tokio::sync::watch::Sender<Option<ServiceChannel>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let Ok(channel) = wait_control_channel(&control).await else {
+            return;
+        };
+        let mut due = tokio::time::interval(CLOCK_PROBE_INTERVAL);
+        due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            due.tick().await;
+            let probe = SessionMessage::ClockSync(ClockSync::Probe {
+                sent_us: monotonic_timestamp_us(),
+            });
+            if meshrmm_session_transport::send(&channel, probe)
+                .await
+                .is_err()
+            {
+                return;
             }
         }
     })

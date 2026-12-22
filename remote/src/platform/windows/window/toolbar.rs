@@ -618,7 +618,7 @@ impl WindowContext {
                     origin.x,
                     origin.y,
                     self.px(640),
-                    self.px(300),
+                    self.px(380),
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 )
             };

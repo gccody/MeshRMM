@@ -5,12 +5,15 @@
 // given back to the Agent, which falls back to another, down to H.264 4:2:0;
 // a browser that can't decode that ends the session.
 import { codecString, profileLabel, sameProfile } from "./codec.ts";
+import type { FrameTiming } from "./latency.ts";
 import type { VideoFormat, VideoProfile } from "./protocol.ts";
 import type { EncodedFrame } from "./video.ts";
 
 export type PresenterEvents = {
   // The first frame of the attempt, and any frame of another size.
   onSize: (width: number, height: number) => void;
+  // A frame was drawn.
+  onDrawn: (timing: FrameTiming) => void;
   // The decoder needs a keyframe to go on.
   onNeedKeyframe: () => void;
   // The browser can't decode `profile`: the Agent should send another.
@@ -33,6 +36,8 @@ const BASE_PROFILE: VideoProfile = { codec: "H264", chroma: "Yuv420" };
 
 export const profileOf = (format: VideoFormat): VideoProfile => ({ codec: format.codec, chroma: format.pixel_format === "Ayuv" ? "Yuv444" : "Yuv420" });
 
+const nowUs = () => performance.now() * 1_000;
+
 const detail = (error: unknown) => (error instanceof Error && error.message ? error.message : String(error));
 
 export class VideoPresenter {
@@ -48,6 +53,8 @@ export class VideoPresenter {
   #rejectedStream: number | null = null;
   #width = 0;
   #height = 0;
+  // The frames the decoder has, by the timestamp their picture comes with.
+  readonly #decoding = new Map<number, Pick<FrameTiming, "frame" | "receivedUs">>();
   #errors: number[] = [];
   #closed = false;
   #presented = false;
@@ -97,6 +104,8 @@ export class VideoPresenter {
       this.#restart();
       return;
     }
+    const { captureUs, encodedUs, sentUs } = frame;
+    this.#decoding.set(captureUs, { frame: { captureUs, encodedUs, sentUs }, receivedUs: nowUs() });
     try {
       decoder.decode(new EncodedVideoChunk({ type: frame.keyframe ? "key" : "delta", timestamp: frame.captureUs, data: frame.data }));
     } catch (error) {
@@ -107,6 +116,7 @@ export class VideoPresenter {
   // Forgets the stream, as when the video pauses: the next starts afresh.
   reset() {
     if (this.#decoder?.state === "configured") this.#decoder.reset();
+    this.#decoding.clear();
     this.#codec = null;
     this.#streamId = null;
   }
@@ -137,7 +147,21 @@ export class VideoPresenter {
     return true;
   }
 
+  // The times of the frame `timestamp` came from. Pictures come in order, so
+  // the frames before it have none coming.
+  #decoded(timestamp: number) {
+    const timing = this.#decoding.get(timestamp);
+    if (!timing) return null;
+    for (const captureUs of this.#decoding.keys()) {
+      this.#decoding.delete(captureUs);
+      if (captureUs === timestamp) break;
+    }
+    return timing;
+  }
+
   #draw(frame: VideoFrame) {
+    const decodedUs = nowUs();
+    const timing = this.#decoded(frame.timestamp);
     try {
       if (this.#closed) return;
       this.stats.decoded += 1;
@@ -156,6 +180,7 @@ export class VideoPresenter {
       if (this.#context) {
         this.#context.drawImage(frame, 0, 0, width, height);
         this.stats.drawn += 1;
+        if (timing) this.#events.onDrawn({ ...timing, decodedUs, drawnUs: nowUs() });
       }
     } finally {
       frame.close();
@@ -168,6 +193,7 @@ export class VideoPresenter {
     this.#decoder = null;
     this.#codec = null;
     this.#streamId = null;
+    this.#decoding.clear();
     this.stats.restarts += 1;
     this.#events.onNeedKeyframe();
   }
@@ -214,6 +240,7 @@ export class VideoPresenter {
     this.#codec = null;
     this.#profile = null;
     this.#streamId = null;
+    this.#decoding.clear();
     this.#rejectedStream = streamId;
     this.#events.onProfileRejected(profile, reason);
   }

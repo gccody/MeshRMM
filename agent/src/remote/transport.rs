@@ -41,7 +41,9 @@ mod video_sender;
 
 use audio::{AudioPipeline, start_audio};
 use capture_control::run_capture_control;
-use control_channel::{ControlRouting, spawn_control_start, wire_control_channel};
+use control_channel::{
+    ControlRouting, spawn_clock_replies, spawn_control_start, wire_control_channel,
+};
 use peer::create_peer;
 use sender_loop::{Negotiation, SenderEvents, SenderLoop};
 use service_channels::open_service_channels;
@@ -399,12 +401,15 @@ async fn open_session_channels(
         cleanup,
     )
     .await?;
+    let (clock_probes, clock_replies) = spawn_clock_replies(Arc::clone(&control));
+    cleanup.tasks.push(clock_replies.abort_handle());
     let routing = ControlRouting {
         queues: workers.queues.clone(),
         commands: control_tx.clone(),
         decoder_ready: Arc::clone(&decoder_ready),
         session_close: Arc::clone(session_close),
         audio_mode: Arc::clone(&audio.mode),
+        clock_probes,
     };
     wire_control_channel(
         &control,

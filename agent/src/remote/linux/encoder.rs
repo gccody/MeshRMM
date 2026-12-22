@@ -1318,6 +1318,9 @@ fn encode_frames(
         if let Some(picture) = picture {
             let previous = std::mem::replace(&mut last, picture);
             shared.state.lock().unwrap_or_else(|e| e.into_inner()).spare = Some(previous);
+        } else {
+            // The screen has not changed since: this is how it looks now.
+            last.timestamp_us = super::monotonic_timestamp_us();
         }
         let size = (last.width, last.height);
         if engine.as_ref().is_none_or(|(_, encoded)| *encoded != size) {

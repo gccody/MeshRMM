@@ -120,12 +120,13 @@ Small effort, high payoff.
 - **Others:** Moonlight shows host latency, round trip and decode time;
   Parsec shows encode, decode and network
   ([Parsec](https://support.parsec.app/hc/en-us/articles/32381603663636-Stream-Overlay-Stats-and-Logging)).
-- **MeshRMM:** `remote/src/debug.rs` shows only the latest remote encode,
-  although `ConnectionStats` has `rtt_ms`, `decode_ms` and `render_ms`.
+- **MeshRMM:** `remote/src/debug.rs` showed only the latest remote encode.
 - **Do:** show round trip, decode, queue wait and present time, and estimate
   capture-to-present from `capture_timestamp_us` plus a clock offset learned
   on the control channel. Do this before the video items below, to measure
   them.
+- **Status:** done; see [latency](video.md#latency). The macOS viewer can't
+  measure decode and present, nor the browser viewer its queue and present.
 
 ### Q5. Smaller items
 

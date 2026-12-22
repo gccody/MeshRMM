@@ -13,6 +13,7 @@ mod idle_disconnect;
 mod input;
 #[cfg(windows)]
 mod install;
+mod latency;
 mod launch_status;
 mod local_network;
 mod matroska;
