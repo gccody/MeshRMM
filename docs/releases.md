@@ -84,9 +84,12 @@ numbers don't fit 32 bits, such as a UUID's under 2.25, for no signature.
 
 ## Release signatures
 
-Every Agent and viewer build embeds the release public key from
-`release.json`'s `signing_public_key`. Before installing an update, it checks
-that the manifest entry carries a valid signature from that key over
+Every Agent and viewer build embeds the release public keys from
+`release.json`: `signing_public_key`, whose private key signs releases, and
+`spare_public_key`, if there is one, whose private key is kept offline to
+[take over](#if-the-release-key-is-lost-or-stolen). Before installing an
+update, it checks that the manifest entry carries a valid signature from either
+key over
 `meshrmm-release-v1\n<target>\n<version>\n<sha256>\n`, or for a Windows build
 `meshrmm-release-authenticode-v1\n<target>\n<version>\n<authenticode-sha256>\n`
 (see `signed_message` in `crates/self-update`). Each server writes its own
@@ -131,18 +134,68 @@ Mac app keeps taking the release build and checking the release signature,
 because anyone can make an ad-hoc signature. It can't move to a Developer ID
 build by updating; reinstall it from the server.
 
-The private key lives only in the `MESHRMM_RELEASE_SIGNING_KEY` secret. The
-`sign` job, which runs only on `main`, signs each build, so builds from other
-branches stay unsigned. To rotate the key, a transition release would have to
-be signed with the old key while embedding the new one. The workflow doesn't
-support that yet.
+The workflow signs with the private key in the `MESHRMM_RELEASE_SIGNING_KEY`
+secret. The `sign` job, which runs only on `main`, signs each build, so builds
+from other branches stay unsigned. The spare never goes on GitHub until it
+takes over.
+
+### Make the spare key
+
+Do this on a computer you trust, not in CI:
+
+```sh
+node scripts/release-artifacts.mjs generate-key ~/meshrmm-spare-key.pem   # prints the public key
+```
+
+1. Put the printed public key in `release.json` as `spare_public_key`, with
+   the `version` of the next release: a change to the file starts the release
+   workflow, which needs a new version.
+2. Keep the file offline, in two places that don't fail together, such as a
+   password manager and an encrypted USB drive. Then delete it from the
+   computer. Keep a copy of the signing key the same way: GitHub never shows a
+   secret again.
+3. Check each stored copy now, and once in a while:
+
+   ```sh
+   node scripts/release-artifacts.mjs check-key <file>   # "This is the spare key."
+   ```
+
+Only Agents and viewers that have installed a release with the spare trust it,
+so the spare must be in a release before it's needed. Those from 0.8.0 and
+before trust only the signing key.
+
+### If the release key is lost or stolen
+
+The spare becomes the signing key, and a new spare takes its place:
+
+1. If the key was stolen, first close the way it was taken: check who can
+   change the repository, its workflows and the `production` environment.
+2. Make a new spare as above.
+3. In `release.json`, move `spare_public_key`'s value to `signing_public_key`,
+   replacing the old key, put the new spare's public key in `spare_public_key`,
+   and increase `version`.
+4. Replace the `MESHRMM_RELEASE_SIGNING_KEY` secret with the old spare's
+   private key.
+5. Publish the release. Installed Agents and viewers accept it, because they
+   trust the old spare, and once on it they no longer trust the old key.
+6. If the key was stolen, tell every operator to upgrade at once. Until an
+   Agent or viewer has updated, it still accepts what the stolen key signs. An
+   Agent takes updates only from its own server, but a viewer takes them from
+   whichever server a link names, so technicians should open no link they
+   weren't expecting.
+
+The workflow refuses a release signed with a key that the latest release's
+Agents and viewers don't trust, since they couldn't update to it. Operators may
+skip releases, but not across two key changes: their devices must first update
+to a release between the two. An Agent or viewer that doesn't trust the key a
+release is signed with has to be reinstalled from the server.
 
 ## One-time GitHub setup
 
 In **Settings → Environments → production**:
 
 - Add the secret `MESHRMM_RELEASE_SIGNING_KEY`: the PKCS #8 PEM private key
-  whose public key is in `release.json`.
+  whose public key is in `release.json` as `signing_public_key`.
 - Under **Deployment branches and tags**, allow only `main`.
 
 The workflow needs no code signing certificate.
@@ -159,7 +212,8 @@ push, make the `meshrmm-server` package public under the repository's
 
 The workflow:
 
-1. runs CI and checks that the version increased and isn't published yet;
+1. runs CI and checks that the version increased and isn't published yet, and
+   that the latest release's Agents and viewers trust the key that signs it;
 2. builds the Windows Agent and viewer, the ad-hoc signed macOS Agent and
    viewer, the Linux Agent and viewer, and the server for x86_64 and aarch64
    Linux, in parallel;

@@ -13,6 +13,9 @@
 //     Checks that <dir> holds exactly a complete, signed release.
 //   node scripts/release-artifacts.mjs generate-key <private-key.pem>
 //     Writes a new signing key and prints its public key.
+//   node scripts/release-artifacts.mjs check-key <private-key.pem>
+//     Says which of release.json's keys <private-key.pem> is, and fails if it
+//     is neither, to check a stored copy of one.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -87,6 +90,14 @@ export function authenticodeDigest(bytes) {
     .update(bytes.subarray(entry + 8, end))
     .update(Buffer.alloc((8 - (end % 8)) % 8))
     .digest("hex");
+}
+
+// Which of the release keys the private key in `pem` is.
+export function identifyKey(pem, { publicKey, sparePublicKey }) {
+  const key = publicKeyHex(createPrivateKey(pem));
+  if (key === publicKey) return "signing";
+  if (key === sparePublicKey) return "spare";
+  throw new Error(`the key's public key, ${key}, is neither of release.json's`);
 }
 
 // The raw Ed25519 public key of `key`, in hexadecimal.
@@ -194,6 +205,10 @@ async function main() {
     return;
   }
   const config = await readReleaseConfig();
+  if (command === "check-key" && argument) {
+    console.log(`This is the ${identifyKey(await readFile(resolve(argument)), config)} key.`);
+    return;
+  }
   const directory = argument && resolve(argument);
   if (command === "write" && directory) {
     const signingKey = process.env.MESHRMM_RELEASE_SIGNING_KEY || null;
@@ -208,7 +223,7 @@ async function main() {
     return;
   }
   throw new Error(
-    "usage: node scripts/release-artifacts.mjs <write <dir> | verify <dir> [--allow-unsigned] | generate-key <private-key.pem>>",
+    "usage: node scripts/release-artifacts.mjs <write <dir> | verify <dir> [--allow-unsigned] | generate-key <private-key.pem> | check-key <private-key.pem>>",
   );
 }
 

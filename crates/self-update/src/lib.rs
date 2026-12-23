@@ -16,10 +16,13 @@ use sha2::{Digest, Sha256};
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 4;
 pub const CURRENT_VERSION: &str = env!("MESHRMM_RELEASE_VERSION");
-/// The Ed25519 key, in hexadecimal, that every release this build updates
-/// to must be signed with. Servers only pass the signatures on, so a server
-/// can offer an update but cannot forge one.
-pub const RELEASE_PUBLIC_KEY: &str = env!("MESHRMM_RELEASE_PUBLIC_KEY");
+/// The release keys: the Ed25519 keys, in hexadecimal and separated by a
+/// comma, one of which every release this build updates to must be signed
+/// with. The first signs releases; the second, if there is one, is a spare
+/// kept offline, which takes over if the first is lost or stolen (see
+/// docs/releases.md). Servers only pass the signatures on, so a server can
+/// offer an update but cannot forge one.
+const RELEASE_PUBLIC_KEYS: &str = env!("MESHRMM_RELEASE_PUBLIC_KEYS");
 pub const AGENT_WINDOWS_X64: &str = "agent-windows-x64";
 pub const AGENT_WINDOWS_ARM64: &str = "agent-windows-arm64";
 /// The universal (Apple silicon and Intel) macOS Agent.
@@ -168,19 +171,19 @@ impl UpdateManifest {
         target: &str,
         current_version: &str,
     ) -> anyhow::Result<Option<Release>> {
-        self.newer_release_with_key(target, current_version, &release_key())
+        self.newer_release_with_keys(target, current_version, &release_keys())
     }
 
-    fn newer_release_with_key(
+    fn newer_release_with_keys(
         &self,
         target: &str,
         current_version: &str,
-        key: &VerifyingKey,
+        keys: &[VerifyingKey],
     ) -> anyhow::Result<Option<Release>> {
         let Some(release) = self.releases.get(target) else {
             return Ok(None);
         };
-        release.validate_with_key(target, key)?;
+        release.validate_with_keys(target, keys)?;
         Ok(is_newer(&release.version, current_version)?.then(|| release.clone()))
     }
 
@@ -251,13 +254,13 @@ pub fn origin_of(url: &str) -> Option<String> {
 }
 
 impl Release {
-    /// Checks that this is a well-formed release of `target`, signed with
-    /// [`RELEASE_PUBLIC_KEY`].
+    /// Checks that this is a well-formed release of `target`, signed with one
+    /// of the release keys this build trusts.
     pub fn validate(&self, target: &str) -> anyhow::Result<()> {
-        self.validate_with_key(target, &release_key())
+        self.validate_with_keys(target, &release_keys())
     }
 
-    fn validate_with_key(&self, target: &str, key: &VerifyingKey) -> anyhow::Result<()> {
+    fn validate_with_keys(&self, target: &str, keys: &[VerifyingKey]) -> anyhow::Result<()> {
         Version::parse(&self.version).context("invalid release version")?;
         validate_build(&self.url, &self.sha256)?;
         let digest = if is_windows_target(target) {
@@ -275,7 +278,7 @@ impl Release {
             .signature
             .as_deref()
             .context("release is not signed with the MeshRMM release key")?;
-        verify_signature(key, target, &self.version, digest, signature)
+        verify_signature(keys, target, &self.version, digest, signature)
     }
 
     /// For a release of a Windows target: the build `app` downloads, as a
@@ -430,18 +433,18 @@ pub fn signed_message(target: &str, version: &str, digest: &str) -> String {
 }
 
 /// Checks a release signature of `digest` (see [`signed_message`]) against
-/// [`RELEASE_PUBLIC_KEY`].
+/// the release keys this build trusts.
 pub fn verify_release_signature(
     target: &str,
     version: &str,
     digest: &str,
     signature: &str,
 ) -> anyhow::Result<()> {
-    verify_signature(&release_key(), target, version, digest, signature)
+    verify_signature(&release_keys(), target, version, digest, signature)
 }
 
 fn verify_signature(
-    key: &VerifyingKey,
+    keys: &[VerifyingKey],
     target: &str,
     version: &str,
     digest: &str,
@@ -450,19 +453,28 @@ fn verify_signature(
     let signature: [u8; 64] = decode_hex(signature)
         .and_then(|bytes| bytes.try_into().ok())
         .context("release signature is malformed")?;
-    key.verify_strict(
-        signed_message(target, version, digest).as_bytes(),
-        &Signature::from_bytes(&signature),
-    )
-    .context("release signature does not match the MeshRMM release key")
+    let signature = Signature::from_bytes(&signature);
+    let message = signed_message(target, version, digest);
+    if !keys
+        .iter()
+        .any(|key| key.verify_strict(message.as_bytes(), &signature).is_ok())
+    {
+        bail!("release signature does not match the MeshRMM release key");
+    }
+    Ok(())
 }
 
-fn release_key() -> VerifyingKey {
+fn release_keys() -> Vec<VerifyingKey> {
     #[cfg(feature = "testing")]
     if let Some(key) = testing::trusted_key() {
-        return key;
+        return vec![key];
     }
-    parse_key(RELEASE_PUBLIC_KEY).expect("the build script checked the release key")
+    parse_keys(RELEASE_PUBLIC_KEYS).expect("a test checks the release keys")
+}
+
+/// The keys in a comma-separated list, or `None` if one isn't a key.
+fn parse_keys(list: &str) -> Option<Vec<VerifyingKey>> {
+    list.split(',').map(parse_key).collect()
 }
 
 fn parse_key(hex: &str) -> Option<VerifyingKey> {
@@ -491,6 +503,7 @@ pub fn manifest_url(server: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::SigningKey;
     use meshrmm_authenticode::{Statement, testing};
 
     // A key made from 32 bytes of 7s, and its signatures of version 1.2.0 of
@@ -505,8 +518,8 @@ mod tests {
     const WINDOWS_DIGEST: &str = "a0fb38498576f25b199feb4251a118fb3c72ef25595ab9e5aa4472335b52154c";
     const ORIGIN: &str = "https://rmm.example.com";
 
-    fn test_key() -> VerifyingKey {
-        parse_key(TEST_KEY).unwrap()
+    fn test_keys() -> Vec<VerifyingKey> {
+        parse_keys(TEST_KEY).unwrap()
     }
 
     fn release(version: &str) -> Release {
@@ -559,56 +572,90 @@ mod tests {
     #[test]
     fn embeds_valid_release_configuration() {
         Version::parse(CURRENT_VERSION).unwrap();
-        parse_key(RELEASE_PUBLIC_KEY).unwrap();
+        // The build script checks only that they are 32 bytes each.
+        assert!(!parse_keys(RELEASE_PUBLIC_KEYS).unwrap().is_empty());
     }
 
     #[test]
     fn accepts_a_release_signed_with_the_release_key() {
         release("1.2.0")
-            .validate_with_key(AGENT_LINUX_X64, &test_key())
+            .validate_with_keys(AGENT_LINUX_X64, &test_keys())
             .unwrap();
         windows_release()
-            .validate_with_key(AGENT_WINDOWS_X64, &test_key())
+            .validate_with_keys(AGENT_WINDOWS_X64, &test_keys())
             .unwrap();
     }
 
     #[test]
+    fn accepts_a_release_signed_with_either_release_key() {
+        let other = SigningKey::from_bytes(&[8; 32]).verifying_key();
+        let third = SigningKey::from_bytes(&[9; 32]).verifying_key();
+        let release_signed = test_keys()[0];
+        for keys in [[release_signed, other], [other, release_signed]] {
+            release("1.2.0")
+                .validate_with_keys(AGENT_LINUX_X64, &keys)
+                .unwrap();
+            assert!(
+                release("9.9.9")
+                    .validate_with_keys(AGENT_LINUX_X64, &keys)
+                    .is_err()
+            );
+        }
+        // Once a build no longer trusts the key, its signatures count for nothing.
+        for keys in [&[other, third][..], &[]] {
+            assert!(
+                release("1.2.0")
+                    .validate_with_keys(AGENT_LINUX_X64, keys)
+                    .is_err()
+            );
+        }
+        let list = format!("{TEST_KEY},{}", meshrmm_authenticode::hex(other.as_bytes()));
+        assert_eq!(parse_keys(&list).unwrap(), [release_signed, other]);
+        assert!(parse_keys(&format!("{TEST_KEY},")).is_none());
+        assert!(parse_keys("").is_none());
+    }
+
+    #[test]
     fn rejects_unsigned_relabeled_or_retargeted_releases() {
-        let key = test_key();
+        let keys = test_keys();
         let unsigned = Release {
             signature: None,
             ..release("1.2.0")
         };
-        assert!(unsigned.validate_with_key(AGENT_LINUX_X64, &key).is_err());
+        assert!(unsigned.validate_with_keys(AGENT_LINUX_X64, &keys).is_err());
         // The signature covers the version, so an old build can't be offered
         // as a new one.
         assert!(
             release("9.9.9")
-                .validate_with_key(AGENT_LINUX_X64, &key)
+                .validate_with_keys(AGENT_LINUX_X64, &keys)
                 .is_err()
         );
         assert!(
             release("1.2.0")
-                .validate_with_key(CLIENT_LINUX_X64, &key)
+                .validate_with_keys(CLIENT_LINUX_X64, &keys)
                 .is_err()
         );
         let tampered = Release {
             sha256: format!("{:x}", Sha256::digest(b"tampered")),
             ..release("1.2.0")
         };
-        assert!(tampered.validate_with_key(AGENT_LINUX_X64, &key).is_err());
+        assert!(tampered.validate_with_keys(AGENT_LINUX_X64, &keys).is_err());
         let malformed = Release {
             signature: Some("zz".repeat(64)),
             ..release("1.2.0")
         };
-        assert!(malformed.validate_with_key(AGENT_LINUX_X64, &key).is_err());
+        assert!(
+            malformed
+                .validate_with_keys(AGENT_LINUX_X64, &keys)
+                .is_err()
+        );
         // Nor does it verify with any other key, such as this build's.
         assert!(release("1.2.0").validate(AGENT_LINUX_X64).is_err());
     }
 
     #[test]
     fn a_windows_release_signature_covers_the_authenticode_digest() {
-        let key = test_key();
+        let keys = test_keys();
         assert_eq!(
             meshrmm_authenticode::hex(
                 &meshrmm_authenticode::image_digest(&windows_build()).unwrap()
@@ -621,7 +668,7 @@ mod tests {
             sha256: "0".repeat(64),
             ..windows_release()
         }
-        .validate_with_key(AGENT_WINDOWS_X64, &key)
+        .validate_with_keys(AGENT_WINDOWS_X64, &keys)
         .unwrap();
         for wrong in [
             Release {
@@ -644,11 +691,11 @@ mod tests {
                 ..windows_release()
             },
         ] {
-            assert!(wrong.validate_with_key(AGENT_WINDOWS_X64, &key).is_err());
+            assert!(wrong.validate_with_keys(AGENT_WINDOWS_X64, &keys).is_err());
         }
         assert!(
             windows_release()
-                .validate_with_key(CLIENT_WINDOWS_X64, &key)
+                .validate_with_keys(CLIENT_WINDOWS_X64, &keys)
                 .is_err()
         );
         // The Windows message differs from the others', so a signature of a
@@ -657,7 +704,11 @@ mod tests {
             sha256: WINDOWS_DIGEST.to_owned(),
             ..windows_release()
         };
-        assert!(relabeled.validate_with_key(AGENT_LINUX_X64, &key).is_err());
+        assert!(
+            relabeled
+                .validate_with_keys(AGENT_LINUX_X64, &keys)
+                .is_err()
+        );
         assert_ne!(
             signed_message(AGENT_WINDOWS_X64, "1.2.0", WINDOWS_DIGEST),
             signed_message(AGENT_LINUX_X64, "1.2.0", WINDOWS_DIGEST)
@@ -666,10 +717,10 @@ mod tests {
 
     #[test]
     fn selects_only_newer_semantic_versions() {
-        let key = test_key();
+        let keys = test_keys();
         let offered = |current: &str| {
             manifest(AGENT_LINUX_X64, release("1.2.0"))
-                .newer_release_with_key(AGENT_LINUX_X64, current, &key)
+                .newer_release_with_keys(AGENT_LINUX_X64, current, &keys)
                 .unwrap()
                 .is_some()
         };
@@ -678,7 +729,7 @@ mod tests {
         assert!(!offered("2.0.0"));
         assert!(
             manifest(AGENT_LINUX_X64, release("1.2.0"))
-                .newer_release_with_key(CLIENT_LINUX_X64, "1.0.0", &key)
+                .newer_release_with_keys(CLIENT_LINUX_X64, "1.0.0", &keys)
                 .unwrap()
                 .is_none()
         );
@@ -689,7 +740,7 @@ mod tests {
         };
         assert!(
             manifest(AGENT_LINUX_X64, unsigned)
-                .newer_release_with_key(AGENT_LINUX_X64, "1.0.0", &key)
+                .newer_release_with_keys(AGENT_LINUX_X64, "1.0.0", &keys)
                 .is_err()
         );
     }
@@ -1017,12 +1068,12 @@ mod tests {
 
     #[test]
     fn rejects_insecure_release_urls_and_unknown_schemas() {
-        let key = test_key();
+        let keys = test_keys();
         let insecure = Release {
             url: "http://downloads.example.com/agent".to_owned(),
             ..release("1.2.0")
         };
-        assert!(insecure.validate_with_key(AGENT_LINUX_X64, &key).is_err());
+        assert!(insecure.validate_with_keys(AGENT_LINUX_X64, &keys).is_err());
 
         let mut value = manifest(AGENT_LINUX_X64, release("1.2.0"));
         value.schema_version = 3;

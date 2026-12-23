@@ -8,10 +8,11 @@ use serde::Deserialize;
 struct ReleaseConfig {
     version: String,
     signing_public_key: String,
+    spare_public_key: Option<String>,
 }
 
-/// Overrides `signing_public_key` for builds signed with a development key;
-/// see docs/releases.md.
+/// Replaces both of release.json's keys for builds signed with a development
+/// key; see docs/releases.md.
 const PUBLIC_KEY_OVERRIDE: &str = "MESHRMM_RELEASE_PUBLIC_KEY";
 
 fn main() {
@@ -26,15 +27,29 @@ fn main() {
     Version::parse(&config.version)
         .unwrap_or_else(|error| panic!("invalid release version {}: {error}", config.version));
 
-    let public_key = std::env::var(PUBLIC_KEY_OVERRIDE)
+    let development_key = std::env::var(PUBLIC_KEY_OVERRIDE)
         .ok()
-        .filter(|key| !key.is_empty())
-        .unwrap_or(config.signing_public_key)
-        .to_ascii_lowercase();
-    if public_key.len() != 64 || !public_key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        panic!("the release signing public key must be 32 bytes in hexadecimal");
+        .filter(|key| !key.is_empty());
+    let mut public_keys = match development_key {
+        Some(key) => vec![key],
+        None => [config.signing_public_key]
+            .into_iter()
+            .chain(config.spare_public_key)
+            .collect(),
+    };
+    for key in &mut public_keys {
+        key.make_ascii_lowercase();
+        if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            panic!("a release public key must be 32 bytes in hexadecimal");
+        }
+    }
+    if public_keys.len() == 2 && public_keys[0] == public_keys[1] {
+        panic!("the spare release key must differ from the signing key");
     }
 
     println!("cargo:rustc-env=MESHRMM_RELEASE_VERSION={}", config.version);
-    println!("cargo:rustc-env=MESHRMM_RELEASE_PUBLIC_KEY={public_key}");
+    println!(
+        "cargo:rustc-env=MESHRMM_RELEASE_PUBLIC_KEYS={}",
+        public_keys.join(",")
+    );
 }
