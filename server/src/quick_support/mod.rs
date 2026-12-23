@@ -43,7 +43,10 @@ use crate::{
     },
     http::{ApiError, AppState},
     rbac::Permission,
-    realtime::{LIVENESS, close_frame, send, sessions::Remote},
+    realtime::{
+        LIVENESS, close_frame, send,
+        sessions::{Remote, repeats_session},
+    },
     secrets::{new_token, random_bytes, token_hash},
     time::{HOUR_MS, MINUTE_MS, now_ms},
     users::new_id,
@@ -501,7 +504,8 @@ pub async fn serve(state: AppState, support: Support, ip: IpAddr, mut socket: We
     if !matches!(joined(&mut &state.database, &id).await, Ok(Some(_))) {
         state.quick_support.guests.end(&id, reason::REMOVED);
     }
-    if let Some(request) = state.sessions.replay(&state, &Remote::guest(&id)).await {
+    let mut last_session = state.sessions.replay(&state, &Remote::guest(&id)).await;
+    if let Some(request) = last_session.clone() {
         let message = QuickSupportCommand::Session { request };
         if !send(&mut socket, encode(&message)).await {
             return;
@@ -536,6 +540,11 @@ pub async fn serve(state: AppState, support: Support, ip: IpAddr, mut socket: We
                     send(&mut socket, close_frame(4000, "superseded guest connection")).await;
                     break;
                 };
+                if let QuickSupportCommand::Session { request } = &command
+                    && repeats_session(&mut last_session, request)
+                {
+                    continue;
+                }
                 if !send(&mut socket, encode(&command)).await {
                     break;
                 }

@@ -935,9 +935,61 @@ pub async fn user_access(executor: &mut impl Executor, user_id: &str) -> db::Res
     Ok(rbac::access_of(&rbac::user_roles(executor, user_id).await?))
 }
 
+/// Whether `request` is the one an Agent or guest was `last` sent, which it
+/// needn't get again; otherwise it becomes the last. A session created or
+/// changed while the other end connects is both queued for the connection
+/// and replayed to it, and an Agent whose side of the session has finished
+/// would start it again on getting the same request twice. A resume or a new
+/// grant always carries a new token, so it is never a repeat.
+pub fn repeats_session(
+    last: &mut Option<AgentSessionRequest>,
+    request: &AgentSessionRequest,
+) -> bool {
+    if last.as_ref() == Some(request) {
+        return true;
+    }
+    *last = Some(request.clone());
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(token: &str) -> AgentSessionRequest {
+        AgentSessionRequest {
+            start_in_background: false,
+            grant: Default::default(),
+            idle_policy: Default::default(),
+            clear_clipboard_policy: Default::default(),
+            blackout_message: String::new(),
+            session_banner: true,
+            connection_notification: true,
+            background_connection_notification: false,
+            connection_notification_message: String::new(),
+            connection_approval: None,
+            connection_reason: String::new(),
+            help_request_id: None,
+            viewer_name: "Ada Lovelace".into(),
+            session_id: RemoteSessionId::new("one"),
+            signaling_token: token.into(),
+            expires_at_unix_ms: 100,
+            ice_servers: vec![],
+        }
+    }
+
+    #[test]
+    fn a_replayed_session_is_not_sent_again() {
+        let mut last = Some(request("first"));
+        assert!(repeats_session(&mut last, &request("first")));
+        // A resume's new token goes through, and then is the one not repeated.
+        assert!(!repeats_session(&mut last, &request("second")));
+        assert!(repeats_session(&mut last, &request("second")));
+
+        let mut none = None;
+        assert!(!repeats_session(&mut none, &request("first")));
+        assert!(repeats_session(&mut none, &request("first")));
+    }
 
     #[test]
     fn the_first_deadline_allows_time_for_approval() {
