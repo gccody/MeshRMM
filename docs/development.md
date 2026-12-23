@@ -313,9 +313,11 @@ python3 scripts/test-server-upgrade.py dist/package-test/meshrmm-server-*.tar.gz
 It downloads the latest release from 1.0.0 on; until there is one, it goes
 from the new release to itself. `--from <tarball>` names another release, and
 `--postgres <url>` also upgrades that PostgreSQL database, which must be
-empty; without it, only SQLite's is tested. The script's `fill` talks to the
-old release, so once a release has a new table, add there what puts a row in
-it: a migration that works on an empty table can still fail on one with rows.
+empty, though without restoring a backup or counting its rows.
+
+The script's `fill` talks to the old release, so once a release has a new
+table, add there what puts a row in it: a migration that works on an empty
+table can still fail on one with rows.
 
 ## Hardware and desktop tests
 

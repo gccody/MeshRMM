@@ -9,8 +9,8 @@ Then runs the new release on the same data and checks that it migrates it:
 that everything is still there, the administrator's password and the device's
 credential still work, a secret encrypted with the instance key still opens,
 and no table lost rows. It also restores a backup the old release made with
-the new one. With --postgres, it upgrades that database too, which must be
-empty and is left with the test's data.
+the new one. With --postgres, it upgrades that database too, without counting
+rows or restoring a backup; it must be empty and is left with the test's data.
 
 Without --from, it downloads the newest release this checkout must upgrade
 (see scripts/migrations.mjs) for this machine's architecture. Before 1.0.0
@@ -131,11 +131,16 @@ class Instance:
             f'http.listen = "127.0.0.1:{self.port}"',
             "turn.enabled = false",
             f"downloads.dir = {json.dumps(str(release.root / 'share/meshrmm/downloads'))}",
-            f"backups.passphrase_file = {json.dumps(str(self.passphrase))}",
-            f"backups.directory = {json.dumps(str(self.backups))}",
         ]
         if self.database_url:
+            # Without backups, which need PostgreSQL's own client programs in
+            # the database's version.
             lines.append(f"database.url = {json.dumps(self.database_url)}")
+        else:
+            lines += [
+                f"backups.passphrase_file = {json.dumps(str(self.passphrase))}",
+                f"backups.directory = {json.dumps(str(self.backups))}",
+            ]
         path = self.directory / "server.toml"
         path.write_text("\n".join(lines) + "\n")
         path.chmod(0o600)
