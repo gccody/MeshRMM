@@ -300,6 +300,20 @@ jobs:
     # `sign` is skipped outside main.
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
+    services:
+      # The database the upgrade test upgrades besides SQLite: Docker Hub's
+      # image, from CI's copy (see mirror-ci-images.yml).
+      postgres:
+        image: ghcr.io/gccody/meshrmm-ci-postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       VERSION: ${{ needs.validate.outputs.version }}
     steps:
@@ -344,6 +358,11 @@ jobs:
           driver-opts: image=ghcr.io/gccody/meshrmm-ci-buildkit:buildx-stable-1
       - name: Test the tarball and Docker image
         run: sudo sh scripts/test-server-package.sh dist/release
+      - name: Test upgrading from the last release
+        run: >-
+          python3 scripts/test-server-upgrade.py
+          --postgres postgres://postgres:postgres@localhost:5432/postgres
+          dist/release/meshrmm-server-*-linux-x86_64.tar.gz
       - name: Build the image for every architecture
         run: docker buildx build --platform linux/amd64,linux/arm64 -f packaging/Dockerfile dist/release/image
       - name: Pack the image's files

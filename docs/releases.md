@@ -167,7 +167,9 @@ The workflow:
    Authenticode digest) and writes `artifacts.json`;
 4. packs both tarballs with rcodesign (a pinned release, checked against its
    SHA-256), installs the x86_64 one on the runner and runs it under systemd,
-   and runs the Docker image, checking that each serves every build;
+   and runs the Docker image, checking that each serves every build, and
+   upgrades the last release's SQLite and PostgreSQL databases with it (from
+   1.0.0 on; see [the upgrade test](development.md#upgrade-test));
 5. pushes the Docker image and creates the `v<version>` GitHub release.
 
 A run on another branch (**Run workflow** with that branch selected) does
