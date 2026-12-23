@@ -90,6 +90,8 @@ jobs:
               - 'packaging/**'
               - 'scripts/package-server.sh'
               - 'scripts/test-server-package.sh'
+              - 'scripts/test-server-upgrade.py'
+              - 'scripts/migrations.mjs'
               - 'scripts/release-artifacts.mjs'
               - 'scripts/stand-in-builds.mjs'
               - 'release.json'
@@ -200,14 +202,31 @@ jobs:
         with:
           node-version: 22
       - run: node --test scripts/*.test.mjs
+      - name: Check that the migrations continue the last release's
+        run: node scripts/migrations.mjs check
 
   # Builds the static Linux server, packs it with stand-ins for the Agent and
-  # viewer builds, and installs and runs the tarball and the Docker image.
+  # viewer builds, installs and runs the tarball and the Docker image, and
+  # upgrades the last release's databases.
   # Release runs test their own packages instead.
   package:
     needs: changes
     if: ${{ !cancelled() && !inputs.run-all && needs.changes.outputs.package == 'true' }}
     runs-on: ubuntu-24.04
+    services:
+      # The database the upgrade test upgrades besides SQLite: Docker Hub's
+      # image, from CI's copy (see mirror-ci-images.yml).
+      postgres:
+        image: ghcr.io/gccody/meshrmm-ci-postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -239,6 +258,11 @@ jobs:
           # BuildKit from CI's copy of Docker Hub's image (see mirror-ci-images.yml).
           driver-opts: image=ghcr.io/gccody/meshrmm-ci-buildkit:buildx-stable-1
       - run: sudo sh scripts/test-server-package.sh dist/release
+      - name: Test upgrading from the last release
+        run: >-
+          python3 scripts/test-server-upgrade.py
+          --postgres postgres://postgres:postgres@localhost:5432/postgres
+          dist/release/meshrmm-server-*-linux-x86_64.tar.gz
 
   dashboard:
     needs: changes

@@ -255,6 +255,13 @@ already, and CI keeps its PostgreSQL's data in memory as well.
 same tables and columns; change both `server/migrations/sqlite` and
 `server/migrations/postgres` together.
 
+Before 1.0.0, change the first migration in place. From 1.0.0 on, a migration
+that a release shipped can't change, because a server refuses to start on a
+database that had it applied as it was: put each change in a new migration
+with the next number, for both backends. `node scripts/migrations.mjs check`,
+which CI runs, compares them with the latest release's and passes until there
+is a 1.0.0.
+
 The fuzz targets in `fuzz/` need nightly Rust and cargo-fuzz; see
 [fuzzing](fuzzing.md). CI checks that they build, and fuzzes each day.
 
@@ -275,8 +282,9 @@ about it. `cargo xwin clippy --target x86_64-pc-windows-msvc --workspace
 Mac (it needs `cargo-xwin` and `ninja`); the tests still need Windows.
 
 Packaging has its own CI job, which builds the static server, packs it with
-stand-ins for the Agent and viewer builds, and installs and runs both the
-tarball and the Docker image. To do the same on your machine, on macOS or
+stand-ins for the Agent and viewer builds, installs and runs both the
+tarball and the Docker image, and [upgrades the last
+release](#upgrade-test). To install and run them on your machine, on macOS or
 Linux with Docker and `cargo-zigbuild`:
 
 ```sh
@@ -289,6 +297,27 @@ nothing is installed on your machine, and leaves the release in
 `dist/package-test` and the image as `meshrmm-server:package-test`. Don't run
 `scripts/test-server-package.sh` without `--image` yourself: it installs the
 server on the machine it runs on.
+
+### Upgrade test
+
+`scripts/test-server-upgrade.py` runs the last release on an empty database,
+fills it through the API, and then runs a new one on the same data. It checks
+that nothing is lost, that the administrator's password, a device's credential
+and an encrypted secret still work, and that the new release restores a backup
+the old one made. It installs nothing, and needs Linux and Node.js:
+
+```sh
+python3 scripts/test-server-upgrade.py dist/package-test/meshrmm-server-*.tar.gz
+```
+
+It downloads the latest release from 1.0.0 on; until there is one, it goes
+from the new release to itself. `--from <tarball>` names another release, and
+`--postgres <url>` also upgrades that PostgreSQL database, which must be
+empty, though without restoring a backup or counting its rows.
+
+The script's `fill` talks to the old release, so once a release has a new
+table, add there what puts a row in it: a migration that works on an empty
+table can still fail on one with rows.
 
 ## Hardware and desktop tests
 
