@@ -20,7 +20,7 @@ use meshrmm_protocol_types::{
     AgentCommand, AgentSessionRequest, AgentStatusMessage, is_release_version,
 };
 
-use super::{ToAgent, close_frame, send};
+use super::{ToAgent, close_frame, send, sessions::repeats_session};
 use crate::{agents, http::AppState, local_admin, monitors, system_info, updates, wake};
 
 /// Serves the control connection of an Agent that authenticated as
@@ -78,7 +78,9 @@ pub async fn serve(
                         send(&mut socket, close_frame(4000, "superseded Agent connection")).await;
                         break;
                     };
-                    if repeats_session(&mut last_session, &outgoing) {
+                    if let ToAgent::Session(request) = &outgoing
+                        && repeats_session(&mut last_session, request)
+                    {
                         continue;
                     }
                     if !send(&mut socket, Message::Text(outgoing.to_json().into())).await {
@@ -343,23 +345,6 @@ async fn greet(
     Ok(replayed)
 }
 
-/// Whether `outgoing` is the session request the Agent was last sent, which
-/// it needn't get again. A session created or resumed while the Agent
-/// connects is both queued for the connection and replayed to it, and an
-/// Agent whose side of the session has finished would start it again on
-/// getting the same request twice. A resume always carries a new token, so
-/// it is never a repeat.
-fn repeats_session(last: &mut Option<AgentSessionRequest>, outgoing: &ToAgent) -> bool {
-    let ToAgent::Session(request) = outgoing else {
-        return false;
-    };
-    if last.as_ref() == Some(request) {
-        return true;
-    }
-    *last = Some(request.clone());
-    false
-}
-
 /// A deleted device's Agent is told to uninstall itself. It says when it has
 /// scheduled that, and the connection ends.
 async fn uninstall(mut socket: WebSocket, silence: std::time::Duration) {
@@ -388,66 +373,5 @@ async fn uninstall(mut socket: WebSocket, silence: std::time::Duration) {
             Message::Close(_) => return,
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use meshrmm_protocol_types::RemoteSessionId;
-
-    use super::*;
-
-    fn request(token: &str) -> AgentSessionRequest {
-        AgentSessionRequest {
-            start_in_background: false,
-            grant: Default::default(),
-            idle_policy: Default::default(),
-            clear_clipboard_policy: Default::default(),
-            blackout_message: String::new(),
-            session_banner: true,
-            connection_notification: true,
-            background_connection_notification: false,
-            connection_notification_message: String::new(),
-            connection_approval: None,
-            connection_reason: String::new(),
-            help_request_id: None,
-            viewer_name: "Ada Lovelace".into(),
-            session_id: RemoteSessionId::new("one"),
-            signaling_token: token.into(),
-            expires_at_unix_ms: 100,
-            ice_servers: vec![],
-        }
-    }
-
-    #[test]
-    fn a_replayed_session_is_not_sent_again() {
-        let mut last = Some(request("first"));
-        assert!(repeats_session(
-            &mut last,
-            &ToAgent::Session(request("first"))
-        ));
-        // A resume's new token goes through, and then is the one not repeated.
-        assert!(!repeats_session(
-            &mut last,
-            &ToAgent::Session(request("second"))
-        ));
-        assert!(repeats_session(
-            &mut last,
-            &ToAgent::Session(request("second"))
-        ));
-        assert!(!repeats_session(
-            &mut last,
-            &ToAgent::Command(AgentCommand::Uninstall)
-        ));
-
-        let mut none = None;
-        assert!(!repeats_session(
-            &mut none,
-            &ToAgent::Session(request("first"))
-        ));
-        assert!(repeats_session(
-            &mut none,
-            &ToAgent::Session(request("first"))
-        ));
     }
 }
