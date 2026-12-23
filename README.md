@@ -278,6 +278,7 @@ For operators and integrators:
   or a syslog collector
 - [Releases](docs/releases.md): what a release contains, signatures, and
   how to publish one
+- [Security policy](SECURITY.md): how to report a vulnerability privately
 
 For developers:
 
