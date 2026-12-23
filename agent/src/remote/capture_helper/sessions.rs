@@ -1,6 +1,6 @@
 //! Which desktops and RDP sessions exist, and the displays each one has.
 use super::*;
-use crate::quick_support::Desktop;
+use crate::quick_support;
 
 /// The most RDP sessions offered to the viewer. A terminal server's other
 /// users are left out of the list, which keeps the session poll and the
@@ -44,10 +44,10 @@ pub(super) struct WtsSessions;
 
 impl RdpSessions for WtsSessions {
     fn active(&self, keep: Option<u32>) -> anyhow::Result<Vec<RdpSession>> {
-        let person = match crate::quick_support::desktop() {
+        let person = match quick_support::desktop() {
             None => return active_rdp_sessions(keep),
-            Some(Desktop::Console) => return Ok(Vec::new()),
-            Some(Desktop::Rdp(person)) => person,
+            Some(quick_support::Desktop::Console) => return Ok(Vec::new()),
+            Some(quick_support::Desktop::Rdp(person)) => person,
         };
         let mut sessions = active_rdp_sessions(Some(person))?;
         sessions.retain(|session| session.id == person);
@@ -228,7 +228,7 @@ impl RdpCatalog {
     }
 }
 
-fn session_label(session: &RdpSession) -> meshrmm_protocol::DesktopSession {
+pub(super) fn session_label(session: &RdpSession) -> meshrmm_protocol::DesktopSession {
     meshrmm_protocol::DesktopSession::Rdp {
         id: session.id,
         user: session.user.clone(),
@@ -280,9 +280,10 @@ impl DesktopCaptureStreamer {
     }
 
     /// The displays to offer the viewer, if they changed since the last
-    /// start while capture runs.
+    /// start while capture runs, or while the desktop to show is held back.
     pub fn take_display_catalog(&mut self) -> Option<Vec<Display>> {
-        if !self.catalog_changed || self.running.is_none() {
+        let held = self.held.load(Ordering::Acquire);
+        if !self.catalog_changed || (self.running.is_none() && !held) {
             return None;
         }
         self.catalog_changed = false;
@@ -293,9 +294,9 @@ impl DesktopCaptureStreamer {
     /// desktop and the RDP sessions'.
     fn catalog(&self) -> Vec<Display> {
         // Of a support session, only the person's.
-        let desktop = crate::quick_support::desktop();
+        let desktop = quick_support::desktop();
         let mut displays = Vec::new();
-        if !matches!(desktop, Some(Desktop::Rdp(_))) {
+        if !matches!(desktop, Some(quick_support::Desktop::Rdp(_))) {
             displays.extend(self.console_displays.iter().cloned());
         }
         if desktop.is_none() {
@@ -356,6 +357,21 @@ pub(super) fn rdp_display_id(session: u32, local: DisplayId) -> DisplayId {
                 local.0
             },
     )
+}
+
+/// Every desktop a session can show: the console's first, then each active
+/// RDP session's.
+pub(crate) fn desktops() -> Vec<Desktop> {
+    let rdp = active_rdp_sessions(None)
+        .inspect_err(|error| tracing::warn!(%error, "could not enumerate RDP sessions"))
+        .unwrap_or_default();
+    std::iter::once(DesktopSession::Console)
+        .chain(rdp.iter().map(session_label))
+        .map(|session| Desktop {
+            owner: desktop_owner(&session),
+            session,
+        })
+        .collect()
 }
 
 /// The active RDP sessions, with one WTS query for each of at most

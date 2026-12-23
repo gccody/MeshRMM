@@ -1,14 +1,13 @@
 //! Names one sign-in of one account on this computer: a text that no other
 //! account's sign-in has, nor a later one of the same account, also after
 //! the computer restarts. A technician may connect without asking only to
-//! the very sign-in that asked for help.
+//! the very sign-in that asked for help, or whose user accepted it.
 
-/// The sign-in on the console now, or `None` while nobody is signed in
-/// there, such as at the sign-in screen after a user switched away.
+/// The sign-in on the console now, for an Agent without session helpers, or
+/// `None` while nobody is signed in there, such as at the sign-in screen
+/// after a user switched away.
+#[cfg(unix)]
 pub(crate) fn console() -> Option<String> {
-    #[cfg(windows)]
-    let console = crate::remote::session_close::console_logon()
-        .and_then(|(session, logon)| of_windows_session(session, logon));
     #[cfg(target_os = "macos")]
     let console = crate::remote::macos::session_close::console_user().and_then(of_mac_user);
     #[cfg(target_os = "linux")]
@@ -54,14 +53,26 @@ pub(crate) fn of_mac_user(uid: u32) -> Option<String> {
 /// A logind session, whose ID is not used again until Linux restarts.
 #[cfg(target_os = "linux")]
 pub(crate) fn of_logind_session(uid: u32, id: &str) -> Option<String> {
+    this_boot().map(|boot| format!("{boot}:{uid}:{id}"))
+}
+
+/// An X server a user runs outside logind, by its process, whose number may
+/// be used again but not with the same start.
+#[cfg(target_os = "linux")]
+pub(crate) fn of_x_server(uid: u32, pid: u32, started: u64) -> Option<String> {
+    this_boot().map(|boot| format!("{boot}:{uid}:x{pid}.{started}"))
+}
+
+#[cfg(target_os = "linux")]
+fn this_boot() -> Option<&'static str> {
     static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    let boot = BOOT.get_or_init(|| {
+    BOOT.get_or_init(|| {
         std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
             .ok()
             .map(|id| id.trim().to_owned())
             .filter(|id| !id.is_empty())
-    });
-    boot.as_ref().map(|boot| format!("{boot}:{uid}:{id}"))
+    })
+    .as_deref()
 }
 
 #[cfg(test)]
@@ -74,6 +85,10 @@ mod tests {
         assert!(of(1000, "2").is_some());
         assert_ne!(of(1000, "2"), of(1000, "3"));
         assert_ne!(of(1000, "2"), of(1001, "2"));
+        let server = super::of_x_server;
+        assert!(server(1000, 20, 5).is_some());
+        assert_ne!(server(1000, 20, 5), server(1000, 20, 6));
+        assert_ne!(server(1000, 20, 5), server(1000, 2, 5));
     }
 
     #[cfg(windows)]

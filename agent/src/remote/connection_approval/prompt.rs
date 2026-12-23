@@ -1,10 +1,11 @@
 //! Runs the approval prompt in the process that shows it: the console's
-//! LocalSystem helper for the service, or the Agent itself in console mode.
+//! LocalSystem helper, or a Remote Desktop session's, for the service, or the
+//! Agent itself in console mode.
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::RemoteDesktop::{
-    WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSINFOEXW,
-    WTSQuerySessionInformationW, WTSSessionInfoEx,
+    WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSDisconnected, WTSFreeMemory, WTSINFOEX_LEVEL1_W,
+    WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -24,6 +25,10 @@ const POLL: Duration = Duration::from_millis(250);
 pub fn ask(prompt: &ApprovalPrompt, cancelled: impl Fn() -> bool) -> Option<Decision> {
     let started = Instant::now();
     let automatic = || {
+        // Nobody sees the desktop of a session that is disconnected.
+        if prompt.question.is_connection() && session_disconnected() {
+            return Some(Decision::LockedAndIdle);
+        }
         let (locked, idle) = session_state();
         automatic_decision(prompt, started.elapsed(), locked, idle)
     };
@@ -65,6 +70,19 @@ fn session_state() -> (bool, Duration) {
 }
 
 fn session_locked() -> bool {
+    session_info().is_some_and(|info| {
+        info.SessionFlags == WTS_SESSIONSTATE_LOCK as i32 || info.UserName[0] == 0
+    })
+}
+
+/// Whether a user is signed in to this session and has left it, as when
+/// they close Remote Desktop without signing out.
+fn session_disconnected() -> bool {
+    session_info().is_some_and(|info| info.SessionState == WTSDisconnected && info.UserName[0] != 0)
+}
+
+/// What Windows says of the session this process runs in.
+fn session_info() -> Option<WTSINFOEX_LEVEL1_W> {
     let mut buffer = PWSTR::null();
     let mut bytes = 0;
     if unsafe {
@@ -79,20 +97,16 @@ fn session_locked() -> bool {
     .is_err()
         || buffer.is_null()
     {
-        return false;
+        return None;
     }
-    let locked = (bytes as usize >= std::mem::size_of::<WTSINFOEXW>())
+    let level = (bytes as usize >= std::mem::size_of::<WTSINFOEXW>())
         .then(|| {
             let info = unsafe { &*buffer.0.cast::<WTSINFOEXW>() };
-            (info.Level == 1).then(|| {
-                let level = unsafe { info.Data.WTSInfoExLevel1 };
-                level.SessionFlags == WTS_SESSIONSTATE_LOCK as i32 || level.UserName[0] == 0
-            })
+            (info.Level == 1).then_some(unsafe { info.Data.WTSInfoExLevel1 })
         })
-        .flatten()
-        .unwrap_or(false);
+        .flatten();
     unsafe { WTSFreeMemory(buffer.0.cast()) };
-    locked
+    level
 }
 
 /// Input idle time is kept per Windows session, so it covers the lock screen

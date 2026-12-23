@@ -4,6 +4,8 @@
 //! desktop. When nobody answers before the policy's time is up, the policy
 //! accepts or refuses the connection, and a computer that has been sitting
 //! idle at the lock screen does so at once, since nobody is there to answer.
+//! Every other user whose desktop the session is about to show is asked the
+//! same way, in their own session ([`desktops`]).
 //!
 //! The same prompt asks whether to restart now or later after updates (see
 //! [`Question`]), for `updates::restart`.
@@ -12,6 +14,10 @@ use std::time::Duration;
 
 use meshrmm_protocol::{AgentSessionRequest, RemoteSessionId};
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod asking;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) mod desktops;
 #[cfg(windows)]
 mod prompt;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -22,17 +28,39 @@ pub(crate) mod window;
 pub(crate) use crate::remote::linux::approval::ask;
 #[cfg(target_os = "macos")]
 pub(crate) use crate::remote::macos::approval::ask;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) use asking::{Answered, Asking, Prompt};
 #[cfg(windows)]
 pub use prompt::ask;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-pub(crate) use signaling::Prompt;
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use signaling::obtain;
 
-/// The last session whose connection was answered, and how. A viewer resume
-/// restarts the session with a new streamer, which must not ask the user
-/// again, and a refused session stays refused.
-static ANSWERED: Mutex<Option<(RemoteSessionId, Answer)>> = Mutex::new(None);
+/// What the computer's users answered the last session that asked. A viewer
+/// resume restarts the session with a new streamer, which must not ask them
+/// again, and what was refused stays refused.
+static ANSWERED: Mutex<Option<SessionAnswers>> = Mutex::new(None);
+
+struct SessionAnswers {
+    session_id: RemoteSessionId,
+    /// The connection's answer. `None` when only a help request spoke for it.
+    connection: Option<Answer>,
+    /// Each desktop's, by whose it is.
+    desktops: Vec<(desktops::Owner, Answer)>,
+}
+
+impl SessionAnswers {
+    fn connection(session_id: &RemoteSessionId, answer: Answer) -> Self {
+        Self {
+            session_id: session_id.clone(),
+            connection: Some(answer),
+            desktops: Vec::new(),
+        }
+    }
+}
+
+fn answered() -> std::sync::MutexGuard<'static, Option<SessionAnswers>> {
+    ANSWERED.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 /// What the answer to a prompt means for its connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,12 +222,10 @@ impl ConnectionApproval {
         allow(dead_code)
     )]
     pub fn previous_answer(&self) -> Option<Answer> {
-        ANSWERED
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        answered()
             .as_ref()
-            .filter(|(session_id, _)| *session_id == self.session_id)
-            .map(|(_, answer)| *answer)
+            .filter(|answers| answers.session_id == self.session_id)
+            .and_then(|answers| answers.connection)
     }
 
     #[cfg_attr(
@@ -207,8 +233,56 @@ impl ConnectionApproval {
         allow(dead_code)
     )]
     pub fn record(&self, answer: Answer) {
-        *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) =
-            Some((self.session_id.clone(), answer));
+        self.answers(&mut answered()).connection = Some(answer);
+    }
+
+    /// What `owner` answered about their desktop, if this session asked.
+    fn desktop_answer(&self, owner: &desktops::Owner) -> Option<Answer> {
+        answered()
+            .as_ref()
+            .filter(|answers| answers.session_id == self.session_id)?
+            .desktops
+            .iter()
+            .find(|(whose, _)| whose == owner)
+            .map(|(_, answer)| *answer)
+    }
+
+    fn record_desktop(&self, owner: desktops::Owner, answer: Answer) {
+        let mut answered = answered();
+        let desktops = &mut self.answers(&mut answered).desktops;
+        desktops.retain(|(whose, _)| *whose != owner);
+        desktops.push((owner, answer));
+    }
+
+    /// This session's answers, in place of an earlier session's.
+    fn answers<'a>(&self, answered: &'a mut Option<SessionAnswers>) -> &'a mut SessionAnswers {
+        if answered
+            .as_ref()
+            .is_none_or(|answers| answers.session_id != self.session_id)
+        {
+            *answered = Some(SessionAnswers {
+                session_id: self.session_id.clone(),
+                connection: None,
+                desktops: Vec::new(),
+            });
+        }
+        answered.as_mut().expect("just set")
+    }
+
+    #[cfg(test)]
+    pub fn for_test(session_id: &str) -> Self {
+        Self {
+            session_id: RemoteSessionId::new(session_id),
+            prompt: ApprovalPrompt {
+                question: Question::Connection {
+                    refuse_unanswered: true,
+                },
+                text: "Ada would like to connect.".into(),
+                reason: String::new(),
+                timeout: Duration::from_secs(30),
+                lock_idle: Duration::from_secs(60),
+            },
+        }
     }
 }
 
@@ -216,14 +290,13 @@ impl ConnectionApproval {
 /// in the support session's window.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn remember(session_id: &RemoteSessionId) {
-    *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) =
-        Some((session_id.clone(), Answer::Accepted));
+    *answered() = Some(SessionAnswers::connection(session_id, Answer::Accepted));
 }
 
 /// Asks again when the session accepted last connects.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn forget() {
-    *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    *answered() = None;
 }
 
 /// Whether the connection of `session_id` was accepted.
@@ -241,22 +314,25 @@ const RESTART_ANSWER_FILE: &str = "restart-approval";
 /// The session to keep accepted across a restart the technician requested
 /// from `session_id`, if its connection was accepted.
 fn answer_to_remember(session_id: &RemoteSessionId) -> Option<RemoteSessionId> {
-    ANSWERED
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
+    answered()
         .as_ref()
-        .filter(|(answered, answer)| answered == session_id && *answer == Answer::Accepted)
-        .map(|(answered, _)| answered.clone())
+        .filter(|answers| {
+            answers.session_id == *session_id && answers.connection == Some(Answer::Accepted)
+        })
+        .map(|answers| answers.session_id.clone())
 }
 
 /// Accepts the remembered session again after the restart, when the answer
-/// is recent.
+/// is recent. That covers the sign-in screen; whoever signs in there is a new
+/// sign-in, and is asked.
 fn restore_answer(session_id: &str, age: Duration) -> bool {
     if session_id.is_empty() || age > RESTART_ANSWER_LIFETIME {
         return false;
     }
-    *ANSWERED.lock().unwrap_or_else(|error| error.into_inner()) =
-        Some((RemoteSessionId::new(session_id), Answer::Accepted));
+    *answered() = Some(SessionAnswers::connection(
+        &RemoteSessionId::new(session_id),
+        Answer::Accepted,
+    ));
     true
 }
 
@@ -379,6 +455,10 @@ pub fn remaining_seconds(timeout: Duration, elapsed: Duration) -> u32 {
     u32::try_from(remaining.as_millis().div_ceil(1000)).unwrap_or(u32::MAX)
 }
 
+/// Tests that change the process-wide answers run one at a time.
+#[cfg(test)]
+pub(crate) static ANSWER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,14 +490,9 @@ mod tests {
         }
     }
 
-    /// Tests that change the process-wide answer run one at a time.
-    static ANSWER_LOCK: Mutex<()> = Mutex::new(());
-
     #[test]
     fn only_a_recent_accepted_answer_survives_a_restart() {
-        let _answer = ANSWER_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _answer = ANSWER_LOCK.blocking_lock();
         let approval = ConnectionApproval::for_request(&request("restarting")).unwrap();
         let other = RemoteSessionId::new("other");
         approval.record(Answer::Unanswered);
@@ -513,9 +588,7 @@ mod tests {
 
     #[test]
     fn a_resumed_session_keeps_its_answer_and_the_next_session_asks_again() {
-        let _answer = ANSWER_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _answer = ANSWER_LOCK.blocking_lock();
         let first = ConnectionApproval::for_request(&request("approval-first")).unwrap();
         let resumed = ConnectionApproval::for_request(&request("approval-first")).unwrap();
         assert_eq!(first.previous_answer(), None);

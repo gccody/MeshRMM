@@ -208,6 +208,7 @@ impl WindowContext {
             cursor_shape: Cell::new(CursorShape::Default),
             title: RefCell::new(title),
             debug_visible: Cell::new(false),
+            approval_shown: RefCell::new(None),
             debug_refreshed: Cell::new(std::time::Instant::now()),
             settings_shown: Default::default(),
             controls: Cell::new(Controls::default()),

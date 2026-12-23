@@ -5,8 +5,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use meshrmm_protocol::{
-    DesktopSession, Direction, Display, FileMessage, SessionCapability, SessionGrant,
-    SessionMessage,
+    Direction, Display, FileMessage, SessionCapability, SessionGrant, SessionMessage,
 };
 use tokio::sync::mpsc;
 
@@ -78,20 +77,12 @@ impl Gate {
 pub(super) struct Offer {
     /// The background desktop, only when the session may show it.
     pub(super) background: bool,
-    /// Those of users who aren't at the console, unless the session runs
-    /// because of the console user's help request, which speaks for no other
-    /// user.
-    pub(super) other_users: bool,
 }
 
 impl Offer {
     pub(super) fn of(self, mut displays: Vec<Display>) -> Vec<Display> {
         displays.retain(|display| {
-            if display.id == meshrmm_protocol::BACKGROUND_DISPLAY_ID {
-                self.background
-            } else {
-                self.other_users || display.session == DesktopSession::Console
-            }
+            self.background || display.id != meshrmm_protocol::BACKGROUND_DISPLAY_ID
         });
         displays
     }
@@ -195,7 +186,9 @@ fn refusal(id: u64, missing: SessionCapability) -> FileMessage {
 
 #[cfg(test)]
 mod tests {
-    use meshrmm_protocol::{BACKGROUND_DISPLAY_ID, ClipboardContent, FileDestination, RemoteInput};
+    use meshrmm_protocol::{
+        BACKGROUND_DISPLAY_ID, ClipboardContent, DesktopSession, FileDestination, RemoteInput,
+    };
 
     use super::*;
 
@@ -308,19 +301,15 @@ mod tests {
             height: 1,
             primary: true,
         });
-        let offered = |background, other_users| {
-            Offer {
-                background,
-                other_users,
-            }
-            .of(displays.to_vec())
-            .iter()
-            .map(|display| display.id.0)
-            .collect::<Vec<_>>()
+        let offered = |background| {
+            Offer { background }
+                .of(displays.to_vec())
+                .iter()
+                .map(|display| display.id.0)
+                .collect::<Vec<_>>()
         };
-        assert_eq!(offered(true, true), [1, BACKGROUND_DISPLAY_ID.0, 3]);
-        assert_eq!(offered(false, true), [1, 3]);
-        assert_eq!(offered(false, false), [1]);
+        assert_eq!(offered(true), [1, BACKGROUND_DISPLAY_ID.0, 3]);
+        assert_eq!(offered(false), [1, 3]);
     }
 
     #[test]

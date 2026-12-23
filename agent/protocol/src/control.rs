@@ -217,6 +217,73 @@ pub enum SessionMessage {
     Switching {
         reason: Option<String>,
     },
+    /// Sent by the Agent when a user is asked to accept the session on
+    /// their desktop, and once it is settled. The viewer counts down.
+    DesktopApproval(DesktopApproval),
+}
+
+/// Where the Agent stands with a desktop whose user has not accepted the
+/// session: the one the viewer picked, or the one on the console now. The
+/// session goes on with the display it shows meanwhile. Picking another
+/// display takes the question back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopApproval {
+    pub session: DesktopSession,
+    pub state: DesktopApprovalState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DesktopApprovalState {
+    /// Its user is being asked.
+    Waiting {
+        /// How long until they count as not answering.
+        remaining_seconds: u32,
+        /// Whether that refuses the session rather than accepting it.
+        refuse_unanswered: bool,
+    },
+    /// Its user refused, now or earlier in this session.
+    Declined,
+    /// Nobody answered, which company policy takes as a refusal.
+    Unanswered,
+    /// Nobody is asked any more: they accepted, the viewer picked another
+    /// display, or the desktop is gone.
+    Over,
+}
+
+impl DesktopApproval {
+    /// What the viewer tells the technician, `elapsed_seconds` after the
+    /// message came, or `None` when there is nothing to tell.
+    pub fn text(&self, elapsed_seconds: u32) -> Option<String> {
+        let who = match &self.session {
+            DesktopSession::Console => "the person at the computer".to_owned(),
+            session => session.label(),
+        };
+        Some(match self.state {
+            DesktopApprovalState::Waiting {
+                remaining_seconds,
+                refuse_unanswered,
+            } => {
+                let seconds = remaining_seconds.saturating_sub(elapsed_seconds);
+                format!(
+                    "Waiting for {who} to accept. If nobody answers, their desktop {} in {seconds} second{}. \
+                     To cancel, choose another display or the one you are viewing.",
+                    if refuse_unanswered {
+                        "stays closed"
+                    } else {
+                        "opens"
+                    },
+                    if seconds == 1 { "" } else { "s" },
+                )
+            }
+            DesktopApprovalState::Declined => {
+                format!("Declined: {who} did not accept this session on their desktop.")
+            }
+            DesktopApprovalState::Unanswered => {
+                format!("No answer from {who}, so this session can't show their desktop.")
+            }
+            DesktopApprovalState::Over => return None,
+        })
+    }
 }
 
 /// Size of the virtual monitor an Agent adds to a console that has no
@@ -577,6 +644,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_desktop_approval_says_whom_it_waits_for_and_how_it_ended() {
+        let of = |session, state| DesktopApproval { session, state };
+        let bob = DesktopSession::Rdp {
+            id: 3,
+            user: "bob".into(),
+        };
+        let waiting = |refuse_unanswered| DesktopApprovalState::Waiting {
+            remaining_seconds: 30,
+            refuse_unanswered,
+        };
+        assert_eq!(
+            of(bob.clone(), waiting(true)).text(0).unwrap(),
+            "Waiting for bob (RDP 3) to accept. If nobody answers, their desktop stays closed \
+             in 30 seconds. To cancel, choose another display or the one you are viewing."
+        );
+        assert_eq!(
+            of(DesktopSession::Console, waiting(false))
+                .text(29)
+                .unwrap(),
+            "Waiting for the person at the computer to accept. If nobody answers, their \
+             desktop opens in 1 second. To cancel, choose another display or the one you are \
+             viewing."
+        );
+        assert!(
+            of(bob.clone(), waiting(true))
+                .text(99)
+                .unwrap()
+                .contains("in 0 seconds")
+        );
+        assert!(
+            of(bob.clone(), DesktopApprovalState::Declined)
+                .text(0)
+                .unwrap()
+                .starts_with("Declined: bob (RDP 3)")
+        );
+        assert!(
+            of(bob.clone(), DesktopApprovalState::Unanswered)
+                .text(0)
+                .unwrap()
+                .starts_with("No answer from bob (RDP 3)")
+        );
+        assert_eq!(of(bob, DesktopApprovalState::Over).text(0), None);
+    }
 
     #[test]
     fn video_pause_round_trips() {

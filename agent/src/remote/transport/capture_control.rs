@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use meshrmm_protocol::{
-    ChromaMode, Codec, Display, DisplayId, HeadlessResolution, SessionMessage, VideoFormat,
-    VideoProfile, VideoQuality, VideoStreamId,
+    ChromaMode, Codec, DesktopApproval, DesktopApprovalState, DesktopSession, Display, DisplayId,
+    HeadlessResolution, SessionMessage, VideoFormat, VideoProfile, VideoQuality, VideoStreamId,
 };
 use tokio::sync::mpsc;
 use webrtc::data_channel::RTCDataChannel;
@@ -13,12 +13,16 @@ use super::{
     CaptureStartup, ControlCommand, VideoPause, capture_cursor_for_session, lock_streamer,
 };
 use crate::remote::bitrate::{EncodeTarget, EncoderStatus, RatePlan, carried_network_rate};
-use crate::remote::platform::{ScreenStreamer, StartedScreen};
+use crate::remote::connection_approval::desktops::{Consent, Desktop, NotAccepted, Standing};
+use crate::remote::connection_approval::{Answer, Answered, Asking};
+use crate::remote::platform::{Access, ScreenStreamer, StartedScreen};
 use crate::remote::sender_failure::{initial_start_error, profile_start_error};
 use crate::remote::video::LatestFrameSlot;
 
 const DESKTOP_LIFECYCLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 const DESKTOP_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+/// How often it is checked that a desktop whose user is asked is still theirs.
+const ASKING_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(super) fn profile_candidates(
     profiles: &[VideoProfile],
@@ -134,6 +138,8 @@ fn start_first_profile(
         };
         match result {
             Ok(started) => return Ok(started),
+            // Another profile would not be accepted either.
+            Err(error) if error.is::<NotAccepted>() => return Err(error),
             Err(error) => {
                 tracing::warn!(?profile, error = ?error, "encoder profile unavailable");
                 failures.push((*profile, error));
@@ -157,6 +163,7 @@ pub(super) async fn run_capture_control(
         encoder_status,
         initial_display,
         offer,
+        consent,
         session_close,
         video_pause,
     } = startup;
@@ -189,6 +196,10 @@ pub(super) async fn run_capture_control(
         control_channel,
         encoder_status,
         offer,
+        consent,
+        asking: None,
+        held: false,
+        told_refused: None,
         stream_id,
         displays: started.displays.clone(),
         active_display: started.active_display.clone(),
@@ -221,7 +232,11 @@ pub(super) async fn run_capture_control(
         if *stop.borrow() {
             return Ok(());
         }
-        session_close.set_target(&capture.active_display.session);
+        if capture.held {
+            session_close.clear_target();
+        } else {
+            session_close.set_target(&capture.active_display.session);
+        }
         // Live CodecAPI bitrate changes are unsafe on HEVC hardware encoders.
         capture.encoder_status.publish(
             EncodeTarget {
@@ -238,8 +253,27 @@ pub(super) async fn run_capture_control(
                 let Some(command) = command else { return Ok(()); };
                 capture.apply(command).await?;
             }
+            answered = answer(&mut capture.asking) => capture.answered(answered).await?,
             _ = desktop_interval.tick() => capture.poll_desktop().await?,
         }
+    }
+}
+
+/// A prompt on a desktop the session is about to show.
+struct AskingUser {
+    asking: Asking,
+    desktop: Desktop,
+    /// The display the viewer picked there, or `None` for the desktop the
+    /// session shows already, once it is another user's.
+    display: Option<Display>,
+    checked: std::time::Instant,
+}
+
+/// The answer of the user being asked, if one is.
+async fn answer(asking: &mut Option<AskingUser>) -> Answered {
+    match asking {
+        Some(user) => user.asking.answer().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -258,6 +292,15 @@ struct CaptureControl {
     control_channel: Arc<RTCDataChannel>,
     encoder_status: Arc<EncoderStatus>,
     offer: Offer,
+    /// What each desktop's user answered, when they are asked.
+    consent: Option<Arc<Consent>>,
+    /// The user being asked, one at a time.
+    asking: Option<AskingUser>,
+    /// The desktop to show is somebody's who has not accepted the session,
+    /// so nothing is captured until they do or the viewer picks another.
+    held: bool,
+    /// The held desktop the viewer was told is refused.
+    told_refused: Option<Desktop>,
     stream_id: VideoStreamId,
     /// The displays the viewer may choose from.
     displays: Vec<Display>,
@@ -375,6 +418,187 @@ impl CaptureControl {
             &self.slot,
             candidates,
         )
+    }
+
+    /// Starts a stream on the display shown, unless its desktop is somebody's
+    /// who has not accepted the session: it then waits for them.
+    async fn restart(&mut self, candidates: &[VideoProfile]) -> anyhow::Result<()> {
+        match self.start(self.active_display.id, candidates) {
+            Ok(started) => self.resume(started).await,
+            Err(error) => self.hold(error).await,
+        }
+    }
+
+    /// Goes on without a picture when `error` is that the desktop's user has
+    /// not accepted the session, asking them unless they were. Any other
+    /// error is returned.
+    async fn hold(&mut self, error: anyhow::Error) -> anyhow::Result<()> {
+        let NotAccepted(desktop) = error.downcast()?;
+        if !self.held {
+            tracing::info!(
+                session = %desktop.session.label(),
+                "the desktop to show is somebody's who has not accepted the session; showing nothing"
+            );
+            self.held = true;
+            self.mark_unavailable();
+            self.next_stream();
+        }
+        self.capture_retry_after = std::time::Instant::now() + DESKTOP_RETRY_INTERVAL;
+        if self.asking.is_none() && desktop.owner.is_some() {
+            self.seek_acceptance(desktop, None).await;
+        }
+        Ok(())
+    }
+
+    /// Asks `desktop`'s user before `display` there is shown, or tells the
+    /// viewer that they refused already.
+    async fn seek_acceptance(&mut self, desktop: Desktop, display: Option<Display>) {
+        let Some(consent) = self.consent.clone() else {
+            return;
+        };
+        match desktop.owner.as_ref().map(|owner| consent.standing(owner)) {
+            Some(Standing::Allowed) => {}
+            Some(Standing::Refused(answer)) => self.tell_refused(desktop, display, answer).await,
+            Some(Standing::Ask) | None => {
+                self.stop_asking().await;
+                let asking = consent.ask(desktop.session.clone());
+                tracing::info!(
+                    session = %desktop.session.label(),
+                    "asking the desktop's user before it is shown"
+                );
+                self.tell(
+                    &desktop.session,
+                    DesktopApprovalState::Waiting {
+                        remaining_seconds: asking.remaining_seconds(),
+                        refuse_unanswered: asking.refuses_unanswered(),
+                    },
+                )
+                .await;
+                self.asking = Some(AskingUser {
+                    asking,
+                    desktop,
+                    display,
+                    checked: std::time::Instant::now(),
+                });
+            }
+        }
+    }
+
+    /// Closes the prompt that is open, if one is.
+    async fn stop_asking(&mut self) {
+        if let Some(user) = self.asking.take() {
+            tracing::info!(
+                session = %user.desktop.session.label(),
+                "no longer asking the desktop's user"
+            );
+            self.tell(&user.desktop.session, DesktopApprovalState::Over)
+                .await;
+        }
+    }
+
+    /// Tells the viewer that `desktop`'s user refused the session: each time
+    /// it picks a `display` there, but once of the desktop it shows already.
+    async fn tell_refused(&mut self, desktop: Desktop, display: Option<Display>, answer: Answer) {
+        if display.is_none() {
+            if self.told_refused.as_ref() == Some(&desktop) {
+                return;
+            }
+            self.told_refused = Some(desktop.clone());
+        }
+        let state = match answer {
+            Answer::Unanswered => DesktopApprovalState::Unanswered,
+            _ => DesktopApprovalState::Declined,
+        };
+        self.tell(&desktop.session, state).await;
+    }
+
+    /// A viewer that can't be told is on its way out, which the connection
+    /// notices by itself.
+    async fn tell(&self, session: &DesktopSession, state: DesktopApprovalState) {
+        let message = SessionMessage::DesktopApproval(DesktopApproval {
+            session: session.clone(),
+            state,
+        });
+        if let Err(error) = send_control_message(&self.control_channel, message).await {
+            tracing::warn!(%error, "could not tell the viewer how a desktop's approval stands");
+        }
+    }
+
+    /// The user being asked answered, or the policy did for them.
+    async fn answered(&mut self, answered: Answered) -> anyhow::Result<()> {
+        let (Some(consent), Some(user)) = (self.consent.clone(), self.asking.take()) else {
+            return Ok(());
+        };
+        let Answered { decision, owner } = answered;
+        // Nobody else took the desktop since the check before, or the answer
+        // is not theirs.
+        let asked = user.desktop.owner.as_ref();
+        let owner = owner.filter(|owner| asked.is_none_or(|asked| asked == owner));
+        let answer = decision.answer(&consent.approval().prompt().question);
+        let session = user.desktop.session.clone();
+        tracing::info!(session = %session.label(), ?decision, ?answer, "desktop approval answered");
+        consent.record(&session, owner, answer);
+        if answer != Answer::Accepted {
+            self.tell_refused(user.desktop, user.display, answer).await;
+            return Ok(());
+        }
+        self.tell(&session, DesktopApprovalState::Over).await;
+        self.show_accepted(user.display).await
+    }
+
+    /// Shows the desktop whose user accepted the session.
+    async fn show_accepted(&mut self, display: Option<Display>) -> anyhow::Result<()> {
+        match display {
+            // Its user may have changed again meanwhile.
+            Some(display) => self.select_display(display.id).await,
+            None if self.capture_running || self.paused => Ok(()),
+            None => self.retry_capture().await,
+        }
+    }
+
+    /// Checks that the user being asked still has the desktop, and that it
+    /// is still theirs to answer for.
+    async fn check_asking(&mut self) -> anyhow::Result<()> {
+        let Some(user) = &mut self.asking else {
+            return Ok(());
+        };
+        if user.checked.elapsed() < ASKING_CHECK_INTERVAL {
+            return Ok(());
+        }
+        user.checked = std::time::Instant::now();
+        let display_id = user
+            .display
+            .as_ref()
+            .map_or(self.active_display.id, |display| display.id);
+        let access = lock_streamer(&self.streamer)?.access(display_id);
+        match access {
+            // Whose it is can't always be told in the middle of a sign-in.
+            Access::Ask(desktop)
+                if desktop.owner.is_none() || desktop.owner == user.desktop.owner =>
+            {
+                Ok(())
+            }
+            Access::Ask(desktop) if user.desktop.owner.is_none() => {
+                user.desktop = desktop;
+                Ok(())
+            }
+            // The help request the session was started from allows it now.
+            Access::Allowed => {
+                let display = user.display.clone();
+                self.stop_asking().await;
+                self.show_accepted(display).await
+            }
+            // Somebody else has the desktop, or nobody has it any more.
+            Access::Ask(_) | Access::Refused(_) | Access::Gone => {
+                let display = user.display.clone();
+                self.stop_asking().await;
+                match display {
+                    Some(display) => self.select_display(display.id).await,
+                    // The next retry finds out what to do about it.
+                    None => Ok(()),
+                }
+            }
+        }
     }
 
     fn next_stream(&mut self) {
@@ -522,7 +746,21 @@ impl CaptureControl {
         self.adopt(started);
         self.capture_running = true;
         self.capture_unavailable_since = None;
+        self.shown().await;
         self.send_configuration().await
+    }
+
+    /// Capture shows the display: nobody is waited for to show it.
+    async fn shown(&mut self) {
+        self.held = false;
+        self.told_refused = None;
+        if self
+            .asking
+            .as_ref()
+            .is_some_and(|user| user.display.is_none())
+        {
+            self.stop_asking().await;
+        }
     }
 
     async fn send_configuration(&self) -> anyhow::Result<()> {
@@ -597,10 +835,12 @@ impl CaptureControl {
                 );
             }
             Err(error) => {
-                // A rate change must never end the session; the desktop
-                // lifecycle retries the start.
-                self.mark_unavailable();
-                tracing::warn!(error = ?error, ?self.target, "video encoder did not restart at a new rate; retrying");
+                if let Err(error) = self.hold(error).await {
+                    // A rate change must never end the session; the desktop
+                    // lifecycle retries the start.
+                    self.mark_unavailable();
+                    tracing::warn!(error = ?error, ?self.target, "video encoder did not restart at a new rate; retrying");
+                }
             }
         }
         Ok(())
@@ -645,8 +885,7 @@ impl CaptureControl {
         }
 
         self.end_stream()?;
-        let started = self.start(self.active_display.id, &candidates)?;
-        self.resume(started).await?;
+        self.restart(&candidates).await?;
         tracing::info!(
             active_profile = ?self.active_profile,
             ?quality,
@@ -676,9 +915,11 @@ impl CaptureControl {
         match self.start(self.active_display.id, &candidates) {
             Ok(started) => self.resume(started).await?,
             Err(error) => {
-                // The desktop lifecycle retries the start.
-                self.mark_unavailable();
-                tracing::warn!(error = ?error, "capture did not restart on the resized virtual display; retrying");
+                if let Err(error) = self.hold(error).await {
+                    // The desktop lifecycle retries the start.
+                    self.mark_unavailable();
+                    tracing::warn!(error = ?error, "capture did not restart on the resized virtual display; retrying");
+                }
             }
         }
         Ok(())
@@ -703,8 +944,7 @@ impl CaptureControl {
                 // reconfiguration path; service capture updates in place.
                 self.end_stream()?;
                 let candidates = self.candidates();
-                let started = self.start(self.active_display.id, &candidates)?;
-                self.resume(started).await?;
+                self.restart(&candidates).await?;
             }
         }
         Ok(())
@@ -729,8 +969,7 @@ impl CaptureControl {
             return Ok(());
         }
         self.end_stream()?;
-        let started = self.start(self.active_display.id, &candidates)?;
-        self.resume(started).await?;
+        self.restart(&candidates).await?;
         tracing::info!(
             active_profile = ?self.active_profile,
             requested_chroma = ?self.selection.chroma(),
@@ -763,12 +1002,12 @@ impl CaptureControl {
         }
         let candidates = self.candidates();
         self.end_stream()?;
-        let started = self.start(self.active_display.id, &candidates)?;
-        self.resume(started).await
+        self.restart(&candidates).await
     }
 
     async fn select_display(&mut self, display_id: DisplayId) -> anyhow::Result<()> {
         if display_id == self.active_display.id && self.capture_running {
+            self.stop_asking().await;
             return Ok(());
         }
         let Some(selected) = self
@@ -783,6 +1022,38 @@ impl CaptureControl {
             );
             return Ok(());
         };
+        if let Some(user) = &mut self.asking
+            && user.desktop.session == selected.session
+        {
+            // Another of the displays its user is being asked about.
+            match &mut user.display {
+                Some(display) => *display = selected,
+                None => self.active_display = selected,
+            }
+            return Ok(());
+        }
+        self.stop_asking().await;
+        let access = lock_streamer(&self.streamer)?.access(selected.id);
+        match access {
+            Access::Allowed => {}
+            Access::Ask(desktop) => {
+                self.seek_acceptance(desktop, Some(selected)).await;
+                return Ok(());
+            }
+            Access::Refused(answer) => {
+                let desktop = Desktop {
+                    session: selected.session.clone(),
+                    owner: None,
+                };
+                self.tell_refused(desktop, Some(selected), answer).await;
+                return Ok(());
+            }
+            Access::Gone => {
+                self.tell_not_started(&selected.session, "it is no longer there")
+                    .await;
+                return Ok(());
+            }
+        }
         if self.paused {
             // The stream that resumes shows it.
             self.active_display = selected;
@@ -829,29 +1100,41 @@ impl CaptureControl {
         error: anyhow::Error,
     ) -> anyhow::Result<()> {
         if selected.session != self.active_display.session {
-            send_control_message(
-                &self.control_channel,
-                SessionMessage::MaintenanceError {
-                    reason: format!(
-                        "{} session could not start: {error:#}",
-                        selected.session.label()
-                    ),
-                },
-            )
-            .await?;
             // A failed session switch must not strand the viewer
             // on a blank desktop or silently inject console input.
-            let restored = self.start(self.active_display.id, candidates)?;
-            self.resume(restored).await?;
+            match error.downcast() {
+                Ok(NotAccepted(desktop)) => {
+                    self.restart(candidates).await?;
+                    self.seek_acceptance(desktop, Some(selected)).await;
+                }
+                Err(error) => {
+                    self.tell_not_started(&selected.session, &format!("{error:#}"))
+                        .await;
+                    self.restart(candidates).await?;
+                }
+            }
         } else {
             self.active_display = selected;
+            let Err(error) = self.hold(error).await else {
+                return Ok(());
+            };
             self.capture_retry_after = std::time::Instant::now() + DESKTOP_RETRY_INTERVAL;
             tracing::warn!(error = ?error, "display switch is waiting for an interactive desktop");
         }
         Ok(())
     }
 
+    async fn tell_not_started(&self, session: &DesktopSession, reason: &str) {
+        let message = SessionMessage::MaintenanceError {
+            reason: format!("{} session could not start: {reason}", session.label()),
+        };
+        if let Err(error) = send_control_message(&self.control_channel, message).await {
+            tracing::warn!(%error, "could not tell the viewer that a session did not start");
+        }
+    }
+
     async fn poll_desktop(&mut self) -> anyhow::Result<()> {
+        self.check_asking().await?;
         if self.paused {
             return self.poll_paused().await;
         }
@@ -859,6 +1142,9 @@ impl CaptureControl {
             let capture_ended = lock_streamer(&self.streamer)?.poll_ended();
             if let Some(capture_result) = capture_ended {
                 if let Err(error) = capture_result {
+                    let Err(error) = self.hold(error).await else {
+                        return Ok(());
+                    };
                     tracing::warn!(error = ?error, stream_id = self.stream_id.0, active_profile = ?self.active_profile, ceiling_bits_per_second = self.plan.ceiling(), "visible desktop changed; restarting capture");
                 } else {
                     tracing::warn!(stream_id = self.stream_id.0, active_profile = ?self.active_profile, ceiling_bits_per_second = self.plan.ceiling(), "desktop capture helper stopped; replacing it");
@@ -868,6 +1154,10 @@ impl CaptureControl {
             } else if let Some(catalog) = self.take_catalog()? {
                 send_control_message(&self.control_channel, catalog).await?;
             }
+        } else if self.held
+            && let Some(catalog) = self.take_catalog()?
+        {
+            send_control_message(&self.control_channel, catalog).await?;
         }
         if !self.capture_running && std::time::Instant::now() >= self.capture_retry_after {
             self.retry_capture().await?;
@@ -882,8 +1172,13 @@ impl CaptureControl {
     async fn poll_paused(&mut self) -> anyhow::Result<()> {
         let ended = lock_streamer(&self.streamer)?.poll_ended();
         if let Some(result) = ended {
+            let error = result.err();
+            // Its user is asked once the viewer shows the video.
+            self.held |= error
+                .as_ref()
+                .is_some_and(|error| error.is::<NotAccepted>());
             tracing::info!(
-                error = ?result.err(),
+                ?error,
                 "the paused capture's desktop or helper changed; resuming starts it afresh"
             );
         } else if let Some(catalog) = self.take_catalog()? {
@@ -927,6 +1222,7 @@ impl CaptureControl {
             Ok(started) => {
                 self.adopt(started);
                 self.capture_running = true;
+                self.shown().await;
                 let recovery_ms = self
                     .capture_unavailable_since
                     .take()
@@ -941,6 +1237,9 @@ impl CaptureControl {
                 );
             }
             Err(error) => {
+                let Err(error) = self.hold(error).await else {
+                    return Ok(());
+                };
                 self.capture_retry_after = std::time::Instant::now() + DESKTOP_RETRY_INTERVAL;
                 tracing::warn!(error = ?error, "waiting for a login or application desktop");
             }

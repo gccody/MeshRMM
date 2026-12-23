@@ -82,10 +82,11 @@ pub(super) struct ToolbarModel {
 
 impl WindowContext {
     /// The native controls that use the message font.
-    pub(super) fn toolbar_controls(&self) -> [HWND; 3] {
+    pub(super) fn toolbar_controls(&self) -> [HWND; 4] {
         let controls = self.controls();
         [
             controls.debug_overlay,
+            controls.approval_banner,
             controls.reconnecting_label,
             controls.retry_button,
         ]
@@ -627,6 +628,7 @@ impl WindowContext {
             };
         }
         let (width, height) = unsafe { client_size(window) }.unwrap_or_default();
+        self.place_approval_banner(window, width as i32);
         let video = self.video_rect_for(width, height);
         // The text above the button: two lines at least, and as many as it
         // wraps to. Without the button the text takes its place.
@@ -684,33 +686,55 @@ impl WindowContext {
         }
     }
 
+    /// Centers the desktop approval banner under the toolbar, as high as
+    /// its text.
+    pub(super) fn place_approval_banner(&self, window: HWND, client_width: i32) {
+        let banner = self.controls().approval_banner;
+        let margin = self.px(12);
+        let width = self.px(520).min(client_width - 2 * margin).max(1);
+        let height = unsafe { wrapped_text_height(banner, self.font.get(), width - 2) };
+        let mut origin = windows::Win32::Foundation::POINT {
+            x: (client_width - width) / 2,
+            y: toolbar_height(self.dpi.get()) + margin,
+        };
+        if unsafe { ClientToScreen(window, &mut origin) }.as_bool() {
+            let _ = unsafe {
+                SetWindowPos(
+                    banner,
+                    None,
+                    origin.x,
+                    origin.y,
+                    width,
+                    // The border is outside the text.
+                    height + 2,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+        }
+    }
+
     fn select_display(&self, index: usize) {
-        let active = self.active_display();
-        let displays = self.displays();
-        if let Some(display) = active.session_displays(&displays).get(index)
-            && display.id != active.id
-        {
-            self.send(SessionMessage::SelectDisplay {
-                display_id: display.id,
-            });
+        let target = crate::desktop_approval::display_choice(
+            &self.active_display(),
+            &self.displays(),
+            index,
+            self.control.desktop_approval_waiting(),
+        );
+        if let Some(display_id) = target {
+            self.send(SessionMessage::SelectDisplay { display_id });
         }
     }
 
     /// The selection changes once the device confirms the new stream.
     fn select_user(&self, index: usize) {
-        let active = self.active_display();
-        let displays = self.displays();
-        let sessions = Display::sessions(&displays);
-        if let Some(session) = sessions.get(index)
-            && *session != active.session
-            && let Some(display) = displays
-                .iter()
-                .find(|d| &d.session == session && d.primary)
-                .or_else(|| displays.iter().find(|d| &d.session == session))
-        {
-            self.send(SessionMessage::SelectDisplay {
-                display_id: display.id,
-            });
+        let target = crate::desktop_approval::session_choice(
+            &self.active_display(),
+            &self.displays(),
+            index,
+            self.control.desktop_approval_waiting(),
+        );
+        if let Some(display_id) = target {
+            self.send(SessionMessage::SelectDisplay { display_id });
         }
     }
 
@@ -861,6 +885,24 @@ pub(super) unsafe fn create_toolbar(
         )
     }
     .context("debug overlay creation failed")?;
+    let approval_banner = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!(""),
+            // A user's name is shown as it is, `&` included.
+            WINDOW_STYLE(WS_POPUP.0 | WS_BORDER.0 | STATIC_CENTER | STATIC_NOPREFIX),
+            0,
+            0,
+            1,
+            1,
+            Some(window),
+            None,
+            Some(instance),
+            None,
+        )
+    }
+    .context("desktop approval banner creation failed")?;
     let (reconnect_panel, reconnecting_label, retry_button) =
         unsafe { create_reconnect_panel(window, instance) }?;
     let toolbar_class = w!("MeshRmmViewerToolbar");
@@ -894,11 +936,12 @@ pub(super) unsafe fn create_toolbar(
         windows::Win32::UI::Shell::DragAcceptFiles(window, true);
     }
     let tooltip = unsafe { create_tooltip(toolbar, instance, context.dpi.get(), font) };
-    for control in [overlay, reconnecting_label, retry_button] {
+    for control in [overlay, approval_banner, reconnecting_label, retry_button] {
         unsafe { set_font(control, font) };
     }
     Ok(Controls {
         debug_overlay: overlay,
+        approval_banner,
         reconnect_panel,
         reconnecting_label,
         retry_button,

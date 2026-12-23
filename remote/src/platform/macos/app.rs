@@ -1,4 +1,5 @@
 mod alerts;
+mod approval_banner;
 mod connecting;
 mod input;
 mod launch;
@@ -21,6 +22,7 @@ use objc2_app_kit::{
 
 use alerts::queue_alert;
 pub use alerts::show_notice;
+use approval_banner::ApprovalBanner;
 pub(super) use connecting::close_connecting_window;
 pub use connecting::show_launch_status;
 pub use launch::run_application;
@@ -82,6 +84,9 @@ pub(super) struct RemoteViewIvars {
     agent_pointer_display: std::cell::Cell<Option<meshrmm_protocol::DisplayId>>,
     debug: DebugInfo,
     debug_label: Retained<NSTextField>,
+    approval_banner: ApprovalBanner,
+    /// Whether the banner's countdown is being refreshed.
+    approval_ticking: std::cell::Cell<bool>,
     reconnect_panel: ReconnectPanel,
     reconnect_status: RefCell<Option<ReconnectStatus>>,
     /// Whether a refresh of the elapsed time and countdown is scheduled.
@@ -551,6 +556,8 @@ impl RemoteView {
             agent_pointer_display: std::cell::Cell::new(None),
             debug,
             debug_label,
+            approval_banner: ApprovalBanner::new(mtm),
+            approval_ticking: std::cell::Cell::new(false),
             reconnect_panel,
             reconnect_status: RefCell::new(None),
             reconnect_ticking: std::cell::Cell::new(false),
@@ -560,6 +567,7 @@ impl RemoteView {
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.addSubview(&this.ivars().debug_label);
+        this.addSubview(&this.ivars().approval_banner.panel);
         this.addSubview(&this.ivars().reconnect_panel.panel);
         // Button targets are weak, so this does not keep the view alive.
         unsafe {

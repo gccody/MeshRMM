@@ -146,7 +146,7 @@ It applies when:
   answers** is **Refuse the connection**.
 
 A session that answers the user's own [request for
-help](request-help.md#connecting-from-a-request) doesn't ask at all.
+help](request-help.md#connecting-from-a-request) doesn't ask that user at all.
 
 The policy applies to every new session, including background mode, but
 not to [remote terminals](terminal.md#what-the-computers-user-sees) or the
@@ -157,8 +157,46 @@ The reason is stored with the one-time handoff, recorded in the
 `remote.handoff_create` audit event, and kept in the session record. Viewer
 reconnects and resumes of the same session do not ask again; a session that
 was declined or not answered stays refused. As a service, the Agent shows the prompt from a
-separate LocalSystem helper on the console's desktop, which also measures the
+separate LocalSystem helper on the desktop of the user it asks, which also measures that
 session's input idle time.
+
+### Each desktop's own user is asked
+
+Accepting covers only the desktop of the user who accepted. Before the session
+shows another one, such as someone's Remote Desktop or xrdp session, the Agent
+asks *that* user, in their session, with the same message, reason, time limit
+and **When nobody answers** choice. Until they accept, nothing of their desktop
+is captured or sent, and no input, clipboard or file reaches it. The technician
+only sees that the session exists: its user's name and its monitors' names and
+sizes.
+
+While it waits, the technician keeps the desktop they were viewing and can work
+on it. The viewer says whom it waits for, what happens without an answer and in
+how many seconds. Choosing another display, or the one on screen, takes the
+question back and closes the prompt. A refusal ends only that switch, not the
+session.
+
+The Agent keeps each answer for as long as the remote session lasts, through
+reconnects and resumes: who accepted isn't asked again, and who refused isn't
+either. An answer belongs to one sign-in. Someone else on the same desktop, or
+the same user after signing out and in, is asked anew.
+
+| When | What happens |
+| --- | --- |
+| The session starts | The user at the console is asked, as above. On a Linux computer whose console shows nothing, it is the user of the first session offered. |
+| A session's display, or its **All displays**, is chosen | That session's user is asked once, for all their monitors. |
+| Another user takes the console, as with fast user switching | The picture stops at once and the new user is asked. If they refuse, the console stays hidden and the technician can choose another session. |
+| Someone signs in at a login screen the session shows | They are asked, too: accepting the connection covered the login screen, not their desktop. |
+| A user moves between the console and Remote Desktop | Nothing: it is the same sign-in, so their answer stands. |
+| The viewer reconnects to the display it showed last | The answer stands. If the connection dropped while the user was being asked, they are asked again. |
+| The connection drops while the only desktop to show is one whose user refused | It can't resume, and the viewer says why. |
+| A switch fails | The session returns to the display it came from, if its user still accepts. |
+| The session resumes after a restart of the computer | The connection isn't approved again, but whoever has signed in since is asked. |
+| A Remote Desktop session is disconnected | It isn't offered. If its user disconnects while they are asked, nobody can answer, so what the administrator chose for no answer happens at once. |
+
+[Background mode](background-mode.md) shows nobody's desktop, so only the
+connection itself is asked about. Switching from it to a user's desktop follows
+the table. With connection approval off, no one is asked.
 
 ## Restart and Safe Mode
 
@@ -178,8 +216,10 @@ through systemd.
 The session survives the restart. The viewer keeps the window open and shows
 that the remote computer is restarting, the server keeps the session, and its
 Agent coordinator hands the session back to the Agent once it reconnects.
-Connection approval is not asked again: the Agent keeps the session's accepted
+The connection is not approved again: the Agent keeps the session's accepted
 answer in its configuration directory for up to 30 minutes across the restart.
+It covers the login screen; [whoever signs in then is
+asked](#each-desktops-own-user-is-asked).
 
 In Safe Mode the toolbar shows **Safe Mode** beside the power button, and its
 menu offers **Restart normally…**. The Agent makes Safe Mode work as follows:

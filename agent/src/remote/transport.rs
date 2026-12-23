@@ -16,6 +16,7 @@ use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::peer_connection::{RTCPeerConnection, peer_connection_state::RTCPeerConnectionState};
 
 use super::bitrate::{EncodeTarget, EncoderStatus};
+use super::connection_approval::desktops::Consent;
 use super::native_task::NativeTask;
 use super::platform::{ScreenInput, ScreenStreamer, StartedScreen};
 use super::sender_failure::failure_signal;
@@ -174,6 +175,7 @@ struct CaptureStartup {
     encoder_status: Arc<EncoderStatus>,
     initial_display: Option<DisplayId>,
     offer: Offer,
+    consent: Option<Arc<Consent>>,
     session_close: Arc<SessionClose>,
     video_pause: Arc<tokio::sync::watch::Sender<VideoPause>>,
 }
@@ -189,7 +191,7 @@ pub async fn run_sender(
     streamer: Arc<Mutex<Box<dyn ScreenStreamer>>>,
     session_id: RemoteSessionId,
     grant: SessionGrant,
-    console_only: bool,
+    consent: Option<Arc<Consent>>,
     idle_policy: meshrmm_protocol::TogglePolicy,
     start_in_background: bool,
     session_close: Arc<SessionClose>,
@@ -210,7 +212,7 @@ pub async fn run_sender(
         session_id,
         &mut failure_reported,
         grant,
-        console_only,
+        consent,
         idle_policy,
         start_in_background,
         session_close,
@@ -233,7 +235,7 @@ async fn run_connected_sender(
     session_id: RemoteSessionId,
     failure_reported: &mut bool,
     grant: SessionGrant,
-    console_only: bool,
+    consent: Option<Arc<Consent>>,
     idle_policy: meshrmm_protocol::TogglePolicy,
     start_in_background: bool,
     session_close: Arc<SessionClose>,
@@ -288,8 +290,8 @@ async fn run_connected_sender(
         start_in_background,
         Offer {
             background: grant.background,
-            other_users: !console_only,
         },
+        consent,
         session_close,
         video_failure_tx.clone(),
         &mut cleanup,
@@ -462,11 +464,13 @@ struct StartedCapture {
     started: StartedScreen,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_capture(
     streamer: &Arc<Mutex<Box<dyn ScreenStreamer>>>,
     control_channel: &Arc<RTCDataChannel>,
     start_in_background: bool,
     offer: Offer,
+    consent: Option<Arc<Consent>>,
     session_close: Arc<SessionClose>,
     capture_failure: mpsc::UnboundedSender<anyhow::Error>,
     cleanup: &mut SenderCleanup,
@@ -485,6 +489,7 @@ async fn start_capture(
         initial_display: start_in_background
             .then_some(DisplayId(meshrmm_protocol::BACKGROUND_DISPLAY_ID.0)),
         offer,
+        consent,
         session_close,
         video_pause: Arc::clone(&video_pause),
     };

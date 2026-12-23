@@ -19,7 +19,7 @@ import { useNow } from "../../lib/use-now";
 import { type RemoteTarget, requestHandoff } from "../session/use-remote-handoff";
 import { useWorkspace } from "../workspace/workspace-context";
 import { formatDuration } from "./diagnostics";
-import { CURSORS, DENIED, RECONNECT_TITLES, type SessionBootstrap } from "./model";
+import { CURSORS, DENIED, type DesktopAsking, RECONNECT_TITLES, type SessionBootstrap, askingText } from "./model";
 import { RemoteSession, type SessionStatus, redeemHandoff } from "./session";
 import {
   ConfirmDialog,
@@ -283,6 +283,7 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
             <button type="button" className="secondary-button" onClick={() => session.dismissNotice()}>Dismiss</button>
           </p>
         )}
+        {live && snapshot.asking && <AskingNotice asking={snapshot.asking} />}
         {snapshot.clipboardWaiting && (
           <p className="form-notice remote-notice" role="status">The device copied something. Click its screen to put the copy on this computer’s clipboard.</p>
         )}
@@ -341,6 +342,16 @@ const seconds = (ms: number) => Math.max(0, Math.ceil(ms / 1_000));
 function duration(ms: number) {
   const total = Math.max(0, Math.floor(ms / 1_000));
   return total < 60 ? `${total} s` : `${Math.floor(total / 60)} min ${total % 60} s`;
+}
+
+// Another desktop's user is asked to accept the session, which goes on with
+// the display it shows.
+function AskingNotice({ asking }: { asking: DesktopAsking }) {
+  const now = useNow(500);
+  return (
+    // A timer isn't read out each second, as a status would be.
+    <p className="form-notice remote-notice" role="timer">{askingText(asking, now)}</p>
+  );
 }
 
 // What the session is doing while there is no video to control.

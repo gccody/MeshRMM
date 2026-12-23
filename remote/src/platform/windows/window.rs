@@ -65,6 +65,9 @@ struct Controls {
     video_window: HWND,
     /// Owned popup: a child window over the video would be hidden by it.
     debug_overlay: HWND,
+    /// Owned popup that says a desktop's user is asked to accept the
+    /// session, or refused.
+    approval_banner: HWND,
     /// Owned popup shown while the connection is being restored. It holds
     /// the two children below and forwards their notifications here.
     reconnect_panel: HWND,
@@ -86,6 +89,7 @@ impl Default for Controls {
         Self {
             video_window: HWND::default(),
             debug_overlay: HWND::default(),
+            approval_banner: HWND::default(),
             reconnect_panel: HWND::default(),
             reconnecting_label: HWND::default(),
             retry_button: HWND::default(),
@@ -130,6 +134,8 @@ struct WindowContext {
     cursor_shape: Cell<CursorShape>,
     title: RefCell<HSTRING>,
     debug_visible: Cell<bool>,
+    /// What the desktop approval banner says, if it shows.
+    approval_shown: RefCell<Option<String>>,
     debug_refreshed: Cell<std::time::Instant>,
     settings_shown: settings::SettingsShown,
     controls: Cell<Controls>,
@@ -355,6 +361,28 @@ impl WindowContext {
             self.refresh_debug(true);
         }
         self.refresh_toolbar();
+    }
+
+    /// Shows what the session says about a desktop whose user has not
+    /// accepted it.
+    fn refresh_approval_banner(&self, window: HWND) {
+        let text = self.control.desktop_approval_text();
+        if *self.approval_shown.borrow() == text {
+            return;
+        }
+        let banner = self.controls().approval_banner;
+        if let Some(text) = &text {
+            let _ = unsafe { SetWindowTextW(banner, &HSTRING::from(text.as_str())) };
+            let (width, _) = unsafe { client_size(window) }.unwrap_or_default();
+            self.place_approval_banner(window, width as i32);
+        }
+        let command = if text.is_some() {
+            SW_SHOWNOACTIVATE
+        } else {
+            SW_HIDE
+        };
+        let _ = unsafe { ShowWindow(banner, command) };
+        self.approval_shown.replace(text);
     }
 
     fn refresh_debug(&self, force: bool) {
@@ -613,6 +641,7 @@ pub(super) unsafe fn pump_window_messages(window: HWND) -> bool {
             }
         }
         context.refresh_debug(false);
+        context.refresh_approval_banner(window);
         if let Some(chat) = context.chat_popup.get() {
             chat.refresh();
         }

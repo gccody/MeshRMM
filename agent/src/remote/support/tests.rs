@@ -137,30 +137,29 @@ fn only_the_users_own_open_request_and_sign_in_let_a_technician_in() {
     let ada = hub.seat("1", Some("first"));
     hub.ask(&ada, NOW).unwrap();
     let (id, _) = hub.report().unwrap();
-    let approves = |console: Option<&str>, now| hub.support.approves_for(&id, console, now);
+    let approves = |sign_in: &str, now| hub.support.approves_at(&id, sign_in, now);
 
-    assert!(approves(Some("first"), NOW));
-    // Another user, a later sign-in or nobody on the console.
-    assert!(!approves(Some("second"), NOW));
-    assert!(!approves(None, NOW));
+    assert!(approves("first", NOW));
+    // Another user, or a later sign-in.
+    assert!(!approves("second", NOW));
     // Another request, such as one made up.
-    assert!(!hub.support.approves_for("other", Some("first"), NOW));
+    assert!(!hub.support.approves_at("other", "first", NOW));
     // For a limited time, and not with a clock set back.
     let longest = i64::try_from(HELP_APPROVAL_SECONDS).unwrap() * 1000;
-    assert!(approves(Some("first"), NOW + longest));
-    assert!(!approves(Some("first"), NOW + longest + 1));
-    assert!(!approves(Some("first"), NOW - 1));
+    assert!(approves("first", NOW + longest));
+    assert!(!approves("first", NOW + longest + 1));
+    assert!(!approves("first", NOW - 1));
     // While a technician has it, and not once it is closed.
     let claimed = state(&id, HelpRequestStatus::Claimed, Some("Grace"));
     hub.support.set_tray(tray(vec![claimed]), NOW);
-    assert!(approves(Some("first"), NOW));
+    assert!(approves("first", NOW));
     let closed = state(&id, HelpRequestStatus::Closed, Some("Grace"));
     hub.support.set_tray(tray(vec![closed]), NOW);
-    assert!(!approves(Some("first"), NOW));
+    assert!(!approves("first", NOW));
     // The server can't open it again.
     let open = state(&id, HelpRequestStatus::Open, None);
     hub.support.set_tray(tray(vec![open]), NOW);
-    assert!(!approves(Some("first"), NOW));
+    assert!(!approves("first", NOW));
 }
 
 #[test]
@@ -170,8 +169,7 @@ fn a_request_from_an_unknown_sign_in_never_lets_a_technician_in() {
     let ada = hub.seat("1", None);
     hub.ask(&ada, NOW).unwrap();
     let (id, _) = hub.report().unwrap();
-    assert!(!hub.support.approves_for(&id, None, NOW));
-    assert!(!hub.support.approves_for(&id, Some("first"), NOW));
+    assert!(!hub.support.approves_at(&id, "first", NOW));
 }
 
 #[test]
@@ -184,7 +182,7 @@ fn users_neither_see_nor_cancel_each_others_requests() {
     let (id, _) = hub.report().unwrap();
     hub.receive(&eve, FromTray::Cancel, NOW);
     assert!(hub.report().is_none(), "nothing was cancelled");
-    assert!(hub.support.approves_for(&id, Some("a"), NOW));
+    assert!(hub.support.approves_at(&id, "a", NOW));
     let claimed = state(&id, HelpRequestStatus::Claimed, Some("Grace"));
     hub.support.set_tray(tray(vec![claimed]), NOW);
     assert_eq!(eve.drain(), [], "the other user hears nothing");
@@ -215,20 +213,20 @@ fn the_user_hears_how_their_request_goes_and_can_cancel_it() {
     hub.receive(&ada, FromTray::Cancel, NOW);
     let (cancelled, report) = hub.report().unwrap();
     assert_eq!((cancelled, report.cancelled), (id.clone(), true));
-    assert!(!hub.support.approves_for(&id, Some("a"), NOW));
+    assert!(!hub.support.approves_at(&id, "a", NOW));
     assert_eq!(ada.menu().unwrap().help, Help::Ready);
 
     // One the server forgot is over; one it never listed may be on its way.
     hub.ask(&ada, NOW).unwrap();
     let (id, _) = hub.report().unwrap();
     hub.support.set_tray(tray(vec![]), NOW);
-    assert!(hub.support.approves_for(&id, Some("a"), NOW));
+    assert!(hub.support.approves_at(&id, "a", NOW));
     let open = state(&id, HelpRequestStatus::Open, None);
     hub.support.set_tray(tray(vec![open]), NOW);
     ada.drain();
     hub.support.set_tray(tray(vec![]), NOW);
     assert_eq!(ada.notices(), ["Your request for help was closed."]);
-    assert!(!hub.support.approves_for(&id, Some("a"), NOW));
+    assert!(!hub.support.approves_at(&id, "a", NOW));
 }
 
 #[test]
@@ -381,7 +379,7 @@ fn requests_and_the_menu_outlive_the_agent() {
     let kept = std::fs::read_to_string(&file).unwrap();
     assert!(!kept.contains("Help\""), "what the user wrote is not in it");
     let again = hub(Some(file));
-    assert!(again.support.approves_for(&id, Some("a"), NOW));
+    assert!(again.support.approves_at(&id, "a", NOW));
     let menu = again.seat("1", Some("b")).menu().unwrap();
     assert!(matches!(menu.help, Help::Asked(_)));
     assert_eq!(menu.items.len(), 1);

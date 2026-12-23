@@ -14,6 +14,10 @@ use meshrmm_protocol::{
 #[cfg(windows)]
 use meshrmm_protocol::{EncodedFrame, PixelFormat};
 
+use super::connection_approval::Answer;
+#[cfg(windows)]
+use super::connection_approval::desktops::Consent;
+use super::connection_approval::desktops::Desktop;
 use super::video::LatestFrameSlot;
 #[cfg(windows)]
 use super::video::with_codec_config;
@@ -24,7 +28,27 @@ pub struct StartedScreen {
     pub format: VideoFormat,
 }
 
+/// Whether the session may show a display the viewer picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Access {
+    Allowed,
+    /// Its desktop's user has to be asked first, also when the Agent can't
+    /// tell who that is.
+    Ask(Desktop),
+    /// They refused the session.
+    Refused(Answer),
+    /// Its desktop is gone. A Mac offers only the console's.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Gone,
+}
+
 pub trait ScreenStreamer: Send {
+    /// Whether the session may show `display_id`. Asking changes nothing;
+    /// `start` fails with `NotAccepted` for a desktop it may not show, and
+    /// `poll_ended` reports the one shown when it becomes such a desktop.
+    fn access(&mut self, _display_id: DisplayId) -> Access {
+        Access::Allowed
+    }
     fn start(
         &mut self,
         display_id: Option<DisplayId>,
@@ -127,7 +151,8 @@ pub trait ScreenInput: Send + Sync {
     fn set_blackout(&self, enabled: bool) -> anyhow::Result<()>;
     fn maintenance_state(&self) -> Option<meshrmm_protocol::SessionMessage>;
     /// Why video waits while the console moves to another session, until
-    /// capture shows that session (`SessionMessage::Switching`).
+    /// capture shows that session, or while the desktop to show is somebody's
+    /// who has not accepted the session (`SessionMessage::Switching`).
     fn switching(&self) -> Option<String> {
         None
     }
@@ -203,6 +228,7 @@ impl PlatformScreenStreamer {
         session_banner: bool,
         connection_notification: Option<super::connection_notification::ConnectionNotification>,
         credential_store: std::path::PathBuf,
+        consent: Option<Arc<Consent>>,
     ) -> Self {
         let direct_chat = meshrmm_chat::ChatSession::with_peer(
             &meshrmm_protocol::session_viewer_name(&viewer_name),
@@ -216,7 +242,8 @@ impl PlatformScreenStreamer {
                         session_banner,
                         connection_notification,
                         credential_store,
-                    ),
+                    )
+                    .with_consent(consent),
                 )),
                 None,
             )
@@ -271,6 +298,13 @@ impl PlatformScreenStreamer {
 
 #[cfg(windows)]
 impl ScreenStreamer for PlatformScreenStreamer {
+    fn access(&mut self, display_id: DisplayId) -> Access {
+        match &mut self.inner {
+            CaptureBackend::Direct(_) => Access::Allowed,
+            CaptureBackend::Desktop(streamer) => streamer.access(display_id),
+        }
+    }
+
     fn start(
         &mut self,
         requested_display_id: Option<DisplayId>,

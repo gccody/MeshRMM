@@ -148,20 +148,12 @@ impl RemoteView {
         self.ivars().control.note_activity();
         match command {
             Command::Session(index) => {
-                let target = {
-                    let displays = self.ivars().displays.borrow();
-                    let active = self.ivars().active_display.borrow();
-                    Display::sessions(&displays)
-                        .get(index)
-                        .filter(|session| **session != active.session)
-                        .and_then(|session| {
-                            displays
-                                .iter()
-                                .find(|d| &d.session == session && d.primary)
-                                .or_else(|| displays.iter().find(|d| &d.session == session))
-                                .map(|display| display.id)
-                        })
-                };
+                let target = crate::desktop_approval::session_choice(
+                    &self.ivars().active_display.borrow(),
+                    &self.ivars().displays.borrow(),
+                    index,
+                    self.ivars().control.desktop_approval_waiting(),
+                );
                 // The selection changes once the agent confirms its stream.
                 if let Some(display_id) = target {
                     self.release_input();
@@ -169,15 +161,12 @@ impl RemoteView {
                 }
             }
             Command::Display(index) => {
-                let target = {
-                    let displays = self.ivars().displays.borrow();
-                    let active = self.ivars().active_display.borrow();
-                    active
-                        .session_displays(&displays)
-                        .get(index)
-                        .map(|display| display.id)
-                        .filter(|id| *id != active.id)
-                };
+                let target = crate::desktop_approval::display_choice(
+                    &self.ivars().active_display.borrow(),
+                    &self.ivars().displays.borrow(),
+                    index,
+                    self.ivars().control.desktop_approval_waiting(),
+                );
                 if let Some(display_id) = target {
                     self.send(SessionMessage::SelectDisplay { display_id });
                 }

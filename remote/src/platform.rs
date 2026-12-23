@@ -61,6 +61,8 @@ pub struct MaintenanceState {
     pub platform: Option<meshrmm_protocol::DevicePlatform>,
     /// The agent is typing text from the clipboard.
     pub typing: bool,
+    /// A desktop whose user has not accepted the session.
+    pub desktop_approval: Option<crate::desktop_approval::Notice>,
 }
 
 /// The message that types `text` on `display_id`, nothing for no text, or why
@@ -462,6 +464,26 @@ impl ControlSink {
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default()
+    }
+    /// What the window says about a desktop whose user has not accepted the
+    /// session, now.
+    pub fn desktop_approval_text(&self) -> Option<String> {
+        self.maintenance
+            .lock()
+            .ok()?
+            .desktop_approval
+            .as_ref()?
+            .text(std::time::Instant::now())
+    }
+    /// Whether another desktop's user is being asked, which picking the
+    /// display that is shown takes back.
+    pub fn desktop_approval_waiting(&self) -> bool {
+        self.maintenance.lock().is_ok_and(|state| {
+            state
+                .desktop_approval
+                .as_ref()
+                .is_some_and(crate::desktop_approval::Notice::waiting)
+        })
     }
     pub fn take_maintenance_error(&self) -> Option<String> {
         self.maintenance
