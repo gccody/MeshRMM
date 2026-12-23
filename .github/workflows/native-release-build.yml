@@ -67,7 +67,7 @@ jobs:
             echo "::error::Could not read previous release configuration; refusing to skip validation."
             exit 1
           fi
-      - name: Require an unpublished version no older than the latest release
+      - name: Require an unpublished version the latest release can update to
         if: steps.release.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,6 +80,8 @@ jobs:
           fi
           if latest=$(gh release view --json tagName --jq .tagName 2>/dev/null); then
             node scripts/release-config.mjs assert-not-older "$latest"
+            git show "$latest:release.json" > "$RUNNER_TEMP/published-release.json"
+            node scripts/release-config.mjs assert-key-trusted "$RUNNER_TEMP/published-release.json"
           else
             echo "No published release yet."
           fi

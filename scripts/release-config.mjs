@@ -12,13 +12,29 @@ export async function readReleaseConfig(environment = process.env) {
   if (typeof config.version !== "string" || !SEMVER.test(config.version)) {
     throw new Error("release.json version must be a semantic version");
   }
-  // Development builds embed their own key in place of the release key; see
+  // Development builds embed their own key in place of the release keys; see
   // docs/releases.md. The Rust build script honors the same variable.
-  const publicKey = environment.MESHRMM_RELEASE_PUBLIC_KEY || config.signing_public_key;
-  if (typeof publicKey !== "string" || !/^[0-9a-fA-F]{64}$/.test(publicKey)) {
-    throw new Error("the release signing public key must be 32 bytes in hexadecimal");
+  const developmentKey = environment.MESHRMM_RELEASE_PUBLIC_KEY;
+  const { publicKey, sparePublicKey } = releaseKeys(
+    developmentKey ? { signing_public_key: developmentKey } : config,
+  );
+  return { version: config.version, publicKey, sparePublicKey };
+}
+
+// The keys that Agents and viewers built with a release.json trust: the one
+// that signs releases, and the spare that can take over from it, or null.
+export function releaseKeys({ signing_public_key: signing, spare_public_key: spare }) {
+  for (const key of spare === undefined ? [signing] : [signing, spare]) {
+    if (typeof key !== "string" || !/^[0-9a-fA-F]{64}$/.test(key)) {
+      throw new Error("a release public key must be 32 bytes in hexadecimal");
+    }
   }
-  return { version: config.version, publicKey: publicKey.toLowerCase() };
+  const publicKey = signing.toLowerCase();
+  const sparePublicKey = spare?.toLowerCase() ?? null;
+  if (publicKey === sparePublicKey) {
+    throw new Error("the spare release key must differ from the signing key");
+  }
+  return { publicKey, sparePublicKey };
 }
 
 function parseVersion(value) {
@@ -70,6 +86,18 @@ export function assertNotOlder(version, published) {
   }
 }
 
+// Throws unless the builds of a release with the `previous` release.json
+// trust `publicKey`: they could not update to a release signed with it.
+export function assertKeyTrusted(publicKey, previous) {
+  const trusted = releaseKeys(previous);
+  if (publicKey !== trusted.publicKey && publicKey !== trusted.sparePublicKey) {
+    throw new Error(
+      `installed Agents and viewers of ${previous.version} don't trust signing_public_key ${publicKey}, ` +
+        "so they could not update to this release; see \"If the release key is lost or stolen\" in docs/releases.md",
+    );
+  }
+}
+
 async function main() {
   const [command, argument] = process.argv.slice(2);
   const config = await readReleaseConfig();
@@ -104,8 +132,16 @@ async function main() {
     return;
   }
 
+  if (command === "assert-key-trusted") {
+    if (!argument) throw new Error("assert-key-trusted requires the published release's release.json path");
+    const previous = JSON.parse(await readFile(resolve(process.cwd(), argument), "utf8"));
+    assertKeyTrusted(config.publicKey, previous);
+    console.log(`Agents and viewers of ${previous.version} trust this release's signing key`);
+    return;
+  }
+
   throw new Error(
-    "usage: node scripts/release-config.mjs <version|public-key|assert-newer|assert-not-older> [argument]",
+    "usage: node scripts/release-config.mjs <version|public-key|assert-newer|assert-not-older|assert-key-trusted> [argument]",
   );
 }
 

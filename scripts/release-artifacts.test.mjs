@@ -10,6 +10,7 @@ import {
   MANIFEST,
   WINDOWS_TARGETS,
   authenticodeDigest,
+  identifyKey,
   publicKeyHex,
   signedMessage,
   verifyArtifacts,
@@ -103,6 +104,25 @@ test("a signed, complete release verifies", async t => {
   assert.equal(manifest.version, version);
   assert.deepEqual(Object.keys(manifest.artifacts).sort(), Object.keys(ARTIFACTS).sort());
   await verifyArtifacts(directory, { version, publicKey });
+});
+
+test("a stored private key is known as the signing or the spare key", () => {
+  const spare = generateKeyPairSync("ed25519").privateKey;
+  const pem = spare.export({ type: "pkcs8", format: "pem" });
+  const keys = { publicKey, sparePublicKey: publicKeyHex(spare) };
+  assert.equal(identifyKey(signingKey, keys), "signing");
+  assert.equal(identifyKey(pem, keys), "spare");
+  assert.throws(() => identifyKey(pem, { publicKey, sparePublicKey: null }), /neither/);
+});
+
+test("the spare key signs nothing until it is the signing key", async t => {
+  const directory = await builds(t);
+  const spare = generateKeyPairSync("ed25519").privateKey;
+  const pem = spare.export({ type: "pkcs8", format: "pem" });
+  const sparePublicKey = publicKeyHex(spare);
+  await assert.rejects(writeArtifacts(directory, { version, publicKey, sparePublicKey, signingKey: pem }), /not the key/);
+  await writeArtifacts(directory, { version, publicKey: sparePublicKey, signingKey: pem });
+  await verifyArtifacts(directory, { version, publicKey: sparePublicKey });
 });
 
 test("a signing key must match the release key", async t => {
