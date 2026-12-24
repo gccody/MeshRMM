@@ -1787,7 +1787,7 @@ async fn job_requests(app: &App, job_id: &str) -> usize {
 
 #[tokio::test]
 async fn a_wake_job_whose_requests_cannot_be_recorded_tries_again_and_then_fails() {
-    use automation::dispatch::WAKE_RETRY_MS;
+    use automation::dispatch::START_RETRY_MS;
     for app in apps().await {
         let name = app.name;
         let mut admin = set_up(&app).await;
@@ -1874,15 +1874,15 @@ async fn a_wake_job_whose_requests_cannot_be_recorded_tries_again_and_then_fails
         refuse_wakes(&app, true).await;
         let now = now + 2 * SECOND_MS;
         automation::pass(&app.state, now).await.unwrap();
-        automation::pass(&app.state, now + WAKE_RETRY_MS - SECOND_MS)
+        automation::pass(&app.state, now + START_RETRY_MS - SECOND_MS)
             .await
             .unwrap();
         let job = common::job_with_devices(&mut admin, &job_id).await;
         assert_eq!(outcome(&job, "ASLEEP").0, "queued", "{name}: {job}");
-        automation::pass(&app.state, now + WAKE_RETRY_MS)
+        automation::pass(&app.state, now + START_RETRY_MS)
             .await
             .unwrap();
-        automation::pass(&app.state, now + WAKE_RETRY_MS + SECOND_MS)
+        automation::pass(&app.state, now + START_RETRY_MS + SECOND_MS)
             .await
             .unwrap();
         let job = common::job_with_devices(&mut admin, &job_id).await;

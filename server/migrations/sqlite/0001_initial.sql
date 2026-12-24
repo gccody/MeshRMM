@@ -1275,6 +1275,10 @@ CREATE TABLE jobs (
   expires_at INTEGER NOT NULL,
   -- Who started it: a user, or the user whose access a policy runs with.
   requested_by_user_id TEXT NOT NULL,
+  -- The API token they started it with, which must still work when a device
+  -- starts its part. Not a foreign key: a revoked token's row is gone, and
+  -- the job must know it had one.
+  api_token_id TEXT,
   -- The policy that started it, and its name then.
   policy_id TEXT,
   policy_name TEXT,
@@ -1306,6 +1310,9 @@ CREATE INDEX idx_jobs_creating ON jobs (id) WHERE creating;
 CREATE TABLE job_devices (
   job_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
   device_id TEXT NOT NULL,
+  -- The device's company when the job was made (NULL for none). The job is
+  -- for the device there: one that moves before its part starts misses it.
+  company_id TEXT,
   state TEXT NOT NULL CHECK (state IN ('queued', 'waiting', 'started', 'skipped', 'missed', 'cancelled')),
   -- Why it was skipped or missed.
   detail TEXT,

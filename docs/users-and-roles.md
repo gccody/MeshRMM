@@ -150,7 +150,14 @@ application with a custom installer (which runs as SYSTEM or root). Turning
 such a rule off is always allowed.
 
 Seeing other users' jobs, as the audit log would, needs `audit.view`, so
-limited users see their own jobs only.
+limited users see their own jobs only. Cancelling another user's job needs
+`automation.manage` besides seeing it; that permission alone shows, and
+cancels, every policy's jobs.
+
+A job waiting for an offline device doesn't outlast the access it was started
+with. Disable or delete a user, or take a permission or a company away from
+them, and what their jobs and policies haven't started yet doesn't run; nor
+does it on a device that moved to another company meanwhile ([Automation](automation.md#checked-again-before-it-runs)).
 
 ### API tokens and single sign-on
 

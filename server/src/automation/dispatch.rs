@@ -34,6 +34,13 @@
 //! announces it. Only a deleted device's parts are missed in it as in any
 //! other job ([`device_removed`], [`miss_deleted`]), as its later batches
 //! leave the device out.
+//!
+//! What was checked when a job was made is checked again as each part starts
+//! ([`authority`]): one whose starter may no longer run it on the device, or
+//! whose device changed company, is missed. A part that can't start for an
+//! error of its own, such as a value that can't be decrypted, is logged and
+//! fails, at once or after [`START_RETRY_MS`], while the pass goes on with
+//! the others.
 use std::collections::HashMap;
 
 use meshrmm_protocol_types::{
@@ -42,9 +49,13 @@ use meshrmm_protocol_types::{
 };
 use sea_query::{Cond, Expr, ExprTrait, Order, Query, UnionType};
 
-use super::jobs::{self, DeviceState, Kind, Offline, Outcome, RunTable};
+use super::{
+    authority::{self, Starter},
+    jobs::{self, DeviceState, Kind, Offline, Outcome, RunTable, TargetKind},
+};
 use crate::{
     applications::tables::ApplicationRuns,
+    custom_fields::FieldsError,
     db::{
         self, Executor,
         tables::{
@@ -532,9 +543,11 @@ struct JobRow {
     reboot_postpone_minutes: i64,
     approval_days: i64,
     security_approval_days: i64,
+    target: String,
     offline: String,
     expires_at: i64,
     requested_by_user_id: String,
+    api_token_id: Option<String>,
     policy_id: Option<String>,
     policy_name: Option<String>,
     scheduled: bool,
@@ -542,8 +555,23 @@ struct JobRow {
     created_at: i64,
 }
 
+impl JobRow {
+    fn starter(&self, kind: Kind) -> Starter<'_> {
+        Starter {
+            user_id: &self.requested_by_user_id,
+            api_token_id: self.api_token_id.as_deref(),
+            policy: self.policy_id.is_some(),
+            kind,
+            maintenance: self.maintenance_during_install,
+            // A policy's owner needs `automation.manage` instead.
+            wide: self.policy_id.is_none()
+                && TargetKind::parse(&self.target).is_none_or(TargetKind::is_wide),
+        }
+    }
+}
+
 /// The columns of [`JobRow`].
-const JOB_COLUMNS: [Jobs; 25] = [
+const JOB_COLUMNS: [Jobs; 27] = [
     Jobs::Id,
     Jobs::Kind,
     Jobs::ItemId,
@@ -561,9 +589,11 @@ const JOB_COLUMNS: [Jobs; 25] = [
     Jobs::RebootPostponeMinutes,
     Jobs::ApprovalDays,
     Jobs::SecurityApprovalDays,
+    Jobs::Target,
     Jobs::Offline,
     Jobs::ExpiresAt,
     Jobs::RequestedByUserId,
+    Jobs::ApiTokenId,
     Jobs::PolicyId,
     Jobs::PolicyName,
     Jobs::Scheduled,
@@ -881,10 +911,20 @@ pub async fn dispatch(state: &AppState, now: i64) -> anyhow::Result<bool> {
         }
         // Its counts may change below.
         state.automation.recount(&job.id);
-        if start(state, job, &row.device_id, now).await? {
-            started += 1;
-            *busy += 1;
-            *in_flight.of(class) += 1;
+        match start(state, job, &row.device_id, now).await {
+            Ok(began) => {
+                state
+                    .automation
+                    .starts_settled(&job.id, std::slice::from_ref(&row.device_id));
+                if began {
+                    started += 1;
+                    *busy += 1;
+                    *in_flight.of(class) += 1;
+                }
+            }
+            // The database is away for every part alike.
+            Err(error) if database_away(&error) => return Err(error),
+            Err(error) => start_failed(state, job, &row.device_id, &error, now).await?,
         }
     }
     // Devices that reached their limit in this pass are left out of the next
@@ -927,9 +967,60 @@ async fn wake_queued(state: &AppState, batch: u64, now: i64) -> anyhow::Result<b
     Ok(queued >= batch)
 }
 
-/// How long a wake job's devices whose wake requests can't be recorded are
-/// tried again, on each pass, before they fail.
-pub const WAKE_RETRY_MS: i64 = MINUTE_MS;
+/// Whether the error is the database not answering, rather than something
+/// wrong with what was asked of it.
+fn database_away(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<sqlx::Error>(),
+        Some(sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_))
+    )
+}
+
+/// How long queued devices whose start fails with an error, or whose wake
+/// requests can't be recorded, are tried again, on each pass, before they
+/// fail.
+pub const START_RETRY_MS: i64 = MINUTE_MS;
+const UNSTARTED: &str = "MeshRMM couldn't start it on the device; the server's log says why";
+
+/// Why a part can't start, however often it is tried.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Unstartable(String);
+
+/// Notes that the job couldn't start on the queued device. It stays queued
+/// and is tried again on the next passes, and fails once it has failed for
+/// [`START_RETRY_MS`], or at once if trying again can't help.
+async fn start_failed(
+    state: &AppState,
+    job: &JobRow,
+    device_id: &str,
+    error: &anyhow::Error,
+    now: i64,
+) -> db::Result<()> {
+    tracing::warn!(
+        job_id = job.id,
+        device_id,
+        error = format!("{error:#}"),
+        "could not start a job on a device"
+    );
+    let device = [device_id.to_owned()];
+    let detail = match error.downcast_ref::<Unstartable>() {
+        Some(Unstartable(reason)) => reason.as_str(),
+        None => {
+            let failed = state
+                .automation
+                .starts_failed(&job.id, &device, now, START_RETRY_MS);
+            if failed.is_empty() {
+                return Ok(());
+            }
+            UNSTARTED
+        }
+    };
+    fail_parts(state, job, &device, detail, now).await?;
+    state.automation.starts_settled(&job.id, &device);
+    Ok(())
+}
+
 const WAKE_UNRECORDED: &str =
     "MeshRMM couldn't record the device's wake request, so it wasn't woken";
 
@@ -937,7 +1028,7 @@ const WAKE_UNRECORDED: &str =
 /// that came online meanwhile and misses those deleted. If the wake requests
 /// can't be recorded, nothing is: the devices stay queued and are tried
 /// again on the next passes, and fail once they have failed for
-/// [`WAKE_RETRY_MS`].
+/// [`START_RETRY_MS`].
 async fn start_wakes(
     state: &AppState,
     job: &JobRow,
@@ -945,7 +1036,7 @@ async fn start_wakes(
     now: i64,
 ) -> anyhow::Result<()> {
     let Err(error) = try_wakes(state, job, devices, now).await else {
-        state.automation.wakes_settled(&job.id, devices);
+        state.automation.starts_settled(&job.id, devices);
         return Ok(());
     };
     tracing::warn!(
@@ -955,13 +1046,12 @@ async fn start_wakes(
     );
     let failed = state
         .automation
-        .wakes_failed(&job.id, devices, now, WAKE_RETRY_MS);
+        .starts_failed(&job.id, devices, now, START_RETRY_MS);
     if failed.is_empty() {
         return Ok(());
     }
-    // Started with a result of its own: it holds no wake request.
-    fail_wakes(state, job, &failed, now).await?;
-    state.automation.wakes_settled(&job.id, &failed);
+    fail_parts(state, job, &failed, WAKE_UNRECORDED, now).await?;
+    state.automation.starts_settled(&job.id, &failed);
     Ok(())
 }
 
@@ -981,8 +1071,11 @@ async fn try_wakes(
         .collect::<Vec<_>>();
     // Read before the transaction: on SQLite it holds the one writer.
     let planned = crate::wake::plan_wakes(state, &asleep).await?;
+    let starter = job.starter(Kind::Wake);
+    let reached = authority::reached(state, starter, now).await?;
     let mut claimed = Vec::new();
     let mut transaction = state.database.begin().await?;
+    let companies = authority::companies(&mut transaction, &job.id, devices).await?;
     for device_id in devices {
         let in_maintenance = job
             .scheduled
@@ -992,7 +1085,14 @@ async fn try_wakes(
                     .skip_reason(device_id, Kind::Wake, now)
             })
             .flatten();
-        let (next, detail) = if let Some(reason) = in_maintenance.as_deref() {
+        let refused = match (&reached, companies.get(device_id)) {
+            (Err(reason), _) => Some(reason.clone()),
+            (Ok(within), Some(company)) => company.refused(&starter, within),
+            (Ok(_), None) => Some(DELETED.to_owned()),
+        };
+        let (next, detail) = if let Some(reason) = refused.as_deref() {
+            (DeviceState::Missed, Some(reason))
+        } else if let Some(reason) = in_maintenance.as_deref() {
             (DeviceState::Skipped, Some(reason))
         } else if !asleep.contains(device_id) {
             (DeviceState::Skipped, Some("The device is online already"))
@@ -1041,12 +1141,13 @@ async fn try_wakes(
     Ok(())
 }
 
-/// Fails the wake job's queued devices whose wake requests couldn't be
-/// recorded for [`WAKE_RETRY_MS`].
-async fn fail_wakes(
+/// Fails the job's parts on those of `devices` still queued: they are
+/// started with a result of their own, and hold no run or wake request.
+async fn fail_parts(
     state: &AppState,
     job: &JobRow,
     devices: &[String],
+    detail: &str,
     now: i64,
 ) -> db::Result<()> {
     for chunk in devices.chunks(QUEUE_CHUNK) {
@@ -1056,7 +1157,7 @@ async fn fail_wakes(
                 &Query::update()
                     .table(JobDevices::Table)
                     .value(JobDevices::State, DeviceState::Started.as_str())
-                    .value(JobDevices::Detail, WAKE_UNRECORDED)
+                    .value(JobDevices::Detail, detail)
                     .value(JobDevices::Result, Outcome::Failed.as_str())
                     .value(JobDevices::UpdatedAt, now)
                     .and_where(Expr::col(JobDevices::JobId).eq(job.id.as_str()))
@@ -1069,17 +1170,49 @@ async fn fail_wakes(
     Ok(())
 }
 
+/// A stored job this version can't read, which nothing but an edited
+/// database makes.
+fn invalid_job() -> anyhow::Error {
+    Unstartable("The stored job is invalid".to_owned()).into()
+}
+
+/// Ends the job's part on a queued device without starting it: `next` is
+/// skipped or missed, for `reason`.
+async fn leave_out(
+    executor: &mut impl Executor,
+    job: &JobRow,
+    device_id: &str,
+    next: DeviceState,
+    reason: &str,
+    now: i64,
+) -> db::Result<()> {
+    executor
+        .execute(
+            &Query::update()
+                .table(JobDevices::Table)
+                .value(JobDevices::State, next.as_str())
+                .value(JobDevices::Detail, reason)
+                .value(JobDevices::UpdatedAt, now)
+                .and_where(Expr::col(JobDevices::JobId).eq(job.id.as_str()))
+                .and_where(Expr::col(JobDevices::DeviceId).eq(device_id))
+                .and_where(Expr::col(JobDevices::State).eq(DeviceState::Queued.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    Ok(())
+}
+
 /// Starts the job on a queued device: holds a place in its Agent's backlog,
 /// records the run or delivery and hands it to the Agent in that place. A
 /// device that went offline waits again, or is missed. One whose backlog is
 /// full is online but behind: it stays queued, with nothing written, and is
 /// tried again on the next pass. Its Agent catches up, or its socket stops
 /// taking messages and the connection ends, after which it is offline.
+/// One the job may no longer start on is missed ([`authority`]).
 /// Returns whether it started.
 async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> anyhow::Result<bool> {
     let Some(kind) = Kind::parse(&job.kind) else {
-        tracing::error!(job_id = job.id, "stored job is invalid");
-        return Ok(false);
+        return Err(invalid_job());
     };
     // A scheduled run that reaches a device in maintenance skips it: one
     // that entered maintenance since the job was planned, or a waiting
@@ -1087,20 +1220,16 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
     if job.scheduled
         && let Some(reason) = state.maintenance_windows.skip_reason(device_id, kind, now)
     {
-        state
-            .database
-            .execute(
-                &Query::update()
-                    .table(JobDevices::Table)
-                    .value(JobDevices::State, DeviceState::Skipped.as_str())
-                    .value(JobDevices::Detail, reason)
-                    .value(JobDevices::UpdatedAt, now)
-                    .and_where(Expr::col(JobDevices::JobId).eq(job.id.as_str()))
-                    .and_where(Expr::col(JobDevices::DeviceId).eq(device_id))
-                    .and_where(Expr::col(JobDevices::State).eq(DeviceState::Queued.as_str()))
-                    .to_owned(),
-            )
-            .await?;
+        let mut database = &state.database;
+        leave_out(
+            &mut database,
+            job,
+            device_id,
+            DeviceState::Skipped,
+            &reason,
+            now,
+        )
+        .await?;
         return Ok(false);
     }
     let place = match state.agents.reserve(device_id) {
@@ -1142,8 +1271,45 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
     } else {
         UpdateHolds::default()
     };
+    let starter = job.starter(kind);
+    let within = match authority::reached(state, starter, now).await? {
+        Ok(within) => within,
+        Err(reason) => {
+            let mut database = &state.database;
+            leave_out(
+                &mut database,
+                job,
+                device_id,
+                DeviceState::Missed,
+                &reason,
+                now,
+            )
+            .await?;
+            return Ok(false);
+        }
+    };
     let id = new_id();
     let mut transaction = state.database.begin().await?;
+    // Before anything is read for the device, such as its company's secrets.
+    let companies =
+        authority::companies(&mut transaction, &job.id, &[device_id.to_owned()]).await?;
+    let refused = match companies.get(device_id) {
+        Some(company) => company.refused(&starter, &within),
+        None => Some(DELETED.to_owned()),
+    };
+    if let Some(reason) = refused {
+        leave_out(
+            &mut transaction,
+            job,
+            device_id,
+            DeviceState::Missed,
+            &reason,
+            now,
+        )
+        .await?;
+        transaction.commit().await?;
+        return Ok(false);
+    }
     let command = match kind {
         Kind::Script => {
             let (Some(language), Some(body), Some(timeout_seconds), Some(run_as)) = (
@@ -1152,8 +1318,7 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                 job.timeout_seconds,
                 job.run_as.as_deref().and_then(RunAs::parse),
             ) else {
-                tracing::error!(job_id = job.id, "stored script job is invalid");
-                return Ok(false);
+                return Err(invalid_job());
             };
             let parameters = crate::script_parameters::open_job_values(
                 &state.instance_key,
@@ -1162,7 +1327,7 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
             )
             .map_err(|error| {
                 tracing::error!(job_id = job.id, %error, "a script job's parameters don't decrypt");
-                anyhow::anyhow!("could not read the job's parameters")
+                Unstartable("The script's parameters can't be decrypted".to_owned())
             })?;
             toolbox::insert_run(
                 &mut transaction,
@@ -1195,7 +1360,14 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                         device_id,
                     )
                     .await
-                    .map_err(|_| anyhow::anyhow!("could not read the device's custom fields"))?,
+                    .map_err(|error| match error {
+                        FieldsError::Unreadable(field) => {
+                            anyhow::Error::from(Unstartable(format!(
+                                "The secret custom field \u{201c}{field}\u{201d} can't be decrypted"
+                            )))
+                        }
+                        error @ FieldsError::Failed(_) => error.into(),
+                    })?,
                     parameters,
                     device: crate::script_parameters::script_device(&mut transaction, device_id)
                         .await?,
@@ -1209,8 +1381,7 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                 .as_deref()
                 .and_then(FileDeliveryDestination::parse)
             else {
-                tracing::error!(job_id = job.id, "stored file job is invalid");
-                return Ok(false);
+                return Err(invalid_job());
             };
             let file = toolbox::file_by_id(&mut transaction, &job.item_id).await?;
             toolbox::insert_delivery(
@@ -1257,8 +1428,7 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
         Kind::UpdateScan | Kind::UpdateInstall => {
             let (update_kind, install) = if kind == Kind::UpdateInstall {
                 let Some(reboot) = job.reboot.as_deref().and_then(RebootBehavior::parse) else {
-                    tracing::error!(job_id = job.id, "stored update job is invalid");
-                    return Ok(false);
+                    return Err(invalid_job());
                 };
                 (
                     UpdateKind::Install,
@@ -1317,21 +1487,15 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
                 Ok(crate::applications::JobStart::Run(command)) => command.map(|command| *command),
                 // Nothing in it is for the device: skipped, not failed.
                 Ok(crate::applications::JobStart::Skip(reason)) => {
-                    transaction
-                        .execute(
-                            &Query::update()
-                                .table(JobDevices::Table)
-                                .value(JobDevices::State, DeviceState::Skipped.as_str())
-                                .value(JobDevices::Detail, reason)
-                                .value(JobDevices::UpdatedAt, now)
-                                .and_where(Expr::col(JobDevices::JobId).eq(job.id.as_str()))
-                                .and_where(Expr::col(JobDevices::DeviceId).eq(device_id))
-                                .and_where(
-                                    Expr::col(JobDevices::State).eq(DeviceState::Queued.as_str()),
-                                )
-                                .to_owned(),
-                        )
-                        .await?;
+                    leave_out(
+                        &mut transaction,
+                        job,
+                        device_id,
+                        DeviceState::Skipped,
+                        &reason,
+                        now,
+                    )
+                    .await?;
                     transaction.commit().await?;
                     // Skipped, not started: the device is free for the next job.
                     return Ok(false);

@@ -120,28 +120,19 @@ fn reach(
     payload: &Payload,
     target: &mut Target,
 ) -> Result<CompanySet, ApiError> {
-    let needed = match payload {
-        Payload::Script { .. } => Permission::ScriptsRun,
-        Payload::File { .. } => Permission::FilesDeliver,
-        Payload::UpdateScan => Permission::UpdatesView,
-        Payload::UpdateInstall { .. } => Permission::UpdatesInstall,
-        Payload::Applications(_) => Permission::ApplicationsDeploy,
-        Payload::Wake => Permission::DevicesWake,
-    };
-    let mut within = actor.companies(needed);
-    // An install that puts its devices in maintenance needs that too.
-    if matches!(
+    let maintenance = matches!(
         payload,
         Payload::UpdateInstall {
             maintenance: true,
             ..
         }
-    ) {
-        within = within.intersection(&actor.companies(Permission::DevicesMaintenance));
-    }
-    if target.kind().is_wide() {
-        within = within.intersection(&actor.companies(Permission::JobsRunWide));
-    }
+    );
+    let within = jobs::reach(
+        &actor.access,
+        payload.kind(),
+        maintenance,
+        target.kind().is_wide(),
+    );
     if target.kind() == TargetKind::All && !within.is_all() {
         return Err(ApiError::forbidden(
             "you can run jobs on every device only with permissions for every company; choose companies, tags or devices instead",
@@ -486,7 +477,7 @@ pub async fn cancel(
     }
     if !viewer.may_cancel(&job) {
         return Err(ApiError::forbidden(
-            "only the user who started a job, or for a policy's job users who manage automation, can cancel it",
+            "only the user who started a job and users who manage automation can cancel it",
         )
         .with_code("permission_denied"));
     }

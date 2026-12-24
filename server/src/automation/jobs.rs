@@ -121,6 +121,20 @@ impl Kind {
         }
     }
 
+    /// The permission running it on a device needs.
+    pub fn permission(self) -> Permission {
+        match self {
+            Self::Script => Permission::ScriptsRun,
+            Self::File => Permission::FilesDeliver,
+            Self::UpdateScan => Permission::UpdatesView,
+            Self::UpdateInstall => Permission::UpdatesInstall,
+            Self::Wake => Permission::DevicesWake,
+            Self::AppInstall | Self::AppUpdate | Self::AppUninstall => {
+                Permission::ApplicationsDeploy
+            }
+        }
+    }
+
     /// Whether it installs, updates or uninstalls applications.
     pub fn is_application(self) -> bool {
         matches!(
@@ -128,6 +142,30 @@ impl Kind {
             Self::AppInstall | Self::AppUpdate | Self::AppUninstall
         )
     }
+}
+
+/// What a job of `kind` needs on each device: for an install that puts its
+/// devices in `maintenance` that permission too, and for a `wide` target
+/// `jobs.run_wide`.
+pub fn needed(kind: Kind, maintenance: bool, wide: bool) -> Vec<Permission> {
+    let mut needed = vec![kind.permission()];
+    if maintenance {
+        needed.push(Permission::DevicesMaintenance);
+    }
+    if wide {
+        needed.push(Permission::JobsRunWide);
+    }
+    needed
+}
+
+/// The companies whose devices `access` may run such a job on: those where
+/// it has all that the job needs.
+pub fn reach(access: &Access, kind: Kind, maintenance: bool, wide: bool) -> CompanySet {
+    needed(kind, maintenance, wide)
+        .into_iter()
+        .fold(CompanySet::All, |within, permission| {
+            within.intersection(&access.companies(permission))
+        })
 }
 
 pub use crate::targets::{MAX_CHOSEN_DEVICES, Target, TargetKind};
@@ -313,7 +351,8 @@ pub enum Outcome {
     NoResult,
     /// The device has no interpreter for the script.
     Skipped,
-    /// Offline, and the job didn't wait or it didn't connect in time.
+    /// Offline, and the job didn't wait or it didn't connect in time; or no
+    /// longer allowed when its turn came (see `authority`).
     Missed,
     Cancelled,
 }
@@ -801,10 +840,10 @@ impl Viewer {
     }
 
     /// Whether the user may cancel what the job hasn't started: the user who
-    /// started it, or for a policy's job, those who manage policies.
+    /// started it, or those who manage automation, for a policy's job and
+    /// anyone else's they see.
     pub fn may_cancel(&self, job: &Job) -> bool {
-        job.requested_by_user_id == self.user_id && job.policy_id.is_none()
-            || (self.policies && job.policy_id.is_some())
+        self.policies || (job.requested_by_user_id == self.user_id && job.policy_id.is_none())
     }
 
     fn condition(&self) -> Option<sea_query::Condition> {
@@ -919,7 +958,7 @@ pub struct Scheduled {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Created {
     pub id: String,
-    /// The devices written: those planned, less any deleted since.
+    /// The devices written: those planned, less any deleted or moved since.
     pub devices: i64,
 }
 
@@ -1209,14 +1248,26 @@ impl<'a> Columns<'a> {
 }
 
 /// Inserts those of `device_ids` that are still enrolled and not deleted
-/// into the job `job_id`, as `group` starts. The database leaves out a
-/// device deleted after planning rather than failing the job.
-fn insert_devices(job_id: &str, group: &Group, device_ids: &[String], now: i64) -> InsertStatement {
+/// into the job `job_id`, as `group` starts, with the company each is in.
+/// The database leaves out a device deleted after planning, or moved out of
+/// the companies the job is for, rather than failing the job.
+fn insert_devices(
+    job_id: &str,
+    job: &NewJob,
+    group: &Group,
+    device_ids: &[String],
+    now: i64,
+) -> InsertStatement {
+    let targeted = match &job.target {
+        Target::Companies(_) => job.target.condition(),
+        _ => None,
+    };
     Query::insert()
         .into_table(JobDevices::Table)
         .columns([
             JobDevices::JobId,
             JobDevices::DeviceId,
+            JobDevices::CompanyId,
             JobDevices::State,
             JobDevices::Detail,
             JobDevices::UpdatedAt,
@@ -1225,12 +1276,18 @@ fn insert_devices(job_id: &str, group: &Group, device_ids: &[String], now: i64) 
             Query::select()
                 .expr(Expr::val(job_id))
                 .column((Agents::Table, Agents::Id))
+                .column((Agents::Table, Agents::CompanyId))
                 .expr(Expr::val(group.state.as_str()))
                 .expr(Expr::val(group.detail.clone()))
                 .expr(Expr::val(now))
                 .from(Agents::Table)
                 .and_where(Expr::col((Agents::Table, Agents::Id)).is_in(device_ids.iter().cloned()))
                 .and_where(Expr::col((Agents::Table, Agents::DeletionRequestedAt)).is_null())
+                .and_where_option(
+                    job.within
+                        .company_condition((Agents::Table, Agents::CompanyId)),
+                )
+                .and_where_option(targeted)
                 .to_owned(),
         )
         .expect("as many values as columns")
@@ -1302,6 +1359,7 @@ pub async fn draft<'a>(
                     Jobs::Offline,
                     Jobs::ExpiresAt,
                     Jobs::RequestedByUserId,
+                    Jobs::ApiTokenId,
                     Jobs::PolicyId,
                     Jobs::PolicyName,
                     Jobs::Scheduled,
@@ -1332,6 +1390,11 @@ pub async fn draft<'a>(
                     plan.offline.as_str().into(),
                     (now + plan.wait_ms).into(),
                     job.requested_by_user_id.as_str().into(),
+                    job.actor
+                        .api_token
+                        .as_ref()
+                        .map(|token| token.id.as_str())
+                        .into(),
                     job.policy.as_ref().map(|(id, _)| id.as_str()).into(),
                     job.policy.as_ref().map(|(_, name)| name.as_str()).into(),
                     job.scheduled.is_some().into(),
@@ -1417,7 +1480,13 @@ impl Draft<'_> {
         device_ids: &[String],
     ) -> db::Result<()> {
         let written = executor
-            .execute(&insert_devices(&self.id, group, device_ids, self.now))
+            .execute(&insert_devices(
+                &self.id,
+                &self.plan.job,
+                group,
+                device_ids,
+                self.now,
+            ))
             .await?;
         *self.counts.entry(group.state).or_default() += i64::try_from(written).unwrap_or(i64::MAX);
         Ok(())

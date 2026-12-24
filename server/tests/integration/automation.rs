@@ -322,6 +322,28 @@ async fn offline_devices_are_skipped_waited_for_or_cancelled() {
             StatusCode::FORBIDDEN,
             "{name}: reading the audit log doesn't cancel others' jobs"
         );
+        // Those who manage automation stop anyone's.
+        let (mut manager, _) = user_with(
+            &app,
+            &mut admin,
+            "manager@example.com",
+            &["audit.view", "automation.manage"],
+        )
+        .await;
+        assert_eq!(
+            job(&mut manager, cancelling_id).await["can_cancel"],
+            true,
+            "{name}"
+        );
+        let others = start_job(&mut admin, body("wait")).await;
+        let stopped = manager
+            .post(
+                &format!("/v1/jobs/{}/cancel", others["id"].as_str().unwrap()),
+                json!({}),
+            )
+            .await;
+        assert_eq!(stopped.status, StatusCode::OK, "{:?}", stopped.body);
+        assert_eq!(stopped.body["counts"]["cancelled"], 1, "{name}");
         let cancelled = admin
             .post(&format!("/v1/jobs/{cancelling_id}/cancel"), json!({}))
             .await;
@@ -335,7 +357,7 @@ async fn offline_devices_are_skipped_waited_for_or_cancelled() {
         let mut connection = app.state.agents.connect(&agent.device_id);
         pass(&app, now_ms()).await;
         assert!(runs(&mut connection).is_empty(), "{name}");
-        assert_eq!(audit_events(&app, "job.cancel").await.len(), 1);
+        assert_eq!(audit_events(&app, "job.cancel").await.len(), 2);
 
         // A device deleted while a job waits for it misses it.
         drop(connection);
@@ -1801,14 +1823,30 @@ async fn fleet(app: &App, prefix: &str, count: usize) -> Vec<String> {
     ids
 }
 
+/// The ID of the user `set_up` adds.
+async fn first_user(app: &App) -> String {
+    use meshrmm_server::db::tables::Users;
+    let (id,): (String,) = app
+        .db()
+        .fetch_one(
+            &sea_query::Query::select()
+                .column(Users::Id)
+                .from(Users::Table)
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    id
+}
+
 /// An update scan on `target` that waits for offline devices.
-fn update_scan(target: automation::jobs::Target) -> automation::jobs::NewJob {
+async fn update_scan(app: &App, target: automation::jobs::Target) -> automation::jobs::NewJob {
     automation::jobs::NewJob {
         payload: automation::jobs::Payload::UpdateScan,
         target,
         offline: automation::jobs::Offline::Wait,
         wait_ms: HOUR_MS,
-        requested_by_user_id: "tester".to_owned(),
+        requested_by_user_id: first_user(app).await,
         policy: None,
         actor: meshrmm_server::audit::Actor {
             user_id: None,
@@ -1848,9 +1886,13 @@ async fn job_rows(app: &App) -> i64 {
 
 /// Plans and writes an update scan on `target`, as the website starts one.
 async fn create_job(app: &App, target: automation::jobs::Target) -> String {
-    let plan = automation::jobs::plan(&mut app.db(), &app.state.agents, update_scan(target))
-        .await
-        .unwrap();
+    let plan = automation::jobs::plan(
+        &mut app.db(),
+        &app.state.agents,
+        update_scan(app, target).await,
+    )
+    .await
+    .unwrap();
     write_job(app, &plan).await.unwrap().id
 }
 
@@ -1859,6 +1901,7 @@ async fn counts_and_the_next_batch_cost_the_same_however_large_the_job() {
     use automation::jobs::{self, Target};
     for app in apps().await {
         let name = app.name;
+        set_up(&app).await;
         let mut costs = Vec::new();
         let mut connections = Vec::new();
         for size in [20, 2_000] {
@@ -1934,6 +1977,7 @@ async fn a_large_job_s_queued_devices_do_not_starve_a_small_one() {
     use automation::jobs::Target;
     for app in apps().await {
         let name = app.name;
+        set_up(&app).await;
         let page = automation::dispatch::MIN_BATCH * 4;
         // Far more queued than a pass reads, all before the small job's.
         let mut large = fleet(&app, "LARGE", 3 * page as usize).await;
@@ -1972,13 +2016,15 @@ async fn jobs_are_planned_without_the_writer_and_written_with_inserts_alone() {
     use meshrmm_server::db::Backend;
     for app in apps().await {
         let name = app.name;
+        set_up(&app).await;
         let devices = fleet(&app, "FLEET", 1_000).await;
 
         // Planning only reads, so it goes on while another transaction holds
         // SQLite's one writer; writing the job waits for that one to end.
+        let job = update_scan(&app, Target::All).await;
         let before = app.db().counts();
         let held = app.db().begin().await.unwrap();
-        let plan = jobs::plan(&mut app.db(), &app.state.agents, update_scan(Target::All))
+        let plan = jobs::plan(&mut app.db(), &app.state.agents, job)
             .await
             .unwrap();
         let planning = app.db().counts() - before;
@@ -2018,14 +2064,11 @@ async fn jobs_are_planned_without_the_writer_and_written_with_inserts_alone() {
         assert_eq!(job.target_label, "All devices");
 
         // Chosen devices are read 500 at a time; still nothing is written.
+        let job = update_scan(&app, Target::Devices(devices)).await;
         let before = app.db().counts();
-        jobs::plan(
-            &mut app.db(),
-            &app.state.agents,
-            update_scan(Target::Devices(devices)),
-        )
-        .await
-        .unwrap();
+        jobs::plan(&mut app.db(), &app.state.agents, job)
+            .await
+            .unwrap();
         let planning = app.db().counts() - before;
         assert_eq!((planning.statements, planning.writes), (2, 0), "{name}");
         app.finish().await;
@@ -2043,16 +2086,15 @@ async fn devices_deleted_after_planning_are_left_out_of_the_job() {
         let spare = app.enroll(&mut admin, "SPARE").await;
         let connection = app.state.agents.connect(&desk.device_id);
         let chosen = |agents: &[&common::Agent]| {
-            update_scan(Target::Devices(
-                agents.iter().map(|agent| agent.device_id.clone()).collect(),
-            ))
+            let devices = agents.iter().map(|agent| agent.device_id.clone()).collect();
+            update_scan(&app, Target::Devices(devices))
         };
 
         // Three planned, one deleted before the write: the job is for two.
         let plan = jobs::plan(
             &mut app.db(),
             &app.state.agents,
-            chosen(&[&desk, &laptop, &spare]),
+            chosen(&[&desk, &laptop, &spare]).await,
         )
         .await
         .unwrap();
@@ -2091,9 +2133,13 @@ async fn devices_deleted_after_planning_are_left_out_of_the_job() {
         );
 
         // One left: the job is named after it.
-        let plan = jobs::plan(&mut app.db(), &app.state.agents, chosen(&[&desk, &laptop]))
-            .await
-            .unwrap();
+        let plan = jobs::plan(
+            &mut app.db(),
+            &app.state.agents,
+            chosen(&[&desk, &laptop]).await,
+        )
+        .await
+        .unwrap();
         mark_deleted(&app, &laptop.device_id).await;
         let created = write_job(&app, &plan).await.unwrap();
         assert_eq!(created.devices, 1, "{name}");
@@ -2104,7 +2150,7 @@ async fn devices_deleted_after_planning_are_left_out_of_the_job() {
         assert_eq!(written.target_label, "DESK", "{name}");
 
         // None left: no devices, and nothing is written.
-        let plan = jobs::plan(&mut app.db(), &app.state.agents, chosen(&[&desk]))
+        let plan = jobs::plan(&mut app.db(), &app.state.agents, chosen(&[&desk]).await)
             .await
             .unwrap();
         mark_deleted(&app, &desk.device_id).await;
@@ -2114,7 +2160,7 @@ async fn devices_deleted_after_planning_are_left_out_of_the_job() {
         assert_eq!(job_rows(&app).await, jobs_before, "{name}");
         assert_eq!(audit_events(&app, "job.start").await.len(), 2, "{name}");
         // Planned now, it fails the same way, before anything is written.
-        let error = jobs::plan(&mut app.db(), &app.state.agents, chosen(&[&desk]))
+        let error = jobs::plan(&mut app.db(), &app.state.agents, chosen(&[&desk]).await)
             .await
             .unwrap_err();
         assert_eq!(error.code(), Some("no_devices"), "{name}");
@@ -2271,6 +2317,7 @@ async fn waiting_jobs(app: &App, device_id: &str, count: usize) -> Vec<String> {
     use meshrmm_server::db::tables::{JobDevices, Jobs};
     use sea_query::Query;
     let now = now_ms();
+    let starter = first_user(app).await;
     let ids = (0..count)
         .map(|_| uuid::Uuid::new_v4().to_string())
         .collect::<Vec<_>>();
@@ -2305,7 +2352,7 @@ async fn waiting_jobs(app: &App, device_id: &str, count: usize) -> Vec<String> {
                 "1 device".into(),
                 "wait".into(),
                 (now + HOUR_MS).into(),
-                "tester".into(),
+                starter.as_str().into(),
                 now.into(),
             ]);
             devices.values_panic([
@@ -2338,6 +2385,7 @@ async fn any_number_of_jobs_is_read_a_chunk_of_ids_at_a_time() {
     const { assert!(QUEUE_CHUNK < 32_766) };
     for app in apps().await {
         let name = app.name;
+        set_up(&app).await;
         // More IDs than either database binds in one statement. Looking jobs
         // up needs only their IDs, not the jobs.
         let ids = (0..70_000).map(|n| format!("job-{n}")).collect::<Vec<_>>();
@@ -2453,6 +2501,370 @@ async fn a_connected_device_with_a_full_backlog_waits_its_turn_rather_than_being
         let running = job(&mut admin, id).await;
         assert_eq!(outcome(&running, "BUSY"), "running", "{name}");
         assert_eq!(outcome(&running, "AWAY"), "missed", "{name}");
+        app.finish().await;
+    }
+}
+
+/// Adds a company.
+async fn company(admin: &mut Browser, name: &str) -> String {
+    let created = admin.post("/v1/companies", json!({ "name": name })).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    created.body["id"].as_str().unwrap().to_owned()
+}
+
+async fn move_to(admin: &mut Browser, device_id: &str, company_id: &str) {
+    let moved = admin
+        .put(
+            &format!("/v1/agents/{device_id}/company"),
+            json!({ "company_id": company_id }),
+        )
+        .await;
+    assert!(moved.status.is_success(), "{:?}", moved.body);
+}
+
+/// Checks that the job's one device missed it, saying `why`.
+async fn assert_missed(admin: &mut Browser, id: &str, why: &str) {
+    let device = job(admin, id).await["devices"][0].clone();
+    assert_eq!(device["outcome"], "missed", "{device}");
+    assert_eq!(device["detail"], why);
+}
+
+#[tokio::test]
+async fn a_waiting_part_starts_only_while_its_starter_may_run_it_there() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let acme = company(&mut admin, "Acme").await;
+        let globex = company(&mut admin, "Globex").await;
+        let field = admin
+            .post(
+                "/v1/custom-fields",
+                json!({ "key": "license", "label": "License", "type": "secret",
+                        "applies_to": "both", "script_access": "read" }),
+            )
+            .await;
+        assert_eq!(field.status, StatusCode::CREATED, "{:?}", field.body);
+        for (company, value) in [(&acme, "acme-key"), (&globex, "globex-key")] {
+            let set = admin
+                .put(
+                    &format!("/v1/companies/{company}/custom-fields/license"),
+                    json!({ "value": value }),
+                )
+                .await;
+            assert!(set.status.is_success(), "{:?}", set.body);
+        }
+        let shared = create_script(&mut admin, "Shared", "powershell", true).await;
+        let waits = |device_id: &str| {
+            json!({
+                "script_id": shared, "run_as": "system", "target": "devices",
+                "device_ids": [device_id], "offline": "wait", "wait_hours": 24,
+            })
+        };
+        let mut devices = Vec::new();
+        for n in 0..6 {
+            let agent = app.enroll(&mut admin, &format!("DESK-{n}")).await;
+            move_to(&mut admin, &agent.device_id, &acme).await;
+            devices.push(agent.device_id);
+        }
+        let id = |started: &Value| started["id"].as_str().unwrap().to_owned();
+
+        let kept = id(&start_job(&mut admin, waits(&devices[0])).await);
+        let moved = id(&start_job(&mut admin, waits(&devices[1])).await);
+        move_to(&mut admin, &devices[1], &globex).await;
+
+        let (mut left, left_id) = user_with(&app, &mut admin, "left@example.com", RUNNER).await;
+        let disabled = id(&start_job(&mut left, waits(&devices[2])).await);
+        let off = admin
+            .patch(&format!("/v1/users/{left_id}"), json!({ "disabled": true }))
+            .await;
+        assert!(off.status.is_success(), "{:?}", off.body);
+
+        let role = common::add_role(&mut admin, "Runner", RUNNER).await;
+        let (mut demoted, _) =
+            common::add_user(&app, &mut admin, "demoted@example.com", &[&role]).await;
+        let unpermitted = id(&start_job(&mut demoted, waits(&devices[3])).await);
+        let changed = admin
+            .patch(
+                &format!("/v1/roles/{role}"),
+                json!({ "permissions": ["devices.view"] }),
+            )
+            .await;
+        assert_eq!(changed.status, StatusCode::OK, "{:?}", changed.body);
+
+        let token = admin
+            .post(
+                "/v1/api-tokens",
+                json!({ "name": "CI", "expires_in_days": 7,
+                        "permissions": ["devices.view", "scripts.run"] }),
+            )
+            .await;
+        assert_eq!(token.status, StatusCode::CREATED, "{:?}", token.body);
+        let by_token = |body: Value| {
+            axum::http::Request::builder()
+                .method(axum::http::Method::POST)
+                .uri("/v1/jobs")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", token.body["secret"].as_str().unwrap()),
+                )
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+        // Its first part starts while the token works, its second doesn't
+        // once it is revoked.
+        let allowed = app.browser().raw(by_token(waits(&devices[4]))).await;
+        assert_eq!(allowed.status, StatusCode::CREATED, "{:?}", allowed.body);
+        let mut by_the_token = app.state.agents.connect(&devices[4]);
+        pass(&app, now_ms()).await;
+        assert_eq!(runs(&mut by_the_token).len(), 1, "{name}");
+        let revoked = app.browser().raw(by_token(waits(&devices[5]))).await;
+        assert_eq!(revoked.status, StatusCode::CREATED, "{:?}", revoked.body);
+        let token_id = token.body["id"].as_str().unwrap();
+        let deleted = admin.delete(&format!("/v1/api-tokens/{token_id}")).await;
+        assert!(deleted.status.is_success(), "{:?}", deleted.body);
+
+        // They all connect.
+        let mut connection = app.state.agents.connect(&devices[0]);
+        let mut others = [1, 2, 3, 5].map(|n| app.state.agents.connect(&devices[n]));
+        pass(&app, now_ms()).await;
+        let sent = runs(&mut connection);
+        assert_eq!(sent.len(), 1, "{name}: its starter may still run it");
+        assert_eq!(sent[0].fields[0].value.as_deref(), Some("acme-key"));
+        assert_eq!(
+            job(&mut admin, &kept).await["devices"][0]["outcome"],
+            "running"
+        );
+        for other in &mut others {
+            assert!(runs(other).is_empty(), "{name}: nothing is sent");
+        }
+        assert_missed(
+            &mut admin,
+            &moved,
+            "The device changed company after the job was made",
+        )
+        .await;
+        assert_missed(
+            &mut admin,
+            &disabled,
+            "The user who started it was disabled or removed",
+        )
+        .await;
+        assert_missed(
+            &mut admin,
+            &unpermitted,
+            "The user who started it no longer has the scripts.run permission for the device",
+        )
+        .await;
+        assert_missed(
+            &mut admin,
+            &id(&revoked.body),
+            "The API token it was started with was revoked, expired or turned off",
+        )
+        .await;
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_policys_waiting_part_needs_its_owners_access_still() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "DESK").await;
+        let early = app.enroll(&mut admin, "EARLY").await;
+        let shared = create_script(&mut admin, "Ours", "powershell", true).await;
+        let permissions = ["devices.view", "scripts.run", "automation.manage"];
+        let role = common::add_role(&mut admin, "Automation", &permissions).await;
+        let (mut manager, _) =
+            common::add_user(&app, &mut admin, "manager@example.com", &[&role]).await;
+        let policy = create_policy(
+            &mut manager,
+            json!({
+                "name": "Hourly", "script_id": shared, "run_as": "system", "target": "all",
+                "trigger": "interval", "interval_minutes": 60, "offline": "wait",
+            }),
+        )
+        .await;
+        pass(&app, policy["next_run_at"].as_i64().unwrap()).await;
+        let fired = policy_jobs(&mut admin, policy["id"].as_str().unwrap()).await;
+        assert_eq!(fired[0]["counts"]["waiting"], 2, "{name}: {fired:?}");
+        let mut connection = app.state.agents.connect(&early.device_id);
+        pass(&app, now_ms()).await;
+        assert_eq!(runs(&mut connection).len(), 1, "{name}");
+        let changed = admin
+            .patch(
+                &format!("/v1/roles/{role}"),
+                json!({ "permissions": ["devices.view", "scripts.run"] }),
+            )
+            .await;
+        assert_eq!(changed.status, StatusCode::OK, "{:?}", changed.body);
+        let mut connection = app.state.agents.connect(&agent.device_id);
+        pass(&app, now_ms()).await;
+        assert!(runs(&mut connection).is_empty(), "{name}");
+        // By name, DESK is first.
+        assert_missed(
+            &mut admin,
+            fired[0]["id"].as_str().unwrap(),
+            "The user whose access the policy ran with no longer has all of the \
+             permissions it needs (automation.manage, scripts.run) in every company",
+        )
+        .await;
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn devices_that_change_company_after_planning_are_left_out_of_the_job() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let acme = company(&mut admin, "Acme").await;
+        let globex = company(&mut admin, "Globex").await;
+        let stays = app.enroll(&mut admin, "STAYS").await;
+        let leaves = app.enroll(&mut admin, "LEAVES").await;
+        for agent in [&stays, &leaves] {
+            move_to(&mut admin, &agent.device_id, &acme).await;
+        }
+        let plan = automation::jobs::plan(
+            &mut app.db(),
+            &app.state.agents,
+            update_scan(&app, automation::jobs::Target::Companies(vec![acme])).await,
+        )
+        .await
+        .unwrap();
+        move_to(&mut admin, &leaves.device_id, &globex).await;
+        let created = write_job(&app, &plan).await.unwrap();
+        assert_eq!(created.devices, 1, "{name}");
+        let written = job(&mut admin, &created.id).await;
+        assert_eq!(written["devices"][0]["device_name"], "STAYS", "{name}");
+        app.finish().await;
+    }
+}
+
+/// Makes the database refuse script runs on one device, or accept them
+/// again.
+async fn refuse_runs_on(app: &App, device_id: &str, refuse: bool) {
+    let when = format!("WHEN (NEW.device_id = '{device_id}')");
+    let statements = match (app.name, refuse) {
+        ("sqlite", true) => vec![format!(
+            "CREATE TRIGGER refuse_runs BEFORE INSERT ON script_runs {when} \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        )],
+        ("sqlite", false) => vec!["DROP TRIGGER refuse_runs".to_owned()],
+        (_, true) => vec![
+            "CREATE FUNCTION refuse_runs() RETURNS trigger LANGUAGE plpgsql \
+             AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$"
+                .to_owned(),
+            format!(
+                "CREATE TRIGGER refuse_runs BEFORE INSERT ON script_runs \
+                 FOR EACH ROW {when} EXECUTE FUNCTION refuse_runs()"
+            ),
+        ],
+        (_, false) => vec![
+            "DROP TRIGGER refuse_runs ON script_runs".to_owned(),
+            "DROP FUNCTION refuse_runs()".to_owned(),
+        ],
+    };
+    common::run_sql(app, statements).await;
+}
+
+#[tokio::test]
+async fn a_part_that_cannot_start_does_not_hold_up_the_others() {
+    use automation::dispatch::START_RETRY_MS;
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let mut devices = vec![
+            app.enroll(&mut admin, "ONE").await.device_id,
+            app.enroll(&mut admin, "TWO").await.device_id,
+        ];
+        // The order the dispatcher takes them in.
+        devices.sort();
+        let [broken, fine] = &devices[..] else {
+            unreachable!()
+        };
+        let mut broken_connection = app.state.agents.connect(broken);
+        let mut fine_connection = app.state.agents.connect(fine);
+        let script = create_script(&mut admin, "Check", "powershell", false).await;
+        let body = json!({
+            "script_id": script, "run_as": "system", "target": "devices",
+            "device_ids": devices, "offline": "skip",
+        });
+        let outcome_of = |job: &Value, device: &str| {
+            job["devices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|part| part["device_id"] == device)
+                .cloned()
+                .unwrap()
+        };
+
+        // An error that may pass: tried again for a minute, then failed.
+        refuse_runs_on(&app, broken, true).await;
+        let started = start_job(&mut admin, body.clone()).await;
+        let id = started["id"].as_str().unwrap();
+        let now = now_ms();
+        pass(&app, now).await;
+        assert_eq!(runs(&mut fine_connection).len(), 1, "{name}");
+        let shown = job(&mut admin, id).await;
+        assert_eq!(outcome_of(&shown, broken)["outcome"], "queued", "{name}");
+        assert_eq!(outcome_of(&shown, fine)["outcome"], "running", "{name}");
+        pass(&app, now + START_RETRY_MS).await;
+        let shown = job(&mut admin, id).await;
+        let failed = outcome_of(&shown, broken);
+        assert_eq!(failed["outcome"], "failed", "{name}");
+        assert!(
+            failed["detail"]
+                .as_str()
+                .unwrap()
+                .contains("couldn't start"),
+            "{failed}"
+        );
+        refuse_runs_on(&app, broken, false).await;
+        assert!(runs(&mut broken_connection).is_empty(), "{name}");
+
+        // A secret that doesn't open never will: failed at once.
+        let field = admin
+            .post(
+                "/v1/custom-fields",
+                json!({ "key": "token", "label": "Token", "type": "secret",
+                        "applies_to": "devices", "script_access": "read" }),
+            )
+            .await;
+        assert_eq!(field.status, StatusCode::CREATED, "{:?}", field.body);
+        let set = admin
+            .put(
+                &format!("/v1/agents/{broken}/custom-fields/token"),
+                json!({ "value": "s3cret" }),
+            )
+            .await;
+        assert!(set.status.is_success(), "{:?}", set.body);
+        app.db()
+            .execute(
+                &sea_query::Query::update()
+                    .table(meshrmm_server::db::tables::FieldValues::DeviceTable)
+                    .value(
+                        meshrmm_server::db::tables::FieldValues::ValueEncrypted,
+                        vec![0u8; 40],
+                    )
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let started = start_job(&mut admin, body).await;
+        let id = started["id"].as_str().unwrap();
+        pass(&app, now_ms()).await;
+        assert_eq!(runs(&mut fine_connection).len(), 1, "{name}");
+        assert!(runs(&mut broken_connection).is_empty(), "{name}");
+        let shown = job(&mut admin, id).await;
+        let failed = outcome_of(&shown, broken);
+        assert_eq!(failed["outcome"], "failed", "{name}");
+        assert_eq!(
+            failed["detail"],
+            "The secret custom field \u{201c}Token\u{201d} can't be decrypted"
+        );
         app.finish().await;
     }
 }
