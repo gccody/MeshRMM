@@ -5,6 +5,7 @@ use sea_query::{Expr, ExprTrait, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::TokenAttempt;
 use crate::{
     audit::{self, Actor, Target},
     auth::limits::ip_key,
@@ -179,12 +180,11 @@ async fn find(executor: &mut impl Executor, token: &str) -> Result<(ResetRow, Us
 /// `POST /v1/auth/password-reset/lookup`: whose password a link resets.
 pub async fn lookup(
     State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
+    attempt: TokenAttempt,
     JsonBody(request): JsonBody<ResetToken>,
 ) -> Result<Json<ResetDetails>, ApiError> {
-    super::limit_token_attempts(&state, ip)?;
     let (reset, user) = find(&mut &state.database, &request.token).await?;
-    super::token_accepted(&state, ip);
+    attempt.accepted(&state);
     Ok(Json(ResetDetails {
         email: user.email,
         expires_at: reset.expires_at,
@@ -203,15 +203,16 @@ pub struct ResetCompletion {
 /// included.
 pub async fn complete(
     State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
+    attempt: TokenAttempt,
     JsonBody(request): JsonBody<ResetCompletion>,
 ) -> Result<StatusCode, ApiError> {
+    let ip = attempt.ip;
+    // The token is checked first, so that guessing is limited before the
+    // costly hash, and a refused password doesn't count as a guess.
+    find(&mut &state.database, &request.token).await?;
+    attempt.accepted(&state);
     let settings = settings::load(&mut &state.database).await?;
     password::check_policy(&request.password, settings.password_min_length)?;
-    // The token is checked before the costly hash, so guessing is limited.
-    super::limit_token_attempts(&state, ip)?;
-    find(&mut &state.database, &request.token).await?;
-    super::token_accepted(&state, ip);
     let hash = password::hash(&request.password).await?;
     let mut transaction = state.database.begin().await?;
     let (reset, user) = find(&mut transaction, &request.token).await?;

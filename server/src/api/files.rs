@@ -799,11 +799,13 @@ pub async fn agent_connect(
         .ok_or_else(|| {
             ApiError::not_found("the transfer has ended").with_code("transfer_not_found")
         })?;
-    Ok(upgrade
-        .max_message_size(MAX_FILE_STREAM_MESSAGE_BYTES + 1024)
-        .on_upgrade(move |socket| async move {
-            // The request may have given up waiting; dropping the socket
-            // tells the Agent.
-            let _ = waiting.send(socket);
-        }))
+    Ok(
+        super::limit_messages(upgrade, MAX_FILE_STREAM_MESSAGE_BYTES + 1024).on_upgrade(
+            move |socket| async move {
+                // The request may have given up waiting; dropping the socket
+                // tells the Agent.
+                let _ = waiting.send(socket);
+            },
+        ),
+    )
 }

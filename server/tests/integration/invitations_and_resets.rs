@@ -630,3 +630,68 @@ async fn only_wrong_link_tokens_count_against_the_limit() {
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
     app.finish().await;
 }
+/// Anyone can send to the routes for one-time links, so an attempt counts
+/// before its body is read, and a body can't be large.
+#[tokio::test]
+async fn attempts_count_before_the_body_is_read() {
+    let app = App::sqlite().await;
+    let mut admin = common::set_up(&app).await;
+    let send = async |path: &str, body: String| {
+        let mut browser = app.browser();
+        let request = browser
+            .request(axum::http::Method::POST, path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        browser.raw(request).await
+    };
+    let large = json!({ "email": "x".repeat(70 * 1024), "password": "x" }).to_string();
+    for path in [
+        "/v1/auth/sign-in",
+        "/v1/auth/password-reset",
+        "/v1/auth/password-reset/complete",
+        "/v1/auth/invitation/accept",
+        "/v1/agent-installers/redeem",
+        "/v1/setup",
+    ] {
+        let refused = send(path, large.clone()).await;
+        assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+    }
+
+    let mut limited = 0;
+    for _ in 0..40 {
+        let answer = send("/v1/auth/invitation", "not JSON".into()).await;
+        if answer.status == StatusCode::TOO_MANY_REQUESTS {
+            limited += 1;
+        }
+    }
+    assert!(limited >= 10, "{limited} of 40 were refused");
+    // Only those routes are held back.
+    assert_eq!(admin.get("/v1/account").await.status, StatusCode::OK);
+    app.finish().await;
+}
+
+/// The password isn't a guess at the link.
+#[tokio::test]
+async fn a_refused_password_doesnt_count_as_a_wrong_link() {
+    let app = App::sqlite().await;
+    let mut admin = common::set_up(&app).await;
+    let invited = admin
+        .post(
+            "/v1/invitations",
+            json!({ "email": "tess@example.com", "role_ids": [] }),
+        )
+        .await;
+    let token = common::link_token(invited.body["link"].as_str().unwrap());
+    let mut tess = app.browser();
+    for attempt in 0..40 {
+        let weak = tess
+            .post(
+                "/v1/auth/invitation/accept",
+                json!({ "token": token, "display_name": "Tess", "password": "short" }),
+            )
+            .await;
+        assert_eq!(weak.code(), "weak_password", "attempt {attempt}");
+    }
+    app.finish().await;
+}

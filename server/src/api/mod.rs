@@ -54,8 +54,8 @@ mod wake;
 
 use axum::{
     Json, Router,
-    extract::State,
-    http::{HeaderValue, Method, StatusCode, header},
+    extract::{DefaultBodyLimit, FromRequestParts, State, WebSocketUpgrade},
+    http::{HeaderValue, Method, StatusCode, header, request::Parts},
     middleware,
     response::{IntoResponse, Response},
     routing::{MethodRouter, delete, get, patch, post, put},
@@ -67,11 +67,16 @@ pub use self::deployment_tokens::EXPIRED_RETENTION_MS as DEPLOYMENT_TOKEN_RETENT
 pub use self::password_resets::create_reset;
 pub(crate) use self::users::ensure_administrator_remains;
 use crate::{
-    auth::{Authorized, password, session::api_token_not_allowed},
-    http::{ApiError, AppState, csrf},
+    auth::{Authorized, limits::ip_key, password, session::api_token_not_allowed},
+    http::{ApiError, AppState, client_ip::ClientIp, csrf},
     rbac::{Permissions, Role},
     users::User,
 };
+
+/// The largest body on the routes anyone may call without an account. They
+/// take a few short fields, or a passkey's answer of a few kilobytes, so
+/// strangers can't make the server buffer more.
+const MAX_PUBLIC_BODY_BYTES: usize = 64 * 1024;
 
 pub fn router(state: AppState) -> Router<AppState> {
     // What these routes change can end sessions or take permissions away, so
@@ -128,6 +133,7 @@ fn sign_in_routes() -> Router<AppState> {
             "/auth/password-reset/complete",
             post(password_resets::complete),
         )
+        .layer(DefaultBodyLimit::max(MAX_PUBLIC_BODY_BYTES))
 }
 
 /// What anyone may ask before signing in, which changes no one's access.
@@ -141,6 +147,7 @@ fn public_auth_routes() -> Router<AppState> {
         .route("/auth/invitation", post(invitations::lookup))
         .route("/auth/password-reset", post(password_resets::request))
         .route("/auth/password-reset/lookup", post(password_resets::lookup))
+        .layer(DefaultBodyLimit::max(MAX_PUBLIC_BODY_BYTES))
 }
 
 fn account_routes() -> Router<AppState> {
@@ -288,7 +295,10 @@ fn administration_routes() -> Router<AppState> {
 fn device_routes() -> Router<AppState> {
     Router::new()
         .route("/agent-installers", post(enrollment::create))
-        .route("/agent-installers/redeem", post(enrollment::redeem))
+        .route(
+            "/agent-installers/redeem",
+            post(enrollment::redeem).layer(DefaultBodyLimit::max(MAX_PUBLIC_BODY_BYTES)),
+        )
         // A deployment token enrolls devices until it expires, so only the
         // website makes and revokes them; tokens may read the list, which
         // holds no secrets.
@@ -606,7 +616,10 @@ fn quick_support_routes() -> Router<AppState> {
             "/quick-support",
             get(quick_support::list).post(quick_support::create),
         )
-        .route("/quick-support/join", post(quick_support::join))
+        .route(
+            "/quick-support/join",
+            post(quick_support::join).layer(DefaultBodyLimit::max(MAX_PUBLIC_BODY_BYTES)),
+        )
         .route("/quick-support/{id}", delete(quick_support::end))
         .route("/quick-support/{id}/handoff", post(quick_support::handoff))
         .route(
@@ -965,24 +978,44 @@ async fn second_factor_removed(
     Ok(())
 }
 
-/// Counts a try at a one-time link token from `ip`. Hand it back with
-/// [`token_accepted`] once the token turns out to be valid.
-fn limit_token_attempts(state: &AppState, ip: std::net::IpAddr) -> Result<(), ApiError> {
-    state
-        .auth
-        .token_attempts
-        .hit(&crate::auth::limits::ip_key(ip))
-        .map_err(ApiError::rate_limited)
+/// Counts a try at a one-time link token from the client's address. It is
+/// counted before the body is read, so an address over the limit can't make
+/// the server read and parse one. Call [`TokenAttempt::accepted`] once the
+/// token turns out to be valid.
+pub struct TokenAttempt {
+    ip: std::net::IpAddr,
 }
 
-/// A valid one-time link token isn't a guess: only wrong ones count, so
-/// people opening their links from one office address don't use the limit
-/// up.
-fn token_accepted(state: &AppState, ip: std::net::IpAddr) {
-    state
-        .auth
-        .token_attempts
-        .refund(&crate::auth::limits::ip_key(ip));
+impl FromRequestParts<AppState> for TokenAttempt {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let ClientIp(ip) = ClientIp::from_request_parts(parts, state)
+            .await
+            .unwrap_or_else(|never| match never {});
+        state
+            .auth
+            .token_attempts
+            .hit(&ip_key(ip))
+            .map_err(ApiError::rate_limited)?;
+        Ok(Self { ip })
+    }
+}
+
+impl TokenAttempt {
+    /// A valid one-time link token isn't a guess: only wrong ones count, so
+    /// people opening their links from one office address don't use the limit
+    /// up.
+    fn accepted(&self, state: &AppState) {
+        state.auth.token_attempts.refund(&ip_key(self.ip));
+    }
+}
+
+/// Limits a socket's messages to `max` bytes. The frame limit has to be set
+/// too: a frame is read whole before it counts towards its message, and the
+/// default lets one be 16 MiB.
+fn limit_messages(upgrade: WebSocketUpgrade, max: usize) -> WebSocketUpgrade {
+    upgrade.max_message_size(max).max_frame_size(max)
 }
 
 /// Users may only grant what they hold: a role, or a set of permissions,

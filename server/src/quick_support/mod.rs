@@ -368,30 +368,37 @@ fn guest_actor(ip: Option<IpAddr>) -> Actor {
     }
 }
 
-/// Trades a code for its support session. Anyone on the internet may try, so
-/// every wrong code counts against its address and against everyone, and gets
-/// the same answer whatever was wrong with it.
+/// Checks a code's form and counts the attempt against its address, before
+/// the request's body is read. Returns the code's digits, for [`join`].
+pub async fn begin_join(state: &AppState, ip: IpAddr, code: &str) -> Result<String, ApiError> {
+    ensure_enabled(state).await?;
+    let code = quick_support_code(code).ok_or_else(|| {
+        ApiError::bad_request(format!("a code has {QUICK_SUPPORT_CODE_DIGITS} digits"))
+    })?;
+    // Counted before the code is looked up, so parallel guesses can't all
+    // pass before one is counted. A right code hands its attempt back.
+    state
+        .quick_support
+        .by_address
+        .hit(&ip_key(ip))
+        .map_err(ApiError::rate_limited)?;
+    Ok(code)
+}
+
+/// Trades a code [`begin_join`] let through for its support session. Anyone
+/// on the internet may try, so every wrong code counts against its address
+/// and against everyone, and gets the same answer whatever was wrong with it.
 pub async fn join(
     state: &AppState,
     ip: IpAddr,
     code: &str,
     request: JoinQuickSupport,
 ) -> Result<JoinedQuickSupport, ApiError> {
-    ensure_enabled(state).await?;
-    let code = quick_support_code(code).ok_or_else(|| {
-        ApiError::bad_request(format!("a code has {QUICK_SUPPORT_CODE_DIGITS} digits"))
-    })?;
     if !enrollment::PLATFORMS.contains(&request.platform.as_str()) {
         return Err(ApiError::bad_request("unknown platform"));
     }
     let engine = &state.quick_support;
     let address = ip_key(ip);
-    // Counted before the code is looked up, so parallel guesses can't all
-    // pass before one is counted. A right code hands its attempt back.
-    engine
-        .by_address
-        .hit(&address)
-        .map_err(ApiError::rate_limited)?;
     if let Err(seconds) = engine.overall.hit(EVERYONE) {
         tracing::warn!("too many wrong Quick Support codes; refusing codes for a while");
         return Err(ApiError::rate_limited(seconds));
@@ -420,7 +427,7 @@ pub async fn join(
                 .value(QuickSupportSessions::UserName, user_name.as_str())
                 .value(QuickSupportSessions::System, system.as_str())
                 .value(QuickSupportSessions::Ip, ip.to_string())
-                .and_where(Expr::col(QuickSupportSessions::CodeHash).eq(token_hash(&code)))
+                .and_where(Expr::col(QuickSupportSessions::CodeHash).eq(token_hash(code)))
                 .and_where(Expr::col(QuickSupportSessions::ExpiresAt).gt(now))
                 .to_owned(),
         )

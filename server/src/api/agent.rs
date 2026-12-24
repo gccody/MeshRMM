@@ -171,8 +171,7 @@ pub async fn connect(
     if let Some(version) = &query.version {
         super::agent_rollout::report_version(&state, &agent.device_id, version).await?;
     }
-    Ok(upgrade
-        .max_message_size(MAX_CONTROL_MESSAGE_BYTES)
+    Ok(super::limit_messages(upgrade, MAX_CONTROL_MESSAGE_BYTES)
         .read_buffer_size(CONTROL_READ_BUFFER_BYTES)
         .on_upgrade(move |socket| {
             coordinator::serve(state, agent.device_id, agent.deletion_requested, ip, socket)

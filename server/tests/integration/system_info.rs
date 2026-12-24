@@ -1051,8 +1051,13 @@ async fn the_control_connection_refuses_a_message_above_its_limit() {
         };
         assert_eq!(&pong[..], b"up");
 
-        common::send_text(&mut control, &padded(limit + 1)).await;
-        // It ends, after any messages the server sent before.
+        // The server refuses it at its frame's header, so the connection may
+        // end while this is still sending. It ends, after any messages the
+        // server sent before.
+        {
+            use futures_util::SinkExt;
+            let _ = control.send(padded(limit + 1).into()).await;
+        }
         while let common::Received::Json(_) = receive_any(&mut control).await {}
         app.finish().await;
     }

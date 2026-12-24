@@ -169,8 +169,7 @@ pub async fn connect(
             &requested.device_id,
         )
         .await?;
-    Ok(upgrade
-        .max_message_size(MAX_SOCKET_MESSAGE_BYTES)
+    Ok(super::limit_messages(upgrade, MAX_SOCKET_MESSAGE_BYTES)
         .on_upgrade(move |socket| relay::serve(state, claim, requested, agent, credential, socket)))
 }
 
@@ -190,11 +189,13 @@ pub async fn agent_connect(
         .ok_or_else(|| {
             ApiError::not_found("the terminal has ended").with_code("terminal_not_found")
         })?;
-    Ok(upgrade
-        .max_message_size(MAX_SOCKET_MESSAGE_BYTES)
-        .on_upgrade(move |socket| async move {
-            // The browser's task may have given up waiting; dropping the
-            // socket tells the Agent.
-            let _ = waiting.send(socket);
-        }))
+    Ok(
+        super::limit_messages(upgrade, MAX_SOCKET_MESSAGE_BYTES).on_upgrade(
+            move |socket| async move {
+                // The browser's task may have given up waiting; dropping the
+                // socket tells the Agent.
+                let _ = waiting.send(socket);
+            },
+        ),
+    )
 }

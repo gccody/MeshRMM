@@ -184,7 +184,10 @@ proxy, set `http.trusted_proxies` so the server sees clients' addresses
 rather than the proxy's (`tls.trusted_proxies`, see
 [self-hosting](self-hosting.md#behind-a-reverse-proxy-proxy)). A revoked
 token counts, as the server no longer knows it; an expired one, a disabled
-user's, or any token while tokens are turned off doesn't.
+user's, or any token while tokens are turned off doesn't. One-time tokens
+(invitation, password reset and setup links, installer authorizations) and
+Quick Support codes are counted before the request's body is read, and the
+routes that need no sign-in refuse a body over 64 KiB (`413`).
 
 ## Lists
 

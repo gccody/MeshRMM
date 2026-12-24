@@ -241,9 +241,8 @@ pub async fn signal(
         Err(Refusal::Gone) => return Err(ended()),
     }
     let token = token.to_owned();
-    Ok(upgrade
+    Ok(super::limit_messages(upgrade, MAX_SIGNAL_BYTES * 2)
         .protocols([SIGNAL_PROTOCOL])
-        .max_message_size(MAX_SIGNAL_BYTES * 2)
         .on_upgrade(move |socket| sessions::serve_peer(socket, handle, role, token)))
 }
 
@@ -276,9 +275,7 @@ pub async fn relay(
             )
             .with_code("relay_unavailable")
         })?;
-    Ok(upgrade
-        .max_message_size(turn::MAX_DATAGRAM)
-        .max_frame_size(turn::MAX_DATAGRAM)
+    Ok(super::limit_messages(upgrade, turn::MAX_DATAGRAM)
         .on_upgrade(move |socket| state.turn.serve_tunnel(socket, tunnel)))
 }
 
