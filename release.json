@@ -1,4 +1,5 @@
 {
-  "version": "0.8.0",
-  "signing_public_key": "94d87ebff16c65b9c89fd143596e329f90080f8463dafbf1e9b9f1bd6ed98af3"
+  "version": "0.8.1",
+  "signing_public_key": "94d87ebff16c65b9c89fd143596e329f90080f8463dafbf1e9b9f1bd6ed98af3",
+  "spare_public_key": "f3498adbc3872ab21a59e2fec5512cfefb1e9da37fc86a63c35bb5358e10ab88"
 }
