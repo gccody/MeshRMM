@@ -30,7 +30,8 @@ this one; read the [threat model](#threat-model) first.
 
 Either side ends it at any time: the technician with **End session**, the
 person with **End support session** or by closing the window. It also ends after
-8 hours, after 15 minutes without a technician connected, and when the
+8 hours, after 15 minutes without a technician connected (their viewer
+closed, lost its connection or never opened), and when the
 program has been gone for 2 minutes. While a technician is connected, the
 program's window and the [session banner](remote-sessions.md#what-the-user-sees)
 say so, whatever the server's setting for the banner. On Linux the banner is a

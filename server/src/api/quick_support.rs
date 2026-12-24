@@ -354,5 +354,5 @@ pub async fn connect(
     let support = quick_support::authenticate(&state, &id, bearer_token(&headers)).await?;
     Ok(upgrade
         .max_message_size(MAX_GUEST_MESSAGE_BYTES)
-        .on_upgrade(move |socket| quick_support::serve(state, support, ip, socket)))
+        .on_upgrade(move |socket| quick_support::serve(state, support.id, ip, socket)))
 }

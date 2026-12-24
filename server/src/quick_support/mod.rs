@@ -25,7 +25,7 @@ use meshrmm_protocol_types::{
     JoinQuickSupport, JoinedQuickSupport, MAX_GUEST_TEXT_CHARS, QUICK_SUPPORT_CODE_DIGITS,
     QuickSupportCommand, QuickSupportEvent, QuickSupportInvitation, quick_support_code,
 };
-use sea_query::{Expr, ExprTrait, OnConflict, Query};
+use sea_query::{Expr, ExprTrait, LockType, OnConflict, Query};
 use serde_json::json;
 
 pub use self::guests::{Guests, Place};
@@ -39,7 +39,7 @@ use crate::{
     },
     db::{
         self, Executor,
-        tables::{Companies, QuickSupportSessions},
+        tables::{Companies, QuickSupportSessions, Users},
     },
     http::{ApiError, AppState},
     rbac::Permission,
@@ -58,7 +58,7 @@ pub const CODE_TTL_MS: i64 = 15 * MINUTE_MS;
 pub const MAX_DURATION_MS: i64 = 8 * HOUR_MS;
 /// The codes one technician may have waiting at once. Every code that waits
 /// makes a guess likelier to be right.
-pub const MAX_WAITING_PER_USER: usize = 10;
+pub const MAX_WAITING_PER_USER: i64 = 10;
 /// A guest that has been gone this long isn't coming back.
 const GUEST_GONE: Duration = Duration::from_secs(2 * 60);
 /// A guest no technician is connected to is let go after this long.
@@ -239,15 +239,29 @@ pub async fn create(
 ) -> Result<Created, ApiError> {
     let mut transaction = state.database.begin().await?;
     let now = now_ms();
-    let waiting = all(&mut transaction)
-        .await?
-        .iter()
-        .filter(|support| {
-            support.created_by_user_id == user_id
-                && support.joined_at.is_none()
-                && support.expires_at > now
-        })
-        .count();
+    // Locked, so two codes made at once can't both count without the other
+    // and take the last place.
+    let _: Option<(String,)> = transaction
+        .fetch_optional(
+            &Query::select()
+                .column(Users::Id)
+                .from(Users::Table)
+                .and_where(Expr::col(Users::Id).eq(user_id))
+                .lock(LockType::Update)
+                .to_owned(),
+        )
+        .await?;
+    let (waiting,): (i64,) = transaction
+        .fetch_one(
+            &Query::select()
+                .expr(Expr::col(QuickSupportSessions::Id).count())
+                .from(QuickSupportSessions::Table)
+                .and_where(Expr::col(QuickSupportSessions::CreatedByUserId).eq(user_id))
+                .and_where(Expr::col(QuickSupportSessions::JoinedAt).is_null())
+                .and_where(Expr::col(QuickSupportSessions::ExpiresAt).gt(now))
+                .to_owned(),
+        )
+        .await?;
     if waiting >= MAX_WAITING_PER_USER {
         return Err(ApiError::conflict(format!(
             "you already have {MAX_WAITING_PER_USER} codes waiting; end one first"
@@ -496,13 +510,24 @@ pub async fn authenticate(
 
 /// Serves a guest's connection until it closes, a newer one replaces it or
 /// the support session ends.
-pub async fn serve(state: AppState, support: Support, ip: IpAddr, mut socket: WebSocket) {
-    let id = support.id;
+pub async fn serve(state: AppState, id: String, ip: IpAddr, mut socket: WebSocket) {
     let mut connection = state.quick_support.guests.connect(&id);
-    // The support session may have ended between the check and now, in which
-    // case nothing would tell this connection.
-    if !matches!(joined(&mut &state.database, &id).await, Ok(Some(_))) {
-        state.quick_support.guests.end(&id, reason::REMOVED);
+    // The support session may have ended or changed between the check and
+    // now, in which case nothing would tell this connection.
+    let support = match joined(&mut &state.database, &id).await {
+        Ok(support) => support,
+        // The guest connects again, and keeps its support session.
+        Err(error) => {
+            tracing::warn!(quick_support_id = id, %error, "could not check a guest's support session");
+            send(&mut socket, close_frame(1011, "try again")).await;
+            return;
+        }
+    };
+    let enrollment = support
+        .as_ref()
+        .and_then(|support| support.enrollment.as_deref());
+    if support.is_none() {
+        connection.end(reason::REMOVED);
     }
     let mut last_session = state.sessions.replay(&state, &Remote::guest(&id)).await;
     if let Some(request) = last_session.clone() {
@@ -512,7 +537,7 @@ pub async fn serve(state: AppState, support: Support, ip: IpAddr, mut socket: We
         }
     }
     // What was said last may have been lost with the guest's last connection.
-    let repeated = match support.enrollment.as_deref() {
+    let repeated = match enrollment {
         Some("offered") => Some(QuickSupportCommand::OfferEnrollment),
         Some("accepted") => match reopen_enrollment(&state, &id).await {
             Ok(()) => Some(enrollment_lost()),
@@ -535,7 +560,7 @@ pub async fn serve(state: AppState, support: Support, ip: IpAddr, mut socket: We
     let mut last_heard = Instant::now();
     loop {
         tokio::select! {
-            command = connection.commands.recv() => {
+            command = connection.next_command() => {
                 let Some(command) = command else {
                     send(&mut socket, close_frame(4000, "superseded guest connection")).await;
                     break;
@@ -707,7 +732,14 @@ pub async fn offer_enrollment(
     )
     .await?;
     transaction.commit().await?;
-    if place.send(QuickSupportCommand::OfferEnrollment) {
+    // A connection that replaced the one the place was held on may not have
+    // been greeted with the offer. One that was ignores it the second time.
+    if place.send(QuickSupportCommand::OfferEnrollment)
+        || state
+            .quick_support
+            .guests
+            .send(&support.id, QuickSupportCommand::OfferEnrollment)
+    {
         Ok(())
     } else {
         Err(guest_offline())
@@ -864,6 +896,7 @@ async fn overdue(
     state: &AppState,
     support: &Support,
     enabled: bool,
+    now: Instant,
 ) -> Result<Option<&'static str>, ApiError> {
     if !enabled {
         return Ok(Some(reason::DISABLED));
@@ -881,15 +914,20 @@ async fn overdue(
     if support.joined_at.is_none() {
         return Ok(None);
     }
-    let in_session = state
+    // A remote session goes on for a while without its viewer, but then no
+    // technician is there.
+    let in_session = match state
         .sessions
         .with(state, &Remote::guest(&support.id))
         .await?
-        .is_some();
+    {
+        Some(session) => session.handle.viewer_connected().await,
+        None => false,
+    };
     let idle = state
         .quick_support
         .guests
-        .idle(&support.id, in_session, Instant::now());
+        .idle(&support.id, in_session, now);
     if idle.offline >= GUEST_GONE {
         return Ok(Some(if support.enrollment.as_deref() == Some("accepted") {
             reason::ENROLLED
@@ -900,8 +938,8 @@ async fn overdue(
     Ok((idle.unused >= UNUSED).then_some(reason::UNUSED))
 }
 
-/// Ends the support sessions that must end now.
-pub async fn sweep(state: &AppState) -> Result<(), ApiError> {
+/// Ends the support sessions that must end at `now`.
+pub async fn sweep(state: &AppState, now: Instant) -> Result<(), ApiError> {
     let open = all(&mut &state.database).await?;
     let enabled = state.settings.get(&state.database).await?.quick_support;
     let server = Actor {
@@ -911,7 +949,7 @@ pub async fn sweep(state: &AppState) -> Result<(), ApiError> {
         api_token: None,
     };
     for support in &open {
-        if let Some(reason) = overdue(state, support, enabled).await? {
+        if let Some(reason) = overdue(state, support, enabled, now).await? {
             end(state, &support.id, &server, reason).await?;
         }
     }
@@ -939,7 +977,7 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
                 _ = interval.tick() => {}
                 Ok(()) = access.changed() => {}
             }
-            if let Err(error) = sweep(&state).await {
+            if let Err(error) = sweep(&state, Instant::now()).await {
                 tracing::warn!(error = error.message(), "could not check support sessions");
             }
         }
