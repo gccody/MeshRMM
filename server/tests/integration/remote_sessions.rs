@@ -1069,38 +1069,56 @@ async fn pass(time: Duration) {
     tokio::time::resume();
 }
 
-#[tokio::test]
-async fn a_running_session_is_checked_without_a_signal() {
+/// Runs on a runtime for each database: time let pass stays passed for the
+/// rest of a runtime, and would make the next database's Agent look silent.
+#[test]
+fn a_running_session_is_checked_without_a_signal() {
+    for name in ["sqlite", "postgres"] {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for app in apps().await {
+                if app.name == name {
+                    running_session_is_checked(app).await;
+                } else {
+                    app.finish().await;
+                }
+            }
+        });
+    }
+}
+
+async fn running_session_is_checked(app: App) {
     use meshrmm_server::auth::accounts::ACCESS_RECHECK;
 
-    for app in apps().await {
-        let name = app.name;
-        let server = app.serve().await;
-        let mut admin = set_up(&app).await;
-        let agent = app.enroll(&mut admin, "Desk").await;
-        let mut control = agent.connect(&server).await.unwrap();
-        let live = start(&app, &mut admin, &agent, &mut control).await;
-        let remove = |when: &str| {
-            format!(
-                "UPDATE agents SET deletion_requested_at = {when} WHERE id = '{}'",
-                agent.device_id
-            )
-        };
+    let name = app.name;
+    let server = app.serve().await;
+    let mut admin = set_up(&app).await;
+    let agent = app.enroll(&mut admin, "Desk").await;
+    let mut control = agent.connect(&server).await.unwrap();
+    let live = start(&app, &mut admin, &agent, &mut control).await;
+    let remove = |when: &str| {
+        format!(
+            "UPDATE agents SET deletion_requested_at = {when} WHERE id = '{}'",
+            agent.device_id
+        )
+    };
 
-        // A database that doesn't answer a routine check ends nothing.
-        common::hide_table(&app, "agents", true).await;
-        pass(ACCESS_RECHECK).await;
-        quiet(&mut control, Duration::from_millis(300)).await;
-        common::hide_table(&app, "agents", false).await;
-        pass(ACCESS_RECHECK).await;
-        quiet(&mut control, Duration::from_millis(300)).await;
+    // A database that doesn't answer a routine check ends nothing.
+    common::hide_table(&app, "agents", true).await;
+    pass(ACCESS_RECHECK).await;
+    quiet(&mut control, Duration::from_millis(300)).await;
+    common::hide_table(&app, "agents", false).await;
+    pass(ACCESS_RECHECK).await;
+    quiet(&mut control, Duration::from_millis(300)).await;
 
-        // A change behind the server's back does.
-        common::run_sql(&app, vec![remove("1")]).await;
-        pass(ACCESS_RECHECK).await;
-        assert_eq!(receive_json(&mut control).await, live.ended(), "{name}");
-        app.finish().await;
-    }
+    // A change behind the server's back does.
+    common::run_sql(&app, vec![remove("1")]).await;
+    pass(ACCESS_RECHECK).await;
+    assert_eq!(receive_json(&mut control).await, live.ended(), "{name}");
+    app.finish().await;
 }
 
 #[tokio::test]
