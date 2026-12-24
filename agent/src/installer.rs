@@ -8,6 +8,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use windows::Win32::Foundation::ERROR_SERVICE_MARKED_FOR_DELETE;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
@@ -34,6 +35,9 @@ use crate::win32::wide;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
+/// The stopping service waits up to 5 seconds for each tray and 25 seconds for its coordinator to
+/// end remote sessions and run their close actions.
+const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How the installer was started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,17 +343,15 @@ fn remove_agent(trash: &Path) -> anyhow::Result<bool> {
     let mut found = false;
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .context("administrator access is required to uninstall the Agent service")?;
-    let service_access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE;
+    let mut removed = Ok(());
     for service_name in [SERVICE_NAME, LEGACY_SERVICE_NAME] {
-        if let Ok(service) = manager.open_service(service_name, service_access) {
-            found = true;
-            stop_service(&service)?;
-            service
-                .delete()
-                .context("failed to unregister the Agent service")?;
-        }
+        found |= remove_service(&manager, service_name).unwrap_or_else(|error| {
+            removed = Err(error);
+            true
+        });
     }
     drop(manager);
+    removed?;
 
     crate::power::finish_safe_mode_restart();
     crate::power::unregister_safe_mode_service()?;
@@ -369,6 +371,26 @@ fn remove_agent(trash: &Path) -> anyhow::Result<bool> {
     remove_empty_parent(&install_directory);
     found |= remove_legacy_directories()?;
     Ok(found)
+}
+
+/// Stops and unregisters a service, and whether there was one. One that doesn't stop in time is
+/// unregistered all the same: Windows removes it once it has stopped, and doesn't start it again.
+fn remove_service(manager: &ServiceManager, name: &str) -> anyhow::Result<bool> {
+    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE;
+    let Ok(service) = manager.open_service(name, access) else {
+        return Ok(false);
+    };
+    let stopped = stop_service(&service);
+    match service.delete() {
+        Err(windows_service::Error::Winapi(error))
+            if error.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE.0 as i32) => {}
+        deleted => deleted.context("failed to unregister the Agent service")?,
+    }
+    stopped.context(
+        "the Agent's service is unregistered but still running; uninstall again once it has \
+         stopped, or after a restart, to remove its files",
+    )?;
+    Ok(true)
 }
 
 /// Removes the install directory, and whether it was there. A program still running from it,
@@ -493,6 +515,7 @@ fn install(keep_installed: bool, enrollment: Option<&[u8]>) -> anyhow::Result<In
             (config_path.clone(), read_optional(&config_path)?),
         ],
         restart: Vec::new(),
+        new_service: existing_service.is_none(),
         committed: false,
     };
     for (name, service) in [
@@ -638,6 +661,8 @@ fn read_optional(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 struct InstallationRollback {
     files: Vec<(PathBuf, Option<Vec<u8>>)>,
     restart: Vec<&'static str>,
+    /// There was no Agent service before, so none is left.
+    new_service: bool,
     committed: bool,
 }
 
@@ -649,7 +674,13 @@ impl Drop for InstallationRollback {
         if let Ok(manager) =
             ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         {
-            if let Ok(service) = manager.open_service(
+            if self.new_service {
+                let removed = remove_service(&manager, SERVICE_NAME)
+                    .and_then(|_| crate::power::unregister_safe_mode_service());
+                if let Err(error) = removed {
+                    tracing::error!(error = %format!("{error:#}"), "installation rollback failed");
+                }
+            } else if let Ok(service) = manager.open_service(
                 SERVICE_NAME,
                 ServiceAccess::STOP | ServiceAccess::QUERY_STATUS,
             ) {
@@ -689,13 +720,17 @@ fn remove_legacy_directories() -> anyhow::Result<bool> {
 }
 
 fn stop_service(service: &windows_service::service::Service) -> anyhow::Result<()> {
-    if service.query_status()?.current_state != ServiceState::Stopped {
+    let state = service.query_status()?.current_state;
+    if state == ServiceState::Stopped {
+        return Ok(());
+    }
+    // One that is stopping already accepts no other request to.
+    if state != ServiceState::StopPending {
         service
             .stop()
             .context("failed to stop the existing Agent service")?;
-        wait_for_state(service, ServiceState::Stopped, Duration::from_secs(20))?;
     }
-    Ok(())
+    wait_for_state(service, ServiceState::Stopped, STOP_TIMEOUT)
 }
 
 /// Whether `path` was there to remove.
@@ -1032,6 +1067,57 @@ fn message(text: &str, error: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "registers and removes the Agent's service; needs an administrator and no Agent"]
+    fn live_a_failed_first_install_leaves_no_service() {
+        let manager = ServiceManager::local_computer(
+            None::<&str>,
+            ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
+        )
+        .unwrap();
+        let registered = || {
+            manager
+                .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS)
+                .is_ok()
+        };
+        let in_safe_mode = || {
+            Command::new("reg.exe")
+                .args([
+                    "query",
+                    r"HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\MeshRMMAgent",
+                ])
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(!registered(), "an Agent is installed here");
+        let program = std::env::temp_dir().join("meshrmm-rollback-test.exe");
+        let rollback = InstallationRollback {
+            files: vec![(program.clone(), None)],
+            restart: Vec::new(),
+            new_service: true,
+            committed: false,
+        };
+        std::fs::write(&program, "not a program").unwrap();
+        let service = register_service(
+            &manager,
+            None,
+            ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG,
+            program.clone(),
+            program.with_extension("json"),
+        )
+        .unwrap();
+        crate::power::register_safe_mode_service().unwrap();
+        assert!(service.start::<&OsStr>(&[]).is_err());
+        drop(service);
+        assert!(registered() && in_safe_mode());
+
+        drop(rollback);
+        assert!(!registered());
+        assert!(!in_safe_mode());
+        assert!(!program.exists());
+    }
 
     use meshrmm_authenticode::testing::{self, TestSigner};
     use meshrmm_authenticode::{Statement, enrollment as slot};
