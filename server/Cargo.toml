@@ -40,7 +40,9 @@ meshrmm-authenticode.workspace = true
 meshrmm-self-update.workspace = true
 meshrmm-turn-stream.workspace = true
 object_store = { version = "0.14.3", default-features = false, features = ["aws-base", "reqwest", "ring"] }
-openidconnect = { version = "4.0.1", default-features = false, features = ["accept-string-booleans"] }
+# Upstream's main, two commits past 4.1.0: the first with rsa 0.10, which fixes
+# RUSTSEC-2023-0071. Go back to crates.io with the next release.
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004", default-features = false, features = ["accept-string-booleans"] }
 # webauthn-rs verifies with OpenSSL; building it from source keeps the server
 # free of a system OpenSSL, as the static Linux builds need.
 openssl = { version = "0.10.75", features = ["vendored"] }
