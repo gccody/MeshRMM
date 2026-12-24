@@ -363,6 +363,36 @@ pub fn run_session_helper() -> anyhow::Result<()> {
     linux::sessions::run_helper()
 }
 
+/// Empties the folders runs keep their installers, delivered files and
+/// scripts in. A run removes its own, except one that ended with the computer
+/// or the Agent.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn remove_interrupted_runs(config_directory: &std::path::Path) {
+    for name in ["applications", "deliveries", "scripts"] {
+        let folder = config_directory.join(name);
+        // Not followed, should the folder be a link.
+        if !std::fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir()) {
+            continue;
+        }
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let removed = match entry.file_type() {
+                Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            };
+            match removed {
+                Ok(()) => {
+                    tracing::info!(path = %path.display(), "removed what an interrupted run left")
+                }
+                // Such as an installer that is still running.
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), %error, "could not remove what an interrupted run left")
+                }
+            }
+        }
+    }
+}
+
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(unused_variables)
@@ -374,6 +404,12 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
         connection_approval::restore_after_restart();
+        // Nothing of this process runs yet.
+        if mode != ExecutionMode::Console
+            && let Ok(directory) = crate::installer::config_directory()
+        {
+            remove_interrupted_runs(&directory);
+        }
         #[cfg(target_os = "macos")]
         if mode == ExecutionMode::Service {
             helper::coordinator::listen(&helper::socket_path())?;
@@ -1040,5 +1076,35 @@ impl Coordinator {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = token.clone();
         self.config.agent_token = token;
         Ok(ControlFlow::Break(false))
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
+mod tests {
+    use super::remove_interrupted_runs;
+
+    #[test]
+    fn only_what_runs_left_is_removed_at_the_start() {
+        let config = std::env::temp_dir().join(format!("meshrmm-runs-{}", uuid::Uuid::new_v4()));
+        // Nothing to do before the first run.
+        remove_interrupted_runs(&config);
+        for file in [
+            "applications/run-0/setup.exe",
+            "deliveries/id.partial",
+            "scripts/run/script.ps1",
+            "updates/next-check.json",
+            "agent.json",
+        ] {
+            let path = config.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        remove_interrupted_runs(&config);
+        for folder in ["applications", "deliveries", "scripts"] {
+            assert_eq!(std::fs::read_dir(config.join(folder)).unwrap().count(), 0);
+        }
+        assert!(config.join("updates/next-check.json").exists());
+        assert!(config.join("agent.json").exists());
+        let _ = std::fs::remove_dir_all(&config);
     }
 }
