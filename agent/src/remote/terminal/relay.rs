@@ -493,6 +493,8 @@ mod tests {
                 while shell.output.send(b"y\n".to_vec()).await.is_ok() {
                     tokio::time::sleep(EXIT_DRAIN / 3).await;
                 }
+                // The relay may be done before the browser reads that it is.
+                std::future::pending::<()>().await;
             };
             let browser = async {
                 let mut received = 0;
@@ -511,7 +513,7 @@ mod tests {
                 }
             };
             tokio::select! {
-                () = program => panic!("the relay stopped taking output first"),
+                () = program => {}
                 () = browser => {}
             }
         };
