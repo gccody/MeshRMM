@@ -620,9 +620,22 @@ fn prepare_update_directory(config_directory: &Path) -> anyhow::Result<PathBuf> 
 
 pub(crate) use crate::enrollment::https_tls_config;
 
+/// How long the server may take to accept a connection, or to send anything
+/// more of an answer. A download goes on as long as it makes progress.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long an update check may take in all, its download included. Generous,
+/// as an endpoint on a slow line must still get its updates.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+
 fn http_agent() -> ureq::Agent {
+    http_agent_within(STALL_TIMEOUT, CHECK_TIMEOUT)
+}
+
+fn http_agent_within(stall: Duration, overall: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_connect(Some(stall))
+        .timeout_per_read(Some(stall))
+        .timeout_global(Some(overall))
         .http_status_as_error(true)
         .tls_config(https_tls_config())
         .build()
@@ -706,6 +719,56 @@ mod tests {
         // test server's self-signed certificate.
         let untrusted = format!("{:?}", http.get(url(&tls13)).call().unwrap_err());
         assert!(untrusted.contains("InvalidCertificate"), "{untrusted}");
+    }
+
+    /// Serves one download of `pieces` bytes over `pause` each, then goes
+    /// silent without closing.
+    fn slow_server(pieces: usize, length: usize, pause: Duration) -> String {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n"
+            );
+            for _ in 0..pieces {
+                std::thread::sleep(pause);
+                let _ = stream.write_all(b"x");
+            }
+            // Until the client gives up.
+            let _ = stream.read(&mut [0; 1]);
+        });
+        format!("http://{address}/")
+    }
+
+    #[test]
+    fn a_slow_download_goes_on_while_it_makes_progress() {
+        let stall = Duration::from_millis(1000);
+        let pause = Duration::from_millis(200);
+        let download = |overall, pieces, length| {
+            let started = Instant::now();
+            let mut body = Vec::new();
+            let result = http_agent_within(stall, overall)
+                .get(slow_server(pieces, length, pause))
+                .call()
+                .unwrap()
+                .into_body()
+                .into_reader()
+                .read_to_end(&mut body);
+            (result.is_ok(), body.len(), started.elapsed())
+        };
+        let long = Duration::from_secs(60);
+        // Twice the stall limit in all, but never that long without a byte.
+        let (worked, received, took) = download(long, 10, 10);
+        assert!(worked && received == 10 && took >= 2 * stall, "{took:?}");
+        let (worked, received, took) = download(long, 2, 10);
+        assert!(!worked && received == 2, "silence is not waited out");
+        assert!(took >= stall && took < long / 2, "{took:?}");
+        let (worked, _, _) = download(Duration::from_millis(500), 10, 10);
+        assert!(!worked, "the overall limit still holds");
     }
 
     #[test]

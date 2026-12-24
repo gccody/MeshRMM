@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -134,6 +135,10 @@ fn run_service() -> anyhow::Result<()> {
             .as_ref(),
         random_bits(),
     );
+    // The check for an update in progress. Its download may take long, so it has a thread of its
+    // own, and this one keeps answering Windows.
+    let mut checking: Option<JoinHandle<anyhow::Result<Option<crate::updater::StagedUpdate>>>> =
+        None;
     // A release a check found, waiting for the coordinator to be free to stop.
     let mut staged: Option<crate::updater::StagedUpdate> = None;
     // Whether the coordinator gets to end its remote sessions and run their close actions.
@@ -169,8 +174,27 @@ fn run_service() -> anyhow::Result<()> {
         // The helper that installed this build can put the previous one back until it has
         // connected, so this build does not replace itself meanwhile.
         let confirming = config_directory.is_some_and(crate::updater::confirming);
-        if staged.is_none() && !confirming && updates.due(Instant::now(), busy) {
-            match crate::updater::check_and_stage(config) {
+        if checking.is_none()
+            && staged.is_none()
+            && !confirming
+            && updates.due(Instant::now(), busy)
+        {
+            match std::thread::Builder::new()
+                .name("meshrmm-update-check".into())
+                .spawn(|| crate::updater::check_and_stage(config))
+            {
+                Ok(check) => checking = Some(check),
+                Err(error) => {
+                    tracing::warn!(%error, "could not start the automatic Agent update check");
+                    updates.checked(Instant::now(), unix_seconds(), false, random_bits());
+                }
+            }
+        }
+        if let Some(check) = checking.take_if(|check| check.is_finished()) {
+            let checked = check
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the update check panicked")));
+            match checked {
                 Ok(Some(update)) => staged = Some(update),
                 Ok(None) => {
                     let next = updates.checked(Instant::now(), unix_seconds(), true, random_bits());
@@ -184,8 +208,6 @@ fn run_service() -> anyhow::Result<()> {
                 }
             }
         }
-        // Asked again, since the download may have taken minutes.
-        let busy = worker.as_ref().is_some_and(Coordinator::busy);
         if let Some(update) = staged.take_if(|_| updates.install_now(Instant::now(), busy)) {
             match update.start() {
                 Ok(version) => {
@@ -213,6 +235,8 @@ fn run_service() -> anyhow::Result<()> {
         }
     };
 
+    // An update check still in progress ends with this process, and the next start removes what it
+    // had downloaded.
     let mut checkpoint = 1;
     let stop_pending = |checkpoint| ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,

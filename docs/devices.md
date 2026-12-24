@@ -436,7 +436,10 @@ For a newer release it:
    (LocalSystem or root) can write: the private `updates` directory on
    Windows and macOS, `/opt/meshrmm` on Linux. The build passes through one
    64 KB buffer, hashed as it is written, rather than being held in memory,
-   and the download stops as soon as it passes 256 MB;
+   and the download stops as soon as it passes 256 MB. On Windows a slow
+   download goes on as long as it makes progress: it fails after a minute
+   without any data, or once the check has taken two hours. The service
+   keeps running meanwhile, and stops at once when asked to;
 2. checks the build's SHA-256 over every byte written. Nothing runs or
    unpacks the file before then. A download that is cut short, fills the
    disk, is too large or doesn't match is removed at once, with the reason
