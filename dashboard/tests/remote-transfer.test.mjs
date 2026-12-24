@@ -412,6 +412,45 @@ test("files the device copies aren't fetched, and say so only while the clipboar
   assert.equal(quiet.manager.state.status, "");
 });
 
+test("a drop that fails after the device took it is reported", async () => {
+  const { manager, sent } = transfers();
+  manager.receive("Available");
+  const drop = { Drop: { display_id: 1, x: 0, y: 0 } };
+  const send = (destination) => manager.enqueue(sendEntries([{ relative: "a.txt", file: new Blob(["a"]) }]), destination);
+  // Acknowledges the transfer being sent until it ends.
+  const accept = async (id) => {
+    for (let index = 0; index < 20 && Object.values(sent.at(-1))[0].id === id; index += 1) {
+      manager.receive({ Ack: { id } });
+      await settle(2);
+    }
+  };
+  const fail = (id) => manager.receive({ Error: { id, reason: "the disk is full" } });
+  const drops = [];
+  for (let index = 0; index < 2; index += 1) {
+    send(drop);
+    drops.push(sent.at(-1).Begin.id);
+    await accept(drops[index]);
+    assert.equal(manager.state.status, "Sent “a.txt”");
+  }
+  fail(drops[0]);
+  assert.equal(manager.state.status, "Files dropped earlier were not saved: the disk is full");
+
+  // Transfers under way and queued don't hide it.
+  send("Documents");
+  const first = sent.at(-1).Begin.id;
+  send("Documents");
+  fail(drops[1]);
+  await accept(first);
+  const second = sent.at(-1).Begin.id;
+  assert.notEqual(second, first);
+  await accept(second);
+  assert.equal(manager.state.status, "Sent “a.txt”. Files dropped earlier were not saved: the disk is full");
+  // Later ones are news again.
+  send("Documents");
+  await accept(sent.at(-1).Begin.id);
+  assert.equal(manager.state.status, "Sent “a.txt”");
+});
+
 test("sends wait for the device, queue behind each other, and can be stopped", async () => {
   const { manager, sent } = transfers();
   const entries = () => sendEntries([{ relative: "a.txt", file: new Blob(["a"]) }]);
