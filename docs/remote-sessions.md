@@ -72,6 +72,15 @@ approves the connection first (see
 viewer's connecting window says what it is waiting on: the session, an
 update, the download's progress, the user's approval.
 
+The first link to a server the viewer hasn't used before asks whether to
+connect to it, naming its address, because any website can open such a link
+and a session shares this computer's [clipboard](#clipboard). Nothing is sent
+to the server, and no open session is replaced, until the technician agrees;
+otherwise the viewer closes. The answer is kept for the current user, in
+`approved-servers.json` beside the viewer's preferences, and removing the
+server from that file makes the viewer ask again. A server given with
+`--server` or in `remote.json` isn't asked about.
+
 A viewer can also redeem a link from the command line:
 
 ```powershell
@@ -632,7 +641,8 @@ signed-in user; logout uses `WTSLogoffSession`.
 - Viewer preferences are in `MeshRMM/viewer-preferences.json` under
   Application Support (macOS) or `%APPDATA%` (Windows), and in
   `~/.config/meshrmm-remote/viewer-preferences.json` on Linux (under
-  `$XDG_CONFIG_HOME`).
+  `$XDG_CONFIG_HOME`). `approved-servers.json` beside it lists the servers
+  the technician [agreed to connect to](#starting-and-ending).
 - An optional `remote.json` beside the executable (in `Contents/MacOS` on
   macOS) holds local settings: `auto_update` and `json_logs`.
 
@@ -643,8 +653,11 @@ from the website, after it has redeemed the link. For a newer release it
 checks the signature and SHA-256, has a helper replace the executable or app
 bundle (the Linux viewer replaces its own file), and relaunches with the
 session it already holds. With no update, or
-when the check can't reach the server, it carries on at once. A replacement
-that fails rolls back.
+when the check can't reach the server, it carries on at once. A download that
+receives nothing for 30 seconds, or takes more than 10 minutes, is given up
+on, and the session starts with the version there is. A replacement that
+fails rolls back, and what an interrupted update left is removed by a later
+launch.
 
 ## Limits
 

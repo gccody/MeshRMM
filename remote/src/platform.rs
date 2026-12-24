@@ -840,22 +840,23 @@ impl ControlSink {
 
 #[cfg(windows)]
 pub use windows::{
-    Presenter, attach_parent_console, close_launch_status, enable_dpi_awareness,
+    Presenter, attach_parent_console, close_launch_status, confirm, enable_dpi_awareness,
     monotonic_timestamp_us, show_fatal_error, show_launch_status, show_notice,
     supported_video_profiles,
 };
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    Presenter, install_if_needed, launch_installed, monotonic_timestamp_us, refresh_open_controls,
-    run_application, show_launch_status, show_notice, supported_video_profiles,
+    Presenter, confirm, install_if_needed, launch_installed, monotonic_timestamp_us,
+    refresh_open_controls, run_application, show_launch_status, show_notice,
+    supported_video_profiles,
 };
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    Presenter, claim_instance, install_if_needed, is_uninstall_invocation, monotonic_timestamp_us,
-    refresh_open_controls, register, run_application, show_launch_status, show_notice,
-    supported_video_profiles, uninstall,
+    Presenter, claim_instance, confirm, install_if_needed, is_uninstall_invocation,
+    monotonic_timestamp_us, refresh_open_controls, register, run_application, show_launch_status,
+    show_notice, supported_video_profiles, uninstall,
 };
 
 /// Windows pumps its window's messages every few milliseconds, which shows

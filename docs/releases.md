@@ -97,7 +97,8 @@ manifest, but no server can sign one, so:
 
 - a viewer can take updates from whichever server its dashboard link names,
   including one an attacker controls, without risk of running the attacker's
-  code;
+  code (it also asks before it [connects to a server it hasn't used
+  before](remote-sessions.md#starting-and-ending));
 - the signature covers the version, so an old build can't be offered as a new
   one;
 - Agents refuse updates that were changed in a server's downloads directory.

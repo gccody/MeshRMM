@@ -9,6 +9,9 @@ use serde::Deserialize;
 pub struct Config {
     pub bootstrap: Option<meshrmm_protocol::SessionBootstrap>,
     pub server: String,
+    /// Whether a link named the server, rather than the person or the
+    /// configuration that started the viewer.
+    pub server_from_link: bool,
     pub handoff_token: String,
     pub update_manifest_url: String,
     pub auto_update: bool,
@@ -79,6 +82,7 @@ impl Config {
             .map(session_from_deep_link)
             .transpose()?;
 
+        let server_from_link = linked.is_some();
         let device_id = linked
             .as_ref()
             .and_then(|session| session.device_id.clone());
@@ -107,6 +111,7 @@ impl Config {
         Ok(Self {
             bootstrap,
             server,
+            server_from_link,
             handoff_token,
             update_manifest_url,
             auto_update: file.auto_update.unwrap_or(true),

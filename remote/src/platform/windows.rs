@@ -819,6 +819,22 @@ pub fn show_notice(title: &str, message: &str) {
     };
 }
 
+/// Asks a question before the session starts. Windows names the buttons Yes
+/// and No, so `_accept` is not used. Enter chooses No.
+pub fn confirm(title: &'static str, message: &str, _accept: &'static str) -> bool {
+    let title = HSTRING::from(title);
+    let text = HSTRING::from(message);
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
+}
+
 /// Shows why the viewer stopped. Without a console, this is the only place
 /// a fatal error appears apart from the log.
 pub fn show_fatal_error(title: &str, message: &str) {

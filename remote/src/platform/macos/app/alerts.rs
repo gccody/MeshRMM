@@ -84,6 +84,25 @@ pub fn show_notice(title: &'static str, message: &str) {
     });
 }
 
+/// Asks a question from the network thread and waits for the answer. Return
+/// and Esc choose Cancel.
+pub fn confirm(title: &'static str, message: &str, accept: &'static str) -> bool {
+    let message = message.to_owned();
+    let (answer, answered) = std::sync::mpsc::sync_channel(1);
+    DispatchQueue::main().exec_sync(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            activate_application(mtm);
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str(title));
+            alert.setInformativeText(&NSString::from_str(&message));
+            alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+            alert.addButtonWithTitle(&NSString::from_str(accept));
+            let _ = answer.send(alert.runModal() == 1001);
+        }
+    });
+    answered.recv().unwrap_or(false)
+}
+
 #[cfg(test)]
 mod alert_tests {
     use super::*;

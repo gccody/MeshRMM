@@ -75,6 +75,12 @@ pub(super) enum UiEvent {
         message: String,
         closed: SyncSender<()>,
     },
+    Question {
+        title: String,
+        message: String,
+        accept: String,
+        answer: SyncSender<bool>,
+    },
     /// The session ended, with what went wrong if it failed.
     NetworkFinished(Option<Closing>),
 }
@@ -121,6 +127,18 @@ pub fn show_notice(title: &'static str, message: &str) {
     } else {
         println!("{title}: {message}");
     }
+}
+
+/// Asks a question from the session's thread and waits for the answer.
+/// Closing the window, or not being able to open one, is no.
+pub fn confirm(title: &'static str, message: &str, accept: &'static str) -> bool {
+    let (answer, answered) = std::sync::mpsc::sync_channel(1);
+    post(UiEvent::Question {
+        title: title.to_owned(),
+        message: message.to_owned(),
+        accept: accept.to_owned(),
+        answer,
+    }) && answered.recv().unwrap_or(false)
 }
 
 struct App {
@@ -301,6 +319,20 @@ impl ApplicationHandler<UiEvent> for App {
                     },
                 );
             }
+            UiEvent::Question {
+                title,
+                message,
+                accept,
+                answer,
+            } => self.show(
+                event_loop,
+                Kind::Question {
+                    title,
+                    message,
+                    accept,
+                    answer,
+                },
+            ),
             UiEvent::NetworkFinished(closing) => self.network_finished(event_loop, closing),
         }
     }
