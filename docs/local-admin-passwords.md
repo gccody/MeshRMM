@@ -82,7 +82,8 @@ two-phase commit:
    result is kept on disk (the Agent's outbox) until the server takes it,
    so it survives an Agent restart or a dropped connection. When the Agent
    reports success, the pending password becomes the current one and the
-   old one is deleted.
+   old one is deleted, unless it was another account's
+   ([below](#when-the-account-changes)).
 3. **Failed: discard.** When the only attempt fails (a password policy on
    the computer refused it, the account is missing and the policy doesn't
    create it), the pending password is deleted. The current one is still
@@ -100,7 +101,25 @@ two-phase commit:
 
 While a password is pending, a reveal shows both, says which is which, and
 says the device has one of them; the viewer's key menu offers both. Only
-one rotation is in flight per device, so there are never more than two.
+one rotation is in flight per device, so there are never more than two for
+the managed account.
+
+### When the account changes
+
+When a policy manages another account from now on, or another policy with
+another account covers the device, the account managed before stays on the
+computer, still an administrator, with the last password it was given.
+MeshRMM neither changes that password again nor removes the account, so it
+keeps the password, sealed like the others, once the new account's first
+one is confirmed. A reveal shows it too, as `former`, and the device's page
+lists the account as **No longer managed**.
+
+It is kept until the account is managed again and has a new password, the
+device is deleted, or someone with `local_admin_passwords.manage` chooses
+**Dismiss**, such as after deleting the account on the computer. Dismissing
+only forgets the password; the account doesn't change. The built-in
+Administrator is one account whatever it was renamed to, and Windows
+account names are the same in any case.
 
 ### When rotations start
 
@@ -135,7 +154,8 @@ see it: the account, the policy, when the password was last changed and
 when it will be next, a rotation in flight or the last error, and the
 rotation history (when, why, who asked, the outcome and how many attempts).
 
-- **Reveal** shows the password with a **Copy** button for a minute. Each
+- **Reveal** shows the password with a **Copy** button for a minute, with
+  those of accounts [no longer managed](#when-the-account-changes). Each
   reveal is recorded in the audit log, and with the policy's setting it
   schedules a rotation.
 - **Rotate now** asks for a new password. A device that's offline gets it
@@ -161,7 +181,7 @@ counts as a reveal for **Rotate after a reveal**.
 | Permission | Reach | Grants |
 | --- | --- | --- |
 | `local_admin_passwords.reveal` | Company | Reveal the password of devices in the role's companies; see their status and the policies; rotate them now. |
-| `local_admin_passwords.manage` | Instance | Add, change, reorder and delete policies; see every device's status and rotate any of them now. Never reveals a password. |
+| `local_admin_passwords.manage` | Instance | Add, change, reorder and delete policies; see every device's status and rotate any of them now; dismiss the password of an account no longer managed. Never reveals a password. |
 
 Revealing is apart from managing so that those who decide the policies
 needn't be able to read every password, and a technician limited to some
@@ -180,6 +200,8 @@ is recorded against a person.
   accounts and rotation IDs shown, whether both passwords were shown
   (`in_doubt`), and when it will be rotated because of it (`rotate_at`).
   Never a password.
+- `local_admin_password.dismiss`, on the device, with its name and the
+  rotation that had set the password dismissed.
 - `local_admin_password.rotate`, on the device, when someone asks for a
   rotation, with the policy.
 - `local_admin_policy.create`, `local_admin_policy.update` (with whether
@@ -286,7 +308,8 @@ since the Unix epoch.
 | `DELETE /v1/local-admin-passwords/policies/{id}` | manage | `204` |
 | `PUT /v1/local-admin-passwords/policies/order` | manage | `{ "ids": [...] }`, each policy once. `200` with the policies. |
 | `GET /v1/agents/{id}/local-admin-password` | reveal or manage | The device's status, below. Never a password. |
-| `POST /v1/agents/{id}/local-admin-password/reveal` | reveal; website only | `{ "passwords": [{ "rotation_id", "account", "password", "state", "since" }], "in_doubt", "rotate_at" }`. `state` is `current` or `pending`. `404 no_password` before the device has one. |
+| `POST /v1/agents/{id}/local-admin-password/reveal` | reveal; website only | `{ "passwords": [{ "rotation_id", "account", "password", "state", "since" }], "in_doubt", "rotate_at" }`. `state` is `current`, `pending` or `former`. `404 no_password` before the device has one. |
+| `DELETE /v1/agents/{id}/local-admin-password/former/{rotation_id}` | manage | Forgets the last password of an account no longer managed. `204`, or `404 no_password` if there is none. |
 | `POST /v1/agents/{id}/local-admin-password/rotate` | reveal or manage | `202` with the status. `409 not_managed` when no policy manages an account on the device, `409 rotation_in_progress` while one waits for its answer. |
 
 A policy's body takes the fields above but `id`, `position`, `revision`,
@@ -316,6 +339,10 @@ A device's status:
   "failures": 0,
   "retry_at": null,
   "last_error": null,
+  "former_accounts": [
+    { "rotation_id": "…", "account": "helpdesk",
+      "set_at": 1764700000000, "replaced_at": 1764750000000 }
+  ],
   "history": [
     { "id": "…", "reason": "initial", "requested_by": null, "account": "Administrator",
       "outcome": "set", "error": null, "attempts": 1,
@@ -328,7 +355,8 @@ A device's status:
 covering the device manages no macOS or Linux account). `pending` is
 `{ rotation_id, state, account, sent_at }` while a rotation is in flight,
 `state` being `sent` (waiting for its answer) or `unknown` (unanswered and
-being sent again). A history entry's `outcome` is `sent`, `unknown`, `set`
+being sent again). `former_accounts` are those [no longer
+managed](#when-the-account-changes), the latest first. A history entry's `outcome` is `sent`, `unknown`, `set`
 or `failed`; the latest 25 are listed.
 
 The Agent reports with its own credential:
@@ -352,8 +380,9 @@ never got.
   `server/src/api/remote.rs` offers the managed password to sessions.
   Tables `local_admin_policies`, `local_admin_policy_companies`,
   `local_admin_policy_tags`, `local_admin_devices` (one row per device:
-  the current and pending passwords, sealed, and the retry state) and
-  `local_admin_rotations` (the history).
+  the current and pending passwords, sealed, and the retry state),
+  `local_admin_former_accounts` (the last password, sealed, of each account
+  managed before) and `local_admin_rotations` (the history).
 - `agent/src/remote/local_admin.rs` and its `windows.rs`, `macos.rs`,
   `linux.rs` and `unix.rs`: setting the password; the result goes through
   `agent/src/remote/outbox.rs`.
@@ -366,7 +395,8 @@ never got.
   and PostgreSQL: policies and who may change them, which policy manages a
   device, a rotation confirmed, failed, and unanswered with both passwords
   kept and the same one sent again, rotations on schedule, after a reveal
-  and after a policy change, company-limited roles, API tokens, the audit
+  and after a policy change, the last password of an account no longer
+  managed, company-limited roles, API tokens, the audit
   log (never a password), and filling the managed password into a session.
 - `cargo test -p meshrmm-protocol-types local_admin`: password generation
   and the checks.

@@ -38,6 +38,12 @@ export async function revealPassword(authorizedFetch: AuthorizedFetch, deviceId:
   return expectJson<Revealed>(await authorizedFetch(`${devicePath(deviceId)}/reveal`, jsonBody({})), "The password could not be revealed.");
 }
 
+// Forgets the last password of an account managed before. The account itself
+// stays as it is on the device.
+export async function dismissFormer(authorizedFetch: AuthorizedFetch, deviceId: string, rotationId: string) {
+  await expectOk(await authorizedFetch(`${devicePath(deviceId)}/former/${encodeURIComponent(rotationId)}`, { method: "DELETE" }), "The password could not be dismissed.");
+}
+
 export async function rotatePassword(authorizedFetch: AuthorizedFetch, deviceId: string) {
   return expectJson<DeviceStatus>(await authorizedFetch(`${devicePath(deviceId)}/rotate`, jsonBody({})), "The password could not be rotated.");
 }

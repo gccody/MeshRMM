@@ -18,7 +18,7 @@ use common::{
 };
 use meshrmm_protocol_types::{AgentCommand, LocalAdminAccount, LocalAdminPasswordRequest};
 use meshrmm_server::{
-    db::tables::LocalAdminDevices,
+    db::tables::{LocalAdminDevices, LocalAdminFormerAccounts},
     local_admin::{self, DAY_MS, FIRST_RETRY_MS, HOUR_MS},
     realtime::AgentConnection,
     time::now_ms,
@@ -720,6 +720,172 @@ async fn an_unanswered_rotation_keeps_both_passwords_until_one_is_confirmed() {
             "{name}"
         );
         assert_eq!(shown["in_doubt"], false);
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_password_sent_again_is_never_withdrawn() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let desk = app.enroll(&mut admin, "Desk").await;
+        add_policy(&mut admin, json!({ "name": "Everyone", "target": "all" })).await;
+        let mut connection = app.state.agents.connect(&desk.device_id);
+        pass(&app, now_ms()).await;
+        let first = next_request(&mut connection).await;
+        // The device reconnected and was sent it again, so it may be in
+        // force: finding that the first send failed takes nothing back.
+        drop(connection);
+        let mut connection = app.state.agents.connect(&desk.device_id);
+        local_admin::device_connected(&app.state, &desk.device_id, now_ms() + 1).await;
+        next_request(&mut connection).await;
+        let withdraw = async |id: &str| {
+            local_admin::withdraw(&app.state, &desk.device_id, id, None, now_ms())
+                .await
+                .unwrap()
+        };
+        assert!(!withdraw(&first.rotation_id).await, "{name}");
+        let kept = status(&mut admin, &desk).await;
+        assert_eq!(kept["pending"]["state"], "unknown", "{name}");
+        assert_eq!(kept["history"][0]["id"], first.rotation_id.as_str());
+        assert_eq!(
+            passwords(&revealed(&mut admin, &desk).await),
+            [("pending".to_owned(), first.password.clone())],
+            "{name}"
+        );
+
+        // One sent once, which the device never got, is.
+        confirm(&desk, &first, "Administrator").await;
+        assert_eq!(rotate(&mut admin, &desk).await.status, StatusCode::ACCEPTED);
+        let second = next_request(&mut connection).await;
+        assert!(withdraw(&second.rotation_id).await, "{name}");
+        let undone = status(&mut admin, &desk).await;
+        assert_eq!(undone["pending"], Value::Null, "{name}");
+        assert_eq!(undone["history"][0]["id"], first.rotation_id.as_str());
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn an_account_no_longer_managed_keeps_its_last_password() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let desk = app.enroll(&mut admin, "Desk").await;
+        let policy = add_policy(
+            &mut admin,
+            json!({ "name": "Everyone", "target": "all", "windows_account": "helpdesk" }),
+        )
+        .await;
+        let path = format!("{POLICIES}/{}", policy["id"].as_str().unwrap());
+        let mut connection = app.state.agents.connect(&desk.device_id);
+        pass(&app, now_ms()).await;
+        let helpdesk = next_request(&mut connection).await;
+        confirm(&desk, &helpdesk, "helpdesk").await;
+        assert_eq!(
+            status(&mut admin, &desk).await["former_accounts"],
+            json!([]),
+            "{name}"
+        );
+
+        // The policy moves on to the built-in Administrator.
+        let manage = |account: Value| json!({ "name": "Everyone", "target": "all", "windows_account": account });
+        let changed = admin.put(&path, manage(Value::Null)).await;
+        assert_eq!(changed.status, StatusCode::OK, "{:?}", changed.body);
+        pass(&app, now_ms()).await;
+        let builtin = next_request(&mut connection).await;
+        confirm(&desk, &builtin, "Administrator").await;
+        let shown = revealed(&mut admin, &desk).await;
+        assert_eq!(
+            passwords(&shown),
+            [
+                ("current".to_owned(), builtin.password.clone()),
+                ("former".to_owned(), helpdesk.password.clone())
+            ],
+            "{name}"
+        );
+        assert_eq!(shown["passwords"][1]["account"], "helpdesk", "{name}");
+        assert_eq!(shown["in_doubt"], false);
+        let kept = status(&mut admin, &desk).await["former_accounts"].clone();
+        assert_eq!(kept.as_array().unwrap().len(), 1, "{name}");
+        assert_eq!(kept[0]["account"], "helpdesk");
+        assert_eq!(kept[0]["rotation_id"], helpdesk.rotation_id.as_str());
+        let (stored,): (Vec<u8>,) = app
+            .db()
+            .fetch_one(
+                &Query::select()
+                    .column(LocalAdminFormerAccounts::PasswordEncrypted)
+                    .from(LocalAdminFormerAccounts::Table)
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !contains(&stored, &helpdesk.password),
+            "{name}: in the clear"
+        );
+
+        // Rotating the managed account changes nothing about it.
+        assert_eq!(rotate(&mut admin, &desk).await.status, StatusCode::ACCEPTED);
+        let next = next_request(&mut connection).await;
+        confirm(&desk, &next, "Administrator").await;
+        assert_eq!(
+            status(&mut admin, &desk).await["former_accounts"],
+            kept,
+            "{name}"
+        );
+
+        // Managed again under a name of other case, it has a new password,
+        // and the built-in one's is kept instead.
+        let changed = admin.put(&path, manage("HelpDesk".into())).await;
+        assert_eq!(changed.status, StatusCode::OK, "{:?}", changed.body);
+        pass(&app, now_ms()).await;
+        let again = next_request(&mut connection).await;
+        confirm(&desk, &again, "HelpDesk").await;
+        assert_eq!(
+            passwords(&revealed(&mut admin, &desk).await),
+            [
+                ("current".to_owned(), again.password.clone()),
+                ("former".to_owned(), next.password.clone())
+            ],
+            "{name}"
+        );
+
+        // Only those who manage the passwords dismiss one.
+        let former = format!("{}/former/{}", status_path(&desk), next.rotation_id);
+        let (mut revealer, _) = user_with(
+            &app,
+            &mut admin,
+            "revealer@example.com",
+            &["devices.view", "local_admin_passwords.reveal"],
+        )
+        .await;
+        assert_eq!(
+            revealer.delete(&former).await.status,
+            StatusCode::FORBIDDEN,
+            "{name}"
+        );
+        assert_eq!(
+            admin.delete(&former).await.status,
+            StatusCode::NO_CONTENT,
+            "{name}"
+        );
+        let gone = admin.delete(&former).await;
+        assert_eq!(gone.status, StatusCode::NOT_FOUND, "{name}");
+        assert_eq!(gone.code(), "no_password");
+        assert_eq!(
+            passwords(&revealed(&mut admin, &desk).await),
+            [("current".to_owned(), again.password.clone())],
+            "{name}"
+        );
+        let dismissed = audit_events(&app, "local_admin_password.dismiss").await;
+        assert_eq!(dismissed.len(), 1, "{name}");
+        assert_eq!(dismissed[0].target_id, desk.device_id);
+        let audited = audit_text(&app).await;
+        for request in [&helpdesk, &builtin, &next, &again] {
+            assert!(!audited.contains(&request.password), "{name}");
+        }
         app.finish().await;
     }
 }

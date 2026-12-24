@@ -1293,6 +1293,7 @@ pub enum LocalAdminDevices {
     Table,
     DeviceId,
     Account,
+    Builtin,
     PasswordEncrypted,
     PasswordRotationId,
     PasswordSetAt,
@@ -1332,6 +1333,19 @@ pub enum LocalAdminRotations {
     Attempts,
     StartedAt,
     FinishedAt,
+}
+
+/// The last password of each account a device's policy managed before another.
+#[derive(Iden, Clone, Copy)]
+pub enum LocalAdminFormerAccounts {
+    Table,
+    RotationId,
+    DeviceId,
+    Account,
+    Builtin,
+    PasswordEncrypted,
+    PasswordSetAt,
+    ReplacedAt,
 }
 
 #[derive(Iden, Clone, Copy)]

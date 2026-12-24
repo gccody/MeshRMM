@@ -68,7 +68,18 @@ export type DeviceStatus = {
   failures: number;
   retry_at: number | null;
   last_error: string | null;
+  former_accounts: FormerAccount[];
   history: Rotation[];
+};
+
+// An account the policy managed before another one. Nothing changes its
+// password any more, so the server keeps the last one until it is dismissed.
+export type FormerAccount = {
+  // The rotation that set its last password, which names it to the API.
+  rotation_id: string;
+  account: string;
+  set_at: number;
+  replaced_at: number;
 };
 
 export type RevealedPassword = {
@@ -76,7 +87,8 @@ export type RevealedPassword = {
   account: string | null;
   password: string;
   // `current`: the Agent confirmed it. `pending`: sent and not confirmed.
-  state: "current" | "pending";
+  // `former`: the last one of an account managed before.
+  state: "current" | "pending" | "former";
   since: number | null;
 };
 
@@ -114,6 +126,12 @@ export const OUTCOME_LABELS: Record<Rotation["outcome"], string> = {
   unknown: "Unconfirmed",
   set: "Set",
   failed: "Failed",
+};
+
+export const REVEALED_LABELS: Record<RevealedPassword["state"], string> = {
+  current: "Password",
+  pending: "Unconfirmed new password",
+  former: "Last password",
 };
 
 // eslint-disable-next-line no-control-regex
