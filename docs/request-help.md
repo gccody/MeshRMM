@@ -69,7 +69,8 @@ was started from it. Requests are kept for a year.
 A screenshot is a JPEG of at most 1 MiB. The server keeps it encrypted with
 the [instance key](self-hosting.md#backups), bound to its request, and
 deletes it 7 days after the request ends and 30 days after it came at the
-latest. It loads only when a technician with `help_requests.screenshots`
+latest. It keeps the 20 newest of each device: another one takes the place of
+the oldest, whose request stays without it. It loads only when a technician with `help_requests.screenshots`
 asks to see it, and each look is in the audit log. Notifications never carry
 it.
 
@@ -191,7 +192,7 @@ JPEG), *take my request back*, and *run the item with this ID*.
 | Use someone else's request to get a session approved | Approval is bound to the account and the sign-in that asked, and covers only that user's desktop. See [above](#connecting-from-a-request). |
 | Get SYSTEM or root | The user can only start what an administrator made to run so. Nothing they send reaches it. What that script does with files users can change is the script's own weakness: see [Self-service](#self-service). |
 | Read secrets | Parameter values, output and who offers an item never reach the user's session: a tray gets names, descriptions, links and texts. |
-| Flood | Per user on the Agent: 1 open request, 5 an hour, 1 running item, 10 in 10 minutes, 8 trays, and bounded queues that drop the rest. Per device on the server: 20 requests an hour, 30 runs in 10 minutes. |
+| Flood | Per user on the Agent: 1 open request, 5 an hour, 1 running item, 10 in 10 minutes, 8 trays, and bounded queues that drop the rest. Per device on the server: 20 requests an hour, 20 screenshots kept, 30 runs in 10 minutes. |
 | Send a file that isn't a picture | The Agent and the server take only what starts as a JPEG, up to 1 MiB. The website shows it as `image/jpeg` with `nosniff`, and it is never stored where it would run. |
 | Make the technician's page run something | The text is shown as text, on the website and in notifications. |
 | Start a program through a link | Links are the administrator's, and only web, mail and phone addresses with no character a shell reads, checked by the server, the Agent and the tray. |

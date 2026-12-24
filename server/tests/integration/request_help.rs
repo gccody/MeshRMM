@@ -1001,3 +1001,51 @@ async fn an_item_runs_with_its_owners_access() {
         app.finish().await;
     }
 }
+
+#[tokio::test]
+async fn a_device_keeps_only_its_newest_screenshots() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "DESK").await;
+        let other = app.enroll(&mut admin, "OTHER").await;
+        // More than the newest 20, asked over many hours.
+        let mut statements = Vec::new();
+        for (device, count) in [(&agent.device_id, 25), (&other.device_id, 1)] {
+            for n in 0..count {
+                let id = format!("{device}-{n:02}");
+                statements.push(format!(
+                    "INSERT INTO help_requests (id, device_id, user_key, user_name, message, status, asked_at, received_at) \
+                     VALUES ('{id}', '{device}', 'u', 'Ann', 'Help', 'open', {n}, {n})"
+                ));
+                statements.push(format!(
+                    "INSERT INTO help_request_screenshots (request_id, jpeg_encrypted, expires_at) \
+                     VALUES ('{id}', {}, {})",
+                    if name == "sqlite" { "x'00'" } else { "'\\x00'" },
+                    i64::MAX
+                ));
+            }
+        }
+        common::run_sql(&app, statements).await;
+        let mut report = asked("One more");
+        report["screenshot"] = encoded(JPEG).into();
+        ask(&agent, report).await;
+        let kept: Vec<(String,)> = app
+            .state
+            .database
+            .fetch_all(
+                &Query::select()
+                    .column(HelpRequestScreenshots::RequestId)
+                    .from(HelpRequestScreenshots::Table)
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let kept = kept.into_iter().map(|(id,)| id).collect::<Vec<_>>();
+        assert_eq!(kept.len(), 21, "{name}: 20 of the device, 1 of the other");
+        assert!(kept.contains(&format!("{}-00", other.device_id)), "{name}");
+        assert!(!kept.contains(&format!("{}-05", agent.device_id)), "{name}");
+        assert!(kept.contains(&format!("{}-06", agent.device_id)), "{name}");
+        app.finish().await;
+    }
+}
