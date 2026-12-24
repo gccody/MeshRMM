@@ -1,7 +1,8 @@
-import { CircleAlert, CircleCheck, KeyRound, LoaderCircle, LogOut, RefreshCw, ShieldCheck, ShieldOff, Smartphone } from "lucide-react";
-import { type FormEvent, useCallback, useState } from "react";
+import { CircleAlert, CircleCheck, KeyRound, LoaderCircle, LogOut, RefreshCw, ShieldCheck, ShieldOff, Smartphone, X } from "lucide-react";
+import { type FormEvent, useCallback, useId, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
 import { describeUserAgent, formatRelative } from "../../lib/format";
+import { ModalDialog } from "../../lib/modal-dialog";
 import { QrCode } from "../../lib/qr-code";
 import { useResource } from "../../lib/use-resource";
 import { NewPasswordFields, newPasswordProblem } from "../auth/password-fields";
@@ -78,18 +79,13 @@ function ProfileSection() {
   );
 }
 
+// The password fields are in a dialog, not on the page: the page's other
+// dialogs ask for the password too, and a password manager fills in whichever
+// field comes first, even one behind the dialog.
 function PasswordSection() {
-  const { account, authorizedFetch } = useWorkspace();
-  const { instance } = useSession();
-  const [current, setCurrent] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmation, setConfirmation] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [touched, setTouched] = useState(false);
+  const { account } = useWorkspace();
+  const [changing, setChanging] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const minLength = instance?.password_min_length ?? 12;
-  const problem = newPasswordProblem(password, confirmation, minLength);
 
   if (!account.user.has_password) {
     return (
@@ -100,45 +96,78 @@ function PasswordSection() {
     );
   }
 
+  const open = () => {
+    setNotice(null);
+    setChanging(true);
+  };
+  const changed = () => {
+    setChanging(false);
+    setNotice("Your password was changed, and your other sessions were signed out.");
+  };
+
+  return (
+    <section className="management-panel">
+      <div className="management-heading"><h2>Password</h2><p>Changing it signs you out everywhere else.</p></div>
+      <div className="form-stack">
+        {notice && <p role="status" className="form-notice">{notice}</p>}
+        <div><button type="button" className="secondary-button" onClick={open}><KeyRound size={15} /> Change password</button></div>
+      </div>
+      {changing && <ChangePasswordDialog onChanged={changed} onClose={() => setChanging(false)} />}
+    </section>
+  );
+}
+
+function ChangePasswordDialog({ onChanged, onClose }: { onChanged: () => void; onClose: () => void }) {
+  const { account, authorizedFetch } = useWorkspace();
+  const { instance } = useSession();
+  const id = useId();
+  const [current, setCurrent] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [touched, setTouched] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const minLength = instance?.password_min_length ?? 12;
+  const problem = newPasswordProblem(password, confirmation, minLength);
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setTouched(true);
     if (problem) return;
     setBusy(true);
     setError(null);
-    setNotice(null);
     try {
       await expectOk(
         await authorizedFetch("/v1/account/password", jsonBody({ current_password: current, new_password: password })),
         "Your password could not be changed.",
       );
-      setCurrent("");
-      setPassword("");
-      setConfirmation("");
-      setTouched(false);
-      setNotice("Your password was changed, and your other sessions were signed out.");
+      onChanged();
     } catch (failure) {
-      if (!(failure instanceof AuthenticationRequired)) setError(errorText(failure, "Your password could not be changed."));
-    } finally {
+      if (failure instanceof AuthenticationRequired) return;
+      setError(errorText(failure, "Your password could not be changed."));
       setBusy(false);
     }
   };
 
   return (
-    <section className="management-panel">
-      <div className="management-heading"><h2>Password</h2><p>Changing it signs you out everywhere else.</p></div>
-      <form className="form-stack form-narrow" onSubmit={(event) => void submit(event)}>
+    <ModalDialog className="dialog" labelledBy={`${id}-title`} onClose={busy ? () => {} : onClose}>
+      <button type="button" className="modal-close" onClick={onClose} aria-label="Close" disabled={busy}><X size={19} /></button>
+      <h2 id={`${id}-title`}>Change your password</h2>
+      <p>You&apos;ll be signed out everywhere else.</p>
+      <form onSubmit={(event) => void submit(event)}>
         <input type="email" autoComplete="username" value={account.user.email} readOnly hidden />
         <label htmlFor="current-password">Current password
           <input id="current-password" type="password" autoComplete="current-password" required value={current} onChange={(event) => setCurrent(event.target.value)} />
         </label>
         <NewPasswordFields label="New password" password={password} confirmation={confirmation} minLength={minLength} onPassword={setPassword} onConfirmation={setConfirmation} />
-        {touched && problem && <p role="alert" className="form-error">{problem}</p>}
-        {error && <p role="alert" className="form-error">{error}</p>}
-        {notice && <p role="status" className="form-notice">{notice}</p>}
-        <div><button className="primary-button" disabled={busy}>{busy && <LoaderCircle size={16} className="spin" />} Change password</button></div>
+        {touched && problem && <p role="alert" className="dialog-error">{problem}</p>}
+        {error && <p role="alert" className="dialog-error">{error}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
+          <button className="primary-button" disabled={busy}>{busy && <LoaderCircle size={16} className="spin" />} Change password</button>
+        </div>
       </form>
-    </section>
+    </ModalDialog>
   );
 }
 

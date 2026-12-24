@@ -1,5 +1,6 @@
 import { CircleAlert, LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText, expectJson, jsonBody } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { CopyField } from "../authentication/copy-field";
@@ -83,7 +84,7 @@ export function NewTokenDialog({ policy, permissions, returnFocus, onCreated, on
           <p>Scripts and integrations use a token to call the MeshRMM API as you. It can never do more than you can.</p>
           <fieldset className="form-fields" disabled={busy}>
             <label htmlFor="api-token-name">Name
-              <input id="api-token-name" required maxLength={80} placeholder="PSA ticket sync" value={name} onChange={(event) => setName(event.target.value)} />
+              <input id="api-token-name" {...NOT_A_LOGIN_FIELD} required maxLength={80} placeholder="PSA ticket sync" value={name} onChange={(event) => setName(event.target.value)} />
             </label>
             <label htmlFor="api-token-lifetime">Expires after
               <select id="api-token-lifetime" value={lifetime} onChange={(event) => setLifetime(event.target.value)}>
