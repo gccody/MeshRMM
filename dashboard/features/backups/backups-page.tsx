@@ -23,16 +23,16 @@ const FREQUENCIES = Object.keys(FREQUENCY_LABELS) as Frequency[];
 export function BackupsPage() {
   const { authorizedFetch } = useWorkspace();
   const load = useCallback(() => fetchBackups(authorizedFetch), [authorizedFetch]);
-  const { data, error, reload } = useResource(load, LOAD_FAILED);
+  const { data, error, reads, reload } = useResource(load, LOAD_FAILED);
   const [starting, setStarting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const running = Boolean(data?.running);
   useEffect(() => {
-    if (!data) return;
+    if (!reads) return;
     const timer = window.setTimeout(reload, running ? RUNNING_POLL_MS : POLL_MS);
     return () => window.clearTimeout(timer);
-  }, [data, reload, running]);
+  }, [reads, reload, running]);
 
   const start = async () => {
     setStarting(true);
@@ -70,6 +70,7 @@ export function BackupsPage() {
           <button onClick={() => setActionError(null)} aria-label="Dismiss"><X size={16} /></button>
         </div>
       )}
+      {error && <div className="error-banner" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{error}</span></div>}
       <Status backups={data} />
       <BackupSettingsForm backups={data} onSaved={reload} />
       <section className="backup-runs" aria-labelledby="backup-runs-title">
