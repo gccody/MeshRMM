@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { apiFetch, errorMessage } from "../../lib/http";
 import { activityStorageKey } from "../session/idle-session";
 import { AccountLoadError, accountLoader } from "./account-load";
+import { endSession } from "./sign-out";
 import type { Account, Instance } from "./types";
 
 // Why a signed-in browser stopped being signed in: it sat idle, the server
@@ -27,6 +28,10 @@ type Session = {
   signedIn: () => Promise<Account | null>;
   // `reason` is why the website signed out by itself, as after inactivity.
   signOut: (reason?: LockReason) => Promise<void>;
+  // The server didn't confirm the last sign-out here, so the browser may
+  // still hold a session; retrySignOut asks it again.
+  signOutFailed: boolean;
+  retrySignOut: () => Promise<void>;
   // The server no longer accepts the session.
   lock: (reason: LockReason) => void;
   retry: () => void;
@@ -84,6 +89,7 @@ function markActive(userId: string) {
 export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [instance, setInstance] = useState<Instance | null>(null);
   const [state, setState] = useState<SessionState>({ status: "loading" });
+  const [signOutFailed, setSignOutFailed] = useState(false);
   const current = useRef(state);
   const loader = useRef<{ retry: () => void; stop: () => void } | null>(null);
 
@@ -137,6 +143,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const signedIn = useCallback(async () => {
     const account = await refresh();
     if (account) {
+      setSignOutFailed(false);
       markActive(account.user.id);
       broadcast(SIGN_IN_KEY);
     }
@@ -147,13 +154,16 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     if (current.current.status === "signed-in") end(reason);
   }, [end]);
 
+  const retrySignOut = useCallback(async () => {
+    setSignOutFailed(!(await endSession(() => apiFetch("/v1/auth/sign-out", { method: "POST" }))));
+  }, []);
+
   const signOut = useCallback(async (reason?: LockReason) => {
     end(reason ?? null);
+    setSignOutFailed(false);
     broadcast(SIGN_OUT_KEY);
-    // The cookie is HttpOnly, so only the server can remove it. A failure
-    // leaves a session that expires by itself.
-    await apiFetch("/v1/auth/sign-out", { method: "POST" }).then((response) => response.body?.cancel()).catch(() => {});
-  }, [end]);
+    await retrySignOut();
+  }, [end, retrySignOut]);
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
@@ -173,9 +183,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     refresh,
     signedIn,
     signOut,
+    signOutFailed,
+    retrySignOut,
     lock,
     retry,
-  }), [instance, state, refresh, signedIn, signOut, lock, retry]);
+  }), [instance, state, refresh, signedIn, signOut, signOutFailed, retrySignOut, lock, retry]);
 
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

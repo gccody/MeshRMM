@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { endSession } from "../features/auth/sign-out.ts";
 import { loginPath, safeNextPath, tokenFromHash } from "../features/auth/next-path.ts";
 import { newPasswordProblem } from "../features/auth/passwords.ts";
 import { firstSecondFactor, signInMethodLabel, ssoErrorMessage, ssoStartPath } from "../features/auth/sign-in.ts";
@@ -80,4 +81,10 @@ test("sessions name how they signed in", () => {
   assert.equal(signInMethodLabel("passkey"), "Passkey");
   assert.equal(signInMethodLabel("oidc"), "SSO");
   assert.equal(signInMethodLabel("future"), "future");
+});
+
+test("a sign-out counts only when the server confirms it", async () => {
+  assert.equal(await endSession(async () => new Response(null, { status: 204 })), true);
+  assert.equal(await endSession(async () => new Response("unavailable", { status: 503 })), false);
+  assert.equal(await endSession(async () => { throw new TypeError("Failed to fetch"); }), false);
 });
