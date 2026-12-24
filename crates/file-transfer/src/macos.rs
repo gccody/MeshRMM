@@ -138,15 +138,38 @@ pub fn set_clipboard_files(paths: &[PathBuf]) -> anyhow::Result<()> {
         Ok(())
     })
 }
-fn c_path(path: &std::path::Path) -> std::io::Result<std::ffi::CString> {
+pub(crate) fn c_path(path: &std::path::Path) -> std::io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
     Ok(std::ffi::CString::new(path.as_os_str().as_bytes())?)
 }
 
 pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: AT_FDCWD stands for the working directory and is never closed.
+    let here = unsafe { std::os::fd::BorrowedFd::borrow_raw(libc::AT_FDCWD) };
+    rename_no_replace_at(here, &c_path(from)?, here, &c_path(to)?)
+}
+
+/// Renames `from`, relative to `from_folder`, to `to`, relative to
+/// `to_folder`.
+pub(crate) fn rename_no_replace_at(
+    from_folder: std::os::fd::BorrowedFd,
+    from: &std::ffi::CStr,
+    to_folder: std::os::fd::BorrowedFd,
+    to: &std::ffi::CStr,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
     // SAFETY: both arguments are NUL-terminated paths that outlive the call.
-    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+    let renamed = unsafe {
+        libc::renameatx_np(
+            from_folder.as_raw_fd(),
+            from.as_ptr(),
+            to_folder.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if renamed == 0 {
         return Ok(());
     }
     let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
@@ -182,6 +205,35 @@ pub fn mark_received(path: &std::path::Path) -> std::io::Result<()> {
         }
         .map_err(|error| std::io::Error::other(error.localizedDescription().to_string()))
     })
+}
+
+/// Quarantines an open received file as [`mark_received`] does, whatever its
+/// path leads to by now. The attribute is what Launch Services writes: its
+/// flags for a download, when it came in hexadecimal seconds, and from whom.
+pub fn mark_received_file(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let value = format!("0081;{seconds:08x};MeshRMM;");
+    // SAFETY: the name is NUL-terminated and the value holds `value.len()`
+    // bytes.
+    let marked = unsafe {
+        libc::fsetxattr(
+            file.as_raw_fd(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if marked == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 /// Bytes available to this user on the volume holding `path`.

@@ -7,8 +7,7 @@
 //! and stops there: what it did is in its answer, the rest failed as
 //! `timed_out`. A copy that stops is removed and its original kept. Once a
 //! copy is whole, its original is deleted however long that takes, and one
-//! folder is deleted in one go (the standard library's removal, which a
-//! link swapped in can't redirect), so neither is left part done by the
+//! folder is deleted in one go, so neither is left part done by the
 //! deadline.
 //!
 //! A copy to another volume records what it made and what each original
@@ -22,13 +21,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use meshrmm_file_transfer::rename_no_replace;
 use meshrmm_protocol::{
     FileBatch, FileDownloadInfo, FileDownloadKind, FileError, FileErrorCode, FileFailure,
     FileReply, MAX_FILE_BATCH,
 };
 
 use super::listing::entry_at;
+use super::place::{Folder, Place};
 use super::{Account, Deadline, io_error, paths, platform, timed_out, unix_ms};
 
 /// Fails each of `texts` as not reached before the deadline.
@@ -71,15 +70,18 @@ pub(super) fn create_folder(
         if parents {
             create_parents(account, &path)?;
         } else {
-            fs::create_dir(&path).map_err(|error| io_error(&error, &path))?;
-            platform::adopt_parent_owner(account, &path);
+            let folder = Folder::holding(account, &path)?;
+            folder
+                .entry(paths::name(&path))
+                .create_folder()
+                .map_err(|error| io_error(&error, &path))?;
         }
         entry_reply(&path)
     })
 }
 
-/// Creates `folder` and the folders above it that are missing.
-pub(super) fn create_parents(account: &Account, folder: &Path) -> Result<(), FileError> {
+/// Creates `folder` and the folders above it that are missing, and opens it.
+pub(super) fn create_parents(account: &Account, folder: &Path) -> Result<Folder, FileError> {
     let mut missing = Vec::new();
     let mut current = folder;
     loop {
@@ -92,7 +94,7 @@ pub(super) fn create_parents(account: &Account, folder: &Path) -> Result<(), Fil
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                missing.push(current.to_path_buf());
+                missing.push(paths::name(current));
                 match current.parent() {
                     Some(parent) => current = parent,
                     None => return Err(io_error(&error, current)),
@@ -101,16 +103,19 @@ pub(super) fn create_parents(account: &Account, folder: &Path) -> Result<(), Fil
             Err(error) => return Err(io_error(&error, current)),
         }
     }
-    for folder in missing.into_iter().rev() {
-        paths::check_name(&paths::name(&folder))?;
-        match fs::create_dir(&folder) {
-            Ok(()) => platform::adopt_parent_owner(account, &folder),
+    let mut open = Folder::open(account, current)?;
+    for name in missing.into_iter().rev() {
+        paths::check_name(&name)?;
+        let place = open.entry(&name);
+        let made = match place.create_folder() {
             // Another upload into the same new folder made it first.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => {}
-            Err(error) => return Err(io_error(&error, &folder)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => place.enter(),
+            made => made,
         }
+        .map_err(|error| io_error(&error, place.path()))?;
+        open = made;
     }
-    Ok(())
+    Ok(open)
 }
 
 pub(super) fn rename(account: &Account, text: &str, name: &str) -> Result<FileReply, FileError> {
@@ -126,11 +131,13 @@ pub(super) fn rename(account: &Account, text: &str, name: &str) -> Result<FileRe
         return account.run(|| entry_reply(&path));
     }
     account.run(|| {
-        let renamed = if platform::same_file(&path, &target) {
+        let folder = Folder::open(account, folder)?;
+        let (from, to) = (folder.entry(paths::name(&path)), folder.entry(name));
+        let renamed = if from.is(&to) {
             // Only the case changes, on a volume that ignores it.
-            fs::rename(&path, &target)
+            from.rename(&to)
         } else {
-            rename_no_replace(&path, &target)
+            from.rename_no_replace(&to)
         };
         renamed.map_err(|error| match error.kind() {
             io::ErrorKind::AlreadyExists => io_error(&error, &target),
@@ -149,14 +156,7 @@ pub(super) fn move_all(
     batch_paths(texts)?;
     let destination = paths::parse(destination)?;
     account.run(|| {
-        let metadata =
-            fs::metadata(&destination).map_err(|error| io_error(&error, &destination))?;
-        if !metadata.is_dir() {
-            return Err(FileError::new(
-                FileErrorCode::NotADirectory,
-                format!("{} isn't a folder.", destination.display()),
-            ));
-        }
+        let into = Folder::open(account, &destination)?;
         let real_destination = fs::canonicalize(&destination).unwrap_or(destination.clone());
         let mut batch = FileBatch::default();
         for (index, text) in texts.iter().enumerate() {
@@ -164,7 +164,14 @@ pub(super) fn move_all(
                 not_reached(&mut batch, &texts[index..]);
                 break;
             }
-            match move_one(account, text, &destination, &real_destination, deadline) {
+            match move_one(
+                account,
+                text,
+                &into,
+                &destination,
+                &real_destination,
+                deadline,
+            ) {
                 Ok(()) => batch.done.push(text.clone()),
                 Err(error) => batch.failed.push(FileFailure {
                     path: text.clone(),
@@ -179,6 +186,7 @@ pub(super) fn move_all(
 fn move_one(
     account: &Account,
     text: &str,
+    into: &Folder,
     destination: &Path,
     real_destination: &Path,
     deadline: &Deadline,
@@ -190,29 +198,31 @@ fn move_one(
             "A drive or `/` can't be moved.",
         ));
     };
-    let target = destination.join(name);
     if paths::parent(&path) == Some(destination) {
         return Err(FileError::new(
             FileErrorCode::InvalidMove,
             format!("{} is in that folder already.", path.display()),
         ));
     }
-    let real = fs::canonicalize(&path).map_err(|error| io_error(&error, &path))?;
-    let metadata = fs::symlink_metadata(&path).map_err(|error| io_error(&error, &path))?;
-    if metadata.is_dir() && (destination.starts_with(&path) || real_destination.starts_with(&real))
-    {
-        return Err(FileError::new(
-            FileErrorCode::InvalidMove,
-            format!("{} can't go into a folder inside itself.", path.display()),
-        ));
+    let from = Folder::holding(account, &path)?;
+    let (from, target) = (from.entry(name), into.entry(name));
+    // A link is moved itself, so where it leads, if anywhere, doesn't matter.
+    if from.info().map_err(|error| io_error(&error, &path))?.folder {
+        let real = fs::canonicalize(&path).map_err(|error| io_error(&error, &path))?;
+        if destination.starts_with(&path) || real_destination.starts_with(&real) {
+            return Err(FileError::new(
+                FileErrorCode::InvalidMove,
+                format!("{} can't go into a folder inside itself.", path.display()),
+            ));
+        }
     }
-    match rename_no_replace(&path, &target) {
+    match from.rename_no_replace(&target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            move_across(account, &path, &target, deadline)
+            move_across(account, &from, &target, deadline)
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            Err(io_error(&error, &target))
+            Err(io_error(&error, target.path()))
         }
         Err(error) => Err(io_error(&error, &path)),
     }
@@ -296,24 +306,29 @@ impl Kept {
     }
 }
 
-/// Moves `path` to `target` on another volume: copies it, then deletes the
-/// original's entries the copy holds, each as the copy read it. A failed
+/// Moves `from` to `target` on another volume: copies it, then, once the
+/// copy is on the disk, deletes the original's entries the copy holds, each as
+/// the copy read it. A failed
 /// copy, or one the deadline stops, is removed and the original kept.
 fn move_across(
     account: &Account,
-    path: &Path,
-    target: &Path,
+    from: &Place,
+    target: &Place,
     deadline: &Deadline,
 ) -> Result<(), FileError> {
-    if target.symlink_metadata().is_ok() {
-        return Err(io_error(&io::ErrorKind::AlreadyExists.into(), target));
+    let path = from.path();
+    if target.info().is_ok() {
+        return Err(io_error(
+            &io::ErrorKind::AlreadyExists.into(),
+            target.path(),
+        ));
     }
     let mut made = None;
-    let copied = platform::copy_tree(account, path, target, deadline, &mut made);
+    let copied = from.copy_to(account, target, deadline, &mut made);
     if let Err(error) = copied {
         // Only what this copy made: an entry that took the name first stays.
         if let Some(made) = &made {
-            platform::remove_made(target, made);
+            target.remove_made(made);
         }
         if error.code == FileErrorCode::TimedOut {
             return Err(timed_out(format!(
@@ -330,8 +345,8 @@ fn move_across(
         ));
     };
     let mut kept = Kept::default();
-    platform::remove_copied(path, &copied, &mut kept);
-    kept.outcome(path, target)
+    from.remove_copied(&copied, &mut kept);
+    kept.outcome(path, target.path())
 }
 
 pub(super) fn delete_all(
@@ -364,7 +379,7 @@ pub(super) fn delete_all(
                 if trash {
                     platform::trash(account, &path)
                 } else {
-                    delete_tree(&path)
+                    delete_tree(account, &path)
                 }
             });
             match deleted {
@@ -381,16 +396,11 @@ pub(super) fn delete_all(
 
 /// Deletes `path` for good: a link itself, never what it points to; a
 /// folder with everything in it.
-pub(super) fn delete_tree(path: &Path) -> Result<(), FileError> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| io_error(&error, path))?;
-    let removed = if metadata.file_type().is_symlink() {
-        platform::remove_link(path, &metadata)
-    } else if metadata.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        platform::remove_file(path)
-    };
-    removed.map_err(|error| io_error(&error, path))
+fn delete_tree(account: &Account, path: &Path) -> Result<(), FileError> {
+    Folder::holding(account, path)?
+        .entry(path.file_name().unwrap_or_default())
+        .delete()
+        .map_err(|error| io_error(&error, path))
 }
 
 /// What downloading `texts` will send: one file as itself, or a folder or
@@ -559,6 +569,26 @@ mod tests {
         Account::resolve(ExecutionMode::Console, RunAs::System).unwrap()
     }
 
+    fn holding(account: &Account, path: &Path) -> super::Folder {
+        super::Folder::holding(account, path).unwrap()
+    }
+
+    /// Moves `source` to `target` as to another volume.
+    fn across(
+        account: &Account,
+        source: &Path,
+        target: &Path,
+        deadline: &Deadline,
+    ) -> Result<(), FileError> {
+        let (from, to) = (holding(account, source), holding(account, target));
+        move_across(
+            account,
+            &from.entry(source.file_name().unwrap()),
+            &to.entry(target.file_name().unwrap()),
+            deadline,
+        )
+    }
+
     fn code(result: Result<FileReply, FileError>) -> FileErrorCode {
         result.unwrap_err().code
     }
@@ -682,6 +712,112 @@ mod tests {
                 .map(FileReply::Batch)
             ),
             FileErrorCode::NotADirectory
+        );
+    }
+
+    /// Needs root: a user keeps exchanging their folder for a link to one of
+    /// root's while root works in it, here and to another volume.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn root_never_changes_what_a_users_link_leads_to() {
+        use std::os::unix::fs::{chown, lchown, symlink};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("skipped: needs root");
+            return;
+        }
+        const USER: Option<u32> = Some(65534);
+        let folder = Folder::new();
+        let elsewhere = PathBuf::from("/dev/shm").join(folder.0.file_name().unwrap());
+        fs::create_dir(&elsewhere).unwrap();
+        let elsewhere = Folder(elsewhere);
+        for name in ["system", "user", "user/shared", "into"] {
+            fs::create_dir(folder.0.join(name)).unwrap();
+        }
+        let system = folder.0.join("system");
+        for name in ["a", "b", "c", "d"] {
+            fs::create_dir(system.join(name)).unwrap();
+            fs::write(system.join(name).join("file"), "root's").unwrap();
+        }
+        let (shared, link) = (folder.0.join("user/shared"), folder.0.join("user/link"));
+        symlink("../system", &link).unwrap();
+        lchown(&link, USER, USER).unwrap();
+        chown(&shared, USER, USER).unwrap();
+        chown(folder.0.join("user"), USER, USER).unwrap();
+
+        let account = own();
+        let deadline = Deadline::at(Instant::now() + Duration::from_secs(60));
+        let stop = AtomicBool::new(false);
+        let (mut done, mut refused) = (0, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    crate::update_files::exchange(&shared, &link).unwrap();
+                }
+            });
+            let mut count = |worked: bool| if worked { done += 1 } else { refused += 1 };
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until {
+                for name in ["a", "b", "c", "d", "e"] {
+                    let path = folder.text(&format!("user/shared/{name}"));
+                    count(create_folder(&account, &path, false).is_ok());
+                }
+                let mut batch = |batch: FileBatch| {
+                    count(!batch.done.is_empty());
+                };
+                batch(
+                    delete_all(&account, &[folder.text("user/shared/a")], false, &deadline)
+                        .unwrap(),
+                );
+                for (name, into) in [("b", folder.text("into")), ("c", paths::text(&elsewhere.0))] {
+                    let from = folder.text(&format!("user/shared/{name}"));
+                    batch(move_all(&account, &[from], &into, &deadline).unwrap());
+                    for made in [folder.0.join("into"), elsewhere.0.clone()] {
+                        let _ = fs::remove_dir(made.join(name));
+                    }
+                }
+                count(rename(&account, &folder.text("user/shared/d"), "renamed").is_ok());
+                count(rename(&account, &folder.text("user/shared/renamed"), "d").is_ok());
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+
+        assert!(
+            done > 100 && refused > 100,
+            "{done} done, {refused} refused"
+        );
+        let mut names = fs::read_dir(&system)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["a", "b", "c", "d"]);
+        for name in names {
+            assert_eq!(fs::read(system.join(name).join("file")).unwrap(), b"root's");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_moves_as_itself() {
+        let folder = Folder::new();
+        let account = own();
+        fs::create_dir(folder.0.join("into")).unwrap();
+        std::os::unix::fs::symlink("missing", folder.0.join("broken")).unwrap();
+        let batch = move_all(
+            &account,
+            &[folder.text("broken")],
+            &folder.text("into"),
+            &Deadline::distant(),
+        )
+        .unwrap();
+        assert!(batch.failed.is_empty(), "{batch:?}");
+        assert_eq!(
+            fs::read_link(folder.0.join("into/broken")).unwrap(),
+            Path::new("missing")
         );
     }
 
@@ -828,8 +964,7 @@ mod tests {
         let target = folder.0.join("target");
         // The checks: the folder, its first entry, then out of time before
         // the second.
-        let error =
-            move_across(&account, &source, &target, &Deadline::after_checks(2)).unwrap_err();
+        let error = across(&account, &source, &target, &Deadline::after_checks(2)).unwrap_err();
         assert_eq!(error.code, FileErrorCode::TimedOut, "{error:?}");
         assert!(error.message.contains("kept the original"), "{error:?}");
         assert!(!target.exists(), "the partial copy is removed");
@@ -838,7 +973,7 @@ mod tests {
         }
 
         // In time, it moves.
-        move_across(&account, &source, &target, &Deadline::distant()).unwrap();
+        across(&account, &source, &target, &Deadline::distant()).unwrap();
         assert!(!source.exists());
         assert_eq!(fs::read(target.join("sub/three")).unwrap(), b"sub/three");
     }
@@ -860,7 +995,7 @@ mod tests {
             }
             false
         });
-        let error = move_across(&account, &source, &target, &deadline).unwrap_err();
+        let error = across(&account, &source, &target, &deadline).unwrap_err();
         assert_eq!(error.code, FileErrorCode::Changed, "{error:?}");
         assert!(
             error.message.contains("late.txt") && error.message.contains("everything else moved"),
@@ -885,7 +1020,15 @@ mod tests {
         }
         let target = folder.0.join("target");
         let mut made = None;
-        platform::copy_tree(&account, &source, &target, &Deadline::distant(), &mut made).unwrap();
+        let (from, to) = (holding(&account, &source), holding(&account, &target));
+        let from = from.entry("source");
+        from.copy_to(
+            &account,
+            &to.entry("target"),
+            &Deadline::distant(),
+            &mut made,
+        )
+        .unwrap();
         // After the copy read them: a file grows, another is replaced, and a
         // new one comes into the subfolder.
         fs::OpenOptions::new()
@@ -898,7 +1041,7 @@ mod tests {
         fs::write(source.join("replaced"), b"a different file").unwrap();
         fs::write(source.join("sub/new"), b"new").unwrap();
         let mut kept = Kept::default();
-        platform::remove_copied(&source, &made.unwrap(), &mut kept);
+        from.remove_copied(&made.unwrap(), &mut kept);
         assert!(kept.failed.is_none(), "{kept:?}");
         let mut changed = kept.changed.clone();
         changed.sort();
@@ -941,7 +1084,7 @@ mod tests {
             }
             false
         });
-        let error = move_across(&account, &source, &target, &deadline).unwrap_err();
+        let error = across(&account, &source, &target, &deadline).unwrap_err();
         assert_eq!(error.code, FileErrorCode::AlreadyExists, "{error:?}");
         assert_eq!(fs::read(target.join("theirs")).unwrap(), b"keep");
         assert_eq!(fs::read(source.join("a")).unwrap(), b"a");
@@ -957,7 +1100,7 @@ mod tests {
             }
             check == 2
         });
-        let error = move_across(&account, &source, &target, &deadline).unwrap_err();
+        let error = across(&account, &source, &target, &deadline).unwrap_err();
         assert_eq!(error.code, FileErrorCode::TimedOut, "{error:?}");
         let left = fs::read_dir(&target)
             .unwrap()
@@ -978,7 +1121,7 @@ mod tests {
         fs::write(source.join("file"), b"data").unwrap();
         std::os::unix::fs::symlink("file", source.join("link")).unwrap();
         let target = folder.0.join("dst");
-        move_across(&account, &source, &target, &Deadline::distant()).unwrap();
+        across(&account, &source, &target, &Deadline::distant()).unwrap();
         // The link arrived as a link to the same place, never followed.
         let copied = fs::symlink_metadata(target.join("link")).unwrap();
         assert!(copied.file_type().is_symlink());

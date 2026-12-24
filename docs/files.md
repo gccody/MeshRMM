@@ -48,6 +48,16 @@ What root creates on macOS and Linux (folders, uploads, copies) gets the
 owner and group of the folder it's in, so a file put in a user's home stays
 theirs. On Windows, new entries inherit their folder's permissions.
 
+On macOS and Linux, root changes nothing through a link that a user could
+have put above an entry to turn the change on a system file. It opens the
+folders of the path one by one and works in the one it reached, whatever
+the path leads to by then. On the way it follows a link of root's own in a
+folder only root can change (such as a Mac's `/tmp`), and a user's link to
+a folder of that same user's. Any other, and any on a volume mounted
+without set-user-ID (`nosuid`, as removable drives are, which can claim any
+owner), fails as `access_denied`: open the folder it leads to, or work as
+the signed-in user.
+
 ## Browsing
 
 A folder lists its entries with their name, size, modification time, type
@@ -85,12 +95,13 @@ With `files.manage`:
   Nothing is replaced: an entry whose name is taken in the destination stays
   where it is, and the dialog lists it with the reason. A move to another
   volume copies, then deletes the original once the copy is whole (a copy
-  that fails is removed and the original kept). It deletes only what it
-  copied, each entry while it is still as the copy read it: a file that
-  comes or changes while the move runs stays in the original folder, with
-  the folders it is in, and the move fails as `changed`, naming it. Links
-  are moved as links, never followed; on Windows a link can't move to
-  another drive.
+  that fails is removed and the original kept). On macOS and Linux the copy
+  is also written out to the disk first, so a power cut right after can't
+  lose both. It deletes only what it copied, each entry while it is still as
+  the copy read it: a file that comes or changes while the move runs stays
+  in the original folder, with the folders it is in, and the move fails as
+  `changed`, naming it. Links are moved as links, never followed; on Windows
+  a link can't move to another drive.
 - **Delete**, after a confirmation that names what goes. As the signed-in
   user the default is the user's Recycle Bin or Trash, where they can find
   it (see [platform parity](platform-parity.md#file-browser) for each
@@ -319,17 +330,17 @@ answer arrives while the server still waits.
 - A move or delete checks its time before each entry, and stops there: its
   answer lists what it did as `done`, and every entry it didn't get to as
   `failed` with `timed_out`, untouched. A move to another volume, a copy
-  then a delete, also checks before each entry it copies and each 16 MB of
-  a file. One that stops while it copies removes its partial copy, only
-  the entries it made, and keeps the original. Once the copy is whole, the
-  original is deleted however long that takes, so running out of time
-  never leaves neither, nor a half-deleted original beside its copy; it
-  goes entry by entry through the folders it holds open, as the copy did,
-  so a link swapped in part way can't turn it on what the link points to.
-  A folder being deleted is deleted in one go, by the standard library's
-  removal, which a link swapped in can't redirect either; so one large
-  folder can outlast the wait, and is then `device_timeout`. Preparing a
-  download stops measuring at its time, `timed_out`.
+  then a delete, also checks before each entry it copies and each 16 MB of a
+  file. One that stops while it copies removes its partial copy, only the
+  entries it made, and keeps the original. Once the copy is whole, the
+  original is deleted however long that takes, so running out of time never
+  leaves neither, nor a half-deleted original beside its copy; it goes entry
+  by entry through the folders it holds open, as the copy did, so a link
+  swapped in part way can't turn it on what the link points to. A folder
+  being deleted is deleted in one go, which a link swapped in can't redirect
+  either; so one large folder can outlast the wait, and is then
+  `device_timeout`. Preparing a download stops measuring at its time,
+  `timed_out`.
 - One system call can't be stopped. A rename, listing or delete on a drive
   or network folder that stops answering may never return. Five seconds
   after the server stopped waiting for it, it stops holding its turn, so

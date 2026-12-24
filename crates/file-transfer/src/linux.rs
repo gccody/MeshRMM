@@ -699,21 +699,35 @@ pub fn drop_files(
 
 mod xdnd;
 
-fn c_path(path: &Path) -> std::io::Result<std::ffi::CString> {
+pub(crate) fn c_path(path: &Path) -> std::io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
     Ok(std::ffi::CString::new(path.as_os_str().as_bytes())?)
 }
 
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: AT_FDCWD stands for the working directory and is never closed.
+    let here = unsafe { std::os::fd::BorrowedFd::borrow_raw(libc::AT_FDCWD) };
+    rename_no_replace_at(here, &c_path(from)?, here, &c_path(to)?)
+}
+
+/// Renames `from`, relative to `from_folder`, to `to`, relative to
+/// `to_folder`.
+pub(crate) fn rename_no_replace_at(
+    from_folder: std::os::fd::BorrowedFd,
+    from: &std::ffi::CStr,
+    to_folder: std::os::fd::BorrowedFd,
+    to: &std::ffi::CStr,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
     // SAFETY: both paths are NUL-terminated and outlive the call; renameat2
     // takes two directory descriptors, two paths and flags.
     let result = unsafe {
         libc::syscall(
             libc::SYS_renameat2,
-            libc::AT_FDCWD,
+            from_folder.as_raw_fd(),
             from.as_ptr(),
-            libc::AT_FDCWD,
+            to_folder.as_raw_fd(),
             to.as_ptr(),
             libc::RENAME_NOREPLACE,
         )
@@ -732,6 +746,11 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Linux has no quarantine for downloads to join, so received files stay as
 /// they are.
 pub fn mark_received(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// As [`mark_received`], for an open file.
+pub fn mark_received_file(_: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 

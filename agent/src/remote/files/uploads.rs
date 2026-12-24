@@ -12,7 +12,7 @@
 //! signed-in user a partial file was made as, for the sweep to reach it as
 //! them when the Agent's own account can't, as on a user's network drive.
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 
 use super::listing::entry_at;
 use super::operations::{create_parents, format_bytes};
+use super::place::{Access, Folder, Place};
 use super::{Account, io_error, paths, platform};
 use crate::remote::config::ExecutionMode;
 
@@ -92,9 +93,9 @@ pub(super) fn prepare(
     // unrecorded; settling forgets it again if it isn't made.
     remember(&partial_path, account.user_id())?;
     settle(account, &partial_path, || {
-        create_parents(account, folder)?;
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => {
+        let holder = create_parents(account, folder)?;
+        match holder.entry(paths::name(&path)).info() {
+            Ok(info) if info.folder => {
                 return Err(FileError::new(
                     FileErrorCode::IsADirectory,
                     format!("{} is a folder.", path.display()),
@@ -105,11 +106,9 @@ pub(super) fn prepare(
             }
             _ => {}
         }
-        let file = open_partial(
-            OpenOptions::new().write(true).create(true).truncate(false),
-            &partial_path,
-        )
-        .map_err(|error| io_error(&error, &path))?;
+        let partial = entry(&holder, &partial_path);
+        let file =
+            open_partial(&partial, Access::Create).map_err(|error| io_error(&error, &path))?;
         let mut received = file
             .metadata()
             .map_err(|error| io_error(&error, &path))?
@@ -123,7 +122,7 @@ pub(super) fn prepare(
         if free < (size - received).saturating_add(FREE_SPACE_RESERVE_BYTES) {
             drop(file);
             if received == 0 {
-                let _ = fs::remove_file(&partial_path);
+                let _ = partial.remove_file();
             }
             return Err(FileError::new(
                 FileErrorCode::NoSpace,
@@ -135,20 +134,23 @@ pub(super) fn prepare(
                 ),
             ));
         }
-        platform::hide(&partial_path);
-        platform::adopt_parent_owner(account, &partial_path);
+        partial.hide();
+        partial.adopt_owner();
         Ok(FileReply::Upload { received })
     })
 }
 
 pub(super) fn status(account: &Account, id: &str, text: &str) -> Result<FileReply, FileError> {
     let (partial_path, path) = partial(id, text)?;
-    account.run(|| match fs::metadata(&partial_path) {
-        Ok(metadata) => Ok(FileReply::Upload {
-            received: metadata.len(),
-        }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(gone(&path)),
-        Err(error) => Err(io_error(&error, &path)),
+    account.run(|| {
+        let holder = holding(account, &path)?;
+        match entry(&holder, &partial_path).info() {
+            Ok(info) => Ok(FileReply::Upload {
+                received: info.length,
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(gone(&path)),
+            Err(error) => Err(io_error(&error, &path)),
+        }
     })
 }
 
@@ -163,7 +165,8 @@ pub(super) fn open(
 ) -> Result<File, FileError> {
     let (partial_path, path) = partial(id, text)?;
     account.run(|| {
-        let mut file = match open_partial(OpenOptions::new().write(true), &partial_path) {
+        let holder = holding(account, &path)?;
+        let mut file = match open_partial(&entry(&holder, &partial_path), Access::Write) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(gone(&path)),
             Err(error) => return Err(io_error(&error, &path)),
@@ -200,7 +203,12 @@ pub(super) fn finish(
     }
     let (partial_path, path) = partial(id, text)?;
     settle(account, &partial_path, || {
-        let mut file = match open_partial(OpenOptions::new().read(true), &partial_path) {
+        let holder = holding(account, &path)?;
+        let (partial, target) = (
+            entry(&holder, &partial_path),
+            holder.entry(paths::name(&path)),
+        );
+        let mut file = match open_partial(&partial, Access::Read) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(gone(&path)),
             Err(error) => return Err(io_error(&error, &path)),
@@ -216,9 +224,9 @@ pub(super) fn finish(
             ));
         }
         let digest = hash(&mut file).map_err(|error| io_error(&error, &path))?;
-        drop(file);
         if digest != sha256 {
-            let _ = fs::remove_file(&partial_path);
+            drop(file);
+            let _ = partial.remove_file();
             return Err(FileError::new(
                 FileErrorCode::ChecksumMismatch,
                 format!(
@@ -227,22 +235,15 @@ pub(super) fn finish(
                 ),
             ));
         }
-        let placed = if overwrite {
-            if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
-                return Err(FileError::new(
-                    FileErrorCode::IsADirectory,
-                    format!("{} is a folder.", path.display()),
-                ));
-            }
-            fs::rename(&partial_path, &path)
-        } else {
-            meshrmm_file_transfer::rename_no_replace(&partial_path, &path)
-        };
-        placed.map_err(|error| io_error(&error, &path))?;
-        platform::unhide(&path);
-        if let Err(error) = meshrmm_file_transfer::mark_received(&path) {
-            tracing::debug!(%error, "could not mark an uploaded file as downloaded");
+        if overwrite && target.info().is_ok_and(|info| info.folder) {
+            return Err(FileError::new(
+                FileErrorCode::IsADirectory,
+                format!("{} is a folder.", path.display()),
+            ));
         }
+        partial
+            .finish_upload(file, &target, overwrite)
+            .map_err(|error| io_error(&error, &path))?;
         Ok(FileReply::Entry {
             path: paths::text(&path),
             entry: entry_at(&path)?,
@@ -253,12 +254,15 @@ pub(super) fn finish(
 pub(super) fn cancel(account: &Account, id: &str, text: &str) -> Result<FileReply, FileError> {
     let (partial_path, path) = partial(id, text)?;
     settle(account, &partial_path, || {
-        match fs::remove_file(&partial_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(&error, &path)),
+        let removed = holding(account, &path).and_then(|holder| {
+            entry(&holder, &partial_path)
+                .remove_file()
+                .map_err(|error| io_error(&error, &path))
+        });
+        match removed {
+            Err(error) if error.code != FileErrorCode::NotFound => Err(error),
+            _ => Ok(FileReply::Upload { received: 0 }),
         }
-        Ok(FileReply::Upload { received: 0 })
     })
 }
 
@@ -281,12 +285,26 @@ fn settle<T: Send>(
     result
 }
 
+/// Opens the folder an upload to `path` goes in, which was there when the
+/// upload began.
+fn holding(account: &Account, path: &Path) -> Result<Folder, FileError> {
+    Folder::holding(account, path).map_err(|error| match error.code {
+        FileErrorCode::NotFound => gone(path),
+        _ => error,
+    })
+}
+
+/// The partial file at `path` in its open folder.
+fn entry<'a>(holder: &'a Folder, path: &Path) -> Place<'a> {
+    holder.entry(path.file_name().unwrap_or_default())
+}
+
 /// Opens an upload's partial file, which must be a plain file of its own:
 /// never a link, and never a second name of another file. It sits in a
 /// folder that may be a user's, so as root the user could otherwise swap it
 /// for a link to a system file for root to write into.
-fn open_partial(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    let file = platform::open_plain(options, path)?;
+fn open_partial(partial: &Place, access: Access) -> io::Result<File> {
+    let file = partial.open(access)?;
     if !platform::plain_file(&file)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
