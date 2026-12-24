@@ -279,7 +279,7 @@ pub async fn relay(
     Ok(upgrade
         .max_message_size(turn::MAX_DATAGRAM)
         .max_frame_size(turn::MAX_DATAGRAM)
-        .on_upgrade(move |socket| turn::serve_tunnel(socket, tunnel)))
+        .on_upgrade(move |socket| state.turn.serve_tunnel(socket, tunnel)))
 }
 
 /// `POST /v1/remote/sessions/{id}/resume`: the viewer reconnects to its

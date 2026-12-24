@@ -12,6 +12,11 @@ use super::*;
 use crate::error::*;
 use crate::relay::*;
 
+/// MeshRMM: how many [`Allocation`]s one username may have on a listener. Each
+/// peer of a remote session makes one per TURN server and network interface,
+/// and again each time it reconnects. See MESHRMM.md.
+const MAX_ALLOCATIONS_PER_USERNAME: usize = 16;
+
 /// `ManagerConfig` a bag of config params for `Manager`.
 pub struct ManagerConfig {
     pub relay_addr_generator: Box<dyn RelayAddressGenerator + Send + Sync>,
@@ -98,6 +103,8 @@ impl Manager {
             return Err(Error::ErrDupeFiveTuple);
         }
 
+        self.make_room(&username.text).await;
+
         let (relay_socket, relay_addr) = self
             .relay_addr_generator
             .allocate_conn(use_ipv4, requested_port)
@@ -125,6 +132,27 @@ impl Manager {
         Ok(a)
     }
 
+    /// MeshRMM: closes the username's oldest [`Allocation`] if it has as many
+    /// as it may. The oldest is the likeliest to be one that a peer left
+    /// behind when it reconnected, which nothing else closes until it expires.
+    async fn make_room(&self, username: &str) {
+        let oldest = {
+            let allocations = self.allocations.lock().await;
+            let theirs = allocations
+                .iter()
+                .filter(|(_, allocation)| allocation.username.text == username);
+            if theirs.clone().count() < MAX_ALLOCATIONS_PER_USERNAME {
+                return;
+            }
+            theirs
+                .min_by_key(|(_, allocation)| allocation.created_at)
+                .map(|(five_tuple, _)| *five_tuple)
+        };
+        if let Some(five_tuple) = oldest {
+            self.delete_allocation(&five_tuple).await;
+        }
+    }
+
     /// Removes an [`Allocation`].
     pub async fn delete_allocation(&self, five_tuple: &FiveTuple) {
         let allocation = self.allocations.lock().await.remove(five_tuple);
@@ -138,6 +166,17 @@ impl Manager {
 
     /// Deletes the [`Allocation`]s according to the specified username `name`.
     pub async fn delete_allocations_by_username(&self, name: &str) {
+        self.delete_allocations(|allocation| allocation.username.text == name)
+            .await;
+    }
+
+    /// MeshRMM: deletes the [`Allocation`]s of the client at `src_addr`.
+    pub async fn delete_allocations_by_client(&self, src_addr: SocketAddr) {
+        self.delete_allocations(|allocation| allocation.five_tuple.src_addr == src_addr)
+            .await;
+    }
+
+    async fn delete_allocations(&self, chosen: impl Fn(&Allocation) -> bool) {
         let to_delete = {
             let mut allocations = self.allocations.lock().await;
 
@@ -145,13 +184,13 @@ impl Manager {
 
             // TODO(logist322): Use `.drain_filter()` once stabilized.
             allocations.retain(|_, allocation| {
-                let match_name = allocation.username.text == name;
+                let delete = chosen(allocation);
 
-                if match_name {
+                if delete {
                     to_delete.push(Arc::clone(allocation));
                 }
 
-                !match_name
+                !delete
             });
 
             to_delete

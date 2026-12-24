@@ -559,6 +559,18 @@ impl Request {
             }
         };
 
+        // MeshRMM: a username refused since this request was authenticated had
+        // its allocations deleted, perhaps before this one was there.
+        let still_allowed = self.auth_handler.auth_handle(
+            &a.username.text,
+            &self.realm,
+            self.src_addr,
+        );
+        if let Err(err) = still_allowed {
+            self.allocation_manager.delete_allocation(&five_tuple).await;
+            return Err(err);
+        }
+
         // Once the allocation is created, the server replies with a success
         // response.  The success response contains:
         //   * An XOR-RELAYED-ADDRESS attribute containing the relayed transport
@@ -742,11 +754,30 @@ impl Request {
                     peer_address.port
                 );
 
-                a.add_permission(Permission::new(SocketAddr::new(
-                    peer_address.ip,
-                    peer_address.port,
-                )))
-                .await;
+                // MeshRMM: an allocation has a limited number of peers.
+                if let Err(err) = a
+                    .add_permission(Permission::new(SocketAddr::new(
+                        peer_address.ip,
+                        peer_address.port,
+                    )))
+                    .await
+                {
+                    let insufficient_capacity_msg = build_msg(
+                        m.transaction_id,
+                        MessageType::new(METHOD_CREATE_PERMISSION, CLASS_ERROR_RESPONSE),
+                        vec![Box::new(ErrorCodeAttribute {
+                            code: CODE_INSUFFICIENT_CAPACITY,
+                            reason: vec![],
+                        })],
+                    )?;
+                    return build_and_send_err(
+                        &self.conn,
+                        self.src_addr,
+                        insufficient_capacity_msg,
+                        err,
+                    )
+                    .await;
+                }
                 add_count += 1;
             }
         }

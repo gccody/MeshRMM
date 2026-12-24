@@ -7,8 +7,7 @@ The upstream Rust sources, normalized/original Cargo manifests, README, and
 MIT/Apache licenses are retained. The examples and benchmark are not, and their
 targets are removed from the normalized manifest.
 
-The first two changes from upstream are in `src/server/request.rs`, and each has
-a unit test in `src/server/request/request_test.rs`.
+The changes from upstream, each with its tests:
 
 ## Stateless nonces
 
@@ -24,7 +23,7 @@ a unit test in `src/server/request/request_test.rs`.
 - The `nonces` map stays for API compatibility and upstream's tests, which
   insert nonces into it directly. Those are still accepted.
 
-The test is `test_stateless_nonces`.
+The test is `test_stateless_nonces` in `src/server/request/request_test.rs`.
 
 ## Channel numbers
 
@@ -38,7 +37,8 @@ The test is `test_stateless_nonces`.
   MeshRMM's `turn_server` fuzz target (`fuzz/fuzz_targets/turn_server.rs`)
   found it. `turn` 0.17.4 refuses these numbers itself.
 
-The test is `test_channel_bind_refuses_numbers_channel_data_cannot_carry`.
+The test is `test_channel_bind_refuses_numbers_channel_data_cannot_carry` in
+the same file.
 
 ## Ended sessions in the log
 
@@ -52,6 +52,37 @@ The test is `test_channel_bind_refuses_numbers_channel_data_cannot_carry`.
 The test is `datagrams_after_a_session_ended_are_not_logged_as_errors` in
 `server/tests/integration/remote_sessions.rs`.
 
+## Limits on what a client can hold
+
+- An allocation has permissions for at most `MAX_PEERS` (256) addresses and at
+  most as many channels, and refuses more with 508 (Insufficient Capacity) or,
+  for channels, 400. A `Permission` holds when it ends, and expired ones are
+  dropped when room is needed.
+- Upstream keeps any number, each with a Tokio task for its timer. A client
+  with valid credentials could ask for a permission for every IPv4 address and
+  use up the server's memory.
+- A username has at most `MAX_ALLOCATIONS_PER_USERNAME` (16) allocations on a
+  listener, and one more closes its oldest: upstream lets one username take
+  every relay port. The oldest goes, rather than the new one being refused,
+  because a peer that reconnects on a bad network leaves allocations behind
+  that nothing closes until they expire.
+- `Server::delete_allocations_by_client` deletes the allocations of a client
+  whose connection closed, for the server's tunnels.
+
+The tests are `test_limits_peers` in `src/allocation/allocation_test.rs` and
+`test_username_keeps_its_newest_allocations` in
+`src/allocation/allocation_manager/allocation_manager_test.rs`.
+
+## Deleting allocations
+
+- `Server` keeps its listeners' allocation managers and calls them directly.
+  Upstream sends each deletion through a broadcast channel of 16, and a
+  listener that falls behind skips deletions, so when many sessions ended at
+  once some kept their relays.
+- `handle_allocate_request` checks the username again once the allocation is
+  there, and deletes it if the username was refused meanwhile: its deletion
+  may have run just before.
+
 ## Testing and upgrading
 
 Only the server half changes. The Agent and viewer use this crate's TURN client
@@ -63,5 +94,6 @@ The crate is outside the workspace, so run its tests directly:
 end through the MeshRMM server.
 
 When upgrading WebRTC/TURN, check whether upstream still keeps issued nonces,
-still binds any channel number and still logs those datagrams as errors. Reapply the patches it still needs, and
+still binds any channel number, still logs those datagrams as errors, still
+keeps any number of permissions and allocations, and still broadcasts deletions. Reapply the patches it still needs, and
 remove the vendor override once it needs none.

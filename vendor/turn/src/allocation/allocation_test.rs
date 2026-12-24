@@ -5,6 +5,7 @@ use stun::textattrs::TextAttribute;
 use tokio::net::UdpSocket;
 
 use super::*;
+use crate::proto::channum::MIN_CHANNEL_NUMBER;
 use crate::proto::lifetime::DEFAULT_LIFETIME;
 
 #[tokio::test]
@@ -31,9 +32,9 @@ async fn test_has_permission() -> Result<()> {
     let p2 = Permission::new(addr2);
     let p3 = Permission::new(addr3);
 
-    a.add_permission(p1).await;
-    a.add_permission(p2).await;
-    a.add_permission(p3).await;
+    a.add_permission(p1).await?;
+    a.add_permission(p2).await?;
+    a.add_permission(p3).await?;
 
     let found_p1 = a.has_permission(&addr1).await;
     assert!(found_p1, "Should keep the first one.");
@@ -65,7 +66,7 @@ async fn test_add_permission() -> Result<()> {
 
     let addr = SocketAddr::from_str("127.0.0.1:3478")?;
     let p = Permission::new(addr);
-    a.add_permission(p).await;
+    a.add_permission(p).await?;
 
     let found_p = a.has_permission(&addr).await;
     assert!(found_p, "Should keep the first one.");
@@ -92,7 +93,7 @@ async fn test_remove_permission() -> Result<()> {
     let addr = SocketAddr::from_str("127.0.0.1:3478")?;
 
     let p = Permission::new(addr);
-    a.add_permission(p).await;
+    a.add_permission(p).await?;
 
     let found_p = a.has_permission(&addr).await;
     assert!(found_p, "Should keep the first one.");
@@ -306,9 +307,63 @@ async fn test_allocation_close() -> Result<()> {
     a.add_channel_bind(c, DEFAULT_LIFETIME).await?;
 
     // add permission
-    a.add_permission(Permission::new(addr)).await;
+    a.add_permission(Permission::new(addr)).await?;
 
     a.close().await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_limits_peers() -> Result<()> {
+    let turn_socket = UdpSocket::bind("0.0.0.0:0").await?;
+    let relay_socket = UdpSocket::bind("0.0.0.0:0").await?;
+    let relay_addr = relay_socket.local_addr()?;
+    let a = Allocation::new(
+        Arc::new(turn_socket),
+        Arc::new(relay_socket),
+        relay_addr,
+        FiveTuple::default(),
+        TextAttribute::new(ATTR_USERNAME, "user".into()),
+        Weak::new(),
+        None,
+    );
+    let peer = |n: usize| SocketAddr::from(([10, 0, (n >> 8) as u8, n as u8], 3478));
+
+    for n in 0..MAX_PEERS {
+        a.add_permission(Permission::new(peer(n))).await?;
+    }
+    assert!(a.add_permission(Permission::new(peer(MAX_PEERS))).await.is_err());
+    assert!(!a.has_permission(&peer(MAX_PEERS)).await);
+    let refused = ChannelBind::new(ChannelNumber(MIN_CHANNEL_NUMBER), peer(MAX_PEERS));
+    assert!(a.add_channel_bind(refused, DEFAULT_LIFETIME).await.is_err());
+
+    // One it has can be renewed, and expired ones make room.
+    a.add_permission(Permission::new(peer(1))).await?;
+    for permission in a.permissions.lock().await.values_mut() {
+        permission.expires_at = Instant::now();
+    }
+    a.add_permission(Permission::new(peer(0))).await?;
+    assert!(a.has_permission(&peer(0)).await);
+    assert!(!a.has_permission(&peer(1)).await);
+    a.add_permission(Permission::new(peer(MAX_PEERS))).await?;
+    assert_eq!(a.permissions.lock().await.len(), 2);
+
+    // Channels to one address share its permission, but not the limit.
+    for n in 0..MAX_PEERS as u16 {
+        let bind = |channel| {
+            ChannelBind::new(
+                ChannelNumber(MIN_CHANNEL_NUMBER + channel),
+                SocketAddr::new(peer(0).ip(), 1 + channel),
+            )
+        };
+        a.add_channel_bind(bind(n), DEFAULT_LIFETIME).await?;
+    }
+    let one_more = ChannelBind::new(
+        ChannelNumber(MIN_CHANNEL_NUMBER + MAX_PEERS as u16),
+        SocketAddr::new(peer(0).ip(), 9999),
+    );
+    assert!(a.add_channel_bind(one_more, DEFAULT_LIFETIME).await.is_err());
 
     Ok(())
 }

@@ -34,6 +34,11 @@ use crate::proto::*;
 
 const RTP_MTU: usize = 1500;
 
+/// MeshRMM: how many peers an [`Allocation`] may have permissions for, and how
+/// many channels it may bind, at a time. A peer of a remote session needs one
+/// of each per address the other peer has. See MESHRMM.md.
+pub(crate) const MAX_PEERS: usize = 256;
+
 pub type AllocationMap = HashMap<FiveTuple, Arc<Allocation>>;
 
 /// Information about an [`Allocation`].
@@ -79,7 +84,8 @@ pub struct Allocation {
     pub(crate) relay_addr: SocketAddr,
     pub(crate) relay_socket: Arc<dyn Conn + Send + Sync>,
     five_tuple: FiveTuple,
-    username: Username,
+    pub(crate) username: Username,
+    created_at: Instant,
     permissions: Arc<Mutex<HashMap<String, Permission>>>,
     channel_bindings: Arc<Mutex<HashMap<ChannelNumber, ChannelBind>>>,
     allocations: Weak<Mutex<AllocationMap>>,
@@ -113,6 +119,7 @@ impl Allocation {
             relay_socket,
             five_tuple,
             username,
+            created_at: Instant::now(),
             permissions: Arc::new(Mutex::new(HashMap::new())),
             channel_bindings: Arc::new(Mutex::new(HashMap::new())),
             allocations: allocation_map,
@@ -128,28 +135,26 @@ impl Allocation {
     /// Checks the Permission for the `addr`.
     pub async fn has_permission(&self, addr: &SocketAddr) -> bool {
         let permissions = self.permissions.lock().await;
-        permissions.get(&addr2ipfingerprint(addr)).is_some()
+        permissions
+            .get(&addr2ipfingerprint(addr))
+            .is_some_and(Permission::is_live)
     }
 
-    /// Adds a new [`Permission`] to this [`Allocation`].
-    pub async fn add_permission(&self, mut p: Permission) {
+    /// Adds a new [`Permission`] to this [`Allocation`], or renews the one it
+    /// has. Fails when it has [`MAX_PEERS`] others.
+    pub async fn add_permission(&self, p: Permission) -> Result<()> {
         let fingerprint = addr2ipfingerprint(&p.addr);
 
-        {
-            let permissions = self.permissions.lock().await;
-            if let Some(existed_permission) = permissions.get(&fingerprint) {
-                existed_permission.refresh(PERMISSION_TIMEOUT).await;
-                return;
+        let mut permissions = self.permissions.lock().await;
+        if permissions.len() >= MAX_PEERS && !permissions.contains_key(&fingerprint) {
+            permissions.retain(|_, permission| permission.is_live());
+            if permissions.len() >= MAX_PEERS {
+                return Err(Error::ErrTooManyPeers);
             }
         }
+        permissions.insert(fingerprint, p);
 
-        p.permissions = Some(Arc::downgrade(&self.permissions));
-        p.start(PERMISSION_TIMEOUT).await;
-
-        {
-            let mut permissions = self.permissions.lock().await;
-            permissions.insert(fingerprint, p);
-        }
+        Ok(())
     }
 
     /// Removes the `addr`'s fingerprint from this [`Allocation`]'s permissions.
@@ -178,16 +183,20 @@ impl Allocation {
         {
             let channel_bindings = self.channel_bindings.lock().await;
             if let Some(cb) = channel_bindings.get(&c.number) {
-                cb.refresh(lifetime).await;
-
                 // Channel binds also refresh permissions.
-                self.add_permission(Permission::new(cb.peer)).await;
+                self.add_permission(Permission::new(cb.peer)).await?;
+
+                cb.refresh(lifetime).await;
 
                 return Ok(());
             }
+            if channel_bindings.len() >= MAX_PEERS {
+                return Err(Error::ErrTooManyPeers);
+            }
         }
 
-        let peer = c.peer;
+        // Channel binds also refresh permissions.
+        self.add_permission(Permission::new(c.peer)).await?;
 
         // Add or refresh this channel.
         c.channel_bindings = Some(Arc::downgrade(&self.channel_bindings));
@@ -197,9 +206,6 @@ impl Allocation {
             let mut channel_bindings = self.channel_bindings.lock().await;
             channel_bindings.insert(c.number, c);
         }
-
-        // Channel binds also refresh permissions.
-        self.add_permission(Permission::new(peer)).await;
 
         Ok(())
     }
@@ -236,12 +242,7 @@ impl Allocation {
         self.closed.store(true, Ordering::Release);
         self.stop();
 
-        {
-            let mut permissions = self.permissions.lock().await;
-            for p in permissions.values_mut() {
-                p.stop();
-            }
-        }
+        self.permissions.lock().await.clear();
 
         {
             let mut channel_bindings = self.channel_bindings.lock().await;
@@ -412,7 +413,8 @@ impl Allocation {
                 } else {
                     let exist = {
                         let ps = permissions.lock().await;
-                        ps.get(&addr2ipfingerprint(&src_addr)).is_some()
+                        ps.get(&addr2ipfingerprint(&src_addr))
+                            .is_some_and(Permission::is_live)
                     };
 
                     if exist {

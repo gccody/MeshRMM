@@ -5,11 +5,11 @@ pub mod config;
 pub mod request;
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use config::*;
 use request::*;
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::broadcast::{self};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::time::{Duration, Instant};
@@ -30,6 +30,8 @@ pub struct Server {
     realm: String,
     channel_bind_timeout: Duration,
     pub(crate) nonces: Arc<Mutex<HashMap<String, Instant>>>,
+    /// MeshRMM: each listener's allocations.
+    managers: Vec<Arc<Manager>>,
     command_tx: Mutex<Option<broadcast::Sender<Command>>>,
 }
 
@@ -44,6 +46,7 @@ impl Server {
             realm: config.realm,
             channel_bind_timeout: config.channel_bind_timeout,
             nonces: Arc::new(Mutex::new(HashMap::new())),
+            managers: Vec::new(),
             command_tx: Mutex::new(Some(command_tx.clone())),
         };
 
@@ -62,6 +65,7 @@ impl Server {
                 relay_addr_generator: p.relay_addr_generator,
                 alloc_close_notify: config.alloc_close_notify.clone(),
             }));
+            s.managers.push(Arc::clone(&allocation_manager));
 
             tokio::spawn(Server::read_loop(
                 conn,
@@ -81,18 +85,32 @@ impl Server {
     ///
     /// [`Allocation`]: crate::allocation::Allocation
     pub async fn delete_allocations_by_username(&self, username: String) -> Result<()> {
-        let tx = {
-            let command_tx = self.command_tx.lock().await;
-            command_tx.clone().ok_or(Error::ErrClosed)?
-        };
-
-        let (closed_tx, closed_rx) = mpsc::channel(1);
-        tx.send(Command::DeleteAllocations(username, Arc::new(closed_rx)))
-            .map_err(|_| Error::ErrClosed)?;
-
-        closed_tx.closed().await;
+        self.check_open().await?;
+        for manager in &self.managers {
+            manager.delete_allocations_by_username(&username).await;
+        }
 
         Ok(())
+    }
+
+    /// MeshRMM: deletes the [`Allocation`][`Allocation`]s of the client at
+    /// `src_addr`, whose connection to this server closed.
+    ///
+    /// [`Allocation`]: crate::allocation::Allocation
+    pub async fn delete_allocations_by_client(&self, src_addr: SocketAddr) -> Result<()> {
+        self.check_open().await?;
+        for manager in &self.managers {
+            manager.delete_allocations_by_client(src_addr).await;
+        }
+
+        Ok(())
+    }
+
+    async fn check_open(&self) -> Result<()> {
+        match *self.command_tx.lock().await {
+            Some(_) => Ok(()),
+            None => Err(Error::ErrClosed),
+        }
     }
 
     /// Get information of [`Allocation`][`Allocation`]s by specified [`FiveTuple`]s.
@@ -116,19 +134,10 @@ impl Server {
             }
         }
 
-        let tx = {
-            let command_tx = self.command_tx.lock().await;
-            command_tx.clone().ok_or(Error::ErrClosed)?
-        };
-
-        let (infos_tx, mut infos_rx) = mpsc::channel(1);
-        tx.send(Command::GetAllocationsInfo(five_tuples, infos_tx))
-            .map_err(|_| Error::ErrClosed)?;
-
+        self.check_open().await?;
         let mut info: HashMap<FiveTuple, AllocationInfo> = HashMap::new();
-
-        for _ in 0..tx.receiver_count() {
-            info.extend(infos_rx.recv().await.ok_or(Error::ErrClosed)?);
+        for manager in &self.managers {
+            info.extend(manager.get_allocations_info(five_tuples.clone()).await);
         }
 
         Ok(info)
@@ -147,35 +156,10 @@ impl Server {
 
         let (mut close_tx, mut close_rx) = oneshot::channel::<()>();
 
-        tokio::spawn({
-            let allocation_manager = Arc::clone(&allocation_manager);
-
-            async move {
-                loop {
-                    match handle_rx.recv().await {
-                        Ok(Command::DeleteAllocations(name, _)) => {
-                            allocation_manager
-                                .delete_allocations_by_username(name.as_str())
-                                .await;
-                            continue;
-                        }
-                        Ok(Command::GetAllocationsInfo(five_tuples, tx)) => {
-                            let infos = allocation_manager.get_allocations_info(five_tuples).await;
-                            let _ = tx.send(infos).await;
-
-                            continue;
-                        }
-                        Err(RecvError::Closed) | Ok(Command::Close(_)) => {
-                            close_rx.close();
-                            break;
-                        }
-                        Err(RecvError::Lagged(n)) => {
-                            log::warn!("Turn server has lagged by {n} messages");
-                            continue;
-                        }
-                    }
-                }
-            }
+        tokio::spawn(async move {
+            // Closed, or lagging behind commands to close.
+            let _ = handle_rx.recv().await;
+            close_rx.close();
         });
 
         loop {
@@ -244,19 +228,6 @@ impl Server {
 /// and the tasks spawned in the [`Server::read_loop`] method.
 #[derive(Clone)]
 enum Command {
-    /// Command to delete [`Allocation`][`Allocation`] by provided `username`.
-    ///
-    /// [`Allocation`]: `crate::allocation::Allocation`
-    DeleteAllocations(String, Arc<mpsc::Receiver<()>>),
-
-    /// Command to get information of [`Allocation`][`Allocation`]s by provided [`FiveTuple`]s.
-    ///
-    /// [`Allocation`]: `crate::allocation::Allocation`
-    GetAllocationsInfo(
-        Option<Vec<FiveTuple>>,
-        mpsc::Sender<HashMap<FiveTuple, AllocationInfo>>,
-    ),
-
     /// Command to close the [`Server`].
-    Close(Arc<mpsc::Receiver<()>>),
+    Close(#[allow(dead_code)] Arc<mpsc::Receiver<()>>),
 }
