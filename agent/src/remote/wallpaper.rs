@@ -9,7 +9,7 @@ use windows::{
     Win32::{
         Foundation::{
             CO_E_SERVER_EXEC_FAILURE, COLORREF, CloseHandle, ERROR_FILE_NOT_FOUND,
-            REGDB_E_CLASSNOTREG, RPC_E_DISCONNECTED, S_FALSE, WAIT_ABANDONED, WAIT_OBJECT_0,
+            REGDB_E_CLASSNOTREG, RPC_E_DISCONNECTED, WAIT_ABANDONED, WAIT_OBJECT_0,
         },
         System::{
             Com::{
@@ -22,9 +22,11 @@ use windows::{
             },
             Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
         },
-        UI::Shell::{DesktopWallpaper, IDesktopWallpaper},
+        UI::Shell::{
+            DSS_DISABLED_BY_REMOTE_SESSION, DSS_ENABLED, DesktopWallpaper, IDesktopWallpaper,
+        },
     },
-    core::{Interface, PCWSTR, w},
+    core::{PCWSTR, w},
 };
 
 const JOURNAL_KEY: PCWSTR = w!("Software\\MeshRMM\\Agent");
@@ -222,38 +224,49 @@ struct OriginalWallpaper {
 impl OriginalWallpaper {
     unsafe fn hide() -> anyhow::Result<Self> {
         unsafe {
+            let original = Self::journaled()?;
+            // Dropping `original` on failure restores the wallpaper.
+            original.suppress()?;
+            Ok(original)
+        }
+    }
+
+    /// The original state, in the journal and not changed yet, so that a
+    /// helper killed at any point from here on is recovered from.
+    unsafe fn journaled() -> anyhow::Result<Self> {
+        unsafe {
             let desktop: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
             // A journal means an earlier helper hid the wallpaper and never
             // restored it, so the current black desktop is not the original.
-            let journaled = Journal::load()?;
-            let color = desktop.GetBackgroundColor()?;
-            // The generated Enable wrapper discards S_FALSE, which tells us
-            // wallpaper was already disabled and must remain so on restoration.
-            let result = (desktop.vtable().Enable)(desktop.as_raw(), false.into());
-            result.ok()?;
-            let original = match journaled {
-                Some((color, enabled)) => {
+            let (color, enabled) = match Journal::load()? {
+                Some(journaled) => {
                     tracing::info!("reusing wallpaper state journaled by an interrupted session");
-                    Self {
-                        desktop,
-                        color,
-                        enabled,
-                    }
+                    journaled
                 }
                 None => {
-                    let original = Self {
-                        desktop,
-                        color,
-                        enabled: result != S_FALSE,
-                    };
-                    // Dropping `original` on failure restores the wallpaper just disabled.
-                    Journal::save(original.color, original.enabled)?;
-                    original
+                    let color = desktop.GetBackgroundColor()?;
+                    // A remote desktop session may show no wallpaper though
+                    // the user has it enabled.
+                    let shown = DSS_ENABLED.0 | DSS_DISABLED_BY_REMOTE_SESSION.0;
+                    let enabled = desktop.GetStatus()?.0 & shown != 0;
+                    Journal::save(color, enabled)?;
+                    (color, enabled)
                 }
             };
-            original.desktop.SetBackgroundColor(COLORREF(0))?;
-            Ok(original)
+            Ok(Self {
+                desktop,
+                color,
+                enabled,
+            })
         }
+    }
+
+    unsafe fn suppress(&self) -> anyhow::Result<()> {
+        unsafe {
+            self.desktop.Enable(false)?;
+            self.desktop.SetBackgroundColor(COLORREF(0))?;
+        }
+        Ok(())
     }
 }
 impl Drop for OriginalWallpaper {
@@ -338,6 +351,7 @@ fn decode(value: u64) -> (COLORREF, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::{Win32::Foundation::S_FALSE, core::Interface};
 
     #[test]
     fn journal_round_trips_color_and_enabled_state() {
@@ -394,6 +408,33 @@ mod tests {
             drop(guard); // Connection/helper EOF cleanup, without a toggle command.
             assert_eq!(desktop.GetBackgroundColor().unwrap(), color);
             assert_eq!(desktop.GetStatus().unwrap(), status);
+        }
+    }
+
+    /// Whatever moment a helper is killed at, the journal is there first.
+    #[test]
+    #[ignore = "changes the interactive user's wallpaper; run on an unlocked desktop"]
+    fn live_the_journal_is_written_before_the_wallpaper_changes() {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let _com = ComApartment;
+            let desktop: IDesktopWallpaper =
+                CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).unwrap();
+            let color = desktop.GetBackgroundColor().unwrap();
+            let original = desktop.GetStatus().unwrap();
+            for enabled in [false, true] {
+                desktop.Enable(enabled).unwrap();
+                let status = desktop.GetStatus().unwrap();
+                std::mem::forget(OriginalWallpaper::journaled().unwrap());
+                assert_eq!(desktop.GetStatus().unwrap(), status, "not changed yet");
+                assert_eq!(Journal::load().unwrap(), Some((color, enabled)));
+                // Killed right after the first change.
+                desktop.Enable(false).unwrap();
+                restore_interrupted().unwrap();
+                assert_eq!(desktop.GetStatus().unwrap(), status);
+                assert!(Journal::load().unwrap().is_none());
+            }
+            desktop.Enable(original.0 & DSS_ENABLED.0 != 0).unwrap();
         }
     }
 
