@@ -2,11 +2,12 @@
 use sea_query::{Expr, ExprTrait, Func, LockType, Query};
 
 use crate::{
+    api_tokens,
     db::{
         self, Executor,
         tables::{
-            PasswordResets, UserPasskeys, UserRecoveryCodes, UserRoles, UserSessions, UserTotp,
-            Users,
+            PasswordResets, RemoteHandoffs, UserPasskeys, UserRecoveryCodes, UserRoles,
+            UserSessions, UserTotp, Users,
         },
     },
     http::ApiError,
@@ -174,6 +175,13 @@ pub async fn set_password(
                 .to_owned(),
         )
         .await?;
+    void_resets(executor, user_id, now_ms).await?;
+    end_sessions(executor, user_id, keep_session_id).await?;
+    Ok(())
+}
+
+/// Makes the user's unused password reset links stop working.
+async fn void_resets(executor: &mut impl Executor, user_id: &str, now_ms: i64) -> db::Result<()> {
     executor
         .execute(
             &Query::update()
@@ -184,8 +192,48 @@ pub async fn set_password(
                 .to_owned(),
         )
         .await?;
-    end_sessions(executor, user_id, keep_session_id).await?;
     Ok(())
+}
+
+/// Removes everything that signs in as the user or acts for them: the
+/// password, second factors, sessions, API tokens, reset links and remote
+/// handoffs. Returns how many API tokens it revoked.
+///
+/// For when the identity provider takes over an account by its email
+/// address. Nothing showed that whoever set those up owns that address, and
+/// from then on the account also gets the roles of its owner's groups. After
+/// committing, end the user's remote sessions too, with
+/// [`Sessions::end_for_user`](crate::realtime::sessions::Sessions::end_for_user).
+pub async fn revoke_credentials(
+    executor: &mut impl Executor,
+    user_id: &str,
+    now_ms: i64,
+) -> db::Result<u64> {
+    executor
+        .execute(
+            &Query::update()
+                .table(Users::Table)
+                .values([
+                    (Users::PasswordHash, Option::<String>::None.into()),
+                    (Users::PasswordChangedAt, Option::<i64>::None.into()),
+                    (Users::UpdatedAt, now_ms.into()),
+                ])
+                .and_where(Expr::col(Users::Id).eq(user_id))
+                .to_owned(),
+        )
+        .await?;
+    void_resets(executor, user_id, now_ms).await?;
+    remove_two_factor(executor, user_id).await?;
+    end_sessions(executor, user_id, None).await?;
+    executor
+        .execute(
+            &Query::delete()
+                .from_table(RemoteHandoffs::Table)
+                .and_where(Expr::col(RemoteHandoffs::UserId).eq(user_id))
+                .to_owned(),
+        )
+        .await?;
+    api_tokens::revoke_all(executor, user_id).await
 }
 
 /// Ends a user's sessions, except `keep_session_id`. Returns how many ended.

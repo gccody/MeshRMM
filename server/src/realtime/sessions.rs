@@ -763,6 +763,38 @@ impl Sessions {
         Ok(())
     }
 
+    /// Ends every session of the user. Called once the change that ends
+    /// them is committed, so a failure is only logged.
+    pub async fn end_for_user(&self, state: &AppState, user_id: &str, reason: &'static str) {
+        if let Err(error) = self.try_end_for_user(state, user_id, reason).await {
+            tracing::error!(user_id, ?error, "could not end a user's remote sessions");
+        }
+    }
+
+    async fn try_end_for_user(
+        &self,
+        state: &AppState,
+        user_id: &str,
+        reason: &'static str,
+    ) -> Result<(), ApiError> {
+        let ids: Vec<(String,)> = state
+            .database
+            .fetch_all(
+                &Query::select()
+                    .column(RemoteSessions::Id)
+                    .from(RemoteSessions::Table)
+                    .and_where(Expr::col(RemoteSessions::UserId).eq(user_id))
+                    .to_owned(),
+            )
+            .await?;
+        for (id,) in ids {
+            if let Some(handle) = self.get(state, &id).await? {
+                handle.expire(reason).await;
+            }
+        }
+        Ok(())
+    }
+
     /// Starts a session on the device for the user and asks its Agent to
     /// join. The caller has checked the user may.
     pub async fn create(
