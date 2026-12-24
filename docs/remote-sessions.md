@@ -251,12 +251,15 @@ Where a browser differs from the installed viewer:
   installed viewer. **Receive files…** saves into a folder you choose in
   Chrome and Edge. Other browsers download what arrives once it all has: a
   single file as itself, several as a ZIP, up to 2 GiB. Progress shows
-  under the toolbar, with a button to stop sending.
+  under the toolbar, with a button to stop sending. Files that waited in the
+  site's storage for their download are removed ten minutes after it starts,
+  or, if the page was closed before that, when the site is next opened or
+  signed out of.
 - **Recording.** **Record the video** downloads the recording when you stop
   it, or when the session ends: one `.mkv`, or a ZIP of parts when the
   stream changed or the session reconnected. Chrome and Edge hold it in the
-  site's storage while recording; other browsers hold it in memory, up to
-  2 GiB.
+  site's storage while recording, and remove it as they do received files;
+  other browsers hold it in memory, up to 2 GiB.
 - **Network.** A browser can't open the Remote app's relay WebSocket.
   Where UDP is blocked, it relays through TURN over TLS on the HTTPS port
   instead, when the server serves HTTPS itself; behind a reverse proxy or

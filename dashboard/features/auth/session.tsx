@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, errorMessage } from "../../lib/http";
+import { sweepStages } from "../remote/staging";
 import { activityStorageKey } from "../session/idle-session";
 import { AccountLoadError, accountLoader } from "./account-load";
 import { endSession } from "./sign-out";
@@ -162,6 +163,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     end(reason ?? null);
     setSignOutFailed(false);
     broadcast(SIGN_OUT_KEY);
+    void sweepStages();
     await retrySignOut();
   }, [end, retrySignOut]);
 
