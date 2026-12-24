@@ -151,21 +151,30 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
   // Lets go of everything held, as the page loses focus. A paste shortcut
   // whose paste event hasn't come is dropped, and the releases follow
   // whatever input waits for a paste, so they never reach the device
-  // before the presses they let go of.
+  // before the presses they let go of. Between connections there is no
+  // display to send them to: the device let go when the connection ended,
+  // and what is still down here must not be pressed there again.
   const releaseAll = () => {
     if (pastePending) {
       window.clearTimeout(pastePending.timer);
       pastePending = null;
     }
     const display = target.displayId();
-    if (display === null) return;
+    if (display === null) {
+      held.forgetAll();
+      return;
+    }
     for (const input of held.releaseAll(display)) run(() => target.send(input, true));
   };
 
   const button = (event: PointerEvent, pressed: boolean) => {
     const display = target.displayId();
     const which = pointerButton(event.button);
-    if (display === null || !which) return;
+    if (!which) return;
+    if (display === null) {
+      if (!pressed) held.forgetButton(which);
+      return;
+    }
     const input = held.button(display, position(event, false), which, pressed);
     if (!input) return;
     if (pressed) canvas.setPointerCapture(event.pointerId);
@@ -280,6 +289,7 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
     }
     const code = scanCode(event.code);
     const display = target.displayId();
+    if (code && display === null && !pressed) held.forgetKey(code[0], code[1]);
     if (!code || display === null || target.viewOnly()) return;
     if (!pressed && event.code === "KeyV") flushPaste();
     if (pressed && !event.repeat && isPasteShortcut(event, isMac()) && target.takesPaste()) {
