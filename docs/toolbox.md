@@ -207,7 +207,8 @@ On the Agent:
 - Script files live in a new folder under
   `%ProgramData%\MeshRMM\Agent\scripts\{run_id}` that only SYSTEM and
   administrators can change. A script that runs as the user can read and
-  execute its folder but not change it. The folder is deleted after the run.
+  execute its folder but not change it. The folder is deleted after the run,
+  or when the Agent next starts if a restart cut the run off.
 - Downloads are staged in `%ProgramData%\MeshRMM\Agent\deliveries` and checked
   against their size and SHA-256 before they are saved. While a user is signed
   in, the Agent creates the transfer folder and the file with their token, so
