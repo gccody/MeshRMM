@@ -1658,3 +1658,18 @@ async fn taking_over_an_account_revokes_what_signed_in_to_it_before() {
     }
 }
 
+#[tokio::test]
+async fn group_names_differ_by_more_than_case_in_every_language() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = common::set_up(&app).await;
+        let scim = token(&app, &mut admin).await;
+        create(&scim, "/Groups", json!({ "displayName": "Équipe IT" })).await;
+        for same in ["Équipe IT", "équipe it"] {
+            let refused = scim.post("/Groups", json!({ "displayName": same })).await;
+            assert_eq!(refused.status, StatusCode::CONFLICT, "{name}: {same}");
+            assert_eq!(refused.body["scimType"], "uniqueness", "{name}: {same}");
+        }
+        app.finish().await;
+    }
+}
