@@ -208,7 +208,7 @@ pub(super) fn spawn_file_worker(
             let ready = input.files_ready();
             let mut pending = true;
             let mut sending = Sending::default();
-            let mut refusals = FileRefusals::new(gate);
+            let mut refusals = FileRefusals::new(gate, crate::quick_support::question_open);
             // A transfer the channel holds up is not ended here: the file helper fails it when
             // the peer has not acknowledged it for its own limit, and reports that through
             // this worker like any other message.
