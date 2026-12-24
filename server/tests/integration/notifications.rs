@@ -588,3 +588,25 @@ async fn service_errors_say_what_the_service_said() {
         app.finish().await;
     }
 }
+
+#[tokio::test]
+async fn a_receiver_asking_for_an_endless_wait_does_not_stop_its_channel() {
+    for app in apps().await {
+        let mut admin = set_up(&app).await;
+        let mut service =
+            Service::start(StatusCode::SERVICE_UNAVAILABLE, r#"{"retry_after": 1e30}"#).await;
+        let webhook = create_channel(
+            &mut admin,
+            json!({ "name": "Webhook", "kind": "webhook", "url": format!("{}/hook", service.origin) }),
+        )
+        .await;
+        dispatch(&app, &webhook, 0..1);
+        service.next().await;
+        // Its answer is read before the next is sent.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        dispatch(&app, &webhook, 1..2);
+        let (_, _, body) = service.next().await;
+        assert_eq!(body["summary"], "Critical: Offline on PC-1", "{}", app.name);
+        app.finish().await;
+    }
+}

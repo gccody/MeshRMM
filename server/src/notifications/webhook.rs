@@ -201,14 +201,20 @@ pub async fn post(receiver: &str, request: Request) -> Result<(), Failure> {
             })
         });
         Err(Failure {
-            retry_after: retry_after
-                .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-                .map(|seconds| Duration::from_secs_f64(seconds).min(MAX_RETRY_AFTER)),
+            retry_after: retry_after.and_then(wait_asked),
             ..Failure::transient(message)
         })
     } else {
         Err(Failure::permanent(message))
     }
+}
+
+/// How long to wait when a receiver asks for `seconds`, at most
+/// [`MAX_RETRY_AFTER`]. The number is the receiver's, so it is bounded before
+/// it becomes a [`Duration`], which can't hold every number.
+fn wait_asked(seconds: f64) -> Option<Duration> {
+    (seconds.is_finite() && seconds > 0.0)
+        .then(|| Duration::from_secs_f64(seconds.min(MAX_RETRY_AFTER.as_secs_f64())))
 }
 
 /// What a failed request's answer says went wrong: the error field services
@@ -295,6 +301,17 @@ mod tests {
                 url: "https://rmm.example.com/alerts?device=d".into(),
             }),
             data,
+        }
+    }
+
+    #[test]
+    fn receivers_ask_for_a_bounded_wait() {
+        assert_eq!(wait_asked(1.5), Some(Duration::from_millis(1500)));
+        for more in [301.0, 1e30, f64::MAX] {
+            assert_eq!(wait_asked(more), Some(MAX_RETRY_AFTER), "{more}");
+        }
+        for none in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(wait_asked(none), None, "{none}");
         }
     }
 
