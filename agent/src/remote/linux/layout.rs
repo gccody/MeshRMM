@@ -124,16 +124,43 @@ pub(crate) fn type_text(
 }
 
 /// Whether a session's plan for `characters` characters presses no more
-/// keys than they need. A session helper is a process of the session's
-/// user, and the root coordinator presses what it plans: no more than a dead
-/// key and a key, each with at most three modifiers, a character.
+/// keys than they need, and only keys that type. A session helper is a
+/// process of the session's user, and the root coordinator presses what it
+/// plans: no more than a dead key and a key, each with at most three
+/// modifiers, a character.
 pub(crate) fn within_limits(plan: &KeyPlan, characters: usize) -> bool {
-    plan.strokes.len() <= 2 * characters
-        && plan
-            .strokes
-            .iter()
-            .all(|stroke| stroke.modifiers.len() <= 3)
+    plan.strokes.len() <= 2 * characters && plan.strokes.iter().all(types)
 }
+
+/// Whether `stroke` presses a key that can type a character, with different
+/// keys held that can act as Shift, AltGr or Level 5: no shortcut, and
+/// nothing that reaches past the session's programs.
+fn types(stroke: &Stroke) -> bool {
+    let Stroke { modifiers, key } = stroke;
+    modifiers.len() <= 3
+        && modifiers.iter().enumerate().all(|(index, modifier)| {
+            LEVEL_KEYS.contains(modifier)
+                && modifier != key
+                && !modifiers[..index].contains(modifier)
+        })
+        && keymap::all_key_codes().any(|code| code == *key)
+        && !matches!(
+            key,
+            // Escape, Backspace, Ctrl, Shift, Alt, Caps Lock and Super.
+            1 | 14 | 29 | 97 | 42 | 54 | 56 | 100 | 58 | 125 | 126
+            // F1 to F12, Scroll Lock, Print Screen (SysRq) and Pause.
+            | 59..=68 | 87 | 88 | 70 | 99 | 119
+            // Home to Delete, mute, the volume, and Menu.
+            | 102..=111 | 113..=115 | 127
+            // Power, sleep, wake up, lock and suspend.
+            | 116 | 142 | 143 | 152 | 205
+        )
+}
+
+/// The keys that act as Shift, AltGr or Level 5 in some layout: both Shifts,
+/// Caps Lock, the keys left of Enter and of Z, Right Ctrl, Right Alt, Menu,
+/// and XKB's own keys for the two levels.
+const LEVEL_KEYS: [u16; 10] = [42, 54, 58, 43, 86, 97, 100, 127, 84, 195];
 
 /// Whether text may type `character`: anything but a control character,
 /// though Enter and Tab are typed.
@@ -478,5 +505,63 @@ mod tests {
         assert_eq!(keys, [30, 28, 48, 28, 46, 28, 32]);
         assert_eq!(plan.skipped, 2);
         assert!(!plan.rebound);
+    }
+
+    #[test]
+    fn a_plan_presses_only_keys_that_type() {
+        let allowed = |modifiers: &[u16], key| {
+            let stroke = Stroke {
+                modifiers: modifiers.to_vec(),
+                key,
+            };
+            let plan = KeyPlan {
+                strokes: vec![stroke],
+                ..KeyPlan::default()
+            };
+            within_limits(&plan, 1)
+        };
+        // Neo reaches its levels with keys of its own, Canada's Multix with
+        // Right Ctrl, and Bulgarian and Afnor with XKB's.
+        for (name, variant) in [
+            ("us", ""),
+            ("de", "neo"),
+            ("ca", "multix"),
+            ("bg", ""),
+            ("fr", "afnor"),
+            ("jp", "kana"),
+        ] {
+            for strokes in layout(name, variant, 0).keys.values() {
+                for stroke in strokes {
+                    assert!(
+                        allowed(&stroke.modifiers, stroke.key),
+                        "{name} {variant}: {stroke:?}"
+                    );
+                }
+            }
+        }
+        // A spare key bound to a character.
+        assert!(allowed(&[], 240));
+
+        const CTRL: u16 = 29;
+        const ALT: u16 = 56;
+        const F2: u16 = 60;
+        const POWER: u16 = 116;
+        const SUPER: u16 = 125;
+        for (modifiers, key) in [
+            (&[CTRL, ALT][..], F2),
+            (&[], F2),
+            (&[CTRL], 46),
+            (&[SUPER], 38),
+            (&[ALT], 15),
+            (&[], POWER),
+            (&[], 0),
+            (&[], 249),
+            (&[], LEFT_SHIFT),
+            (&[LEFT_SHIFT, LEFT_SHIFT], 30),
+            (&[43], 43),
+            (&[LEFT_SHIFT, RIGHT_ALT, 84, 195], 30),
+        ] {
+            assert!(!allowed(modifiers, key), "{modifiers:?} {key}");
+        }
     }
 }
