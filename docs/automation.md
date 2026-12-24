@@ -66,7 +66,7 @@ whose turn comes after the file was deleted from the library fails.
 | Timed out | The Agent stopped the script at its timeout. |
 | No result | The device never reported: two minutes after the script's timeout, 30 minutes after a delivery started, 45 minutes after a scan, five hours after an install, or five hours and 15 minutes after an application run. A scan, install or application run that a restart ended has no result as soon as the device is back. |
 | Skipped | The device has no interpreter for the script: PowerShell and Command Prompt run on Windows only, shell scripts on macOS and Linux only. Files go to every platform. An update job skips devices whose last scan found no update manager MeshRMM supports. An application job skips devices on a platform none of its applications is for, devices whose last scan found none of the package managers its applications install with, and devices where every application was skipped (pinned, or nothing the device can use); the detail gives the reason, and no alert is raised. |
-| Missed | It was offline and the job skips offline devices, or it didn't connect before the job expired, or a newer run of the same policy replaced the wait, or the device was deleted. The detail says which. |
+| Missed | It was offline and the job skips offline devices, or it didn't connect before the job expired, or a newer run of the same policy replaced the wait, or the device was deleted, or the job [may no longer run on it](#checked-again-before-it-runs). The detail says which. |
 | Cancelled | Someone cancelled the job before the device started. |
 
 Mixed fleets are expected: a device without the interpreter is skipped and
@@ -90,13 +90,43 @@ While the job runs the page also re-reads it every 10 seconds in case an
 update was missed; a finished job that doesn't change isn't read again.
 
 **Cancel the rest** cancels the devices that haven't started. Scripts already
-running on a device finish; the Agent can't stop them early.
+running on a device finish; the Agent can't stop them early. The user who
+started a job can cancel it, and users with `automation.manage` can cancel
+any job they see: every policy's, and with `audit.view` everyone's, such as
+one left waiting by somebody who has since left.
 
 Users see the jobs they started, users with `automation.manage` see every
 policy's jobs, and users with `audit.view` see everyone's. Whoever may see a
 job may read its runs' output. The toolbox's **Run history** lists runs
 started on one device; a job's runs are on the job's page and in a device's
 own run list (`GET /v1/script-runs?device_id=`).
+
+### Checked again before it runs
+
+A job can wait a week for a device, and much can change meanwhile. So when a
+device's turn comes, the server checks again, as it stands then, that:
+
+- the device is still in the company it was in when the job was made (or
+  still in none). One that moved is missed: "The device changed company
+  after the job was made". The job was meant for the other company, and a
+  script would read this company's [custom fields](custom-fields.md);
+- the user who started the job exists, is enabled, and still has the
+  permissions for the job on that device;
+- the [API token](api.md) the job was started with, if any, is still valid
+  and still has them too;
+- for a policy's job, the user the policy ran as still has
+  `automation.manage` and what the policy does needs, in every company, as
+  when a policy [runs](#whose-access-a-policy-runs-with).
+
+If not, the device is missed and its detail says why; the job's other
+devices go on. Runs that already started finish.
+
+### A device that can't be started
+
+When the server can't start one device's part, the job's other devices and
+other jobs go on. A reason that won't pass, such as a secret custom field
+that can't be decrypted, fails the device at once and says so. Any other
+error is logged and tried again for a minute, and then the device fails.
 
 ### Dispatching
 
@@ -438,7 +468,8 @@ should read the lists again.
 
 - `server/src/automation/`: `jobs.rs` (planning and writing jobs, outcomes
   and counts, who sees what), `dispatch.rs` (expiry, queueing connected devices, starting
-  runs and deliveries within the limits), `policies.rs` (policies, firing,
+  runs and deliveries within the limits), `authority.rs` (whether a device's
+  part may still run when its turn comes), `policies.rs` (policies, firing,
   enrollment), `schedule.rs` (triggers and time zones, with `chrono-tz`),
   and `mod.rs` (the engine's task, publishing changes, finishing jobs and
   failure notifications). The engine steps every 5 seconds, every second
@@ -538,7 +569,11 @@ should read the lists again.
   binds at once), and a pass with more unfinished jobs than a chunk still
   starts its devices. A connected device whose command backlog is full
   stays queued and starts once it has room, while one that went offline is
-  still missed.
+  still missed. A waiting device that changed company, or whose job's
+  starter, token or policy owner lost their access, is missed and sent
+  nothing; a device whose part can't be started doesn't hold up the others;
+  and enrollment policies start once each after a server that stopped before
+  starting them.
 - `cargo test -p meshrmm-server --test integration job_creation::`, on SQLite and
   PostgreSQL, pauses the creation of a job on 2,500 devices between its
   transactions: each writes at most 1,000 devices, and the counts and

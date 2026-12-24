@@ -17,6 +17,7 @@
 //! The website's event socket gets each job whose counts changed.
 //! Everything the engine decides is in the database, so a restart picks up
 //! where it left off.
+mod authority;
 pub mod dispatch;
 pub mod jobs;
 pub mod policies;
@@ -87,10 +88,10 @@ struct Inner {
     /// engine's work.
     full_passes: AtomicU64,
     recounted: AtomicU64,
-    /// Wake jobs' queued devices whose wake requests couldn't be recorded,
-    /// by job, with when that first happened. Kept in memory: a restart
-    /// gives them their retries again.
-    wake_failures: Mutex<HashMap<String, HashMap<String, i64>>>,
+    /// Queued devices whose start failed with an error, or whose wake
+    /// requests couldn't be recorded, by job, with when that first happened.
+    /// Kept in memory: a restart gives them their retries again.
+    start_failures: Mutex<HashMap<String, HashMap<String, i64>>>,
     /// The jobs this server is creating: a job marked as being created that
     /// isn't one of them stopped part-way, and is removed.
     creating: Mutex<HashSet<String>>,
@@ -165,7 +166,7 @@ impl Default for Engine {
                 pending: Mutex::default(),
                 full_passes: AtomicU64::new(0),
                 recounted: AtomicU64::new(0),
-                wake_failures: Mutex::default(),
+                start_failures: Mutex::default(),
                 creating: Mutex::default(),
                 pause: Mutex::default(),
             }),
@@ -224,16 +225,16 @@ impl Engine {
         self.inner.recounted.load(Ordering::Relaxed)
     }
 
-    /// Notes that the wake requests of the job's `devices` couldn't be
-    /// recorded at `now`. Returns those that have failed for `retry_ms`.
-    fn wakes_failed(
+    /// Notes that the job couldn't start on `devices` at `now`. Returns those
+    /// that have failed for `retry_ms`.
+    fn starts_failed(
         &self,
         job_id: &str,
         devices: &[String],
         now: i64,
         retry_ms: i64,
     ) -> Vec<String> {
-        let mut failures = self.wake_failures();
+        let mut failures = self.start_failures();
         let job = failures.entry(job_id.to_owned()).or_default();
         devices
             .iter()
@@ -242,10 +243,10 @@ impl Engine {
             .collect()
     }
 
-    /// Forgets the failures of the job's `devices`, whose wakes were
-    /// recorded or have failed.
-    fn wakes_settled(&self, job_id: &str, devices: &[String]) {
-        let mut failures = self.wake_failures();
+    /// Forgets the failures of the job's `devices`, whose parts started,
+    /// wait for something else or have failed.
+    fn starts_settled(&self, job_id: &str, devices: &[String]) {
+        let mut failures = self.start_failures();
         let Some(job) = failures.get_mut(job_id) else {
             return;
         };
@@ -257,10 +258,10 @@ impl Engine {
         }
     }
 
-    fn wake_failures(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashMap<String, i64>>> {
+    fn start_failures(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashMap<String, i64>>> {
         // Nothing panics while holding the lock, so a poisoned one is whole.
         self.inner
-            .wake_failures
+            .start_failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }

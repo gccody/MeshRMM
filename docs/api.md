@@ -60,7 +60,9 @@ the top-level `permissions` are what the token may do right now.
 A token may do what its permissions allow **and** what its user's roles
 grant at the moment of the request. Take a permission away from a role and
 every token of its members loses it at once; disable or delete a user and
-their tokens stop working. A token limited to some permissions is never
+their tokens stop working. The same goes for jobs a token started: their
+devices still waiting when it is revoked, expires or loses the permission
+are [not run](automation.md#checked-again-before-it-runs). A token limited to some permissions is never
 treated as the Administrator role, even if its user holds it, so signing
 out an administrator needs an unlimited token of an administrator. A
 token reaches the companies its user's roles reach, each permission in
