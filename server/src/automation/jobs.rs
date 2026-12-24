@@ -2372,7 +2372,8 @@ pub async fn devices(
     page: &DevicePage,
     now: i64,
 ) -> db::Result<Vec<JobDevice>> {
-    if page.limit == 0 {
+    // No job has devices past what the databases can count to.
+    if page.limit == 0 || i64::try_from(page.offset).is_err() {
         return Ok(Vec::new());
     }
     let rows: Vec<JobDeviceRow> = executor
