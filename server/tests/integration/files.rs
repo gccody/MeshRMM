@@ -1671,6 +1671,94 @@ async fn transfers_refuse_what_the_device_misreports() {
     }
 }
 
+/// Fetches `url` over HTTP/1.1 like a browser: the whole response as it came,
+/// however it ended.
+async fn fetch_raw(server: &Server, admin: &Browser, url: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let request = admin.request(Method::GET, url).body(Body::empty()).unwrap();
+    let mut head = format!("GET {url} HTTP/1.1\r\nhost: rmm.example.com\r\nconnection: close\r\n");
+    for (name, value) in request.headers() {
+        if name != "host" && name != "connection" {
+            head.push_str(&format!("{name}: {}\r\n", value.to_str().unwrap()));
+        }
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    // An aborted response may end in a reset.
+    let _ = stream.read_to_end(&mut response).await;
+    String::from_utf8(response).unwrap()
+}
+
+#[tokio::test]
+async fn a_file_that_fails_its_check_never_arrives_whole() {
+    for app in apps_with(quick).await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let (agent, mut control) = enrolled(&app, &mut admin, &server).await;
+        let url = new_download(&admin, &mut control, &agent.device_id, 6).await;
+
+        for (sha256, whole) in [(hex(b"abcdef"), true), (hex(b"ABCDEF"), false)] {
+            let fetched = fetch_raw(&server, &admin, &url);
+            let sending = async {
+                let (_, mut socket) = next_transfer(&server, &agent, &mut control).await;
+                event(&mut socket, json!({ "type": "begin", "size": 6 })).await;
+                for piece in [&b"abc"[..], b"", b"def", b""] {
+                    send(&mut socket, Message::Binary(Bytes::from_static(piece))).await;
+                }
+                // The browser has nothing more to wait for if it was sent
+                // everything by now.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                event(
+                    &mut socket,
+                    json!({ "type": "done", "bytes": 6, "sha256": sha256 }),
+                )
+                .await;
+                socket
+            };
+            let (response, _socket) = tokio::join!(fetched, sending);
+            assert!(response.starts_with("HTTP/1.1 200"), "{name}: {response}");
+            assert!(response.contains("content-length: 6"), "{name}: {response}");
+            let (_, body) = response.split_once("\r\n\r\n").unwrap();
+            if whole {
+                assert_eq!(body, "abcdef", "{name}");
+                assert_eq!(progress(&admin, &url).await["state"], "done", "{name}");
+            } else {
+                assert!(body.len() < 6, "{name}: {body}");
+                assert_eq!(progress(&admin, &url).await["state"], "failed", "{name}");
+            }
+        }
+        let recorded = wait_for_audit(&app, "files.download", 2).await;
+        assert_eq!(recorded[0].metadata["result"], "failed", "{name}");
+        assert_eq!(recorded[1].metadata["result"], "completed", "{name}");
+
+        // An empty file has no piece to hold back, so its response waits.
+        let url = new_download(&admin, &mut control, &agent.device_id, 0).await;
+        for (sha256, status) in [(hex(b""), "200"), (hex(b"x"), "502")] {
+            let fetched = fetch_raw(&server, &admin, &url);
+            let sending = async {
+                let (_, mut socket) = next_transfer(&server, &agent, &mut control).await;
+                event(&mut socket, json!({ "type": "begin", "size": 0 })).await;
+                event(
+                    &mut socket,
+                    json!({ "type": "done", "bytes": 0, "sha256": sha256 }),
+                )
+                .await;
+                socket
+            };
+            let (response, _socket) = tokio::join!(fetched, sending);
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{name}: {response}"
+            );
+        }
+        app.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn downloads_whose_browser_stops_reading_end() {
     for app in apps_with(stalls_quickly).await {
