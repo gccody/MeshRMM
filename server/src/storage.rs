@@ -331,6 +331,10 @@ where
         digest.update(&chunk);
         file.write_all(&chunk).await?;
     }
+    // tokio writes in the background and reports a failed write only on the
+    // next one. The last chunk has no next one, so without this a file cut
+    // short by a full disk would be kept as complete.
+    file.flush().await?;
     let sha256 = hex(&digest.finalize());
     if expected_sha256.is_some_and(|expected| expected != sha256) {
         return Err(ReceiveError::ChecksumMismatch);
