@@ -44,9 +44,12 @@ use crate::remote::config::ExecutionMode;
 use crate::remote::connection_approval::Decision;
 
 /// Starts the program on macOS, where the server's script downloads it, with
-/// the directory it is in, the server and the code.
+/// the directory it is in and the server.
 #[cfg(target_os = "macos")]
 pub const PROGRAM: &str = "--quick-support";
+/// In a support session's directory: the code, which the script that starts the program writes.
+#[cfg(target_os = "macos")]
+const CODE_FILE: &str = "code";
 /// Starts the process with the window; its files go in the directory that
 /// follows.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -240,12 +243,15 @@ pub fn start() -> Option<anyhow::Result<()>> {
             result
         })),
         #[cfg(target_os = "macos")]
-        [PROGRAM, directory, server, code @ ..] => {
+        [PROGRAM, directory, server] => {
+            let directory = Path::new(directory);
+            // Not an argument, which every user of the Mac can read.
+            let code = std::fs::read_to_string(directory.join(CODE_FILE)).unwrap_or_default();
             let invitation = Invitation {
                 server: (*server).to_owned(),
-                code: code.concat(),
+                code: code.trim().to_owned(),
             };
-            Some(window_process(invitation, Path::new(directory)))
+            Some(window_process(invitation, directory))
         }
         #[cfg(windows)]
         [windows::ELEVATE, id] => Some(windows::service::install(id)),
@@ -574,6 +580,16 @@ fn platform_name() -> &'static str {
 fn authorization(enrollment: &guest::Enrollment) -> String {
     serde_json::to_vec(enrollment)
         .expect("an enrollment serializes")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The SHA-256 of `bytes`, in hexadecimal.
+#[cfg(unix)]
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()

@@ -4,18 +4,21 @@
 //! other platforms, and stages a newer Agent beside the installed one once
 //! its SHA-256 and release signature check out. It starts the new Agent's
 //! `--apply-update` in a transient systemd unit, which outlives the service:
-//! that process waits for the coordinator to stop, swaps the executable,
-//! restarts the service, and puts the previous executable back if the new
-//! coordinator does not stay up or does not connect to the server within
-//! [`CONFIRM_TIMEOUT`]. See [`crate::update_files`] for how the swap, and the
-//! removal of what earlier updates left, work.
+//! that process waits for the coordinator to stop and swaps the executable.
+//! A systemd service it installs for the purpose, [`JOB`], then runs
+//! `--confirm-update`: it restarts the Agent, and puts the previous executable
+//! back if the new coordinator does not stay up or does not connect to the
+//! server within [`crate::update_policy::CONFIRM_TIMEOUT`]. See
+//! [`crate::update_rollback`] for how that survives a restart of the computer,
+//! and [`crate::update_files`] for the swap and the removal of what earlier
+//! updates left.
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use meshrmm_self_update::CURRENT_VERSION;
 
 use super::installer::{EXECUTABLE, INSTALL_DIRECTORY, SERVICE, systemctl};
@@ -23,9 +26,10 @@ use crate::remote::config::Config;
 use crate::remote::service_link::ServiceLink;
 use crate::update_files::{self, InstallLock};
 use crate::update_policy::{
-    CONFIRM_TIMEOUT, Confirmation, NEXT_CHECK_FILE, NextCheck, UpdateAttempts, UpdateSchedule,
-    random_bits, read_attempts, read_next_check, unix_seconds,
+    NEXT_CHECK_FILE, NextCheck, UpdateAttempts, UpdateSchedule, random_bits, read_attempts,
+    read_next_check, unix_seconds,
 };
+use crate::update_rollback::{self, Settled, sync_directory};
 
 const SCHEDULE_TICK: Duration = Duration::from_secs(30);
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
@@ -34,12 +38,15 @@ const COORDINATOR_EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the installer waits for the coordinator's lock once the coordinator has exited.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the new coordinator must keep running before the installer waits for it to connect,
-/// so one that crashes at once is rolled back without waiting for [`CONFIRM_TIMEOUT`].
+/// so one that crashes at once is rolled back without waiting for that.
 const HEALTHY_AFTER: Duration = Duration::from_secs(15);
 const ATTEMPTS_FILE: &str = "update-attempts.json";
 /// A staged release beside the installed Agent is named this and its version. After the swap
 /// the name holds the previous build, and after a rollback the failed one.
 const STAGED_PREFIX: &str = "meshrmm-agent-";
+/// The service that settles an update; only there while one is unconfirmed.
+const JOB: &str = "meshrmm-agent-update.service";
+const UNIT_DIRECTORY: &str = "/etc/systemd/system";
 
 /// This build's release target.
 #[cfg(target_arch = "x86_64")]
@@ -70,8 +77,8 @@ pub(crate) async fn run(config: Config, link: Arc<ServiceLink>) {
     // A release a check found, waiting for the Agent to be free to stop.
     let mut staged: Option<Staged> = None;
     loop {
-        // The installer of this build can put the previous one back until it has connected,
-        // so this build does not replace itself meanwhile.
+        // The previous build can be put back until this one has connected, so this build does
+        // not replace itself meanwhile.
         if staged.is_none() && !confirming() && schedule.due(Instant::now(), link.busy()) {
             let check_config = config.clone();
             let succeeded = match tokio::task::spawn_blocking(move || stage(&check_config)).await {
@@ -135,13 +142,15 @@ impl Staged {
 }
 
 /// Removes the staged releases and swapped-out builds earlier updates left in
-/// `install_directory`, unless an installer holds the lock in `updates` and so may still need
-/// them.
+/// `install_directory`, unless an installer holds the lock in `updates`, or an update is
+/// unconfirmed, and so they may still be needed.
 fn remove_leftovers_unless_installing(
     updates: &Path,
     install_directory: &Path,
 ) -> anyhow::Result<()> {
-    if let Some(_lock) = InstallLock::try_take(updates)? {
+    if let Some(_lock) = InstallLock::try_take(updates)?
+        && !update_rollback::unconfirmed(updates)
+    {
         remove_leftovers(install_directory);
     }
     Ok(())
@@ -179,6 +188,10 @@ fn stage(config: &Config) -> anyhow::Result<Option<Staged>> {
     // Held until the installer takes over, so nothing removes what is staged meanwhile.
     let lock =
         InstallLock::try_take(&updates)?.context("an Agent update is still being installed")?;
+    anyhow::ensure!(
+        !update_rollback::unconfirmed(&updates),
+        "an Agent update is still unconfirmed"
+    );
     remove_leftovers(Path::new(INSTALL_DIRECTORY));
     tracing::info!(version = %release.version, "downloading an Agent update");
     let body = http
@@ -201,16 +214,25 @@ fn stage(config: &Config) -> anyhow::Result<Option<Staged>> {
     }))
 }
 
-fn updates_directory() -> anyhow::Result<std::path::PathBuf> {
+pub(crate) fn updates_directory() -> anyhow::Result<std::path::PathBuf> {
     let directory = super::installer::config_directory()?.join("updates");
     std::fs::create_dir_all(&directory)?;
     Ok(directory)
 }
 
-/// Whether the installer of this build is still waiting for it to connect.
+/// Whether the update that installed this build can still be undone. Settles it if this build has
+/// connected and the job that should do it is gone.
 fn confirming() -> bool {
-    updates_directory()
-        .is_ok_and(|updates| crate::update_policy::confirming(&updates, unix_seconds()))
+    let Ok(updates) = updates_directory() else {
+        return false;
+    };
+    match update_rollback::settle_without_job(&Service, &updates) {
+        Ok(true) => tracing::info!("settled an Agent update whose job was gone"),
+        Ok(false) => {}
+        Err(error) => tracing::warn!(error = ?error, "could not settle an Agent update"),
+    }
+    update_rollback::unconfirmed(&updates)
+        || crate::update_policy::confirming(&updates, unix_seconds())
 }
 
 /// Records that the coordinator connected, which confirms an update being installed.
@@ -294,63 +316,115 @@ pub fn apply(staged: &Path, coordinator: u32) -> anyhow::Result<()> {
             return Err(error);
         }
     };
-    let result = install(staged, &updates);
-    // The staged path holds the new build if it was never installed, the previous one once the
-    // update is committed, and the failed one after a rollback.
-    match std::fs::remove_file(staged) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            tracing::warn!(%error, "could not remove the staged Agent");
-        }
-        _ => {}
-    }
-    result
+    update_rollback::install(&Service, &updates, staged)
 }
 
-/// Swaps the staged build in, and back out unless it proves it works.
-fn install(staged: &Path, updates: &Path) -> anyhow::Result<()> {
-    // Before the new build starts, so only its own connection confirms it, and it holds back
-    // updates of its own meanwhile.
-    let confirmation =
-        match Confirmation::begin(updates, CURRENT_VERSION, Instant::now(), unix_seconds()) {
-            Ok(confirmation) => confirmation,
-            Err(error) => {
-                restart();
-                return Err(error).context("could not prepare to confirm the Agent update");
-            }
-        };
-    if let Err(error) = update_files::exchange(staged, Path::new(EXECUTABLE)) {
-        drop(confirmation);
-        restart();
-        return Err(error).context("could not install the Agent update");
+/// Entry point of `--confirm-update`, which [`JOB`] runs until it succeeds.
+pub fn confirm() -> anyhow::Result<()> {
+    let updates = updates_directory()?;
+    let _lock = InstallLock::take(&updates)?;
+    let settled = update_rollback::settle(&Service, &updates, Instant::now, std::thread::sleep)?;
+    if let Settled::RolledBack(reason) = settled {
+        tracing::warn!("the Agent update {reason}; the previous Agent runs");
     }
-    restart();
-    let failure = if !stays_running() {
-        "did not stay running"
-    } else {
-        tracing::info!(
-            timeout_minutes = CONFIRM_TIMEOUT.as_secs() / 60,
-            "the updated Agent is running; waiting for it to connect to the server"
+    Ok(())
+}
+
+/// Ends the installers and [`JOB`]s of updates, for a repair or removal of the Agent. What they
+/// were doing is settled later if the Agent stays.
+pub(crate) fn stop_installers() -> anyhow::Result<()> {
+    systemctl(&["stop", "meshrmm-agent-update*"]).map(drop)
+}
+
+/// Starts [`JOB`] again if an update is still unconfirmed, after [`stop_installers`].
+pub(crate) fn resume_job(updates: &Path) {
+    if update_rollback::unconfirmed(updates)
+        && let Err(error) = systemctl(&["start", "--no-block", JOB])
+    {
+        eprintln!(
+            "The Agent update that was being installed goes on when the computer restarts: {error:#}"
         );
-        if confirmation.wait(Instant::now, std::thread::sleep) {
-            println!("Agent {CURRENT_VERSION} installed");
-            tracing::info!(
-                release_version = CURRENT_VERSION,
-                "Agent update installed: the updated Agent connected to the server"
-            );
-            return Ok(());
+    }
+}
+
+/// Drops the update a repair replaced the build of, and what earlier ones left. The caller holds
+/// the lock.
+pub(crate) fn replaced(updates: &Path) -> anyhow::Result<()> {
+    update_rollback::replaced(&Service, updates)?;
+    remove_leftovers(Path::new(INSTALL_DIRECTORY));
+    Ok(())
+}
+
+/// Removes [`JOB`], which may be running this.
+pub(crate) fn remove_job() -> anyhow::Result<()> {
+    let unit = Path::new(UNIT_DIRECTORY).join(JOB);
+    if !unit.exists() {
+        return Ok(());
+    }
+    let _ = systemctl(&["disable", JOB]);
+    std::fs::remove_file(&unit).with_context(|| format!("could not remove {}", unit.display()))?;
+    systemctl(&["daemon-reload"]).map(drop)
+}
+
+/// The Agent as systemd runs it.
+struct Service;
+
+impl update_rollback::Platform for Service {
+    fn installed(&self) -> &Path {
+        Path::new(EXECUTABLE)
+    }
+
+    fn start_job(&self, staged: &Path) -> anyhow::Result<()> {
+        let directory = Path::new(UNIT_DIRECTORY);
+        super::installer::write_public_file(&directory.join(JOB), job(staged).as_bytes())?;
+        systemctl(&["daemon-reload"])?;
+        systemctl(&["enable", JOB])?;
+        sync_directory(directory)?;
+        sync_directory(&directory.join("multi-user.target.wants"))?;
+        // Not `start`, which does nothing while an earlier one is still ending.
+        systemctl(&["restart", JOB]).map(drop)
+    }
+
+    fn remove_job(&self) {
+        if let Err(error) = remove_job() {
+            tracing::warn!(error = ?error, "could not remove the Agent update's service");
         }
-        "did not connect to the server in time"
-    };
-    tracing::error!(
-        failure,
-        "the updated Agent did not prove it works; restoring the previous Agent"
-    );
-    let restored = update_files::exchange(staged, Path::new(EXECUTABLE))
-        .context("could not restore the previous Agent");
-    drop(confirmation);
-    restart();
-    restored?;
-    bail!("the updated Agent {failure}; restored the previous Agent")
+    }
+
+    fn exchanged(&self, _previous: &Path) {}
+
+    fn restart(&self) {
+        restart();
+    }
+
+    fn stays_running(&self) -> bool {
+        stays_running()
+    }
+
+    fn discard(&self, staged: &Path, _failed: bool) {
+        if let Err(error) = crate::install_files::remove(staged) {
+            tracing::warn!(%error, "could not remove the staged Agent");
+        }
+    }
+}
+
+fn job(staged: &Path) -> String {
+    format!(
+        "[Unit]
+Description=MeshRMM Agent update
+ConditionPathExists={staged}
+
+[Service]
+Type=exec
+ExecStart={staged} --confirm-update
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+",
+        staged = staged.display()
+    )
 }
 
 fn restart() {
@@ -410,6 +484,13 @@ mod tests {
         remove_leftovers_unless_installing(&updates, &install).unwrap();
         assert_eq!(names().len(), 3);
         drop(installer);
+        InstallLock::wait_until_free(&updates);
+        // So may one that puts the previous build back after a restart of the computer.
+        let record = updates.join("update-rollback.json");
+        std::fs::write(&record, "{}").unwrap();
+        remove_leftovers_unless_installing(&updates, &install).unwrap();
+        assert_eq!(names().len(), 3);
+        std::fs::remove_file(&record).unwrap();
         crate::update_files::eventually(|| {
             remove_leftovers_unless_installing(&updates, &install).unwrap();
             names() == ["meshrmm-agent"]

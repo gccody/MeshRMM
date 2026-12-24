@@ -2,20 +2,22 @@
 # Runs the MeshRMM support program on this Mac, for help from a technician,
 # and removes it afterwards. The server's /support page shows the command:
 #
-#   curl -fsSL https://rmm.example.com/support-macos.sh |
-#     /bin/sh -s -- https://rmm.example.com 123456789
+#   { echo CODE=123456789
+#     curl -fsSL https://rmm.example.com/support-macos.sh; } |
+#     /bin/sh -s -- https://rmm.example.com
 #
 # It downloads the server's Agent, which the server signs with the company's
 # Developer ID when it's set up to, checks its code signature, and starts it
-# as a support program. Nothing is installed.
+# as a support program. Nothing is installed. The code comes in front of this
+# script: every user can read a program's arguments.
 set -eu
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "Usage: support-macos.sh <server URL> [code]" >&2
+if [ "$#" -ne 1 ]; then
+    echo "Usage: support-macos.sh <server URL>" >&2
     exit 2
 fi
 ORIGIN=${1%/}
-CODE=${2:-}
+CODE=${CODE:-}
 case "$ORIGIN" in
     https://*) ;;
     *) echo "The server URL must use HTTPS." >&2; exit 2 ;;
@@ -80,9 +82,11 @@ if ! codesign --verify --strict --deep "$APP"; then
     exit 1
 fi
 echo "The support program is open. It is removed when you close its window."
+# In a folder only this user can enter.
+printf '%s' "$CODE" >"$WORK/code"
 # Through `open`, so that macOS asks for the program's permissions, not
 # Terminal's.
-open -n -W "$APP" --args --quick-support "$WORK" "$ORIGIN" ${CODE:+"$CODE"}
+open -n -W "$APP" --args --quick-support "$WORK" "$ORIGIN"
 # The program starts over once macOS allowed what it needs, which `open` may
 # take for its end.
 while pgrep -f "^$APP/" >/dev/null; do

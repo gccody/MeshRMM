@@ -106,7 +106,9 @@ export const supportPayload = (origin: string, code: string): QuickSupportPayloa
 export const LINUX_RUN_COMMAND = `chmod +x ~/Downloads/${LINUX_FILE} && ~/Downloads/${LINUX_FILE}`;
 
 // The command that downloads, checks, runs and removes the Mac program:
-// writing the code into a signed app would break its signature.
+// writing the code into a signed app would break its signature. The code goes
+// in front of the script, as every user can read a program's arguments.
 export function macSupportCommand(origin: string, code: string): string {
-  return `curl -fsSL ${origin}/support-macos.sh | /bin/sh -s -- ${origin}${code && ` ${code}`}`;
+  const script = `curl -fsSL ${origin}/support-macos.sh`;
+  return `${code ? `{ echo CODE=${code}; ${script}; }` : script} | /bin/sh -s -- ${origin}`;
 }

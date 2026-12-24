@@ -1,5 +1,7 @@
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod enrollment;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod install_files;
 #[cfg(windows)]
 mod installer;
 #[cfg(target_os = "macos")]
@@ -41,6 +43,8 @@ mod update_download;
 mod update_files;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod update_policy;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod update_rollback;
 #[cfg(windows)]
 mod updater;
 #[cfg(windows)]
@@ -128,7 +132,8 @@ fn main() -> anyhow::Result<()> {
             .collect::<Vec<_>>()
             .as_slice()
         {
-            ["--install", authorization] => return installer::install(authorization),
+            ["--install"] => return installer::install(None),
+            ["--install", sha256] => return installer::install(Some(sha256)),
             ["--uninstall"] => return installer::uninstall(),
             ["--apply-update", app, coordinator] => {
                 logging::initialize_helper("agent-update.log")?;
@@ -140,6 +145,15 @@ fn main() -> anyhow::Result<()> {
                 );
                 if let Err(error) = &result {
                     tracing::error!(error = ?error, "Agent update failed");
+                }
+                logging::flush();
+                return result;
+            }
+            ["--confirm-update"] => {
+                logging::initialize_helper("agent-update.log")?;
+                let result = macos_updater::confirm();
+                if let Err(error) = &result {
+                    tracing::error!(error = ?error, "could not settle the Agent update; trying again later");
                 }
                 logging::flush();
                 return result;
@@ -157,7 +171,8 @@ fn main() -> anyhow::Result<()> {
             .collect::<Vec<_>>()
             .as_slice()
         {
-            ["--install", authorization] => return installer::install(authorization),
+            ["--install"] => return installer::install(None),
+            ["--install", sha256] => return installer::install(Some(sha256)),
             ["--uninstall"] => return installer::uninstall(),
             ["--apply-update", staged, coordinator] => {
                 logging::initialize_helper("agent-update.log")?;
@@ -169,6 +184,15 @@ fn main() -> anyhow::Result<()> {
                 );
                 if let Err(error) = &result {
                     tracing::error!(error = ?error, "Agent update failed");
+                }
+                logging::flush();
+                return result;
+            }
+            ["--confirm-update"] => {
+                logging::initialize_helper("agent-update.log")?;
+                let result = linux_updater::confirm();
+                if let Err(error) = &result {
+                    tracing::error!(error = ?error, "could not settle the Agent update; trying again later");
                 }
                 logging::flush();
                 return result;

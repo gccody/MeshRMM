@@ -255,12 +255,15 @@ come back blank, and KDE's own screenshot tool shows the same.
 The website's **Add device** dialog creates a one-time command for Linux:
 
 ```sh
-curl -fsSL https://rmm.example.com/install-agent-linux.sh | sudo sh -s -- https://rmm.example.com <authorization>
+{ echo AUTHORIZATION=<authorization>; curl -fsSL https://rmm.example.com/install-agent-linux.sh; } | sudo sh -s -- https://rmm.example.com
 ```
 
+The authorization goes in front of the script rather than after it, because
+every user of the computer can read a running program's arguments.
 `install-agent-linux.sh` downloads the server's build for the computer's
 architecture (`meshrmm-agent-linux-x64` or `-arm64`) and runs
-`meshrmm-agent --install <authorization>` as root. That enrolls the computer
+`meshrmm-agent --install` as root, which reads the authorization from its
+standard input. That enrolls the computer
 with the hex-encoded installer authorization, using its pretty host name or
 host name as the device name, and installs:
 
@@ -271,8 +274,11 @@ host name as the device name, and installs:
   `/var/lib/meshrmm-agent`, which only root can read.
 
 Running the command on an enrolled computer repairs the install and keeps
-its device identity. `sudo /opt/meshrmm/meshrmm-agent --uninstall` removes
-everything.
+its device identity. The installed Agent runs until the new files are in
+place, and is put back if anything goes wrong, so a repair that fails leaves
+the computer online. `sudo /opt/meshrmm/meshrmm-agent --uninstall` removes
+everything. If something can't be removed it goes on with the rest, says what
+is left and exits with an error; the executable stays then, to run it again.
 
 To install on many computers, make a
 [deployment token](devices.md#deployment-tokens). Its command is the same,
@@ -280,7 +286,7 @@ carrying the token instead of a one-time authorization, and runs as root
 without `sudo`, for configuration management or a script run as root:
 
 ```sh
-curl -fsSL https://rmm.example.com/install-agent-linux.sh | sh -s -- https://rmm.example.com <authorization>
+{ echo AUTHORIZATION=<authorization>; curl -fsSL https://rmm.example.com/install-agent-linux.sh; } | sh -s -- https://rmm.example.com
 ```
 
 Every computer that runs it joins the token's company until the token
@@ -341,8 +347,17 @@ a remote session or a job is running, it downloads a newer
 [release signature](releases.md#release-signatures). It stages the release
 beside the installed executable and starts its `--apply-update` in a
 transient systemd unit, which outlives the service: the new Agent waits for
-the coordinator to stop, swaps the executable, restarts the service, and puts
-the previous executable back if the new coordinator does not keep running.
+the coordinator to stop and exchanges the two executables. A systemd service
+of its own, `meshrmm-agent-update.service`, then restarts the Agent, and puts
+the previous executable back if the new coordinator doesn't keep running or
+doesn't [connect to the server](devices.md#agent-updates).
+
+That service is there from just before the exchange until the update is
+settled, and runs the build that isn't installed: the previous one, once they
+are exchanged. systemd starts it again if it is killed or the computer
+restarts. So whatever interrupts an update, the computer ends up with the
+confirmed new build or the previous one, and the previous one is removed only
+once the new one has connected.
 
 Package managers the Agent runs for update and application scans, installs
 and uninstalls start in a transient systemd scope of their own (`systemd-run

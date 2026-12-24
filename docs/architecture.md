@@ -692,5 +692,5 @@ upgrading a server upgrades its Agents and viewers; Agents ask for theirs as
 themselves, so the server can stage a release (`server/src/agent_rollout.rs`).
 Every updater checks the
 release signature and the SHA-256 before replacing anything, and rolls back
-if the new build does not start. See [releases](releases.md) for the signing
+if the new build does not start, or for an Agent, does not connect. See [releases](releases.md) for the signing
 scheme and [devices](devices.md#agent-updates) for what the Agent does.

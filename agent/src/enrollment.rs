@@ -72,6 +72,37 @@ pub(crate) fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Reads the installer authorization, in hexadecimal, from what `input` gives `--install`. It
+/// isn't one of the arguments, which every user of the computer can read while a program runs.
+/// `sha256` is what an administrator approved, when someone else's program passes it on.
+#[cfg(unix)]
+pub(crate) fn read_authorization(
+    input: impl std::io::Read,
+    sha256: Option<&str>,
+) -> anyhow::Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+
+    const MAX_BYTES: u64 = 64 * 1024;
+    let mut text = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(input, MAX_BYTES), &mut text)
+        .context("could not read the installer authorization")?;
+    let text = text.trim_ascii();
+    if let Some(sha256) = sha256 {
+        anyhow::ensure!(
+            decode_hex(sha256).is_some_and(|sha256| sha256[..] == Sha256::digest(text)[..]),
+            "the installer authorization was changed on its way to the installer"
+        );
+    }
+    anyhow::ensure!(
+        !text.is_empty(),
+        "no installer authorization was given; use the command the website shows"
+    );
+    std::str::from_utf8(text)
+        .ok()
+        .and_then(decode_hex)
+        .context("the installer authorization is not valid hexadecimal")
+}
+
 /// The key that lets a retried installation recover its enrollment, kept
 /// until enrollment finishes.
 pub(crate) fn recovery_key(config_directory: &Path) -> anyhow::Result<String> {
@@ -205,5 +236,30 @@ mod tests {
         assert_eq!(decode_hex("7b7d").unwrap(), b"{}");
         assert!(decode_hex("7b7").is_none());
         assert!(decode_hex("zz").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_authorization_is_read_from_the_input_and_checked() {
+        use sha2::{Digest, Sha256};
+
+        let hash = Sha256::digest(b"7b7d")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(read_authorization(&b"7b7d\n"[..], None).unwrap(), b"{}");
+        assert_eq!(
+            read_authorization(&b"7b7d"[..], Some(&hash)).unwrap(),
+            b"{}"
+        );
+        for (input, sha256) in [
+            (&b"7b7e"[..], Some(hash.as_str())),
+            (b"7b7d", Some(&hash[2..])),
+            (b"", None),
+            (b"what", None),
+        ] {
+            let error = read_authorization(input, sha256).unwrap_err().to_string();
+            assert!(!error.contains("7b7"), "it is a secret: {error}");
+        }
     }
 }
