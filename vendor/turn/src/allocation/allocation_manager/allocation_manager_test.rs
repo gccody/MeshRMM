@@ -88,7 +88,7 @@ async fn test_packet_handler() -> Result<()> {
     let port = {
         // add permission with peer1 address
         a.add_permission(Permission::new(peer_listener1.local_addr()?))
-            .await;
+            .await?;
         // add channel with min channel number and peer2 address
         a.add_channel_bind(channel_bind.clone(), DEFAULT_LIFETIME)
             .await?;
@@ -392,6 +392,47 @@ async fn test_delete_allocation_by_username() -> Result<()> {
             && m.get_allocation(&five_tuple2).await.is_none()
             && m.get_allocation(&five_tuple3).await.is_some()
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_username_keeps_its_newest_allocations() -> Result<()> {
+    let turn_socket: Arc<dyn Conn + Send + Sync> = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+    let m = new_test_manager();
+    let create = |name: &str, five_tuple: FiveTuple| {
+        m.create_allocation(
+            five_tuple,
+            Arc::clone(&turn_socket),
+            0,
+            DEFAULT_LIFETIME,
+            TextAttribute::new(ATTR_USERNAME, name.into()),
+            true,
+        )
+    };
+    let five_tuple = |port: u16| FiveTuple {
+        src_addr: SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+        dst_addr: SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 3478),
+        ..Default::default()
+    };
+
+    create("other", five_tuple(1)).await?;
+    for port in 100..100 + MAX_ALLOCATIONS_PER_USERNAME as u16 + 2 {
+        create("user", five_tuple(port)).await?;
+    }
+
+    assert_eq!(
+        m.allocations.lock().await.len(),
+        MAX_ALLOCATIONS_PER_USERNAME + 1
+    );
+    for (port, kept) in [(1, true), (100, false), (101, false), (102, true)] {
+        assert_eq!(m.get_allocation(&five_tuple(port)).await.is_some(), kept, "{port}");
+    }
+
+    // A client whose connection closed leaves nothing.
+    m.delete_allocations_by_client(five_tuple(102).src_addr).await;
+    assert!(m.get_allocation(&five_tuple(102)).await.is_none());
+    assert!(m.get_allocation(&five_tuple(103)).await.is_some());
 
     Ok(())
 }

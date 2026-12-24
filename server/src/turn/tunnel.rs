@@ -236,7 +236,7 @@ impl Drop for Tunnel {
 
 /// Carries datagrams between the peer's `socket` and the TURN server until
 /// either side stops.
-pub async fn serve_tunnel(socket: WebSocket, mut tunnel: Tunnel) {
+pub(super) async fn serve(socket: WebSocket, mut tunnel: Tunnel) {
     let (mut sink, mut stream) = socket.split();
     let address = tunnel.address;
     let inbound = tunnel.inbound.clone();

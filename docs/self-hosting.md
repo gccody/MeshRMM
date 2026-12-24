@@ -410,7 +410,10 @@ session will need one, and each keeps its relay port until it closes: when the
 session ends, or, for a peer that vanished without closing, when its relay
 expires up to 10 minutes later. So every live session holds two relay ports
 whether or not its traffic goes through the relay, and the range serves half
-as many sessions as it has ports. The default, `turn.relay_port_min = 23000`
+as many sessions as it has ports. A tunnel or TLS connection through the HTTPS
+port gives its relay back as soon as it closes. One session can't take the
+range: past 16 relays over UDP, or 16 over the HTTPS port, its oldest closes.
+The default, `turn.relay_port_min = 23000`
 to `turn.relay_port_max = 24023`, is 1,024 ports for 512 sessions at once.
 
 To size it, double the most remote sessions you expect at once and add some

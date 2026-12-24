@@ -1692,6 +1692,45 @@ async fn peers_reach_the_relay_through_the_https_port() {
     }
 }
 
+#[tokio::test]
+async fn a_closed_tunnel_gives_its_relay_port_back() {
+    for app in apps().await {
+        let mut config = turn_config();
+        config.turn.relay_port_min = 43000;
+        config.turn.relay_port_max = 43000;
+        app.state.turn.start(&config).await.unwrap().unwrap();
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let live = start(&app, &mut admin, &agent, &mut control).await;
+        let password = live.bootstrap["ice_servers"][1]["credential"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // The one relay port serves each tunnel once the last has closed,
+        // though its TURN client never let go of it.
+        for _ in 0..3 {
+            let opened = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let tunnel = relay(&server, &live.id, "client", &live.client_token)
+                        .await
+                        .unwrap();
+                    let client = tunneled_turn_client(tunnel, &live.id, &password).await;
+                    if client.allocate().await.is_ok() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
+            assert!(opened.await.is_ok(), "{}", app.name);
+        }
+        app.state.turn.stop().await;
+        app.finish().await;
+    }
+}
+
 /// A WebRTC peer that has no address of its own to offer, so it connects
 /// only through `relay`'s TURN server.
 async fn relay_only_peer(relay: &SessionRelay) -> webrtc::peer_connection::RTCPeerConnection {

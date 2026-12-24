@@ -35,6 +35,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
+use axum::extract::ws::WebSocket;
 use hmac::{Hmac, Mac};
 use ipnet::IpNet;
 use meshrmm_protocol_types::IceServer;
@@ -63,7 +64,7 @@ mod stream;
 mod tunnel;
 
 pub use meshrmm_turn_stream::starts_stun;
-pub use tunnel::{MAX_DATAGRAM, Tunnel, serve_tunnel};
+pub use tunnel::{MAX_DATAGRAM, Tunnel};
 
 const CREDENTIAL_KEY_LABEL: &[u8] = b"meshrmm turn credentials v1";
 
@@ -85,6 +86,15 @@ struct Running {
     tls_url: Option<String>,
     /// The tunnels' and TLS connections' listener.
     tunnels: Arc<tunnel::Listener>,
+}
+
+impl Running {
+    /// Closes the relays of a tunnel or TLS connection that closed, whose
+    /// ports would otherwise stay taken until the relays expire.
+    async fn release(&self, address: SocketAddr) {
+        // Fails only once the TURN server stopped, which closed them.
+        let _ = self.server.delete_allocations_by_client(address).await;
+    }
 }
 
 impl fmt::Debug for Turn {
@@ -250,11 +260,23 @@ impl Turn {
             return;
         };
         let tunnel = running.tunnels.open_unbound();
+        let address = tunnel.address;
         let credentials = &self.inner.credentials;
         stream::serve(stream, first, tunnel, |session_id| {
             credentials.live().contains(session_id)
         })
         .await;
+        running.release(address).await;
+    }
+
+    /// Carries datagrams between the peer's `socket` and the TURN server
+    /// until either side stops.
+    pub async fn serve_tunnel(self, socket: WebSocket, tunnel: Tunnel) {
+        let address = tunnel.address;
+        tunnel::serve(socket, tunnel).await;
+        if let Some(running) = self.inner.running.get() {
+            running.release(address).await;
+        }
     }
 
     /// Lets the session's credentials open relays until
