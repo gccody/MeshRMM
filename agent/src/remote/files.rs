@@ -33,6 +33,12 @@ mod archive;
 mod listing;
 mod operations;
 mod paths;
+#[cfg(unix)]
+#[path = "files/place_unix.rs"]
+mod place;
+#[cfg(windows)]
+#[path = "files/place_windows.rs"]
+mod place;
 mod roots;
 pub(super) mod transfer;
 #[cfg(unix)]

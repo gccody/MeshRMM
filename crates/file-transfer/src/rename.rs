@@ -1,4 +1,6 @@
 //! Moving a file or folder without replacing what is already there.
+#[cfg(unix)]
+use std::{ffi::OsStr, os::fd::BorrowedFd};
 use std::{fs, io, path::Path};
 
 use crate::native;
@@ -15,6 +17,56 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
             fs::rename(from, to)
+        }
+        result => result,
+    }
+}
+
+/// [`rename_no_replace`] of `from` in the open folder `from_folder` to `to` in
+/// `to_folder`, so nobody can send it elsewhere by changing a folder above.
+#[cfg(unix)]
+pub fn rename_no_replace_at(
+    from_folder: BorrowedFd,
+    from: &OsStr,
+    to_folder: BorrowedFd,
+    to: &OsStr,
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let (from, to) = (native::c_path(from.as_ref())?, native::c_path(to.as_ref())?);
+    match native::rename_no_replace_at(from_folder, &from, to_folder, &to) {
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            let mut there = std::mem::MaybeUninit::<libc::stat>::zeroed();
+            // SAFETY: the name is NUL-terminated; fstatat fills `there`.
+            let looked = unsafe {
+                libc::fstatat(
+                    to_folder.as_raw_fd(),
+                    to.as_ptr(),
+                    there.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if looked == 0 {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
+            // SAFETY: both names are NUL-terminated.
+            let renamed = unsafe {
+                libc::renameat(
+                    from_folder.as_raw_fd(),
+                    from.as_ptr(),
+                    to_folder.as_raw_fd(),
+                    to.as_ptr(),
+                )
+            };
+            if renamed == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
         }
         result => result,
     }

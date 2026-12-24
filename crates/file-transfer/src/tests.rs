@@ -699,6 +699,16 @@ fn received_mark(path: &Path) -> Option<String> {
     stream.push(":Zone.Identifier");
     fs::read_to_string(stream).ok()
 }
+#[cfg(target_os = "macos")]
+#[test]
+fn an_open_file_is_marked_as_downloaded() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.0.join("setup.exe");
+    fs::write(&path, "MZ").unwrap();
+    crate::macos::mark_received_file(&fs::File::open(&path).unwrap()).unwrap();
+    let mark = received_mark(&path).unwrap();
+    assert!(mark.contains(";MeshRMM;"), "{mark}");
+}
 // Linux has no download quarantine to join.
 #[cfg(any(windows, target_os = "macos"))]
 #[test]

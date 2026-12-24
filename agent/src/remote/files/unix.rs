@@ -24,6 +24,7 @@ use meshrmm_protocol::{
 
 use super::account::{Account, nobody_signed_in};
 use super::operations::{Copied, Kept};
+use super::place::Place;
 use super::{Deadline, io_error, paths, timed_out};
 
 /// How much of a file a copy writes between looks at its deadline.
@@ -194,75 +195,18 @@ pub(super) fn read_only(metadata: &Metadata) -> bool {
     metadata.mode() & 0o222 == 0
 }
 
-/// Opens `path` with `options`, without following a link there.
-pub(super) fn open_plain(options: &mut fs::OpenOptions, path: &Path) -> io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    options.custom_flags(libc::O_NOFOLLOW).open(path)
-}
-
 /// Whether an open file is a regular file with no other names.
 pub(super) fn plain_file(file: &fs::File) -> io::Result<bool> {
     let metadata = file.metadata()?;
     Ok(metadata.is_file() && metadata.nlink() == 1)
 }
 
-/// Hides an upload's partial file; on macOS and Linux its name starts with
-/// a dot.
-pub(super) fn hide(_path: &Path) {}
-
-/// Shows a finished upload; nothing to do where a name hides a file.
-pub(super) fn unhide(_path: &Path) {}
-
-/// Whether `a` and `b` are the same entry, as when a name differs only in
-/// case on a volume that ignores case.
-pub(super) fn same_file(a: &Path, b: &Path) -> bool {
-    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
-}
-
-pub(super) fn remove_link(path: &Path, _metadata: &Metadata) -> io::Result<()> {
-    fs::remove_file(path)
-}
-
-pub(super) fn remove_file(path: &Path) -> io::Result<()> {
-    fs::remove_file(path)
-}
-
 /// Whether an operation runs with the Agent's own privileges: as root, in
 /// the Agent's own account rather than as the signed-in user. Only then does
 /// what it creates take its folder's owner, and only then must the strict
 /// descriptor walk guard against a local user swapping a link into a path.
-fn privileged(account: &Account) -> bool {
+pub(super) fn privileged(account: &Account) -> bool {
     !account.is_user() && effective_uid() == 0
-}
-
-/// Gives what root made the owner and group of the folder it's in, so files
-/// put in a user's folder stay theirs. What a user makes is theirs already.
-///
-/// The owner comes from the opened parent directory, and `fchown` acts on
-/// the entry opened without following a link, so a user who swaps the path
-/// for a link can't make root hand them another file.
-pub(super) fn adopt_parent_owner(account: &Account, path: &Path) {
-    if !privileged(account) {
-        return;
-    }
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return;
-    };
-    let adopt = || -> io::Result<()> {
-        let parent = open_dir(parent)?;
-        let owner = fstat(parent.as_fd())?;
-        let entry = open_no_follow(parent.as_fd(), name)?;
-        if !only_name(&fstat(entry.as_fd())?) {
-            return Err(io::Error::other("the entry has another name"));
-        }
-        std::os::unix::fs::fchown(&entry, Some(owner.st_uid), Some(owner.st_gid))
-    };
-    if let Err(error) = adopt() {
-        tracing::debug!(%error, path = %path.display(), "could not give a new entry its folder's owner");
-    }
 }
 
 /// Whether an opened entry is a folder, or a file with no other name. What
@@ -270,7 +214,7 @@ pub(super) fn adopt_parent_owner(account: &Account, path: &Path) {
 /// put in its place, to another file root would then give them.
 // `st_mode` is 32 bits on Linux and 16 on macOS.
 #[allow(clippy::unnecessary_cast)]
-fn only_name(stat: &libc::stat) -> bool {
+pub(super) fn only_name(stat: &libc::stat) -> bool {
     (stat.st_mode as u32) & (libc::S_IFMT as u32) == (libc::S_IFDIR as u32) || stat.st_nlink == 1
 }
 
@@ -278,7 +222,7 @@ fn only_name(stat: &libc::stat) -> bool {
 /// `parent`, both held as descriptors, so nothing is reached by a path that
 /// could have changed. Used by the copy walk, which already has the
 /// descriptors in hand.
-fn adopt_owner(parent: BorrowedFd, child: BorrowedFd) {
+pub(super) fn adopt_owner(parent: BorrowedFd, child: BorrowedFd) {
     let owner = match fstat(parent) {
         Ok(owner) => owner,
         Err(_) => return,
@@ -289,34 +233,14 @@ fn adopt_owner(parent: BorrowedFd, child: BorrowedFd) {
 }
 
 /// A path component's bytes as a C string, for the `*at` system calls.
-fn c_name(name: &OsStr) -> io::Result<CString> {
+pub(super) fn c_name(name: &OsStr) -> io::Result<CString> {
     CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-}
-
-/// Opens a directory by path, following links in the folders above it (the
-/// path a technician chose is trusted); the descent below it never follows a
-/// link.
-fn open_dir(path: &Path) -> io::Result<OwnedFd> {
-    let text = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    // SAFETY: the path is NUL-terminated; the flags are constants.
-    let fd = unsafe {
-        libc::open(
-            text.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: open returned a fresh, owned descriptor.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// Opens the directory `name` inside `dir` without following a link in its
 /// place: a link, or anything that isn't a directory, fails rather than
 /// redirecting the walk.
-fn open_dir_at(dir: BorrowedFd, name: &OsStr) -> io::Result<OwnedFd> {
+pub(super) fn open_dir_at(dir: BorrowedFd, name: &OsStr) -> io::Result<OwnedFd> {
     let name = c_name(name)?;
     // SAFETY: the name is NUL-terminated; the flags are constants.
     let fd = unsafe {
@@ -338,7 +262,7 @@ fn open_dir_at(dir: BorrowedFd, name: &OsStr) -> io::Result<OwnedFd> {
 /// descriptor. A link fails with `ELOOP`. The open never waits: a named
 /// pipe swapped in would otherwise hold it until someone wrote to the pipe.
 /// Reading a regular file is the same either way.
-fn open_no_follow(dir: BorrowedFd, name: &OsStr) -> io::Result<OwnedFd> {
+pub(super) fn open_no_follow(dir: BorrowedFd, name: &OsStr) -> io::Result<OwnedFd> {
     let name = c_name(name)?;
     // SAFETY: the name is NUL-terminated; the flags are constants.
     let fd = unsafe {
@@ -377,7 +301,7 @@ fn create_file_at(dir: BorrowedFd, name: &OsStr) -> io::Result<OwnedFd> {
 }
 
 /// Creates the directory `name` inside `dir`.
-fn mkdir_at(dir: BorrowedFd, name: &OsStr) -> io::Result<()> {
+pub(super) fn mkdir_at(dir: BorrowedFd, name: &OsStr) -> io::Result<()> {
     let name = c_name(name)?;
     // SAFETY: the name is NUL-terminated.
     if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
@@ -388,7 +312,7 @@ fn mkdir_at(dir: BorrowedFd, name: &OsStr) -> io::Result<()> {
 
 /// The kind and owner of `name` inside `dir`, seen without following a link
 /// in its place.
-fn lstat_at(dir: BorrowedFd, name: &OsStr) -> io::Result<libc::stat> {
+pub(super) fn lstat_at(dir: BorrowedFd, name: &OsStr) -> io::Result<libc::stat> {
     let name = c_name(name)?;
     let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
     // SAFETY: the name is NUL-terminated; fstatat fills `stat`.
@@ -408,7 +332,7 @@ fn lstat_at(dir: BorrowedFd, name: &OsStr) -> io::Result<libc::stat> {
 }
 
 /// The kind and owner of an open descriptor.
-fn fstat(fd: BorrowedFd) -> io::Result<libc::stat> {
+pub(super) fn fstat(fd: BorrowedFd) -> io::Result<libc::stat> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
     // SAFETY: fstat fills `stat` for a valid descriptor.
     if unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
@@ -419,7 +343,7 @@ fn fstat(fd: BorrowedFd) -> io::Result<libc::stat> {
 }
 
 /// Where the link `name` inside `dir` points, read without following it.
-fn read_link_at(dir: BorrowedFd, name: &OsStr) -> io::Result<PathBuf> {
+pub(super) fn read_link_at(dir: BorrowedFd, name: &OsStr) -> io::Result<PathBuf> {
     let c = c_name(name)?;
     let mut buffer = vec![0u8; libc::PATH_MAX as usize];
     // SAFETY: the name is NUL-terminated; the buffer holds `buffer.len()`
@@ -453,7 +377,7 @@ fn symlink_at(points_to: &Path, dir: BorrowedFd, name: &OsStr) -> io::Result<()>
 
 /// The names in the directory `dir`, without `.` and `..`, read from the
 /// descriptor so nothing is reached by a path.
-fn read_dir_names(dir: BorrowedFd) -> io::Result<Vec<OsString>> {
+pub(super) fn read_dir_names(dir: BorrowedFd) -> io::Result<Vec<OsString>> {
     // fdopendir takes over the descriptor it reads and closedir closes it,
     // so give it a duplicate and keep ours to open the entries through.
     // SAFETY: dup of a valid descriptor.
@@ -469,6 +393,10 @@ fn read_dir_names(dir: BorrowedFd) -> io::Result<Vec<OsString>> {
         unsafe { libc::close(duplicate) };
         return Err(error);
     }
+    // The duplicate shares its place in the folder with ours, which another
+    // reading may have left at the end.
+    // SAFETY: the stream is open.
+    unsafe { libc::rewinddir(stream) };
     let mut names = Vec::new();
     let result = loop {
         clear_errno();
@@ -576,36 +504,70 @@ impl Stamp {
 /// with directory descriptors so a link swapped into the walk can't make a
 /// privileged copy read or write somewhere the user chose. Links are copied
 /// as links, never followed. Stops at the deadline, before an entry or a
-/// piece of a file. `made` holds what it made, however it ends.
+/// piece of a file. Everything copied is on the disk once this succeeds, so
+/// the original can go. `made` holds what it made, however it ends.
 pub(super) fn copy_tree(
-    account: &Account,
-    source: &Path,
-    target: &Path,
+    source: &Place,
+    target: &Place,
     deadline: &Deadline,
     made: &mut Option<Copied>,
 ) -> Result<(), FileError> {
-    let (Some(source_parent), Some(source_name)) = (source.parent(), source.file_name()) else {
-        return Err(io_error(&io::ErrorKind::InvalidInput.into(), source));
-    };
-    let (Some(target_parent), Some(target_name)) = (target.parent(), target.file_name()) else {
-        return Err(io_error(&io::ErrorKind::InvalidInput.into(), target));
-    };
-    let source_parent = open_dir(source_parent).map_err(|error| io_error(&error, source))?;
-    let target_parent = open_dir(target_parent).map_err(|error| io_error(&error, target))?;
     let mut top = Vec::new();
     let copied = copy_entry(
-        privileged(account),
-        source_parent.as_fd(),
-        source_name,
-        source,
-        target_parent.as_fd(),
-        target_name,
-        target,
+        target.adopts(),
+        source.dir(),
+        source.name(),
+        source.path(),
+        target.dir(),
+        target.name(),
+        target.path(),
         deadline,
         &mut top,
-    );
+    )
+    // The new entry itself, in the folder that was there before.
+    .and_then(|()| sync_folder(target.dir()).map_err(|error| io_error(&error, target.path())));
     *made = top.pop().map(|(_, copied)| copied);
     copied
+}
+
+/// Writes the entries of the open folder `dir` to the disk. A file system
+/// that can't sync a folder keeps them as it does.
+fn sync_folder(dir: BorrowedFd) -> io::Result<()> {
+    // Opened anew: `dir` may be open only to reach what is in it, and a
+    // folder one may not list can't be synced either.
+    match open_dir_at(dir, OsStr::new(".")) {
+        Ok(folder) => sync(&fs::File::from(folder)),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes `file` to the disk, so a copy that a full, failing or unplugged
+/// disk would lose fails here, while the original is still there.
+fn sync(file: &fs::File) -> io::Result<()> {
+    let unsupported = |error: &io::Error| {
+        matches!(
+            error.raw_os_error(),
+            Some(libc::EINVAL | libc::ENOTSUP | libc::ENOTTY)
+        )
+    };
+    match file.sync_all() {
+        // macOS asks the drive itself to finish, which a network volume
+        // can't; the server having it is what there is there.
+        Err(error) if unsupported(&error) => {
+            // SAFETY: fsync takes any open descriptor.
+            if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if unsupported(&error) {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+        result => result,
+    }
 }
 
 /// Copies one entry, `source_name` inside `source_parent`, to `target_name`
@@ -671,7 +633,7 @@ fn copy_entry(
                 entries,
             )?;
         }
-        return Ok(());
+        return sync(&fs::File::from(target_dir)).map_err(|error| io_error(&error, target));
     }
     if kind == (libc::S_IFREG as u32) {
         let source_file = open_no_follow(source_parent, source_name)
@@ -710,7 +672,7 @@ fn copy_entry(
         if adopt {
             adopt_owner(target_parent, target_file.as_fd());
         }
-        return Ok(());
+        return sync(&target_file).map_err(|error| io_error(&error, target));
     }
     Err(FileError::new(
         FileErrorCode::Failed,
@@ -720,7 +682,7 @@ fn copy_entry(
 
 /// Removes `name` inside `dir`: a folder, which must be empty, or anything
 /// else itself, a link included, never what it points to.
-fn unlink_at(dir: BorrowedFd, name: &OsStr, folder: bool) -> io::Result<()> {
+pub(super) fn unlink_at(dir: BorrowedFd, name: &OsStr, folder: bool) -> io::Result<()> {
     let name = c_name(name)?;
     let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
     // SAFETY: the name is NUL-terminated; the flags are constants.
@@ -731,28 +693,19 @@ fn unlink_at(dir: BorrowedFd, name: &OsStr, folder: bool) -> io::Result<()> {
 }
 
 /// Whether removing a folder failed because something is in it.
-fn not_empty(error: &io::Error) -> bool {
+pub(super) fn not_empty(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::DirectoryNotEmpty || error.raw_os_error() == Some(libc::EEXIST)
 }
 
-/// Removes what a copy that failed made at `target`, `made`: its entries
-/// and nothing else, a folder only once empty, through directory
+/// Removes what a copy that failed made at `name` in `dir`, `made`: its
+/// entries and nothing else, a folder only once empty, through directory
 /// descriptors as the copy walked. What was there first, or came since,
 /// stays.
-pub(super) fn remove_made(target: &Path, made: &Copied) {
-    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
-        return;
-    };
-    if let Ok(parent) = open_dir(parent) {
-        remove_made_at(parent.as_fd(), name, made);
-    }
-}
-
-fn remove_made_at(dir: BorrowedFd, name: &OsStr, made: &Copied) {
+pub(super) fn remove_made(dir: BorrowedFd, name: &OsStr, made: &Copied) {
     if made.original.is_dir() {
         if let Ok(inner) = open_dir_at(dir, name) {
             for (child, entry) in &made.entries {
-                remove_made_at(inner.as_fd(), child, entry);
+                remove_made(inner.as_fd(), child, entry);
             }
         }
         let _ = unlink_at(dir, name, true);
@@ -761,27 +714,13 @@ fn remove_made_at(dir: BorrowedFd, name: &OsStr, made: &Copied) {
     }
 }
 
-/// Deletes the original `source` of a whole copy, `copied`: each entry the
-/// copy read, while it is still that entry and unchanged, and each folder
-/// once it is empty, through directory descriptors as the copy walked. What
-/// came or changed since the copy read it stays, with the folders it is
-/// in; `kept` says what, and what couldn't be deleted.
-pub(super) fn remove_copied(source: &Path, copied: &Copied, kept: &mut Kept) {
-    let (Some(parent), Some(name)) = (source.parent(), source.file_name()) else {
-        kept.fail(io_error(&io::ErrorKind::InvalidInput.into(), source));
-        return;
-    };
-    match open_dir(parent) {
-        Ok(parent) => {
-            remove_original(parent.as_fd(), name, source, copied, kept);
-        }
-        Err(error) => kept.fail(io_error(&error, source)),
-    }
-}
-
-/// Deletes the original `name` inside `dir`, as [`remove_copied`] does.
-/// Returns whether it is gone.
-fn remove_original(
+/// Deletes the original `name` in `dir`, at `path`, of a whole copy,
+/// `copied`: each entry the copy read, while it is still that entry and
+/// unchanged, and each folder once it is empty, through directory
+/// descriptors as the copy walked. What came or changed since the copy read
+/// it stays, with the folders it is in; `kept` says what, and what couldn't
+/// be deleted. Returns whether it is gone.
+pub(super) fn remove_original(
     dir: BorrowedFd,
     name: &OsStr,
     path: &Path,
@@ -1115,6 +1054,9 @@ fn private_folder(folder: &Path, uid: u32) -> Result<(), FileError> {
     }
 }
 
+/// Names that start with a dot are hidden already.
+pub(super) fn hide(_path: &Path) {}
+
 /// The folder the volume holding `device` is mounted on, found by walking
 /// up from `path` until the volume changes.
 fn mount_point(path: &Path, device: u64) -> PathBuf {
@@ -1304,6 +1246,10 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn open_dir(path: &Path) -> io::Result<OwnedFd> {
+        fs::File::open(path).map(OwnedFd::from)
     }
 
     #[test]

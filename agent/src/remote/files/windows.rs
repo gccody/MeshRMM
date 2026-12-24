@@ -173,9 +173,6 @@ pub(super) fn unhide(path: &Path) {
     }
 }
 
-/// New entries inherit their folder's permissions on Windows.
-pub(super) fn adopt_parent_owner(_account: &Account, _path: &Path) {}
-
 /// Whether `a` and `b` are the same entry, as when a name differs only in
 /// case.
 pub(super) fn same_file(a: &Path, b: &Path) -> bool {
