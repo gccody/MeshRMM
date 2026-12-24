@@ -110,8 +110,8 @@ footer { color: var(--muted); font-size: 12px; border-top: 1px solid var(--line)
 /// Downloads a table as CSV, as the server's CSV route writes it.
 const SCRIPT: &str = r#"(function () {
   function quote(value) {
-    if (/^[=+\-@]/.test(value) && isNaN(Number(value))) value = "'" + value;
-    return /[",\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+    if (isNaN(Number(value))) value = value.replace(/(^|[,;\t|\r\n])(?=[ "]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/g, "$1'");
+    return /[",;\t|\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
   }
   document.addEventListener("click", function (event) {
     var button = event.target.closest && event.target.closest("button[data-table]");
