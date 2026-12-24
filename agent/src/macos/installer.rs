@@ -780,6 +780,16 @@ mod tests {
             .join(crate::logging::HELPER_LOG_FILE);
         write(&elsewhere);
         std::os::unix::fs::symlink(root.join("elsewhere"), homes.join("carol")).unwrap();
+        // Root owns no home, so give these away if it runs the test.
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            let status = std::process::Command::new("chown")
+                .args(["-R", "501:20"])
+                .arg(&homes)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
 
         forget_user_files(&homes);
 
