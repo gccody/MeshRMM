@@ -470,6 +470,32 @@ async fn services_get_messages_in_their_own_form() {
         assert_eq!(body["topic"], "meshrmm-alerts");
         assert_eq!(body["priority"], 3);
 
+        // The token goes only to the server it was entered for: a new topic
+        // there keeps it, another server needs it again.
+        let path = format!("/v1/notification-channels/{ntfy}");
+        let moved = |url: String| json!({ "name": "Phones", "kind": "ntfy", "url": url });
+        let kept = admin
+            .put(&path, moved(format!("{}/other-topic", service.origin)))
+            .await;
+        assert_eq!(kept.status, StatusCode::OK, "{name}: {:?}", kept.body);
+        assert_eq!(kept.body["has_secret"], true, "{name}");
+        for url in [
+            "http://127.0.0.1:1/meshrmm-alerts".to_owned(),
+            format!("{}/prefix/meshrmm-alerts", service.origin),
+        ] {
+            let mut body = moved(url);
+            let refused = admin.put(&path, body.clone()).await;
+            assert_eq!(refused.code(), "secret_required", "{name}: {body}");
+            body["secret"] = json!("tk_secret");
+            let entered = admin.put(&path, body.clone()).await;
+            assert_eq!(entered.status, StatusCode::OK, "{name}: {:?}", entered.body);
+        }
+        let mut without = moved("https://ntfy.example.com/alerts".into());
+        without["secret"] = Value::Null;
+        let removed = admin.put(&path, without).await;
+        assert_eq!(removed.status, StatusCode::OK, "{name}: {:?}", removed.body);
+        assert_eq!(removed.body["has_secret"], false, "{name}");
+
         // A few notifications arrive one by one, in order; a burst as one
         // digest, colored by the most severe.
         dispatch(&app, &discord, 0..3);
@@ -563,8 +589,10 @@ async fn services_get_messages_in_their_own_form() {
     }
 }
 
+/// A channel's URL can name anything the server can reach, so a failure says
+/// the same whatever is there.
 #[tokio::test]
-async fn service_errors_say_what_the_service_said() {
+async fn failures_dont_tell_what_answers_on_the_servers_network() {
     for app in apps().await {
         let name = app.name;
         let mut admin = set_up(&app).await;
@@ -578,13 +606,30 @@ async fn service_errors_say_what_the_service_said() {
             json!({ "name": "Discord", "kind": "discord", "url": format!("{}/api/webhooks/1/gone", service.origin) }),
         )
         .await;
+        // Nothing listens on a port that was just given back.
+        let closed = {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            listener.local_addr().unwrap()
+        };
+        let silent = create_channel(
+            &mut admin,
+            json!({ "name": "Silent", "kind": "discord", "url": format!("http://{closed}/api/webhooks/1/gone") }),
+        )
+        .await;
+        let error = "Discord couldn't be reached or didn't accept the notification; the server's log says why";
+        for channel in [&discord, &silent] {
+            assert_eq!(
+                test_channel(&mut admin, channel).await,
+                json!({ "delivered": false, "error": error }),
+                "{name}"
+            );
+        }
+        dispatch(&app, &discord, 0..1);
         assert_eq!(
-            test_channel(&mut admin, &discord).await,
-            json!({ "delivered": false, "error": "Discord answered 404 Not Found: Unknown Webhook" }),
+            delivery_error_containing(&mut admin, &discord, "Discord").await,
+            error,
             "{name}"
         );
-        dispatch(&app, &discord, 0..1);
-        delivery_error_containing(&mut admin, &discord, "Unknown Webhook").await;
         app.finish().await;
     }
 }

@@ -248,11 +248,21 @@ are overdue. A failed webhook or
 service delivery (no answer, a 5xx, 408 or 429) is tried again after 10
 seconds, a minute and five minutes, or after as long as the receiver asks
 in `Retry-After` if that's longer (up to five minutes); retries waiting when
-the server stops are lost. A failed delivery's error quotes what the
-receiver said was wrong, if it said, such as Discord's `Unknown Webhook` or
-Telegram's `Bad Request: chat not found`. Each channel keeps
+the server stops are lost. Each channel keeps
 when its last delivery happened and why it failed, if it did. **Send test**
 delivers a test notification once, even to a channel that's off.
+
+A failed delivery to one of the services above says what the service said was
+wrong, if it said, such as Discord's `Unknown Webhook` or Telegram's `Bad
+Request: chat not found`. For any other address, such as a webhook's or your
+own ntfy server's, the website only says that it failed, and the server's log
+says why. A channel's URL may be on the server's own network, where a receiver
+such as a ticket system often is, and telling a refused connection from a
+timeout or an answer would show whoever manages channels what else is there.
+Whether a delivery succeeded, and how long a test took, still shows, so give
+`alerts.manage` only to people you trust to have the server send requests
+inside its network, or keep the server from reaching what it doesn't need with
+a firewall.
 
 A webhook's body:
 
@@ -376,7 +386,7 @@ and runs with its owner's access; turning it off or deleting it needs only
 | `GET /v1/alerts/{id}` | One alert |
 | `POST /v1/alerts/{id}/acknowledge`, `/resolve` | |
 | `GET`, `POST /v1/alert-rules`; `PUT`, `DELETE /v1/alert-rules/{id}` | A rule's devices are `target` (`all`, `companies` or `tags`) with `company_ids`, or `tag_ids` and `tag_match` (`any` or `all`). Its `threshold`, `threshold_unit`, `duration_minutes`, `nonzero_exit_fails`, `update_category` (`any` or a category) and `days` as its condition needs. An install failure alert carries `update_run_id`. An application alert's `subject` is the application's name. |
-| `GET`, `POST /v1/notification-channels`; `PUT`, `DELETE /v1/notification-channels/{id}` | `kind` is `email`, `webhook`, `slack`, `discord`, `teams`, `ntfy`, `pushover` or `telegram`, and can't change. `url` for a webhook, Slack, Discord, Teams or ntfy; `recipient` for Pushover (the user or group key) and Telegram (the chat ID); `secret` for a webhook (optional), ntfy (optional), Pushover (the application token) and Telegram (the bot token): a missing `secret` keeps the saved one, `null` removes it. Responses say `has_secret`, never the secret. `user_ids` and `role_ids` for email |
+| `GET`, `POST /v1/notification-channels`; `PUT`, `DELETE /v1/notification-channels/{id}` | `kind` is `email`, `webhook`, `slack`, `discord`, `teams`, `ntfy`, `pushover` or `telegram`, and can't change. `url` for a webhook, Slack, Discord, Teams or ntfy; `recipient` for Pushover (the user or group key) and Telegram (the chat ID); `secret` for a webhook (optional), ntfy (optional), Pushover (the application token) and Telegram (the bot token): a missing `secret` keeps the saved one, `null` removes it. An ntfy URL on another server needs the token again (`400 secret_required`), so it can't be sent somewhere by someone who doesn't know it. Responses say `has_secret`, never the secret. `user_ids` and `role_ids` for email |
 | `POST /v1/notification-channels/{id}/test` | `{ "delivered": bool, "error": string or null }` |
 | `GET /v1/notification-channels/recipients` | Users and roles an email channel can reach |
 
