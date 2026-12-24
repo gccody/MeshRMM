@@ -34,9 +34,11 @@ use crate::{
 };
 
 /// How long a change made outside the server, which can't signal, may take
-/// to apply: open event sockets, terminals and file transfers check their
-/// user's access this often, and a kept account lasts this long.
-pub const ACCESS_RECHECK: Duration = Duration::from_secs(30);
+/// to apply: open event sockets, remote sessions, terminals and file
+/// transfers check their user's access this often, and a kept account lasts
+/// this long. A check may read an account kept just before the change, so
+/// the change applies within twice this: 30 seconds, as the docs promise.
+pub const ACCESS_RECHECK: Duration = Duration::from_secs(15);
 /// How long a session, terminal, file transfer or event socket goes on after
 /// a change that may have taken its user's access away while the database can't say
 /// whether it did. Then it ends: nobody keeps more than they are known to
@@ -128,12 +130,12 @@ impl DueCheck {
         }
     }
 
-    /// What `check` finds, or `None` if a due one takes longer than it may.
+    /// What `check` finds, or `None` if it takes longer than it may.
     pub async fn within<T>(&self, check: impl Future<Output = T>) -> Option<T> {
-        match self.due {
-            Some(due) => tokio::time::timeout_at(due.until.into(), check).await.ok(),
-            None => Some(check.await),
-        }
+        let limit = self.due.map_or(UNCONFIRMED_LIMIT, |due| {
+            due.until.saturating_duration_since(Instant::now())
+        });
+        tokio::time::timeout(limit, check).await.ok()
     }
 }
 

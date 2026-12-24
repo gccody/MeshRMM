@@ -51,6 +51,7 @@ mod actor;
 mod remote;
 
 use actor::SessionActor;
+use remote::Place;
 pub use remote::Remote;
 
 /// The largest signaling message a peer may send. SDP offers with many
@@ -334,6 +335,17 @@ pub fn ended() -> ApiError {
     ended_because("the remote session has ended")
 }
 
+/// The answer to ending a session that has stopped, while the database still
+/// has it: it would go on after a restart. The server keeps trying to remove
+/// it, and says so to whoever asks again.
+fn not_removed() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "the session was stopped, but the server couldn't record that; try again in a moment",
+    )
+    .with_code("session_end_unrecorded")
+}
+
 /// Tells the session's viewer why it ended.
 fn ended_because(reason: &'static str) -> ApiError {
     ApiError::new(axum::http::StatusCode::GONE, reason).with_code("session_ended")
@@ -379,9 +391,13 @@ enum Message {
     Current {
         reply: oneshot::Sender<Option<AgentSessionRequest>>,
     },
+    Start {
+        place: Place,
+        reply: oneshot::Sender<Result<SessionBootstrap, ApiError>>,
+    },
     Expire {
         reason: &'static str,
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<Result<(), ApiError>>,
     },
     ViewerConnected {
         reply: oneshot::Sender<bool>,
@@ -445,7 +461,7 @@ impl SessionHandle {
     }
 
     /// Ends the session for its viewer. Ending one that already ended
-    /// succeeds.
+    /// succeeds, once the database no longer has it.
     pub async fn end(&self, token: &str) -> Result<(), ApiError> {
         let token = token.to_owned();
         self.ask(|reply| Message::End { token, reply })
@@ -460,14 +476,17 @@ impl SessionHandle {
             .unwrap_or_else(|| Err(ended()))
     }
 
-    /// Ends the session. Returns once it has ended.
-    pub async fn expire(&self, reason: &'static str) {
-        self.ask(|reply| Message::Expire { reason, reply }).await;
+    /// Ends the session. Returns once it has ended, with an error if the
+    /// database still has it.
+    pub async fn expire(&self, reason: &'static str) -> Result<(), ApiError> {
+        self.ask(|reply| Message::Expire { reason, reply })
+            .await
+            .unwrap_or(Ok(()))
     }
 
     /// Whether the viewer's signaling socket is open. `false` once the
     /// session has ended.
-    async fn viewer_connected(&self) -> bool {
+    pub async fn viewer_connected(&self) -> bool {
         self.ask(|reply| Message::ViewerConnected { reply })
             .await
             .unwrap_or(false)
@@ -475,6 +494,14 @@ impl SessionHandle {
 
     async fn current(&self) -> Option<AgentSessionRequest> {
         self.ask(|reply| Message::Current { reply }).await.flatten()
+    }
+
+    /// Asks the Agent to join, in the place held for that, and returns what
+    /// the viewer gets. The session ends if the Agent went offline.
+    async fn start(&self, place: Place) -> Result<SessionBootstrap, ApiError> {
+        self.ask(|reply| Message::Start { place, reply })
+            .await
+            .unwrap_or_else(|| Err(ended()))
     }
 }
 
@@ -619,20 +646,36 @@ impl Sessions {
                 return Ok(None);
             }
         };
+        Ok(Some(
+            self.running_or_spawned(state, record, row.expires_at, true)
+                .await,
+        ))
+    }
+
+    /// The session's one actor: the one it has, or else a new one for its
+    /// `record`. `stored` is as for [`Self::spawn`].
+    async fn running_or_spawned(
+        &self,
+        state: &AppState,
+        record: Record,
+        expires_at: i64,
+        stored: bool,
+    ) -> SessionHandle {
         let mut actors = self.inner.actors.lock().await;
-        if let Some((_, sender)) = actors.get(session_id)
+        if let Some((_, sender)) = actors.get(&record.session_id)
             && !sender.is_closed()
         {
-            return Ok(Some(SessionHandle {
+            return SessionHandle {
                 sender: sender.clone(),
-            }));
+            };
         }
-        let entry = self.spawn(state, record, row.expires_at, true);
+        let session_id = record.session_id.clone();
+        let entry = self.spawn(state, record, expires_at, stored);
         let handle = SessionHandle {
             sender: entry.1.clone(),
         };
-        actors.insert(row.id, entry);
-        Ok(Some(handle))
+        actors.insert(session_id, entry);
+        handle
     }
 
     async fn running(&self, session_id: &str) -> Option<SessionHandle> {
@@ -696,7 +739,7 @@ impl Sessions {
     ) -> Result<bool, ApiError> {
         match self.with(state, remote).await? {
             Some(session) => {
-                session.handle.expire(reason).await;
+                session.handle.expire(reason).await?;
                 Ok(true)
             }
             None => Ok(false),
@@ -715,7 +758,7 @@ impl Sessions {
             && let Some(request) = session.handle.current().await
             && request.help_request_id.as_deref() == Some(help_request_id)
         {
-            session.handle.expire(reason).await;
+            session.handle.expire(reason).await?;
         }
         Ok(())
     }
@@ -768,21 +811,14 @@ impl Sessions {
         )
         .await?;
         transaction.commit().await?;
-        let bootstrap = record.bootstrap(&state.turn);
-        let request = record.agent_request.clone();
-        let handle = {
-            let mut actors = self.inner.actors.lock().await;
-            let entry = self.spawn(state, record, expires_at, false);
-            let handle = SessionHandle {
-                sender: entry.1.clone(),
-            };
-            actors.insert(session_id.clone(), entry);
-            handle
-        };
-        if !place.start(request) {
-            handle.expire("the device went offline").await;
-            return Err(device_offline());
-        }
+        // Someone may have looked the session up since the commit, so it may
+        // have an actor, which may have changed or even ended it already. The
+        // actor starts it, as only it knows what the session may do now.
+        let bootstrap = self
+            .running_or_spawned(state, record, expires_at, false)
+            .await
+            .start(place)
+            .await?;
         tracing::info!(
             session_id,
             remote = ?new.remote,
@@ -810,7 +846,7 @@ impl Sessions {
         }
         old.handle
             .expire("its technician started a new session")
-            .await;
+            .await?;
         Ok(Some(old.session_id))
     }
 
@@ -955,6 +991,131 @@ pub fn repeats_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::realtime::{AgentConnection, ToAgent};
+
+    async fn state(dir: &tempfile::TempDir) -> AppState {
+        let config = crate::config::Config::from_toml(&format!(
+            r#"
+            public_url = "https://rmm.example.com"
+            data_dir = "{0}/data"
+            downloads.dir = "{0}/downloads"
+            tls.mode = "proxy"
+            "#,
+            dir.path().display()
+        ))
+        .unwrap();
+        crate::prepare(config).await.unwrap()
+    }
+
+    /// The record of a new session on the device `d`.
+    async fn record(state: &AppState) -> Record {
+        let user = User {
+            id: "ada".to_owned(),
+            email: "ada@example.com".to_owned(),
+            display_name: "Ada".to_owned(),
+            password_hash: None,
+            password_changed_at: None,
+            disabled: false,
+            oidc_subject: None,
+            scim_external_id: None,
+            scim_managed: false,
+            created_at: 0,
+            updated_at: 0,
+            last_sign_in_at: None,
+        };
+        let new = NewSession {
+            remote: Remote::device("d"),
+            user: &user,
+            start_in_background: false,
+            grant: SessionGrant::default(),
+            reason: "",
+            help_request_id: None,
+            actor: Actor::user("ada", "ada@example.com", None),
+        };
+        let policy = settings::load(&mut &state.database).await.unwrap();
+        Record::new(
+            state,
+            &new,
+            policy,
+            new_id(),
+            state.sessions.inner.timeouts,
+            now_ms() + 60_000,
+            "",
+        )
+    }
+
+    /// The session an Agent's connection was asked to join.
+    async fn asked_to_join(connection: &mut AgentConnection) -> String {
+        match connection.next_message().await {
+            Some(ToAgent::Session(request)) => request.session_id.as_str().to_owned(),
+            other => panic!("expected a session, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_starts_on_the_connection_that_replaced_the_one_reserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(&dir).await;
+        let record = record(&state).await;
+        let session_id = record.session_id.clone();
+        let mut old = state.agents.connect("d");
+        let place = record.remote.reserve(&state).unwrap();
+        // Greeted before there was a session to replay.
+        let mut new = state.agents.connect("d");
+        let handle = state
+            .sessions
+            .running_or_spawned(&state, record, now_ms() + 60_000, false)
+            .await;
+        let bootstrap = handle.start(place).await.unwrap();
+        assert_eq!(bootstrap.session_id.as_str(), session_id);
+        assert_eq!(asked_to_join(&mut new).await, session_id);
+        assert!(old.next_message().await.is_none());
+
+        // With no connection left, starting it ends it.
+        let place = Remote::device("d").reserve(&state).unwrap();
+        drop((old, new));
+        let offline = handle.start(place).await.unwrap_err();
+        assert_eq!(offline.code(), Some("device_offline"));
+        assert!(handle.current().await.is_none());
+        state.database.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_session_looked_up_as_it_starts_has_one_actor() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(&dir).await;
+        let mut agent = state.agents.connect("d");
+        let record = record(&state).await;
+        let place = record.remote.reserve(&state).unwrap();
+        // The lookup found the stored row before its creator got here, and
+        // ended the session.
+        let expires_at = now_ms() + 60_000;
+        let looked_up = state
+            .sessions
+            .running_or_spawned(&state, record.clone(), expires_at, false)
+            .await;
+        looked_up.expire("over").await.unwrap();
+        let created = state
+            .sessions
+            .running_or_spawned(&state, record, expires_at, false)
+            .await;
+        assert!(created.current().await.is_none(), "no second actor");
+        assert_eq!(
+            created.start(place).await.unwrap_err().code(),
+            Some("session_ended")
+        );
+        assert!(matches!(
+            agent.next_message().await,
+            Some(ToAgent::Command(_))
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), agent.next_message())
+                .await
+                .is_err(),
+            "the Agent isn't asked to join a session that is over"
+        );
+        state.database.close().await;
+    }
 
     fn request(token: &str) -> AgentSessionRequest {
         AgentSessionRequest {

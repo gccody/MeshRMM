@@ -346,18 +346,21 @@ pub async fn close(
         )
         .with_code("permission_denied"));
     }
-    session
+    let ended = session
         .handle
         .expire("the session was closed from the website")
         .await;
-    audit::record(
+    // It was closed even if the server couldn't remove what it stored.
+    let recorded = audit::record(
         &mut &state.database,
         &actor.actor(),
         "remote.session_close",
         Target::device(&device_id),
         json!({ "session_id": session.session_id, "user_id": session.user_id }),
     )
-    .await?;
+    .await;
+    ended?;
+    recorded?;
     Ok(Json(json!({ "closed": true })))
 }
 

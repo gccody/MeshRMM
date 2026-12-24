@@ -473,7 +473,7 @@ on `AppState`, so a warm request runs that one statement (plus the
 eight. An account is kept only for the access generation it was loaded in
 (see below): every change that can alter it bumps the generation before
 its response is sent, so the next request reads the database again, and a
-load that raced a change isn't kept. Entries also last at most 30 seconds,
+load that raced a change isn't kept. Entries also last at most 15 seconds,
 for changes made outside the server; past 1,000 users the oldest go.
 `server/tests/integration/request_authentication.rs` holds a warm request to one
 statement.
@@ -532,17 +532,19 @@ nobody can create the first administrator.
 Open event sockets, terminals, file transfers and remote sessions keep
 checking that their user may still use them, and close when the user is
 signed out, disabled or loses the permission they need. Each checks when
-presence's access generation is bumped (`Presence::recheck_access`), and all
-but remote sessions also every 30 seconds (`auth::accounts::ACCESS_RECHECK`).
-Terminals and transfers share that loop (`auth::session::Credential::lost`).
-The
+presence's access generation is bumped (`Presence::recheck_access`), and
+every 15 seconds (`auth::accounts::ACCESS_RECHECK`).
+Terminals and transfers share that loop (`auth::session::Credential::lost`);
+a remote session's is its actor's. The
 same generation is what keeps the accounts authentication holds valid, so
 the bump that wakes a socket has already made its check read the user
 afresh.
 
-A check that the database can't answer stays due (`accounts::DueCheck`): it
-is made again every half second, and after ten seconds without an answer the
-socket or session ends, since access that can't be confirmed isn't granted.
+A check that a change made due and the database can't answer stays due
+(`accounts::DueCheck`): it is made again every half second, and after ten
+seconds without an answer the socket or session ends, since access that can't
+be confirmed isn't granted. A periodic check that can't be answered is only
+made again at its next turn: an outage alone ends nothing.
 A remote session restored from the database, after a restart, starts with a
 check due.
 
@@ -571,8 +573,8 @@ automation, applications) changes no one's access and doesn't signal, so a
 busy server doesn't make every open socket check its access for nothing.
 Deleting a device ends its remote session directly. A change made outside
 the server process, such as `meshrmm-server admin`, can't signal: it applies
-within 30 seconds, when the cached account expires and the sockets' periodic
-check runs.
+within 30 seconds: the cached account expires within 15, and the periodic
+check that then reads it afresh runs within another 15.
 
 ## The Windows Agent
 

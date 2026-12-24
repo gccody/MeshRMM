@@ -902,8 +902,8 @@ async fn watching(
 
 #[tokio::test]
 async fn losing_roles_from_sso_groups_closes_sockets_at_once() {
-    // Well before the socket's own check, every 30 seconds.
-    let prompt = std::time::Duration::from_secs(30);
+    // Before the socket's own check.
+    let prompt = meshrmm_server::auth::accounts::ACCESS_RECHECK;
     let provider = MockProvider::start().await;
     for app in common::apps().await {
         let name = app.name;

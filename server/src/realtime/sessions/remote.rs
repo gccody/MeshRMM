@@ -30,12 +30,30 @@ pub(super) enum Place {
 }
 
 impl Place {
-    /// Sends the request. Returns whether the connection was still open.
-    pub(super) fn start(self, request: AgentSessionRequest) -> bool {
-        match self {
-            Self::Device(place) => place.send(ToAgent::Session(request)),
-            Self::Guest(place) => place.send(QuickSupportCommand::Session { request }),
-        }
+    /// Sends the request, to the connection that replaced the one the place
+    /// was held on if one did: that may have been greeted before there was a
+    /// session to replay, and a request it was greeted with isn't repeated
+    /// ([`super::repeats_session`]). Returns whether a connection took it.
+    pub(super) fn start(
+        self,
+        state: &AppState,
+        remote: &Remote,
+        request: AgentSessionRequest,
+    ) -> bool {
+        let taken = match self {
+            Self::Device(place) => place.send(ToAgent::Session(request.clone())),
+            Self::Guest(place) => place.send(QuickSupportCommand::Session {
+                request: request.clone(),
+            }),
+        };
+        taken
+            || match remote {
+                Remote::Device(id) => state.agents.send(id, ToAgent::Session(request)).is_ok(),
+                Remote::Guest(id) => state
+                    .quick_support
+                    .guests
+                    .send(id, QuickSupportCommand::Session { request }),
+            }
     }
 }
 

@@ -175,6 +175,9 @@ running session at once:
   again twice a second, and ends the session if it still can't after ten
   seconds: a session never goes on for long with permissions the server
   can't confirm.
+- A change made with `meshrmm-server admin`, which the running server isn't
+  told of, applies within 30 seconds: the server also checks every running
+  session regularly.
 
 The `remote.session_create` audit event records what the session was
 granted (`grant`).
