@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   describeFrequency,
@@ -94,4 +95,25 @@ test("reports say who made them, and when to look again", () => {
   const companies = [{ id: "c1", name: "Acme" }];
   assert.equal(describeScope("companies", ["c1", "gone"], [], "any", companies, []), "Acme, a deleted company");
   assert.equal(describeScope("all", [], [], "any", companies, []), "Every device");
+});
+
+// The report page makes its CSV files with its own script, which must guard
+// cells as the server's do (server/src/reports/document.rs has these cases).
+test("no part of a cell in a report page's CSV starts a formula", async () => {
+  const html = await readFile(new URL("../../server/src/reports/html.rs", import.meta.url), "utf8");
+  const [source] = /function quote\(value\) \{[\s\S]*?\n {2}\}/.exec(html);
+  const quote = new Function(`${source}; return quote;`)();
+  for (const [cell, written] of [
+    ["=1+1", "'=1+1"],
+    ["+1 555 0100", "'+1 555 0100"],
+    ["＝1+1", "'＝1+1"],
+    ["PC;=1+1", "\"PC;'=1+1\""],
+    ["PC;x;-1+1", "\"PC;x;'-1+1\""],
+    ["PC\t=1+1", "\"PC\t'=1+1\""],
+    ["PC\r\n=1+1", "\"PC\r\n'=1+1\""],
+    ["PC; \"=1+1\"", "\"PC;' \"\"=1+1\"\"\""],
+    ["-12.5", "-12.5"],
+    ["a-b = c", "a-b = c"],
+    ["", ""],
+  ]) assert.equal(quote(cell), written, JSON.stringify(cell));
 });

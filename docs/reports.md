@@ -74,6 +74,11 @@ request path; the list shows it as *Waiting* and *Making* and then *Ready*.
 each table's **Download CSV** button saves that table. A user may have 5
 reports waiting at once.
 
+Names in a report come from the devices, so in a CSV file a quote mark goes
+in front of whatever a spreadsheet would read as a formula, at a cell's start
+or after a character some spreadsheets split cells on (a comma, semicolon,
+tab or `|`). Plain numbers stay as they are.
+
 Making a report only reads: it runs aggregate queries on the database's
 readers, outside any transaction, so it never holds SQLite's single writer.
 Its only writes are marking it started and finished.

@@ -1,6 +1,8 @@
 //! A generated report as data: its heading, its sections' key figures,
 //! notes and tables. The server keeps this as JSON and makes the HTML page
 //! and each table's CSV from it.
+use std::borrow::Cow;
+
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -190,19 +192,43 @@ impl Table {
     }
 }
 
+/// Where a spreadsheet may split a line into cells: its list separator
+/// follows the reader's region, and quotes don't hold a cell together for one
+/// that splits on another character than the comma.
+const CSV_SEPARATORS: [char; 6] = [',', ';', '\t', '|', '\r', '\n'];
+
+/// What makes a spreadsheet read a cell as a formula, the full-width forms
+/// too.
+const FORMULA_STARTS: [char; 8] = ['=', '+', '-', '@', '＝', '＋', '－', '＠'];
+
+/// The cell with a quote mark in front of anything a spreadsheet would read
+/// as a formula, which keeps it text, at the cell's start and wherever
+/// another separator would start one. A plain number stays as it is. The
+/// report page's own script does the same (see [`super::html`]).
+fn guard_formulas(cell: &str) -> Cow<'_, str> {
+    if cell.parse::<f64>().is_ok() || !cell.contains(FORMULA_STARTS) {
+        return Cow::Borrowed(cell);
+    }
+    let mut guarded = String::with_capacity(cell.len() + 1);
+    for part in cell.split_inclusive(CSV_SEPARATORS) {
+        if part
+            .trim_start_matches([' ', '"'])
+            .starts_with(FORMULA_STARTS)
+        {
+            guarded.push('\'');
+        }
+        guarded.push_str(part);
+    }
+    Cow::Owned(guarded)
+}
+
 fn push_csv_row(csv: &mut String, cells: &[String]) {
     for (index, cell) in cells.iter().enumerate() {
         if index > 0 {
             csv.push(',');
         }
-        // A leading =, +, - or @ makes spreadsheets read a formula; a quote
-        // in front keeps it text.
-        let guarded = if cell.starts_with(['=', '+', '-', '@']) && cell.parse::<f64>().is_err() {
-            format!("'{cell}")
-        } else {
-            cell.clone()
-        };
-        if guarded.contains([',', '"', '\n', '\r']) {
+        let guarded = guard_formulas(cell);
+        if guarded.contains(CSV_SEPARATORS) || guarded.contains('"') {
             csv.push('"');
             csv.push_str(&guarded.replace('"', "\"\""));
             csv.push('"');
@@ -493,6 +519,36 @@ mod tests {
             serde_json::from_str::<Vec<Vec<Cell>>>(&json).unwrap(),
             table.rows
         );
+    }
+
+    #[test]
+    fn no_part_of_a_csv_cell_starts_a_formula() {
+        let line = |cell: &str| {
+            let mut csv = String::new();
+            push_csv_row(&mut csv, &[cell.to_owned()]);
+            csv.trim_end().to_owned()
+        };
+        for (cell, written) in [
+            ("+1 555 0100", "'+1 555 0100"),
+            ("@SUM(1)", "'@SUM(1)"),
+            ("＝1+1", "'＝1+1"),
+            // Spreadsheets in many regions split on semicolons, or are told
+            // to split on tabs, whatever the quotes.
+            ("PC;=1+1", "\"PC;'=1+1\""),
+            ("PC;x;-1+1", "\"PC;x;'-1+1\""),
+            ("PC\t=1+1", "\"PC\t'=1+1\""),
+            ("PC|=1+1", "\"PC|'=1+1\""),
+            ("PC,=1+1", "\"PC,'=1+1\""),
+            ("PC\r\n=1+1", "\"PC\r\n'=1+1\""),
+            ("\t=1+1", "\"\t'=1+1\""),
+            ("PC; \"=1+1\"", "\"PC;' \"\"=1+1\"\"\""),
+            // Anything else is left as it is.
+            ("-12.5", "-12.5"),
+            ("a-b = c", "a-b = c"),
+            ("one;two", "\"one;two\""),
+        ] {
+            assert_eq!(line(cell), written, "{cell:?}");
+        }
     }
 
     #[test]
