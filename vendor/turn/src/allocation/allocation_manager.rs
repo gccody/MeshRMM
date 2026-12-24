@@ -44,10 +44,9 @@ impl Manager {
 
     /// Closes this [`manager`] and closes all [`Allocation`]s it manages.
     pub async fn close(&self) -> Result<()> {
-        let allocations = self.allocations.lock().await;
-        for a in allocations.values() {
-            a.close().await?;
-        }
+        // MeshRMM: the server keeps its managers once it has closed, so a relay
+        // left in one would keep its port.
+        self.delete_allocations(|_| true).await;
         Ok(())
     }
 

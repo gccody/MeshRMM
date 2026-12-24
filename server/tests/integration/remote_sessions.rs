@@ -1696,8 +1696,9 @@ async fn peers_reach_the_relay_through_the_https_port() {
 async fn a_closed_tunnel_gives_its_relay_port_back() {
     for app in apps().await {
         let mut config = turn_config();
-        config.turn.relay_port_min = 43000;
-        config.turn.relay_port_max = 43000;
+        // Below the ports systems pick for other sockets, which could take it.
+        config.turn.relay_port_min = 29431;
+        config.turn.relay_port_max = 29431;
         app.state.turn.start(&config).await.unwrap().unwrap();
         let server = app.serve().await;
         let mut admin = set_up(&app).await;

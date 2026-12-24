@@ -82,6 +82,9 @@ The tests are `test_limits_peers` in `src/allocation/allocation_test.rs` and
 - `handle_allocate_request` checks the username again once the allocation is
   there, and deletes it if the username was refused meanwhile: its deletion
   may have run just before.
+- `Manager::close` deletes its allocations. Upstream only marks them closed,
+  which leaves their sockets open for as long as the manager lives, and here
+  the server keeps it.
 
 ## Testing and upgrading
 
