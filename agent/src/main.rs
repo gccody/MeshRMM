@@ -322,7 +322,7 @@ async fn run_agent() -> anyhow::Result<()> {
         return updater::confirm_resumed_update();
     }
 
-    rustls::crypto::ring::default_provider()
+    meshrmm_signaling_client::tls::ring_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("failed to install the Rustls ring crypto provider"))?;
 

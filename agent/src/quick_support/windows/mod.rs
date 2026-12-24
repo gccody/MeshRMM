@@ -223,7 +223,7 @@ pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
 
 /// Installs the Agent, as the administrator the person asked.
 pub fn install_approved(authorization: &str) -> anyhow::Result<()> {
-    rustls::crypto::ring::default_provider()
+    meshrmm_signaling_client::tls::ring_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("failed to install the Rustls ring crypto provider"))?;
     crate::installer::install_with(authorization)

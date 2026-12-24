@@ -246,17 +246,23 @@ async fn tls_collectors_are_verified_and_may_ask_for_a_certificate() {
         |name: &str| CertificateDer::from_pem_file(dir.path().join(format!("{name}.pem"))).unwrap();
     let mut clients = rustls::RootCertStore::empty();
     clients.add(certificate("client")).unwrap();
-    let config = rustls::ServerConfig::builder()
-        .with_client_cert_verifier(
-            rustls::server::WebPkiClientVerifier::builder(Arc::new(clients))
+    let config =
+        rustls::ServerConfig::builder_with_provider(Arc::new(meshrmm_server::crypto_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(
+                rustls::server::WebPkiClientVerifier::builder_with_provider(
+                    Arc::new(clients),
+                    Arc::new(meshrmm_server::crypto_provider()),
+                )
                 .build()
                 .unwrap(),
-        )
-        .with_single_cert(
-            vec![certificate("collector")],
-            PrivateKeyDer::from_pem_file(dir.path().join("collector.key")).unwrap(),
-        )
-        .unwrap();
+            )
+            .with_single_cert(
+                vec![certificate("collector")],
+                PrivateKeyDer::from_pem_file(dir.path().join("collector.key")).unwrap(),
+            )
+            .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

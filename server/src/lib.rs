@@ -75,10 +75,17 @@ use crate::{
 /// How long in-flight requests get to finish after a shutdown signal.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
-/// Uses `ring` for every TLS connection. Call once at startup.
+/// The provider for every TLS connection, `ring`. rustls deprecated it for
+/// having no post-quantum key exchange, which MeshRMM's TLS doesn't use yet.
+#[allow(deprecated)]
+pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// Makes libraries use [`crypto_provider`] too. Call once at startup.
 pub fn install_crypto_provider() {
     // Fails only if a provider is already installed, which is the same one.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = crypto_provider().install_default();
 }
 
 /// Opens the data directory and database, then builds the application state.

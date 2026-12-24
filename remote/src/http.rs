@@ -32,7 +32,7 @@ mod tests {
 
     #[tokio::test]
     async fn clients_refuse_tls_12_servers() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = meshrmm_signaling_client::tls::ring_provider().install_default();
         let tls12 = TlsServer::start(&TLS12).await;
         let tls13 = TlsServer::start(&TLS13).await;
 

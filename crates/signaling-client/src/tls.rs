@@ -8,11 +8,18 @@ use anyhow::bail;
 use rustls::{ClientConfig, RootCertStore, crypto::CryptoProvider, version::TLS13};
 use std::sync::{Arc, OnceLock};
 
+/// The provider for every TLS connection. rustls deprecated it for having no
+/// post-quantum key exchange, which MeshRMM's TLS doesn't use yet.
+#[allow(deprecated)]
+pub fn ring_provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// The ring provider reduced to TLS 1.3 cipher suites. rustls offers a
 /// protocol version only when a cipher suite for it is available, so clients
 /// that always enable every version, such as ureq, still offer only TLS 1.3.
 pub fn tls13_crypto_provider() -> Arc<CryptoProvider> {
-    let mut provider = rustls::crypto::ring::default_provider();
+    let mut provider = ring_provider();
     provider
         .cipher_suites
         .retain(|suite| suite.version() == &TLS13);
@@ -87,7 +94,7 @@ mod tests {
 
         // The server itself works with a client that still offers TLS 1.2.
         let permissive = Arc::new(
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            ClientConfig::builder_with_provider(Arc::new(ring_provider()))
                 .with_protocol_versions(rustls::ALL_VERSIONS)
                 .unwrap()
                 .with_root_certificates(tls12.roots())
@@ -130,7 +137,7 @@ mod tests {
                 .all(|suite| suite.version() == &TLS13)
         );
         assert!(
-            rustls::crypto::ring::default_provider()
+            ring_provider()
                 .cipher_suites
                 .iter()
                 .any(|suite| suite.version() == &TLS12)

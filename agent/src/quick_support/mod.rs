@@ -351,7 +351,7 @@ async fn end_on_signal(act: mpsc::UnboundedSender<Action>) {
 /// `directory`.
 fn enter(directory: &Path) -> anyhow::Result<mpsc::UnboundedReceiver<Asked>> {
     crate::logging::initialize_at(directory.join("support.log"))?;
-    rustls::crypto::ring::default_provider()
+    meshrmm_signaling_client::tls::ring_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("failed to install the Rustls ring crypto provider"))?;
     let (asks, asked) = mpsc::unbounded_channel();

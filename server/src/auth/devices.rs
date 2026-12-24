@@ -5,7 +5,7 @@
 //! failures can't keep the account's owner out. The cookie grants nothing
 //! else; the server keeps no state for it.
 use axum::http::{HeaderMap, HeaderValue, header};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 

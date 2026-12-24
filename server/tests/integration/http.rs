@@ -115,7 +115,7 @@ fn write_downloads(dir: &std::path::Path, files: &[(&str, &[u8])], targets: serd
 
 fn sha256(contents: &[u8]) -> String {
     use sha2::Digest;
-    format!("{:x}", sha2::Sha256::digest(contents))
+    meshrmm_authenticode::hex(&sha2::Sha256::digest(contents))
 }
 
 /// A Windows build holding `code`, as the release ships it: unsigned.

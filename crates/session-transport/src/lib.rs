@@ -327,7 +327,7 @@ mod network_tests {
     use webrtc::peer_connection::configuration::RTCConfiguration;
 
     async fn peer() -> RTCPeerConnection {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::test_link::install_crypto_provider();
         APIBuilder::new()
             .build()
             .new_peer_connection(RTCConfiguration::default())
@@ -469,7 +469,7 @@ mod network_tests {
         use webrtc::api::setting_engine::SettingEngine;
         use webrtc::util::vnet::net::{Net, NetConfig};
         use webrtc::util::vnet::router::{Router, RouterConfig};
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::test_link::install_crypto_provider();
         let wan = Arc::new(tokio::sync::Mutex::new(
             Router::new(RouterConfig {
                 cidr: "1.2.3.0/24".to_owned(),

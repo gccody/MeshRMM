@@ -388,7 +388,7 @@ pub fn write_release(dir: &Path, version: &str) {
                     .into();
         }
         std::fs::write(downloads.join(&file), &contents).unwrap();
-        artifact["sha256"] = format!("{:x}", sha2::Sha256::digest(&contents)).into();
+        artifact["sha256"] = meshrmm_authenticode::hex(&sha2::Sha256::digest(&contents)).into();
         artifacts.insert(target.to_owned(), artifact);
     }
     std::fs::write(

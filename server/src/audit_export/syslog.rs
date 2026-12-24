@@ -256,7 +256,9 @@ pub async fn tls_config(files: &TlsFiles) -> anyhow::Result<ClientConfig> {
             bail!("this system has no trusted root certificates; set ca_file");
         }
     }
-    let config = ClientConfig::builder().with_root_certificates(roots);
+    let config = ClientConfig::builder_with_provider(Arc::new(crate::crypto_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots);
     match &files.client {
         Some((certificate, key_path)) => {
             let chain = read_certificates(certificate).await?;

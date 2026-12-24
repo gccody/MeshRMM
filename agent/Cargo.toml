@@ -168,6 +168,8 @@ zbus = "5"
 meshrmm-windows-resources = { path = "../crates/windows-resources" }
 
 [dev-dependencies]
+# For the hashes of the tests' builds.
+meshrmm-authenticode.workspace = true
 meshrmm-session-transport = { path = "../crates/session-transport", features = ["test-support"] }
 meshrmm-signaling-client = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }

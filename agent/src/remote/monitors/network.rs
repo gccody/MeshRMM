@@ -339,7 +339,7 @@ fn certificate_problem(error: &ureq::Error) -> Option<&'static str> {
 }
 
 fn crypto_provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(meshrmm_signaling_client::tls::ring_provider())
 }
 
 /// ureq's name lookups for a check, as the other checks make them.

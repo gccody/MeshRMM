@@ -1912,7 +1912,7 @@ async fn negotiate(
 
 #[tokio::test]
 async fn webrtc_peers_connect_through_their_relay_tunnels() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    meshrmm_server::install_crypto_provider();
     let app = apps().await.into_iter().next().unwrap();
     app.state.turn.start(&turn_config()).await.unwrap().unwrap();
     let server = app.serve().await;

@@ -36,7 +36,7 @@ use std::{
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use axum::extract::ws::WebSocket;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use ipnet::IpNet;
 use meshrmm_protocol_types::IceServer;
 use sha2::Sha256;

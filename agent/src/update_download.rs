@@ -278,7 +278,7 @@ pub(crate) mod tests {
         Release {
             version: "1.2.3".to_owned(),
             url: "https://downloads.example.com/agent".to_owned(),
-            sha256: format!("{:x}", hasher.finalize()),
+            sha256: meshrmm_authenticode::hex(&hasher.finalize()),
             authenticode_sha256: None,
             signature: None,
             developer_id: None,
@@ -289,7 +289,7 @@ pub(crate) mod tests {
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn release_of_bytes(bytes: &[u8]) -> Release {
         Release {
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: meshrmm_authenticode::hex(&Sha256::digest(bytes)),
             ..release_of(0)
         }
     }
