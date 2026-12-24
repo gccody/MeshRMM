@@ -13,20 +13,19 @@
 //! manager compares IDs (`package_key`), the devices whose rows have it
 //! outdated. A device whose deletion was asked for counts until its rows
 //! are removed, which deleting it does at once. Each row keeps the newest
-//! version a scan offered ([`compare_versions`]); two scans that first
-//! offer different versions in the same moment on PostgreSQL can leave the
-//! older one until a scan offers the newer again. A row whose count reaches
+//! version a scan offered ([`compare_versions`]). A row whose count reaches
 //! 0 is removed.
 //!
 //! Like `software_names`, a package outdated on many devices has a row
 //! every changed scan of those devices may touch; each scan changes only
-//! the rows its difference names, in key order, so on PostgreSQL two scans
-//! wait for each other rather than deadlock. SQLite has one writer anyway.
+//! the rows its difference names, and first locks all of them in key order
+//! ([`lock_rows`]), so on PostgreSQL two scans wait for each other rather
+//! than deadlock. SQLite has one writer anyway.
 use std::collections::BTreeMap;
 
 use meshrmm_protocol_types::{PackageKey, PackageSource, compare_versions};
 use sea_query::{
-    Alias, Cond, Condition, Expr, ExprTrait, Func, LockType, OnConflict, Order, Query,
+    Alias, Cond, Condition, Expr, ExprTrait, Func, InsertStatement, OnConflict, Order, Query,
     SelectStatement,
 };
 use serde::Serialize;
@@ -135,40 +134,58 @@ fn is_key(key: &Key) -> Condition {
         .add(Expr::col((OutdatedPackages::Table, OutdatedPackages::PackageKey)).eq(key.1.as_str()))
 }
 
+/// Locks the rows of `changes` in their order, creating those missing with
+/// no devices, and returns the version each has.
+///
+/// PostgreSQL inserts and locks rows in the order they are listed, each
+/// before it looks at the next, so scans that share packages all take them
+/// in key order and wait for each other. A row a scan creates is locked for
+/// the others from here on, as they find it.
+fn lock_rows(changes: &[Change]) -> InsertStatement {
+    let mut insert = Query::insert();
+    insert.into_table(OutdatedPackages::Table).columns([
+        OutdatedPackages::Source,
+        OutdatedPackages::PackageKey,
+        OutdatedPackages::PackageId,
+        OutdatedPackages::Name,
+        OutdatedPackages::Devices,
+    ]);
+    for change in changes {
+        insert.values_panic([
+            change.key.0.as_str().into(),
+            change.key.1.as_str().into(),
+            change.listed.package_id.as_str().into(),
+            change.listed.name.as_str().into(),
+            0.into(),
+        ]);
+    }
+    insert
+        .on_conflict(
+            OnConflict::columns([OutdatedPackages::Source, OutdatedPackages::PackageKey])
+                .value(
+                    OutdatedPackages::Devices,
+                    Expr::cust("outdated_packages.devices"),
+                )
+                .to_owned(),
+        )
+        .returning(Query::returning().columns([
+            OutdatedPackages::Source,
+            OutdatedPackages::PackageKey,
+            OutdatedPackages::AvailableVersion,
+        ]))
+        .to_owned()
+}
+
 /// Applies a device's change to the summary, inside the transaction that
 /// changes its rows.
 pub(crate) async fn adjust(executor: &mut impl Executor, delta: &Delta) -> db::Result<()> {
     for chunk in delta.changes.chunks(CHUNK) {
-        // The versions stored for the packages a device now offers a version
-        // of, locked on PostgreSQL until the change is written.
-        let offered = chunk
-            .iter()
-            .filter(|change| change.listed.available_version.is_some())
-            .map(|change| is_key(&change.key))
-            .fold(Cond::any(), |any, condition| any.add(condition));
-        let stored: BTreeMap<Key, Option<String>> = if offered.is_empty() {
-            BTreeMap::new()
-        } else {
-            let rows: Vec<(String, String, Option<String>)> = executor
-                .fetch_all(
-                    &Query::select()
-                        .columns([
-                            OutdatedPackages::Source,
-                            OutdatedPackages::PackageKey,
-                            OutdatedPackages::AvailableVersion,
-                        ])
-                        .from(OutdatedPackages::Table)
-                        .cond_where(offered)
-                        .order_by(OutdatedPackages::Source, Order::Asc)
-                        .order_by(OutdatedPackages::PackageKey, Order::Asc)
-                        .lock(LockType::Update)
-                        .to_owned(),
-                )
-                .await?;
-            rows.into_iter()
-                .map(|(source, key, version)| ((source, key), version))
-                .collect()
-        };
+        let rows: Vec<(String, String, Option<String>)> =
+            executor.fetch_all(&lock_rows(chunk)).await?;
+        let stored = rows
+            .into_iter()
+            .map(|(source, key, version)| ((source, key), version))
+            .collect::<BTreeMap<Key, Option<String>>>();
         let mut insert = Query::insert();
         insert.into_table(OutdatedPackages::Table).columns([
             OutdatedPackages::Source,
@@ -214,11 +231,12 @@ pub(crate) async fn adjust(executor: &mut impl Executor, delta: &Delta) -> db::R
                 .to_owned(),
         );
         executor.execute(&insert).await?;
-        // Only the rows a device left can have reached 0. `<= 0` also
-        // removes a count taken below 0, so none is ever kept.
+        // Those a device left, or that were created above for a device that
+        // didn't gain them, can have no devices. `<= 0` also removes a count
+        // taken below 0, so none is ever kept.
         let removed = chunk
             .iter()
-            .filter(|change| change.devices < 0)
+            .filter(|change| change.devices <= 0)
             .map(|change| is_key(&change.key))
             .fold(Cond::any(), |any, condition| any.add(condition));
         if !removed.is_empty() {
@@ -761,5 +779,24 @@ mod tests {
             ]
         );
         assert!(Delta::between(&new, &new).is_empty());
+    }
+
+    #[test]
+    fn every_changed_row_is_locked_in_key_order_first() {
+        let old = set(&[
+            ("winget", "Git.Git", Some("2.1")),
+            ("winget", "A.Lost", Some("1")),
+            ("winget", "Z.Lost", Some("1")),
+        ]);
+        let new = set(&[
+            ("winget", "Git.Git", Some("2.2")),
+            ("winget", "M.Gained", Some("1")),
+        ]);
+        let sql = lock_rows(&Delta::between(&old, &new).changes)
+            .to_string(sea_query::PostgresQueryBuilder);
+        let places = ["'a.lost'", "'git.git'", "'m.gained'", "'z.lost'"]
+            .map(|key| sql.find(key).unwrap_or_else(|| panic!("no {key} in {sql}")));
+        assert!(places.is_sorted(), "{sql}");
+        assert!(sql.contains("ON CONFLICT"), "{sql}");
     }
 }
