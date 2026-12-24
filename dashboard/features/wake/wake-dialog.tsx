@@ -2,6 +2,7 @@ import { CircleAlert, CircleCheck, LoaderCircle, X } from "lucide-react";
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
+import { pollEvery } from "../../lib/poll";
 import { useNow as useClock } from "../../lib/use-now";
 import type { Agent } from "../agents/types";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -31,10 +32,7 @@ export function useSettling(wakes: readonly Wake[] | null, onLoaded: (wakes: Wak
   });
   useEffect(() => {
     if (!settling) return;
-    const timer = window.setTimeout(() => {
-      fetchWakes(authorizedFetch, settling.split(",")).then((fresh) => loaded.current(fresh), () => {});
-    }, SETTLE_POLL_MS);
-    return () => window.clearTimeout(timer);
+    return pollEvery(SETTLE_POLL_MS, async () => loaded.current(await fetchWakes(authorizedFetch, settling.split(","))));
   }, [authorizedFetch, settling]);
 }
 

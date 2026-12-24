@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { formatDateTime, formatRelative } from "../../lib/format";
+import { pollEvery } from "../../lib/poll";
 import { useResource } from "../../lib/use-resource";
 import { useCompanies, useTags } from "../agents/use-devices";
 import { HeaderActions } from "../workspace/header-actions";
@@ -59,14 +60,11 @@ export function ReportsPage() {
   const working = data ? isWorking(data.reports) : false;
   useEffect(() => {
     if (!working) return;
-    const timer = window.setTimeout(() => {
-      fetchReports(authorizedFetch).then(
-        (list) => setData((current) => ({ ...current, reports: mergeReports(list.reports, current.reports) })),
-        () => undefined,
-      );
-    }, POLL_MS);
-    return () => window.clearTimeout(timer);
-  }, [authorizedFetch, data, setData, working]);
+    return pollEvery(POLL_MS, async () => {
+      const list = await fetchReports(authorizedFetch);
+      setData((current) => ({ ...current, reports: mergeReports(list.reports, current.reports) }));
+    });
+  }, [authorizedFetch, setData, working]);
 
   // A link to one report, as its email carries, shows its tables.
   const linked = params.get("report");
