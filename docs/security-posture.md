@@ -75,7 +75,9 @@ the same posture always has the same JSON.
   recognizes by their processes. Microsoft Defender for Endpoint's
   real-time protection and definitions' version come from its own tool
   (`mdatp health --field real_time_protection_enabled` and
-  `definitions_version`). The Agent doesn't ask other products' tools,
+  `definitions_version`), which the Agent, running as root, runs only from
+  Defender's app and only if nobody but root and administrators could have
+  changed it. The Agent doesn't ask other products' tools,
   which differ by product and some of which need a passphrase of their
   own, so their real-time protection is unknown.
 - **Firewall:** the Application Firewall (`socketfilterfw
