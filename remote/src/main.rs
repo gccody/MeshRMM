@@ -21,6 +21,7 @@ mod platform;
 mod preferences;
 mod reconnect;
 mod recording;
+mod servers;
 mod shortcuts;
 mod shutdown;
 mod signaling;
@@ -553,6 +554,11 @@ fn main() -> std::process::ExitCode {
 #[cfg(windows)]
 async fn run_windows_viewer(notices: &mut Vec<Notice>) -> anyhow::Result<()> {
     let mut config = initialize(None)?;
+    // Before anything of this computer's is shared with that server, and
+    // before a link can end the session already open for its device.
+    if config.server_from_link && !servers::approved(&config.server)? {
+        return Ok(());
+    }
     // Held on the main thread until the process exits.
     let _instance = match config.device_id.as_deref() {
         Some(device_id) => Some(single_instance::claim(
@@ -631,6 +637,11 @@ fn main() -> anyhow::Result<()> {
             return platform::launch_installed(&installed, link.as_deref());
         }
         let mut config = initialize(deep_link.as_deref())?;
+        // Before anything of this computer's is shared with that server, and
+        // before a link can end the session already open for its device.
+        if config.server_from_link && !servers::approved(&config.server)? {
+            return Ok(());
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -732,6 +743,11 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         let mut config = initialize(None)?;
+        // Before anything of this computer's is shared with that server, and
+        // before a link can end the session already open for its device.
+        if config.server_from_link && !servers::approved(&config.server)? {
+            return Ok(());
+        }
         // Declared first, so it is dropped after the runtime.
         let _signals = SignalsUntilDropped;
         let runtime = tokio::runtime::Builder::new_multi_thread()

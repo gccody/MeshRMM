@@ -52,7 +52,7 @@ mod toolbar;
 use app::close_connecting_window;
 #[cfg(test)]
 use app::normalized_video_position;
-pub use app::{monotonic_timestamp_us, run_application, show_launch_status, show_notice};
+pub use app::{confirm, monotonic_timestamp_us, run_application, show_launch_status, show_notice};
 pub use install::{install_if_needed, launch_installed};
 pub use presenter::{Presenter, refresh_open_controls};
 

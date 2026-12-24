@@ -20,6 +20,14 @@ pub(super) enum Kind {
         message: String,
         closed: Option<SyncSender<()>>,
     },
+    /// A question before the session starts. `answer` hears `true` from the
+    /// button named `accept`; the window closing without it is no.
+    Question {
+        title: String,
+        message: String,
+        accept: String,
+        answer: SyncSender<bool>,
+    },
     /// Text to read, select and copy.
     Output { title: String, text: String },
 }
@@ -30,7 +38,7 @@ impl Kind {
             Self::Connecting { .. } => super::app::window_attributes("MeshRMM Remote")
                 .with_inner_size(LogicalSize::new(420.0, 150.0))
                 .with_resizable(false),
-            Self::Notice { title, message, .. } => {
+            Self::Notice { title, message, .. } | Self::Question { title, message, .. } => {
                 // Tall enough for the message, up to where it scrolls.
                 let lines = message
                     .lines()
@@ -173,6 +181,33 @@ fn contents(ui: &mut egui::Ui, kind: &Kind) -> bool {
                         let ok = ui.button("OK");
                         chosen =
                             ok.clicked() || ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    });
+                });
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(message).wrap().selectable(true));
+                });
+        }
+        Kind::Question {
+            message,
+            accept,
+            answer,
+            ..
+        } => {
+            egui::Panel::bottom("buttons")
+                .frame(egui::Frame::new())
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    ui.add_space(8.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Cancel").clicked() {
+                            chosen = true;
+                        }
+                        if ui.button(accept).clicked() {
+                            let _ = answer.try_send(true);
+                            chosen = true;
+                        }
                     });
                 });
             egui::ScrollArea::vertical()

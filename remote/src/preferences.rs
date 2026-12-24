@@ -47,7 +47,8 @@ impl Default for Preferences {
 static PREFERENCES: OnceLock<Mutex<Preferences>> = OnceLock::new();
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-fn path() -> anyhow::Result<PathBuf> {
+/// Where the viewer keeps the settings file called `name`.
+pub fn file(name: &str) -> anyhow::Result<PathBuf> {
     #[cfg(windows)]
     let directory = PathBuf::from(std::env::var_os("APPDATA").context("APPDATA is unavailable")?)
         .join("MeshRMM");
@@ -63,7 +64,10 @@ fn path() -> anyhow::Result<PathBuf> {
             .join(".config"),
     }
     .join("meshrmm-remote");
-    Ok(directory.join("viewer-preferences.json"))
+    Ok(directory.join(name))
+}
+fn path() -> anyhow::Result<PathBuf> {
+    file("viewer-preferences.json")
 }
 fn load(path: &Path) -> Preferences {
     match std::fs::read(path) {
@@ -171,10 +175,15 @@ fn assign_shortcut(preferences: &mut Preferences, shortcut: ViewerShortcut, key:
     }
 }
 fn save(path: &Path, preferences: &Preferences) -> anyhow::Result<()> {
-    let directory = path.parent().context("preferences path has no parent")?;
+    replace_file(path, &serde_json::to_vec_pretty(preferences)?)
+        .context("Could not save viewer preferences")
+}
+/// Writes a settings file so that a reader sees the old one or the new one.
+pub fn replace_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    let directory = path.parent().context("settings path has no parent")?;
     std::fs::create_dir_all(directory)?;
     let temporary = directory.join(format!(
-        ".viewer-preferences-{}-{}.tmp",
+        ".viewer-settings-{}-{}.tmp",
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
@@ -183,7 +192,7 @@ fn save(path: &Path, preferences: &Preferences) -> anyhow::Result<()> {
             .write(true)
             .create_new(true)
             .open(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(preferences)?)?;
+        file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temporary, path)?;
@@ -192,7 +201,7 @@ fn save(path: &Path, preferences: &Preferences) -> anyhow::Result<()> {
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
-    result.context("Could not save viewer preferences")
+    result
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ use objc2_app_kit::{
 };
 
 use alerts::queue_alert;
-pub use alerts::show_notice;
+pub use alerts::{confirm, show_notice};
 use approval_banner::ApprovalBanner;
 pub(super) use connecting::close_connecting_window;
 pub use connecting::show_launch_status;
