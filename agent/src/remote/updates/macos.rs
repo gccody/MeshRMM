@@ -353,7 +353,7 @@ fn install_chosen(
             INSTALL_TIMEOUT,
         )?;
         let items = chosen.iter().map(|update| (*update, 0)).collect::<Vec<_>>();
-        outputs.push(output);
+        outputs.push(Ok(output));
         return finish(&items, &outputs);
     }
     let mut items = Vec::new();
@@ -372,9 +372,15 @@ fn install_chosen(
             &["--install", "--agree-to-license", &update.id],
             &[],
             INSTALL_TIMEOUT,
-        )?;
+        );
+        // The others still count, and what they installed may need a restart.
         items.push((*update, outputs.len()));
         outputs.push(output);
+    }
+    if !outputs.iter().any(Result::is_ok)
+        && let Some(Err(error)) = outputs.drain(..).next()
+    {
+        return Err(error);
     }
     finish(&items, &outputs)
 }
@@ -383,16 +389,12 @@ fn percent(done: usize, total: usize) -> Option<u8> {
     (total > 0).then(|| u8::try_from(done * 100 / total).unwrap_or(100))
 }
 
-/// Each update's outcome, from what `outputs[index]` said about it and
-/// whether it is still pending afterwards.
+/// Each update's outcome, from what `outputs[index]` said about it, or why
+/// there is no output, and whether it is still pending afterwards.
 fn finish(
     items: &[(&PendingUpdate, usize)],
-    outputs: &[Output],
+    outputs: &[anyhow::Result<Output>],
 ) -> anyhow::Result<Vec<UpdateInstallItem>> {
-    let combined = outputs
-        .iter()
-        .map(|output| format!("{}\n{}", output.stdout, output.stderr))
-        .collect::<Vec<_>>();
     // What is still pending says best what didn't install.
     let pending = list().ok().map(|updates| {
         updates
@@ -400,7 +402,22 @@ fn finish(
             .map(|update| update.id)
             .collect::<Vec<_>>()
     });
-    let installed = |update: &PendingUpdate, text: &str| match &pending {
+    outcomes(items, outputs, pending.as_deref())
+}
+
+fn outcomes(
+    items: &[(&PendingUpdate, usize)],
+    outputs: &[anyhow::Result<Output>],
+    pending: Option<&[String]>,
+) -> anyhow::Result<Vec<UpdateInstallItem>> {
+    let combined = outputs
+        .iter()
+        .map(|output| match output {
+            Ok(output) => format!("{}\n{}", output.stdout, output.stderr),
+            Err(_) => String::new(),
+        })
+        .collect::<Vec<_>>();
+    let installed = |update: &PendingUpdate, text: &str| match pending {
         Some(pending) => !pending.contains(&update.id),
         None => reported_done(text, update),
     };
@@ -421,7 +438,10 @@ fn finish(
                     "macOS needs a volume owner's password to install this; install it at the Mac."
                         .to_owned()
                 } else {
-                    failure(text, update).unwrap_or_else(|| outputs[*index].complaint())
+                    failure(text, update).unwrap_or_else(|| match &outputs[*index] {
+                        Ok(output) => output.complaint(),
+                        Err(error) => format!("{error:#}"),
+                    })
                 }
             });
             UpdateInstallItem {
@@ -635,6 +655,43 @@ mod tests {
         );
         assert!(needs_owner("Password:\nNot authorized to install macOS"));
         assert!(!needs_owner(done));
+    }
+
+    #[test]
+    fn an_update_that_ran_too_long_keeps_what_the_others_did() {
+        let update = |id: &str, reboot_required| PendingUpdate {
+            id: id.into(),
+            title: id.into(),
+            kb: None,
+            version: None,
+            current_version: None,
+            category: UpdateCategory::Security,
+            severity: None,
+            size_bytes: None,
+            reboot_required,
+            released_at_unix_ms: None,
+            source: None,
+            packages: Vec::new(),
+        };
+        let (macos, safari) = (update("macOS", true), update("Safari", false));
+        let outputs = [
+            Ok(Output {
+                code: Some(0),
+                stdout: "Done with macOS\n".into(),
+                stderr: String::new(),
+            }),
+            Err(anyhow::anyhow!("softwareupdate took too long")),
+        ];
+        for pending in [None, Some(&["Safari".to_owned()][..])] {
+            let items = outcomes(&[(&macos, 0), (&safari, 1)], &outputs, pending).unwrap();
+            assert_eq!(items[0].outcome, UpdateItemOutcome::Installed);
+            assert!(items[0].reboot_required);
+            assert_eq!(items[1].outcome, UpdateItemOutcome::Failed);
+            assert_eq!(
+                items[1].error.as_deref(),
+                Some("softwareupdate took too long")
+            );
+        }
     }
 
     /// Scans this Mac for real. Run with `--ignored`; it only lists updates.
