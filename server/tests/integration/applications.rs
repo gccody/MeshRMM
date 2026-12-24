@@ -277,9 +277,7 @@ async fn the_library_checks_what_it_installs() {
             packaged.body
         );
         // So does an API token limited to applications.manage.
-        let token = admin
-            .post(
-                "/v1/api-tokens",
+        let token = common::new_token(&mut admin,
                 json!({ "name": "Library", "expires_in_days": 30, "permissions": ["applications.view", "applications.manage"] }),
             )
             .await;
@@ -1555,12 +1553,11 @@ async fn api_tokens_deploy_applications() {
         let firefox_id = add_application(&mut admin, firefox()).await;
         let desk = app.enroll(&mut admin, "Desk").await;
         let mut control = desk.connect(&server).await.unwrap();
-        let created = admin
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "Patching", "expires_in_days": 30 }),
-            )
-            .await;
+        let created = common::new_token(
+            &mut admin,
+            json!({ "name": "Patching", "expires_in_days": 30 }),
+        )
+        .await;
         let secret = created.body["secret"].as_str().unwrap().to_owned();
         let call = |method: Method, path: String, body: Option<Value>| {
             let request = axum::http::Request::builder()

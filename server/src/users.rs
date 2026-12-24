@@ -222,6 +222,17 @@ pub async fn lock(executor: &mut impl Executor, user_id: &str) -> db::Result<()>
     Ok(())
 }
 
+/// Locks `user`'s row and returns whether they may still sign in with the
+/// password they had when `user` was read. Checking a password or a second
+/// factor takes a while, and a password reset meanwhile must win: it ends
+/// the sessions there are, not one that starts after it.
+pub async fn still_current(executor: &mut impl Executor, user: &User) -> db::Result<bool> {
+    lock(executor, &user.id).await?;
+    Ok(by_id(executor, &user.id)
+        .await?
+        .is_some_and(|now| !now.disabled && now.password_hash == user.password_hash))
+}
+
 /// Removes every second factor: the authenticator app, passkeys and
 /// recovery codes.
 pub async fn remove_two_factor(executor: &mut impl Executor, user_id: &str) -> db::Result<()> {

@@ -323,8 +323,7 @@ async fn permissions_decide_who_may_see_and_change() {
         assert_eq!(admin.get("/v1/agents/not-an-id/services").await.status, 400);
 
         // An API token works within its own permissions and its user's.
-        let created = admin
-            .post("/v1/api-tokens", json!({ "name": "Inventory", "expires_in_days": 30, "permissions": ["tools.services.view"] }))
+        let created = common::new_token(&mut admin, json!({ "name": "Inventory", "expires_in_days": 30, "permissions": ["tools.services.view"] }))
             .await;
         let secret = created.body["secret"].as_str().unwrap().to_owned();
         let with_token = |method: &str, path: String, body: Option<Value>| {

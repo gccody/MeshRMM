@@ -79,6 +79,10 @@ pub struct AuthState {
     pub token_attempts: RateLimiter,
     /// Password reset emails requested per client address.
     pub reset_requests: RateLimiter,
+    /// Password reset emails sent per user, however many addresses ask, so
+    /// nobody's inbox can be flooded. A link lasts as long as the window, so
+    /// a user who is refused one already has a link that works.
+    pub reset_emails: RateLimiter,
     /// Passkey sign-ins and SSO redirects started per client address: a cap
     /// on the anonymous prompts the server keeps. A passkey sign-in that a
     /// registered passkey answers, or an SSO sign-in that completes, hands
@@ -105,6 +109,7 @@ impl Default for AuthState {
             password_confirmations: RateLimiter::new(10, WINDOW),
             token_attempts: RateLimiter::new(30, WINDOW),
             reset_requests: RateLimiter::new(5, WINDOW),
+            reset_emails: RateLimiter::new(3, Duration::from_secs(60 * 60)),
             ceremony_starts: RateLimiter::new(60, WINDOW),
             api_token_failures: RateLimiter::new(30, WINDOW),
             challenges: Challenges::new(CHALLENGE_TTL, CHALLENGE_ATTEMPTS),

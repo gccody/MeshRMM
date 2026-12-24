@@ -527,12 +527,11 @@ async fn only_holders_of_the_permissions_in_the_owners_company_reach_credentials
         );
 
         // An API token needs the permission in its scope.
-        let token = admin
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "Devices", "expires_in_days": 7, "permissions": ["devices.view"] }),
-            )
-            .await;
+        let token = common::new_token(
+            &mut admin,
+            json!({ "name": "Devices", "expires_in_days": 7, "permissions": ["devices.view"] }),
+        )
+        .await;
         assert_eq!(token.status, StatusCode::CREATED, "{:?}", token.body);
         let secret = token.body["secret"].as_str().unwrap();
         let scoped = bearer(
@@ -543,9 +542,7 @@ async fn only_holders_of_the_permissions_in_the_owners_company_reach_credentials
         )
         .await;
         assert_eq!(scoped.status, StatusCode::FORBIDDEN, "{name}");
-        let token = admin
-            .post(
-                "/v1/api-tokens",
+        let token = common::new_token(&mut admin,
                 json!({ "name": "Credentials", "expires_in_days": 7, "permissions": ["credentials.manage"] }),
             )
             .await;

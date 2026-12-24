@@ -18,13 +18,16 @@ export function NewTokenDialog({ policy, permissions, returnFocus, onCreated, on
   onCreated: (token: CreatedApiToken) => void;
   onClose: () => void;
 }) {
-  const { authorizedFetch } = useWorkspace();
+  const { account, authorizedFetch } = useWorkspace();
+  // Users who sign in only through the identity provider have none to enter.
+  const hasPassword = account.user.has_password;
   const titleId = useId();
   const choices = lifetimeChoices(policy.max_lifetime_days);
   const [name, setName] = useState("");
   const [lifetime, setLifetime] = useState<string>(String(defaultLifetime(policy.max_lifetime_days)));
   const [scoped, setScoped] = useState(false);
   const [chosen, setChosen] = useState<Set<Permission>>(() => new Set());
+  const [password, setPassword] = useState("");
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +54,7 @@ export function NewTokenDialog({ policy, permissions, returnFocus, onCreated, on
         name: name.trim(),
         expires_in_days: lifetime === "never" ? null : Number(lifetime),
         permissions: scoped ? [...chosen] : null,
+        password: hasPassword ? password : null,
       };
       const token = await expectJson<CreatedApiToken>(await authorizedFetch("/v1/api-tokens", jsonBody(body)), "The token could not be made.");
       setCreated(token);
@@ -75,6 +79,7 @@ export function NewTokenDialog({ policy, permissions, returnFocus, onCreated, on
         </div>
       ) : (
         <form onSubmit={(event) => void submit(event)}>
+          <input type="email" autoComplete="username" value={account.user.email} readOnly hidden />
           <p>Scripts and integrations use a token to call the MeshRMM API as you. It can never do more than you can.</p>
           <fieldset className="form-fields" disabled={busy}>
             <label htmlFor="api-token-name">Name
@@ -108,6 +113,13 @@ export function NewTokenDialog({ policy, permissions, returnFocus, onCreated, on
                 ))}
               </fieldset>
             ))}
+            {hasPassword ? (
+              <label htmlFor="api-token-password">Your password
+                <input id="api-token-password" type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
+              </label>
+            ) : (
+              <small className="field-help">Your account has no password, so this works only within 10 minutes of signing in.</small>
+            )}
           </fieldset>
           {touched && problem && <p role="alert" className="dialog-error">{problem}</p>}
           {error && <p role="alert" className="dialog-error">{error}</p>}

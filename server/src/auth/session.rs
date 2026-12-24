@@ -232,6 +232,26 @@ impl SignedIn {
         self.roles.iter().any(Role::is_administrator)
     }
 
+    /// Fails if the session has ended since the request was authenticated.
+    /// Call it first in the transaction that adds something the user can
+    /// sign in or act with: it locks their row, so a password reset, or
+    /// another password change, that commits before is seen, and one that
+    /// commits after also ends what this adds.
+    pub async fn ensure_live(&self, executor: &mut impl Executor) -> Result<(), ApiError> {
+        users::lock(executor, &self.user.id).await?;
+        executor
+            .fetch_optional::<(String,), _>(
+                &Query::select()
+                    .column(UserSessions::Id)
+                    .from(UserSessions::Table)
+                    .and_where(Expr::col(UserSessions::Id).eq(self.session_id.as_str()))
+                    .to_owned(),
+            )
+            .await?
+            .map(|_| ())
+            .ok_or_else(unauthenticated)
+    }
+
     /// Refuses a user who must still set up a second factor.
     pub fn require_full_access(&self) -> Result<(), ApiError> {
         if self.must_enroll_two_factor {

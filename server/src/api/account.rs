@@ -177,6 +177,7 @@ pub async fn change_password(
     password::check_policy(&request.new_password, settings.password_min_length)?;
     let hash = password::hash(&request.new_password).await?;
     let mut transaction = state.database.begin().await?;
+    signed_in.ensure_live(&mut transaction).await?;
     users::set_password(
         &mut transaction,
         &signed_in.user.id,

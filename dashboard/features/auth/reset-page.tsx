@@ -110,7 +110,7 @@ function SetNewPassword({ token }: { token: string }) {
   if (done) {
     return (
       <AuthCard title="Password changed">
-        <p>Every session of {lookup.email} was signed out. Sign in with your new password.</p>
+        <p>Every session of {lookup.email} was signed out, and its API tokens were revoked. Sign in with your new password.</p>
         <Link className="primary-button" to="/login">Sign in</Link>
       </AuthCard>
     );
@@ -139,7 +139,7 @@ function SetNewPassword({ token }: { token: string }) {
 
   return (
     <AuthCard eyebrow={instance?.name} title="Choose a new password">
-      <p>For {lookup.email}. Every place the account is signed in will be signed out.</p>
+      <p>For {lookup.email}. Every place the account is signed in will be signed out, and its API tokens will stop working.</p>
       <form className="form-stack" onSubmit={(event) => void submit(event)}>
         <input type="email" autoComplete="username" value={lookup.email} readOnly hidden />
         <NewPasswordFields label="New password" password={password} confirmation={confirmation} minLength={minLength} onPassword={setPassword} onConfirmation={setConfirmation} />

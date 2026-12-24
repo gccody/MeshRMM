@@ -731,7 +731,7 @@ pub async fn add_user(
     let accepted = browser
         .post(
             "/v1/auth/invitation/accept",
-            serde_json::json!({ "token": token, "display_name": email, "password": "a long enough password" }),
+            serde_json::json!({ "token": token, "display_name": email, "password": USER_PASSWORD }),
         )
         .await;
     assert_eq!(accepted.status, 201, "{:?}", accepted.body);
@@ -740,6 +740,19 @@ pub async fn add_user(
         .unwrap()
         .to_owned();
     (browser, id)
+}
+
+/// Asks for an API token as `browser`'s user, the administrator from
+/// [`set_up`] or one from [`add_user`], confirming it with their password.
+pub async fn new_token(browser: &mut Browser, mut token: serde_json::Value) -> Response {
+    let account = browser.get("/v1/account").await;
+    let password = if account.body["user"]["email"] == ADMIN_EMAIL {
+        ADMIN_PASSWORD
+    } else {
+        USER_PASSWORD
+    };
+    token["password"] = password.into();
+    browser.post("/v1/api-tokens", token).await
 }
 
 /// Creates a role with `permissions` and returns its ID.
@@ -910,6 +923,8 @@ pub async fn run_sql(app: &App, statements: Vec<String>) {
 
 pub const ADMIN_EMAIL: &str = "admin@example.com";
 pub const ADMIN_PASSWORD: &str = "correct horse battery staple";
+/// The password of the users [`add_user`] makes.
+pub const USER_PASSWORD: &str = "a long enough password";
 
 /// Runs first-run setup and returns the administrator's browser.
 pub async fn set_up(app: &App) -> Browser {

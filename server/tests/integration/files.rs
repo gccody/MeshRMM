@@ -600,8 +600,7 @@ async fn permissions_decide_what_and_as_whom() {
         assert_eq!(call.await.unwrap().status, 200, "{name}");
 
         // An API token works within its user's permissions.
-        let created = admin
-            .post("/v1/api-tokens", json!({ "name": "Collector", "expires_in_days": 30, "permissions": ["files.browse", "files.system"] }))
+        let created = common::new_token(&mut admin, json!({ "name": "Collector", "expires_in_days": 30, "permissions": ["files.browse", "files.system"] }))
             .await;
         let secret = created.body["secret"].as_str().unwrap().to_owned();
         let token_get = |path: String| {
@@ -1986,12 +1985,11 @@ async fn transfers_end_when_their_user_may_no_longer_make_them() {
         // Signing out ends the website's, and revoking a token its own.
         let (body, _socket) =
             half_downloaded(&app, &server, &agent, &mut control, fetch(&user)).await;
-        let created = admin
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "Collector", "expires_in_days": 30, "permissions": FILES }),
-            )
-            .await;
+        let created = common::new_token(
+            &mut admin,
+            json!({ "name": "Collector", "expires_in_days": 30, "permissions": FILES }),
+        )
+        .await;
         let url = new_download(&admin, &mut control, &agent.device_id, 1000).await;
         let request = Request::builder()
             .uri(&url)

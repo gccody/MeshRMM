@@ -22,12 +22,8 @@ async fn with_token(app: &App, token: &str, path: &str) -> Response {
 
 /// Makes an API token as `browser`'s user. Returns its ID and secret.
 async fn make_token(browser: &mut Browser) -> (String, String) {
-    let created = browser
-        .post(
-            "/v1/api-tokens",
-            json!({ "name": "Script", "expires_in_days": 30 }),
-        )
-        .await;
+    let created =
+        common::new_token(browser, json!({ "name": "Script", "expires_in_days": 30 })).await;
     assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
     (
         created.body["id"].as_str().unwrap().to_owned(),
@@ -182,7 +178,7 @@ async fn ending_access_applies_to_the_next_request() {
                 signed_in.body
             );
         };
-        let (token_id, token) = make_token(&mut tech).await;
+        let (_, token) = make_token(&mut tech).await;
         both(&app, &mut tech, &token, "/v1/permissions", StatusCode::OK).await;
 
         // Disabled: the session ends and the token stops working.
@@ -230,7 +226,7 @@ async fn ending_access_applies_to_the_next_request() {
         sign_in(&mut tech).await;
         assert_eq!(tech.get("/v1/permissions").await.status, StatusCode::OK);
 
-        // A completed password reset ends every session.
+        // A completed password reset ends every session and revokes the token.
         let link = admin
             .post(&format!("/v1/users/{tech_id}/password-reset"), json!({}))
             .await;
@@ -251,9 +247,15 @@ async fn ending_access_applies_to_the_next_request() {
             StatusCode::UNAUTHORIZED,
             "{name}"
         );
+        assert_eq!(
+            with_token(&app, &token, "/v1/permissions").await.status,
+            StatusCode::UNAUTHORIZED,
+            "{name}"
+        );
         sign_in(&mut tech).await;
 
         // The token is revoked.
+        let (token_id, token) = make_token(&mut tech).await;
         let revoked = tech.delete(&format!("/v1/api-tokens/{token_id}")).await;
         assert!(revoked.status.is_success(), "{name}: {:?}", revoked.body);
         assert_eq!(

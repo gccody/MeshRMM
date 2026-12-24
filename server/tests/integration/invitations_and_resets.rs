@@ -630,6 +630,52 @@ async fn only_wrong_link_tokens_count_against_the_limit() {
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
     app.finish().await;
 }
+
+#[tokio::test]
+async fn reset_emails_to_one_user_are_limited_whoever_asks() {
+    let app = App::sqlite().await;
+    let mut admin = common::set_up(&app).await;
+    common::add_user(&app, &mut admin, "tess@example.com", &["technician"]).await;
+    let mut smtp = FakeSmtp::start().await;
+    configure_smtp(&mut admin, &smtp).await;
+    let mut asked = 0;
+    let mut ask = async |email: &str| {
+        asked += 1;
+        let answer = app
+            .browser()
+            .post_from(
+                &format!("203.0.113.{asked}"),
+                "/v1/auth/password-reset",
+                json!({ "email": email }),
+            )
+            .await;
+        // The answer never tells that nothing is sent.
+        assert_eq!(answer.status, StatusCode::ACCEPTED);
+    };
+    let mut link = String::new();
+    for _ in 0..3 {
+        ask("tess@example.com").await;
+        link = common::link_in(&smtp.next().await);
+    }
+    ask("tess@example.com").await;
+    // Someone else still gets theirs, and nothing came before it.
+    ask(ADMIN_EMAIL).await;
+    assert!(smtp.next().await.contains("To: admin@example.com"));
+
+    // The link they have works, and once used they may ask again.
+    let done = app
+        .browser()
+        .post(
+            "/v1/auth/password-reset/complete",
+            json!({ "token": common::link_token(&link), "password": "a brand new password" }),
+        )
+        .await;
+    assert_eq!(done.status, StatusCode::NO_CONTENT, "{:?}", done.body);
+    ask("tess@example.com").await;
+    assert!(smtp.next().await.contains("To: tess@example.com"));
+    app.finish().await;
+}
+
 /// Anyone can send to the routes for one-time links, so an attempt counts
 /// before its body is read, and a body can't be large.
 #[tokio::test]

@@ -104,7 +104,11 @@ pub async fn password(
             methods.push("passkey");
         }
         methods.push("recovery_code");
-        let challenge = state.auth.challenges.issue(&user.id, passkey_state);
+        let challenge =
+            state
+                .auth
+                .challenges
+                .issue(&user.id, user.password_hash.as_deref(), passkey_state);
         return Ok(Json(SignInResult::SecondFactorRequired {
             challenge,
             methods,
@@ -112,7 +116,10 @@ pub async fn password(
         })
         .into_response());
     }
-    let transaction = state.database.begin().await?;
+    let mut transaction = state.database.begin().await?;
+    if !users::still_current(&mut transaction, &user).await? {
+        return Err(invalid_credentials());
+    }
     finish(&state, transaction, &user, None, Client::new(ip, &headers)).await
 }
 
@@ -183,7 +190,7 @@ pub async fn second_factor(
     let mut database = &state.database;
     let user = users::by_id(&mut database, &attempt.user_id)
         .await?
-        .filter(|user| !user.disabled)
+        .filter(|user| !user.disabled && user.password_hash == attempt.password_hash)
         .ok_or_else(expired)?;
     // Wrong codes count against the user, so new challenges don't buy more
     // guesses. Only someone with the password gets here, so a stranger's
@@ -198,6 +205,9 @@ pub async fn second_factor(
     // so a second request with the same code waits for this transaction and
     // then finds the code used, or, if this one rolled back, unused.
     let mut transaction = state.database.begin().await?;
+    if !users::still_current(&mut transaction, &user).await? {
+        return Err(expired());
+    }
     let (method, accepted) = match (&request.code, &request.recovery_code, &request.passkey) {
         (Some(code), None, None) => (
             "totp",

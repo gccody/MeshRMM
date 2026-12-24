@@ -674,7 +674,7 @@ async fn api_tokens_reach_what_their_user_reaches() {
             json!({ "name": "Everything", "expires_in_days": 30 }),
             json!({ "name": "Read only", "expires_in_days": 30, "permissions": ["devices.view"] }),
         ] {
-            let created = tech.post("/v1/api-tokens", body).await;
+            let created = common::new_token(&mut tech, body).await;
             assert_eq!(
                 created.status,
                 StatusCode::CREATED,
