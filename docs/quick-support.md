@@ -154,8 +154,13 @@ way out it survives:
 |---|---|---|---|
 | Windows, the program, its files and log | Deleted | Deleted by the process that waits for the window's; if both are killed, by Windows at the person's next sign-in (`RunOnce`) | At the person's next sign-in |
 | Windows, the administrator service and its files | Removed | It ends with the window and removes itself; Windows restarts it if it crashed, and it then only removes itself | It starts once, without connecting, and removes itself |
-| Linux | The download is deleted as soon as it runs; its files are in `$XDG_RUNTIME_DIR` | Deleted by the waiting process; if both are killed, a folder with a log stays until logout | Gone, `$XDG_RUNTIME_DIR` is in memory |
+| Linux | The download is deleted as soon as it runs; its files are in `$XDG_RUNTIME_DIR` | Deleted by the waiting process; if both are killed, a folder with a log stays until logout, and on KDE a desktop file | Gone, `$XDG_RUNTIME_DIR` is in memory, but on KDE for the desktop file |
 | macOS | Removed by the command, with the permissions macOS stored, but for its Local Network entry, which only the person can turn off | The same | A folder stays in the user's `Library/Caches` until the command is run again a day later; the permissions stay listed |
+
+On KDE's Wayland session the program needs a desktop file in the person's
+`~/.local/share/applications` while it runs. One left there by a program that
+couldn't remove it is hidden from menus and names a program that is gone; the
+next support program the person runs removes it.
 
 These stay, on purpose or because they aren't the program's to change: files
 the technician sent to Documents, whatever the technician changed, the
