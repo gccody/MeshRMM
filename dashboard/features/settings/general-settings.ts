@@ -159,34 +159,29 @@ export function draftFromSettings(settings: GeneralSettings | null | undefined):
   };
 }
 
-export function draftMatchesSettings(draft: SettingsDraft, settings: GeneralSettings | null | undefined) {
-  const saved = draftFromSettings(settings);
-  return (
-    draft.instanceName === saved.instanceName &&
-    draft.idleTimeoutMinutes === saved.idleTimeoutMinutes &&
-    draft.blackoutMessage === saved.blackoutMessage &&
-    draft.displayBorder === saved.displayBorder &&
-    draft.preventIdleLock === saved.preventIdleLock &&
-    draft.allowIdleOverride === saved.allowIdleOverride &&
-    draft.idleDisconnectMinutes === saved.idleDisconnectMinutes &&
-    draft.allowIdleDisconnectOverride === saved.allowIdleDisconnectOverride &&
-    draft.clearClipboardOnClose === saved.clearClipboardOnClose &&
-    draft.allowClearClipboardOverride === saved.allowClearClipboardOverride &&
-    draft.credentialPassthrough === saved.credentialPassthrough &&
-    draft.sessionBanner === saved.sessionBanner &&
-    draft.connectionNotification === saved.connectionNotification &&
-    draft.backgroundConnectionNotification === saved.backgroundConnectionNotification &&
-    draft.connectionNotificationMessage === saved.connectionNotificationMessage &&
-    draft.connectionApproval === saved.connectionApproval &&
-    draft.connectionApprovalMessage === saved.connectionApprovalMessage &&
-    draft.connectionApprovalTimeoutSeconds === saved.connectionApprovalTimeoutSeconds &&
-    draft.connectionApprovalLockIdleSeconds === saved.connectionApprovalLockIdleSeconds &&
-    draft.connectionApprovalRefuseUnanswered === saved.connectionApprovalRefuseUnanswered &&
-    draft.updateScanIntervalHours === saved.updateScanIntervalHours &&
-    draft.terminalIdleTimeoutMinutes === saved.terminalIdleTimeoutMinutes &&
-    draft.fileTransferLimitMb === saved.fileTransferLimitMb &&
-    draft.quickSupport === saved.quickSupport
-  );
+// The settings, by the server's names, that saving `draft` would change from
+// `settings`.
+export function changedSettings(draft: SettingsDraft, settings: GeneralSettings): SettingName[] {
+  const body = settingsBody(draft);
+  return SETTING_NAMES.filter((name) => !Object.is(body[name], settings[name]));
+}
+
+export const draftMatchesSettings = (draft: SettingsDraft, settings: GeneralSettings) => changedSettings(draft, settings).length === 0;
+
+// `draft`, made from `from`, over newer settings: its edits stay and every
+// other setting takes its new value. `conflicts` are the edited settings that
+// someone else changed too, to something else.
+export function rebaseDraft(draft: SettingsDraft, from: GeneralSettings, to: GeneralSettings) {
+  const body = settingsBody(draft);
+  const edited = changedSettings(draft, from).filter((name) => !Object.is(body[name], to[name]));
+  return {
+    draft: draftFromSettings({ ...to, ...pick(body, edited) }),
+    conflicts: edited.filter((name) => !Object.is(from[name], to[name])),
+  };
+}
+
+function pick(source: SettingsBody, names: readonly SettingName[]): Partial<SettingsBody> {
+  return Object.fromEntries(names.map((name) => [name, source[name]]));
 }
 
 function isTemplateValid(message: string, maxBytes: number) {
@@ -238,8 +233,8 @@ export function isConnectionApprovalDraftValid(draft: SettingsDraft) {
     && isConnectionApprovalLockIdleValid(draft.connectionApprovalLockIdleSeconds);
 }
 
-// The request body for PATCH /v1/settings.
-export function settingsBody(draft: SettingsDraft) {
+// Every setting in `draft` by the server's name.
+function settingsBody(draft: SettingsDraft) {
   return {
     instance_name: draft.instanceName.trim(),
     dashboard_idle_timeout_minutes: draft.idleTimeoutMinutes,
@@ -266,6 +261,46 @@ export function settingsBody(draft: SettingsDraft) {
     file_transfer_limit_mb: draft.fileTransferLimitMb,
     quick_support: draft.quickSupport,
   };
+}
+
+type SettingsBody = ReturnType<typeof settingsBody>;
+export type SettingName = keyof SettingsBody;
+
+// What each setting is called when the page says someone else changed it.
+export const SETTING_LABELS: Record<SettingName, string> = {
+  instance_name: "Server name",
+  dashboard_idle_timeout_minutes: "Sign out browsers inactive for",
+  blackout_message: "Blackout message",
+  display_border: "Highlight the viewed monitor",
+  prevent_idle_lock: "Keep devices from locking",
+  allow_idle_override: "Let technicians change locking",
+  idle_disconnect_minutes: "Disconnect idle technicians after",
+  allow_idle_disconnect_override: "Let technicians change the idle disconnect",
+  clear_clipboard_on_close: "Clear the device’s clipboard",
+  allow_clear_clipboard_override: "Let technicians change clearing the clipboard",
+  credential_passthrough: "Allow credential passthrough",
+  session_banner: "Show a banner while connected",
+  connection_notification: "Notify the device’s user",
+  background_connection_notification: "Notify for background connections",
+  connection_notification_message: "Connection notification message",
+  connection_approval: "Ask for approval of each connection",
+  connection_approval_message: "Connection approval message",
+  connection_approval_timeout_seconds: "Wait for an answer",
+  connection_approval_lock_idle_seconds: "Don’t wait when locked and idle",
+  connection_approval_refuse_unanswered: "When nobody answers",
+  update_scan_interval_hours: "Devices look for operating system updates",
+  terminal_idle_timeout_minutes: "Close idle terminals after",
+  file_transfer_limit_mb: "Largest transfer",
+  quick_support: "Let technicians give support codes",
+};
+const SETTING_NAMES = Object.keys(SETTING_LABELS) as SettingName[];
+
+// The request body for PATCH /v1/settings: only what `draft` changes, so
+// saving never puts back an old copy of the rest, with the values the edits
+// were made over, so the server refuses one over someone else's newer change.
+export function settingsUpdate(draft: SettingsDraft, settings: GeneralSettings) {
+  const changed = changedSettings(draft, settings);
+  return { ...pick(settingsBody(draft), changed), expected: pick(settings, changed) };
 }
 
 // Arrow keys wrap between a list's tabs, which may be laid out in a row or a

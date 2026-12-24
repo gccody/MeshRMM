@@ -433,6 +433,13 @@ device is left out, or refused by ID, unless the body has
 with filters and the fleet's totals; a job with
 `"updates": {"action": "install", …}` installs on many.
 
+### Settings
+
+| Route | |
+|---|---|
+| `GET /v1/settings` | `settings.manage`. The server's name, the website's idle sign-out and the defaults of remote sessions, terminals, files and update scans. |
+| `PATCH /v1/settings` | `settings.manage`. Any of the same fields; one left out stays as it is. `expected` may name fields with the values you last read: if one has changed since, to something else than the request sets, nothing is saved and the answer is `409 settings_changed`. Answers like `GET`; recorded as `settings.update`. |
+
 ### Agent rollout
 
 ```sh

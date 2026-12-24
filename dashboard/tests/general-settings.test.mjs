@@ -6,7 +6,8 @@ import {
   DEFAULT_CONNECTION_NOTIFICATION_MESSAGE,
   IDLE_DISCONNECT_MINUTES,
   SETTINGS_TABS,
-  settingsBody,
+  SETTING_LABELS,
+  changedSettings,
   draftFromSettings,
   draftMatchesSettings,
   formatIdleDisconnect,
@@ -17,6 +18,8 @@ import {
   isConnectionApprovalTimeoutValid,
   isConnectionNotificationMessageValid,
   isInstanceNameValid,
+  rebaseDraft,
+  settingsUpdate,
   tabForKey,
 } from "../features/settings/general-settings.ts";
 import { DEFAULT_IDLE_TIMEOUT_MINUTES } from "../features/session/idle-session.ts";
@@ -185,38 +188,73 @@ test("the instance name needs 1 to 120 characters without control characters", (
   assert.equal(isInstanceNameValid("😀".repeat(120)), true);
 });
 
-test("the saved body uses the server's field names", () => {
-  assert.deepEqual(settingsBody({ ...draftFromSettings(company), instanceName: "  Acme Support " }), {
+test("saving sends only what the draft changes, and what it was changed from", () => {
+  const draft = draftFromSettings(company);
+  assert.deepEqual(settingsUpdate(draft, company), { expected: {} });
+  // A server's name is saved trimmed, so spaces around it are no change.
+  assert.deepEqual(changedSettings({ ...draft, instanceName: " Acme IT  " }, company), []);
+  assert.deepEqual(settingsUpdate({ ...draft, instanceName: "  Acme Support ", idleDisconnectMinutes: null }, company), {
     instance_name: "Acme Support",
-    dashboard_idle_timeout_minutes: 30,
-    blackout_message: "Back soon, {user_name}.",
-    display_border: false,
-    prevent_idle_lock: false,
-    allow_idle_override: true,
-    idle_disconnect_minutes: 15,
-    allow_idle_disconnect_override: false,
-    clear_clipboard_on_close: false,
-    allow_clear_clipboard_override: false,
-    credential_passthrough: true,
-    session_banner: false,
-    connection_notification: false,
-    background_connection_notification: true,
-    connection_notification_message: "{user_name} is here.",
-    connection_approval: true,
-    connection_approval_message: "{user_name} asks to connect.",
-    connection_approval_timeout_seconds: 45,
-    connection_approval_lock_idle_seconds: 0,
-    connection_approval_refuse_unanswered: true,
-    update_scan_interval_hours: 12,
-    terminal_idle_timeout_minutes: 60,
-    file_transfer_limit_mb: 1024,
-    quick_support: true,
+    // Never is sent as null, which the server tells from a setting left out.
+    idle_disconnect_minutes: null,
+    expected: { instance_name: "Acme IT", idle_disconnect_minutes: 15 },
   });
-  // Never is sent as null, which the server requires rather than defaults.
-  assert.equal(
-    settingsBody({ ...draftFromSettings(company), idleDisconnectMinutes: null }).idle_disconnect_minutes,
-    null,
-  );
+  // Every setting can be saved, by the server's name.
+  const other = {
+    instance_name: "Other",
+    updated_at: 2,
+    dashboard_idle_timeout_minutes: 60,
+    blackout_message: "Other",
+    display_border: true,
+    prevent_idle_lock: true,
+    allow_idle_override: false,
+    idle_disconnect_minutes: null,
+    allow_idle_disconnect_override: true,
+    clear_clipboard_on_close: true,
+    allow_clear_clipboard_override: true,
+    credential_passthrough: false,
+    session_banner: true,
+    connection_notification: true,
+    background_connection_notification: false,
+    connection_notification_message: "Other",
+    connection_approval: false,
+    connection_approval_message: "Other",
+    connection_approval_timeout_seconds: 30,
+    connection_approval_lock_idle_seconds: 60,
+    connection_approval_refuse_unanswered: false,
+    update_scan_interval_hours: 24,
+    terminal_idle_timeout_minutes: 30,
+    file_transfer_limit_mb: 4096,
+    quick_support: false,
+  };
+  const saved = (settings) => Object.fromEntries(Object.entries(settings).filter(([name]) => name !== "updated_at"));
+  const [before, after] = [saved(company), saved(other)];
+  assert.deepEqual(settingsUpdate(draftFromSettings(other), company), { ...after, expected: before });
+  assert.deepEqual(Object.keys(SETTING_LABELS).sort(), Object.keys(before).sort());
+});
+
+test("newer settings go under a draft's edits, and an edit over someone else's change is named", () => {
+  const theirs = { ...company, connection_approval: false, blackout_message: "Theirs", updated_at: 2 };
+  // Nothing edited: the page shows the newer settings.
+  assert.deepEqual(rebaseDraft(draftFromSettings(company), company, theirs), { draft: draftFromSettings(theirs), conflicts: [] });
+
+  // An edit to another setting stays, and saving it leaves theirs alone.
+  const renamed = rebaseDraft({ ...draftFromSettings(company), instanceName: "Mine" }, company, theirs);
+  assert.deepEqual(renamed, { draft: { ...draftFromSettings(theirs), instanceName: "Mine" }, conflicts: [] });
+  assert.deepEqual(settingsUpdate(renamed.draft, theirs), { instance_name: "Mine", expected: { instance_name: "Acme IT" } });
+
+  // An edit to the same one stays too, and is a conflict.
+  const both = rebaseDraft({ ...draftFromSettings(company), blackoutMessage: "Mine" }, company, theirs);
+  assert.equal(both.draft.blackoutMessage, "Mine");
+  assert.deepEqual(both.conflicts, ["blackout_message"]);
+
+  // Both made the same change: there's nothing left to save.
+  const same = rebaseDraft({ ...draftFromSettings(company), connectionApproval: false }, company, theirs);
+  assert.deepEqual(same, { draft: draftFromSettings(theirs), conflicts: [] });
+
+  // After a save, the draft is what was saved.
+  const saved = { ...company, instance_name: "Mine" };
+  assert.deepEqual(rebaseDraft({ ...draftFromSettings(company), instanceName: " Mine " }, company, saved), { draft: draftFromSettings(saved), conflicts: [] });
 });
 
 test("idle disconnect choices read as durations, with never first", () => {
