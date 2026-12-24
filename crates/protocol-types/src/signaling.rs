@@ -120,6 +120,12 @@ pub struct ConnectionApproval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentCommand {
+    /// A part of another message, too long to send whole; see
+    /// [`crate::AgentMessageParts`]. `last` ends the message.
+    Part {
+        text: String,
+        last: bool,
+    },
     Uninstall,
     RotateToken {
         token: String,
@@ -227,7 +233,8 @@ pub enum AgentCommand {
     /// When the Agent connects, `known` says what the server holds of each
     /// monitor's latest result (nothing for a monitor it leaves out), and
     /// the Agent answers with only the results that differ; later sets
-    /// leave `known` out.
+    /// leave `known` out. Their JSON takes at most
+    /// [`crate::MAX_MONITORS_BYTES`].
     SetMonitors {
         monitors: Vec<crate::MonitorDefinition>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

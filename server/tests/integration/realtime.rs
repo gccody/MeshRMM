@@ -225,6 +225,44 @@ async fn deleted_devices_leave_presence_and_their_agents_uninstall() {
 }
 
 #[tokio::test]
+async fn an_agent_connecting_as_its_device_is_deleted_hears_of_it() {
+    for app in apps().await {
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        // The release it says it runs is stored once it is authenticated and
+        // before it is connected; the deletion comes just then.
+        let deleted = "UPDATE agents SET deletion_requested_at = 1 WHERE id = NEW.id;";
+        let statements = if app.name == "sqlite" {
+            vec![format!(
+                "CREATE TRIGGER deleted_now AFTER UPDATE OF agent_version ON agents \
+                 BEGIN {deleted} END"
+            )]
+        } else {
+            vec![
+                format!(
+                    "CREATE FUNCTION deleted_now() RETURNS trigger LANGUAGE plpgsql \
+                     AS $$ BEGIN {deleted} RETURN NULL; END $$"
+                ),
+                "CREATE TRIGGER deleted_now AFTER UPDATE OF agent_version ON agents \
+                 FOR EACH ROW EXECUTE FUNCTION deleted_now()"
+                    .to_owned(),
+            ]
+        };
+        common::run_sql(&app, statements).await;
+        let mut control = agent.connect_as(&server, "9.9.9").await.unwrap();
+        assert_eq!(
+            receive_json(&mut control).await,
+            json!({ "type": "uninstall" }),
+            "{}",
+            app.name
+        );
+        assert!(!app.state.agents.is_connected(&agent.device_id));
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn enrollments_are_announced_and_snapshots_converge() {
     for app in apps().await {
         let server = app.serve().await;
@@ -973,12 +1011,13 @@ async fn make_idle(
 }
 
 /// The most statements connecting a device with nothing pending runs, with
-/// the monitor rules read: authenticating, looking for wake requests, the
+/// the monitor rules read: authenticating, once more once it is connected,
+/// looking for wake requests, the
 /// address, the presence refresh (five), the remote session, a rotated
 /// credential, the update status for the scan schedule, the rules (four),
 /// the tray (seven), the local admin password, and the application runs to
 /// settle.
-const IDLE_CONNECT_STATEMENTS: u64 = 24;
+const IDLE_CONNECT_STATEMENTS: u64 = 25;
 
 #[tokio::test]
 async fn an_idle_device_connects_in_few_statements_without_the_write_lock() {

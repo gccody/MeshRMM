@@ -453,6 +453,7 @@ pub async fn run(config: Config, mode: ExecutionMode) -> anyhow::Result<()> {
             credential_fills: credential_fills::Fills::new(),
             // Likewise, so monitors keep running while the Agent reconnects.
             monitors: monitors::Monitors::new(mode),
+            parts: Default::default(),
             writing_update: None,
             writing_application: None,
             outbox,
@@ -499,6 +500,8 @@ struct Coordinator {
     tools: tools::Tools,
     credential_fills: credential_fills::Fills,
     monitors: monitors::Monitors,
+    /// A long message from the server that hasn't all come yet.
+    parts: meshrmm_protocol::AgentMessageParts,
     writing_update: Option<Writing>,
     writing_application: Option<Writing>,
     /// The final results the Agent owes the server, which a thread of its
@@ -634,6 +637,8 @@ impl Coordinator {
     }
 
     async fn serve_messages(&mut self, socket: &mut SignalingConnection) -> anyhow::Result<bool> {
+        // The rest of a message cut short with the last connection won't come.
+        self.parts = Default::default();
         // Before anything the server sends on this connection, so the
         // server knows which update and application runs from before it
         // ended. That includes those whose results are in the outbox, so
@@ -776,8 +781,27 @@ impl Coordinator {
         socket: &SignalingConnection,
         text: &str,
     ) -> anyhow::Result<ControlFlow<bool>> {
-        let background_request = if let Ok(command) = serde_json::from_str::<AgentCommand>(text) {
+        let mut command = serde_json::from_str::<AgentCommand>(text);
+        let whole;
+        let mut text = text;
+        if let Ok(AgentCommand::Part { text: part, last }) = &command {
+            match self.parts.add(part, *last) {
+                Ok(Some(message)) => whole = message,
+                Ok(None) => return Ok(ControlFlow::Continue(())),
+                Err(error) => {
+                    tracing::warn!(%error, "discarding a message from the server");
+                    return Ok(ControlFlow::Continue(()));
+                }
+            }
+            text = &whole;
+            command = serde_json::from_str(text);
+        }
+        let background_request = if let Ok(command) = command {
             match command {
+                AgentCommand::Part { .. } => {
+                    tracing::warn!("discarding a part of a message within another");
+                    return Ok(ControlFlow::Continue(()));
+                }
                 AgentCommand::RotateToken { token } => return self.rotate_token(token),
                 AgentCommand::Uninstall => return uninstall(socket).await,
                 AgentCommand::EndSession { session_id } => {
