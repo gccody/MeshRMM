@@ -25,7 +25,7 @@ use meshrmm_self_update::CURRENT_VERSION;
 use serde::{Deserialize, Serialize};
 
 use crate::update_files::{InstallLock, exchange};
-use crate::update_policy::{self, CONFIRM_TIMEOUT, Confirmation, unix_seconds};
+use crate::update_policy::{self, CONFIRM_TIMEOUT, Confirmation, PENDING_FILE, unix_seconds};
 
 /// In the update directory: the [`Unconfirmed`] update.
 const RECORD_FILE: &str = "update-rollback.json";
@@ -121,6 +121,9 @@ pub(crate) fn unconfirmed(updates: &Path) -> bool {
 fn forget(updates: &Path) -> anyhow::Result<()> {
     crate::install_files::remove(&updates.join(RECORD_FILE))
         .context("could not remove the Agent update's record")?;
+    // A job that was ended left it, and it would hold back the next update.
+    crate::install_files::remove(&updates.join(PENDING_FILE))
+        .context("could not remove the pending Agent update's record")?;
     sync_directory(updates)
 }
 
@@ -442,6 +445,21 @@ mod tests {
         assert_eq!(computer.settle().unwrap(), Settled::Kept);
         computer.is_settled_with(NEW);
         assert_eq!(computer.settle().unwrap(), Settled::Nothing);
+    }
+
+    #[test]
+    fn a_repair_while_an_update_is_confirmed_doesnt_hold_back_the_next() {
+        let computer = Computer::new();
+        computer.install().unwrap();
+        // The job a repair ends, killed while it waits.
+        let now = unix_seconds();
+        std::mem::forget(
+            Confirmation::begin(&computer.updates, "9.9.9", Instant::now(), now).unwrap(),
+        );
+        assert!(update_policy::confirming(&computer.updates, now));
+        replaced(&computer, &computer.updates).unwrap();
+        assert!(!update_policy::confirming(&computer.updates, now));
+        assert!(!unconfirmed(&computer.updates) && !computer.job.get());
     }
 
     #[test]
