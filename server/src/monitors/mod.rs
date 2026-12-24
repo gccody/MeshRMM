@@ -880,14 +880,24 @@ async fn judge_all(
 
 /// The device left maintenance: judges its monitors' latest results, which
 /// weren't judged while it was in maintenance, so a check still failing
-/// raises its alert now and one passing resolves it.
+/// raises its alert now and one passing resolves it. Rules that no longer
+/// cover the device are left out: it may have changed company or tags during
+/// the window, and its Agent may not have reported since.
 pub async fn maintenance_ended(state: &AppState, device_id: &str, now: i64) -> anyhow::Result<()> {
     let mut database = &state.database;
+    let Some(device) = crate::targets::device(&mut database, device_id).await? else {
+        return Ok(());
+    };
     let rules = state.monitors.rules(&mut database).await?;
     let judged = store::for_device(&mut database, device_id)
         .await?
         .into_iter()
-        .filter_map(|result| Some((rules.rule(&result.rule_id)?, result)))
+        .filter_map(|result| {
+            let rule = rules
+                .rule(&result.rule_id)
+                .filter(|rule| rule.covers(&device))?;
+            Some((rule, result))
+        })
         .collect::<Vec<_>>();
     if judged.is_empty() {
         return Ok(());

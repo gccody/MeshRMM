@@ -47,6 +47,7 @@ use crate::{
         store::{self as alert_store, Alert, RemediationState, Resolution},
     },
     audit::{self, Actor, Target},
+    custom_fields::FieldsError,
     db::{
         self, Executor,
         tables::{AlertRemediations, Alerts, ScriptRuns, ToolboxScripts},
@@ -395,7 +396,8 @@ pub async fn rule_saved(state: &AppState, rule: &Rule) -> anyhow::Result<()> {
 /// Marks built-in actions that were never answered as lost, records script
 /// attempts whose run ended or vanished unrecorded, moves on alerts left
 /// running without a running attempt, and makes the attempts that are due.
-/// The alert engine calls it with each evaluation.
+/// One that fails is logged and tried again on the next tick, and the others
+/// go on. The alert engine calls it with each evaluation.
 pub async fn tick(state: &AppState, now: i64) -> anyhow::Result<()> {
     let database = &state.database;
     let scripts: Vec<(String,)> = database
@@ -409,7 +411,8 @@ pub async fn tick(state: &AppState, now: i64) -> anyhow::Result<()> {
         )
         .await?;
     for (run_id,) in scripts {
-        take_run(state, &run_id, now).await?;
+        let taken = take_run(state, &run_id, now).await;
+        log_failure(taken, "script_run_id", &run_id);
     }
     let lost: Vec<(String,)> = database
         .fetch_all(
@@ -423,7 +426,7 @@ pub async fn tick(state: &AppState, now: i64) -> anyhow::Result<()> {
         )
         .await?;
     for (id,) in lost {
-        finish(
+        let finished = finish(
             state,
             &id,
             Finished {
@@ -434,11 +437,13 @@ pub async fn tick(state: &AppState, now: i64) -> anyhow::Result<()> {
             },
             now,
         )
-        .await?;
+        .await;
+        log_failure(finished, "attempt_id", &id);
     }
     let interrupted: Vec<(String,)> = database.fetch_all(&interrupted_alerts()).await?;
     for (id,) in interrupted {
-        interrupted_attempt(state, &id, now).await?;
+        let moved_on = interrupted_attempt(state, &id, now).await;
+        log_failure(moved_on, "alert_id", &id);
     }
     let due_alerts: Vec<(String,)> = database
         .fetch_all(
@@ -454,9 +459,22 @@ pub async fn tick(state: &AppState, now: i64) -> anyhow::Result<()> {
         )
         .await?;
     for (id,) in due_alerts {
-        due(state, &id, now).await?;
+        let made = due(state, &id, now).await;
+        log_failure(made, "alert_id", &id);
     }
     Ok(())
+}
+
+/// Logs what went wrong with one alert's self-healing, named by its ID.
+fn log_failure<T>(result: anyhow::Result<T>, kind: &str, id: &str) {
+    if let Err(error) = result {
+        tracing::warn!(
+            kind,
+            id,
+            error = format!("{error:#}"),
+            "could not go on with an alert's self-healing"
+        );
+    }
 }
 
 /// Makes the alert's next attempt, or gives up after the last.
@@ -484,6 +502,14 @@ async fn due(state: &AppState, alert_id: &str, now: i64) -> anyhow::Result<()> {
     };
     if !rule.enabled {
         // Its alerts resolve as no longer applying.
+        return Ok(());
+    }
+    // So does the alert of a device the rule no longer covers, on the next
+    // evaluation; meanwhile nothing runs on it.
+    if !crate::targets::device(&mut database, &alert.device_id)
+        .await?
+        .is_some_and(|device| rule.covers(&device))
+    {
         return Ok(());
     }
     let Some(remediation) = rule.remediation.clone() else {
@@ -524,19 +550,7 @@ async fn due(state: &AppState, alert_id: &str, now: i64) -> anyhow::Result<()> {
         Ok(start) => start,
         Err(problem) => {
             // Every attempt would be skipped the same way.
-            let Some(unheard) =
-                skip(state, &rule, &alert, remediation.action, &problem, now).await?
-            else {
-                return Ok(());
-            };
-            tracing::info!(alert_id, "self-healing gave up");
-            return alerts::announce(
-                state,
-                &rule,
-                alert_id,
-                unheard.then_some(Notice::RemediationFailed),
-            )
-            .await;
+            return skip_all(state, &rule, &alert, remediation.action, &problem, now).await;
         }
     };
     // A place for the attempt is held before it is claimed and recorded, so
@@ -560,8 +574,19 @@ async fn due(state: &AppState, alert_id: &str, now: i64) -> anyhow::Result<()> {
             return Ok(());
         }
     };
-    let Some(started) = start_attempt(state, &rule, &alert, &remediation, start, now).await? else {
-        return Ok(());
+    let started = match start_attempt(state, &rule, &alert, &remediation, start, now).await {
+        Ok(Some(started)) => started,
+        Ok(None) => return Ok(()),
+        // Nothing was written, and the next attempt would read the same.
+        Err(error) => match error.downcast_ref::<FieldsError>() {
+            Some(FieldsError::Unreadable(field)) => {
+                let problem = format!(
+                    "The device's secret custom field \u{201c}{field}\u{201d} can't be decrypted"
+                );
+                return skip_all(state, &rule, &alert, remediation.action, &problem, now).await;
+            }
+            _ => return Err(error),
+        },
     };
     if !place.send(started.command) {
         settle(
@@ -716,8 +741,7 @@ async fn start_attempt(
                 &state.instance_key,
                 &alert.device_id,
             )
-            .await
-            .map_err(|_| anyhow::anyhow!("could not read the device's custom fields"))?;
+            .await?;
             let device =
                 crate::script_parameters::script_device(&mut transaction, &alert.device_id).await?;
             Started {
@@ -957,6 +981,28 @@ async fn skip(
     transaction.commit().await?;
     tracing::warn!(alert_id = alert.id, why, "skipped a self-healing attempt");
     Ok(Some(unheard))
+}
+
+/// Skips the attempt with [`skip`], and says that self-healing gave up.
+async fn skip_all(
+    state: &AppState,
+    rule: &Rule,
+    alert: &Alert,
+    kind: RemediationKind,
+    why: &str,
+    now: i64,
+) -> anyhow::Result<()> {
+    let Some(unheard) = skip(state, rule, alert, kind, why, now).await? else {
+        return Ok(());
+    };
+    tracing::info!(alert_id = alert.id, "self-healing gave up");
+    alerts::announce(
+        state,
+        rule,
+        &alert.id,
+        unheard.then_some(Notice::RemediationFailed),
+    )
+    .await
 }
 
 /// Self-healing has given up: channels that haven't heard of the alert yet
