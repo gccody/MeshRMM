@@ -287,17 +287,29 @@ impl InputController {
             INPUT_TAG,
         );
         // The event source remembers keys it posted, so the event's own
-        // modifiers can be stale; only its other flags, like the keypad and
-        // function bits of arrow keys, are kept.
+        // modifiers can be stale, and so can the keypad and function bits:
+        // after an arrow key every other key would have them too, and a "d"
+        // with the function bit starts Dictation.
+        let kind = CGEvent::r#type(Some(&event));
+        let key_flags = if kind == CGEventType::KeyDown || kind == CGEventType::KeyUp {
+            key_flags(CGEvent::integer_value_field(
+                Some(&event),
+                CGEventField::KeyboardEventKeycode,
+            ))
+        } else {
+            CGEventFlags::empty()
+        };
         let modifiers = CGEventFlags::MaskShift
             | CGEventFlags::MaskControl
             | CGEventFlags::MaskAlternate
             | CGEventFlags::MaskCommand
             | CGEventFlags::MaskAlphaShift
+            | CGEventFlags::MaskSecondaryFn
+            | CGEventFlags::MaskNumericPad
             | CGEventFlags::from_bits_retain(DEVICE_MODIFIER_BITS);
         CGEvent::set_flags(
             Some(&event),
-            self.flags() | (CGEvent::flags(Some(&event)) - modifiers),
+            self.flags() | key_flags | (CGEvent::flags(Some(&event)) - modifiers),
         );
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
         Ok(())
@@ -496,6 +508,21 @@ impl Drop for InputController {
     fn drop(&mut self) {
         self.tap_state.block.store(false, Ordering::SeqCst);
         let _ = self.release_all();
+    }
+}
+
+/// The flags a key has of its own on a Mac keyboard, whatever else is held.
+fn key_flags(key_code: i64) -> CGEventFlags {
+    match key_code {
+        // The arrows.
+        123..=126 => CGEventFlags::MaskSecondaryFn | CGEventFlags::MaskNumericPad,
+        // The keypad.
+        65 | 67 | 69 | 71 | 75 | 76 | 78 | 81..=89 | 91 | 92 | 95 => CGEventFlags::MaskNumericPad,
+        // F1 to F20, Help, Home, Page Up, Forward Delete, End and Page Down.
+        64 | 79 | 80 | 90 | 96..=101 | 103 | 105..=107 | 109 | 111 | 113..=122 => {
+            CGEventFlags::MaskSecondaryFn
+        }
+        _ => CGEventFlags::empty(),
     }
 }
 
@@ -719,6 +746,37 @@ mod tests {
         let end = display_point(&display, 65_535, 65_535);
         assert_eq!((start.x, start.y), (-1440.0, 0.0));
         assert_eq!((end.x, end.y), (-1.0, 899.0));
+    }
+
+    #[test]
+    fn only_the_keys_that_have_them_get_the_function_and_keypad_flags() {
+        let flags = |scan_code, extended| {
+            key_flags(i64::from(
+                keymap::key_code(scan_code, extended, false).unwrap(),
+            ))
+        };
+        // Escape to Caps Lock: the letters, digits, modifiers and the space bar, all but the
+        // keypad's asterisk.
+        for scan_code in (0x01..=0x3a).filter(|&code| code != 0x37) {
+            assert_eq!(flags(scan_code, false), CGEventFlags::empty());
+        }
+        for arrow in [0x48, 0x4b, 0x4d, 0x50] {
+            assert_eq!(
+                flags(arrow, true),
+                CGEventFlags::MaskSecondaryFn | CGEventFlags::MaskNumericPad
+            );
+        }
+        // F1 to F12, and Insert, Home, Page Up, Delete, End and Page Down.
+        for function in (0x3b..=0x44).chain([0x57, 0x58]) {
+            assert_eq!(flags(function, false), CGEventFlags::MaskSecondaryFn);
+        }
+        for navigation in [0x52, 0x47, 0x49, 0x53, 0x4f, 0x51] {
+            assert_eq!(flags(navigation, true), CGEventFlags::MaskSecondaryFn);
+        }
+        for keypad in (0x47..=0x53).chain([0x37]) {
+            assert_eq!(flags(keypad, false), CGEventFlags::MaskNumericPad);
+        }
+        assert_eq!(flags(0x1c, true), CGEventFlags::MaskNumericPad);
     }
 }
 
