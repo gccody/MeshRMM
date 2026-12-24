@@ -55,7 +55,7 @@ quick-xml = "0.41.0"
 windows-core = "0.62.2"
 # For waiting on the package manager's operations (`applications/windows/store.rs`).
 windows-future = "0.3.2"
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     # For Microsoft Store apps (`system_info/windows/store_apps.rs`).
     "ApplicationModel",
     "Management_Deployment",
