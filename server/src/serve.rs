@@ -466,11 +466,11 @@ fn alpn_protocols() -> Vec<Vec<u8>> {
 const HTTP2_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 /// A connection's stream that fails reading if HTTP has not started by a
-/// deadline. hyper-util reads until it has the 24-byte HTTP/2 preface or a
-/// byte that rules it out before handing the connection to HTTP/1 or HTTP/2,
-/// with no timeout of its own, so a client that sends nothing, or a preface
-/// a byte at a time, would hold the connection forever. Once those bytes are
-/// in, hyper's own timeouts take over and this passes everything through.
+/// deadline. [`peek`](Self::peek) waits for the first byte before hyper, with
+/// its timeouts, has the connection, so a client that sends nothing would
+/// otherwise hold it forever. Once the 24-byte HTTP/2 preface or a byte that
+/// rules it out is in, hyper's own timeouts take over and this passes
+/// everything through.
 #[derive(Debug)]
 pub struct HttpStart<S> {
     inner: S,
@@ -638,7 +638,8 @@ impl CertificateFiles {
         let chain = CertificateDer::pem_slice_iter(&cert).collect::<Result<Vec<_>, _>>()?;
         anyhow::ensure!(!chain.is_empty(), "the certificate file has no certificate");
         let key = PrivateKeyDer::from_pem_slice(&key)?;
-        let mut config = ServerConfig::builder()
+        let mut config = ServerConfig::builder_with_provider(Arc::new(crate::crypto_provider()))
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(chain, key)?;
         config.alpn_protocols = alpn_protocols();

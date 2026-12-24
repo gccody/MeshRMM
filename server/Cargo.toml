@@ -28,7 +28,7 @@ figment = { version = "0.10.19", features = ["env", "toml"] }
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
 futures-util.workspace = true
 getrandom = "0.3"
-hmac = "0.12.1"
+hmac = "0.13.0"
 http = "1.4.0"
 httpdate = "1.0.3"
 hyper-util = { version = "0.1.20", features = ["tokio"] }
@@ -45,6 +45,8 @@ object_store = { version = "0.14.3", default-features = false, features = ["aws-
 openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004", default-features = false, features = ["accept-string-booleans"] }
 # webauthn-rs verifies with OpenSSL; building it from source keeps the server
 # free of a system OpenSSL, as the static Linux builds need.
+# Cargo.lock keeps openssl-src at 400.0: the Zig that builds the static server
+# can't compile the AVX-512 code of OpenSSL 4.1.
 openssl = { version = "0.10.75", features = ["vendored"] }
 percent-encoding = "2.3"
 rust-embed = "8.13.0"

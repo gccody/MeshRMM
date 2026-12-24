@@ -6,6 +6,9 @@ updates:
     directory: /
     schedule: { interval: monthly }
     groups:
+      # Their types meet in the Agent and viewer, so they move together, once
+      # windows-capture does.
+      windows: { patterns: [windows, windows-capture, windows-core, windows-future] }
       cargo: { patterns: ["*"], update-types: [minor, patch] }
   - package-ecosystem: npm
     directories: [/dashboard, /.github/wrangler]

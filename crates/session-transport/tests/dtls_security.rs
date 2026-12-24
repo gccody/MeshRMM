@@ -17,6 +17,7 @@ async fn negotiate(
     client_suites: Vec<CipherSuiteId>,
     server_suites: Vec<CipherSuiteId>,
 ) -> (Handshake, Handshake) {
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client_cert = Certificate::generate_self_signed(vec!["localhost".into()]).unwrap();
     let server_cert = Certificate::generate_self_signed(vec!["localhost".into()]).unwrap();

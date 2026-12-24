@@ -531,7 +531,7 @@ mod tests {
 
     #[tokio::test]
     async fn unreachable_servers_and_offline_agents_are_told_apart() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = meshrmm_signaling_client::tls::ring_provider().install_default();
         // An unused local port refuses the connection, as a lost network does.
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()

@@ -182,7 +182,7 @@ mod download_tests {
     }
 
     async fn fetch(url: &str, stall: Duration, total: Duration) -> anyhow::Result<Vec<u8>> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = meshrmm_signaling_client::tls::ring_provider().install_default();
         let http = http_client_within(stall, total)?;
         download(&http, url, PIECES, |_| {}).await
     }

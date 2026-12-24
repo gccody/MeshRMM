@@ -56,7 +56,7 @@ fn initialize(launch_deep_link: Option<&str>) -> anyhow::Result<config::Config> 
     let registration = std::env::current_exe()
         .context("could not locate the viewer executable")
         .and_then(|executable| install::register(&executable));
-    rustls::crypto::ring::default_provider()
+    meshrmm_signaling_client::tls::ring_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("failed to install the Rustls ring crypto provider"))?;
     #[cfg(target_os = "macos")]

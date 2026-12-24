@@ -145,7 +145,7 @@ async fn a_half_sent_http2_preface_is_closed() {
     let mut stream = TcpStream::connect(server.address).await.unwrap();
     stream.write_all(b"PRI * HTTP/2.0\r\n").await.unwrap();
     let (_, received) = closed(stream, Instant::now()).await;
-    assert!(received.is_empty());
+    assert!(received.starts_with(b"HTTP/1.1 400 "), "{received:?}");
     server.stop().await;
 }
 

@@ -407,7 +407,7 @@ impl ReleaseDigest {
 
     /// Checks that the pieces added make up the release.
     pub fn verify(self) -> anyhow::Result<()> {
-        let actual = format!("{:x}", self.hasher.finalize());
+        let actual = meshrmm_authenticode::hex(&self.hasher.finalize());
         if actual.eq_ignore_ascii_case(&self.expected) {
             Ok(())
         } else {
@@ -526,7 +526,7 @@ mod tests {
         Release {
             version: version.to_owned(),
             url: "https://downloads.example.com/agent".to_owned(),
-            sha256: format!("{:x}", Sha256::digest(b"agent")),
+            sha256: meshrmm_authenticode::hex(&Sha256::digest(b"agent")),
             authenticode_sha256: None,
             signature: Some(TEST_SIGNATURE.to_owned()),
             developer_id: None,
@@ -542,7 +542,7 @@ mod tests {
         Release {
             version: "1.2.0".to_owned(),
             url: format!("{ORIGIN}/downloads/release/agent.exe"),
-            sha256: format!("{:x}", Sha256::digest(windows_build())),
+            sha256: meshrmm_authenticode::hex(&Sha256::digest(windows_build())),
             authenticode_sha256: Some(WINDOWS_DIGEST.to_owned()),
             signature: Some(WINDOWS_SIGNATURE.to_owned()),
             developer_id: None,
@@ -636,7 +636,7 @@ mod tests {
                 .is_err()
         );
         let tampered = Release {
-            sha256: format!("{:x}", Sha256::digest(b"tampered")),
+            sha256: meshrmm_authenticode::hex(&Sha256::digest(b"tampered")),
             ..release("1.2.0")
         };
         assert!(tampered.validate_with_keys(AGENT_LINUX_X64, &keys).is_err());
@@ -676,7 +676,7 @@ mod tests {
                 ..windows_release()
             },
             Release {
-                authenticode_sha256: Some(format!("{:x}", Sha256::digest(b"tampered"))),
+                authenticode_sha256: Some(meshrmm_authenticode::hex(&Sha256::digest(b"tampered"))),
                 ..windows_release()
             },
             Release {
@@ -749,7 +749,7 @@ mod tests {
     fn offers_developer_id_builds_without_a_release_signature() {
         let developer_id = Build {
             url: "https://downloads.example.com/developer-id/agent.zip".to_owned(),
-            sha256: format!("{:x}", Sha256::digest(b"operator-signed")),
+            sha256: meshrmm_authenticode::hex(&Sha256::digest(b"operator-signed")),
         };
         let signed = manifest(
             AGENT_MACOS,

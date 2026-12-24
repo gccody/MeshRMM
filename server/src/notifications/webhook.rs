@@ -9,7 +9,7 @@
 //! the receiver can check the request came from this server and is recent.
 use std::{sync::OnceLock, time::Duration};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 

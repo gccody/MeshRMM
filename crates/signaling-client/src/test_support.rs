@@ -40,13 +40,12 @@ impl TlsServer {
         let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let certificate = generated.cert.der().clone();
         let key = PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der());
-        let config =
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_protocol_versions(&[version])
-                .unwrap()
-                .with_no_client_auth()
-                .with_single_cert(vec![certificate.clone()], key.into())
-                .unwrap();
+        let config = ServerConfig::builder_with_provider(Arc::new(crate::tls::ring_provider()))
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], key.into())
+            .unwrap();
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

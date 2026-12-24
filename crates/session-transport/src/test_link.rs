@@ -17,6 +17,13 @@ use webrtc::util::vnet::router::{Router, RouterConfig};
 
 use crate::ServiceChannel;
 
+/// Installs the executables' TLS provider. A test needs it to work by itself
+/// when dependency features enable more than one rustls provider.
+#[allow(deprecated)]
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub struct TestLink {
     /// Creates the channels and writes on them.
     pub sender: RTCPeerConnection,
@@ -29,7 +36,7 @@ pub struct TestLink {
 impl TestLink {
     /// Connects the peers with an ordered channel for each label, open on the sender.
     pub async fn connect(labels: &[&str]) -> (Self, Vec<ServiceChannel>) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_crypto_provider();
         let wan = Arc::new(tokio::sync::Mutex::new(
             Router::new(RouterConfig {
                 cidr: "1.2.3.0/24".to_owned(),
