@@ -797,8 +797,8 @@ async fn member_watching(
 
 #[tokio::test]
 async fn losing_a_groups_role_closes_its_members_sockets_at_once() {
-    // Well before the socket's own check, every 30 seconds.
-    let prompt = std::time::Duration::from_secs(30);
+    // Before the socket's own check.
+    let prompt = meshrmm_server::auth::accounts::ACCESS_RECHECK;
     for app in common::apps().await {
         let name = app.name;
         let server = app.serve().await;

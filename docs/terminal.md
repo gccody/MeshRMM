@@ -78,7 +78,7 @@ the shell and everything it started, when:
   Terminals → Close idle terminals after** (5 minutes to 8 hours, 30 minutes
   by default). Output doesn't count, so a `tail -f` left alone is closed too;
 - the user signs out, is signed out, or loses the permission the terminal
-  needs (checked every 30 seconds, and at once after a change that can take
+  needs (checked every 15 seconds, and at once after a change that can take
   access away: see [architecture](architecture.md#access-changes)), or the
   server can't check that for ten seconds after such a change;
 - the device goes offline, its Agent restarts or updates, or its terminal

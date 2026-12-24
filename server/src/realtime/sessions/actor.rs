@@ -6,10 +6,10 @@ use tokio::sync::mpsc;
 
 use super::{
     Identity, Message, PeerOut, Record, Refusal, Role, Sessions, delete, device_offline, ended,
-    ended_because, token_matches, unauthorized, unix_ms,
+    ended_because, not_removed, token_matches, unauthorized, unix_ms,
 };
 use crate::{
-    auth::accounts::DueCheck,
+    auth::accounts::{ACCESS_RECHECK, DueCheck},
     db::tables::RemoteSessions,
     http::{ApiError, AppState},
     realtime::Unsent,
@@ -91,6 +91,10 @@ impl SessionActor {
 
     pub(super) async fn run(mut self, mut inbox: mpsc::Receiver<Message>) {
         let mut access = self.state.presence.access_changes();
+        // For changes made outside the server, which nothing signals.
+        let mut recheck = tokio::time::interval(ACCESS_RECHECK);
+        recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        recheck.tick().await;
         loop {
             let remaining = Duration::from_millis(unix_ms(self.expires_at - now_ms()));
             let next = tokio::select! {
@@ -103,12 +107,13 @@ impl SessionActor {
                     Next::Continue
                 }
                 () = self.check.wait() => self.check_grant().await,
+                _ = recheck.tick() => self.check_grant().await,
                 message = inbox.recv() => match message {
                     Some(message) => self.handle(message).await,
                     None => Next::Stop,
                 },
                 () = tokio::time::sleep_until((Instant::now() + remaining).into()) => {
-                    self.expire("the session was idle for too long").await;
+                    let _ = self.expire("the session was idle for too long").await;
                     Next::Stop
                 }
             };
@@ -122,7 +127,8 @@ impl SessionActor {
 
     /// Stays for a while after the session ended, to tell its viewer why. A
     /// row left with a future deadline would let the session be used again
-    /// under its old grant, so the actor also stays until that is gone.
+    /// under its old grant, so the actor also stays until that is gone, and
+    /// whoever ends the session again meanwhile hears whether it is.
     /// Everyone else is told only that the session ended, as their message
     /// is dropped.
     async fn linger(&mut self, inbox: &mut mpsc::Receiver<Message>) {
@@ -144,14 +150,34 @@ impl SessionActor {
                     {
                         let _ = reply.send(Err(self.ended()));
                     }
+                    Some(Message::End { token, reply }) => {
+                        let _ = reply.send(if token_matches(&token, &self.record.client_token) {
+                            self.remove().await
+                        } else {
+                            Err(unauthorized())
+                        });
+                    }
+                    Some(Message::Expire { reply, .. }) => {
+                        let _ = reply.send(self.remove().await);
+                    }
                     Some(_) => {}
                     None => return,
                 }
             }
-            if !self.removed {
-                self.removed = delete(&self.state, &self.record.session_id).await;
-            }
+            let _ = self.remove().await;
         }
+    }
+
+    /// Removes the ended session's row, if the database didn't take that
+    /// yet. Bounded, so a database that hangs doesn't hold the actor up.
+    async fn remove(&mut self) -> Result<(), ApiError> {
+        if !self.removed {
+            let removal = delete(&self.state, &self.record.session_id);
+            self.removed = tokio::time::timeout(REMOVE_WAIT, removal)
+                .await
+                .unwrap_or(false);
+        }
+        self.removed.then_some(()).ok_or_else(not_removed)
     }
 
     /// That the session ended, and why.
@@ -169,13 +195,14 @@ impl SessionActor {
                     Ok(grant) if grant == self.record.agent_request.grant => Next::Continue,
                     Ok(grant) => self.change_grant(grant).await,
                     Err(reason) => {
-                        self.expire(reason).await;
+                        let _ = self.expire(reason).await;
                         Next::Stop
                     }
                 }
             }
             Some(Err(_)) | None if self.check.overdue() => {
-                self.expire("the technician's permissions could not be checked")
+                let _ = self
+                    .expire("the technician's permissions could not be checked")
                     .await;
                 Next::Stop
             }
@@ -243,8 +270,8 @@ impl SessionActor {
                     let _ = reply.send(Err(unauthorized()));
                     return Next::Continue;
                 }
-                self.expire("the session was ended by its viewer").await;
-                let _ = reply.send(Ok(()));
+                let ended = self.expire("the session was ended by its viewer").await;
+                let _ = reply.send(ended);
                 return Next::Stop;
             }
             Message::Identity { token, reply } => {
@@ -261,12 +288,22 @@ impl SessionActor {
             Message::Current { reply } => {
                 let _ = reply.send(self.live().then(|| self.record.agent_request.clone()));
             }
+            Message::Start { place, reply } => {
+                let request = self.record.agent_request.clone();
+                if !place.start(&self.state, &self.record.remote, request) {
+                    // Unrecorded or not, the technician hears that it's
+                    // offline.
+                    let _ = self.expire("the device went offline").await;
+                    let _ = reply.send(Err(device_offline()));
+                    return Next::Stop;
+                }
+                let _ = reply.send(Ok(self.record.bootstrap(&self.state.turn)));
+            }
             Message::ViewerConnected { reply } => {
                 let _ = reply.send(self.peers[Role::Client.index()].is_some());
             }
             Message::Expire { reason, reply } => {
-                self.expire(reason).await;
-                let _ = reply.send(());
+                let _ = reply.send(self.expire(reason).await);
                 return Next::Stop;
             }
         }
@@ -341,7 +378,7 @@ impl SessionActor {
             }
             SignalMessage::Activity => return self.touch().await,
             SignalMessage::EndSession => {
-                self.expire("the session was ended by its viewer").await;
+                let _ = self.expire("the session was ended by its viewer").await;
                 return Next::Stop;
             }
             SignalMessage::Error { .. } => {
@@ -378,7 +415,7 @@ impl SessionActor {
             .await;
         match updated {
             Ok(0) => {
-                self.expire("the session was replaced").await;
+                let _ = self.expire("the session was replaced").await;
                 Next::Stop
             }
             Ok(_) => {
@@ -399,13 +436,13 @@ impl SessionActor {
             return (Err(unauthorized()), Next::Continue);
         }
         if !self.live() {
-            self.expire("the session was idle for too long").await;
+            let _ = self.expire("the session was idle for too long").await;
             return (Err(self.ended()), Next::Stop);
         }
         let grant = match self.current_grant().await {
             Ok(Ok(grant)) => grant,
             Ok(Err(reason)) => {
-                self.expire(reason).await;
+                let _ = self.expire(reason).await;
                 return (Err(self.ended()), Next::Stop);
             }
             Err(error) => return (Err(error), Next::Continue),
@@ -423,13 +460,13 @@ impl SessionActor {
             Ok(true) => {}
             Ok(false) => {
                 // Its row is gone, so it no longer holds the device.
-                self.expire("the session was replaced").await;
+                let _ = self.expire("the session was replaced").await;
                 return (Err(self.ended()), Next::Stop);
             }
             Err(error) => return (Err(error.into()), Next::Continue),
         }
         let request = self.record.agent_request.clone();
-        if !place.is_some_and(|place| place.start(request)) {
+        if !place.is_some_and(|place| place.start(&self.state, &self.record.remote, request)) {
             // The Agent gets the new request when it reconnects.
             return (Err(device_offline()), Next::Continue);
         }
@@ -489,24 +526,28 @@ impl SessionActor {
             // It gets the new request when it reconnects.
             Err(Unsent::Offline) => None,
             Err(Unsent::Full) => {
-                self.expire("the technician's permissions changed").await;
+                let _ = self.expire("the technician's permissions changed").await;
                 return Next::Stop;
             }
         };
         match self.renew_request(grant, self.expires_at).await {
             Ok(true) => {}
             Ok(false) => {
-                self.expire("the session was replaced").await;
+                let _ = self.expire("the session was replaced").await;
                 return Next::Stop;
             }
             Err(error) => {
                 tracing::warn!(session_id = self.record.session_id, %error, "could not store a remote session's new permissions; ending it");
-                self.expire("the technician's permissions changed").await;
+                let _ = self.expire("the technician's permissions changed").await;
                 return Next::Stop;
             }
         }
         if let Some(place) = place {
-            place.start(self.record.agent_request.clone());
+            place.start(
+                &self.state,
+                &self.record.remote,
+                self.record.agent_request.clone(),
+            );
         }
         tracing::info!(
             session_id = self.record.session_id,
@@ -525,8 +566,8 @@ impl SessionActor {
             Ok(company_id) => company_id,
             Err(gone) => return Ok(Err(gone)),
         };
-        // This runs after an access change, which made every cached account
-        // stale, so the user is read afresh (once for all their sessions).
+        // An access change made every cached account stale, so after one the
+        // user is read afresh (once for all their sessions).
         let Some(account) = self
             .state
             .accounts
@@ -564,15 +605,13 @@ impl SessionActor {
     }
 
     /// Ends the session: its row, its TURN relays, both sockets, and the
-    /// Agent's side.
-    async fn expire(&mut self, reason: &'static str) {
+    /// Agent's side. Returns an error if the database still has the row,
+    /// from which a restarted server would go on with the session.
+    async fn expire(&mut self, reason: &'static str) -> Result<(), ApiError> {
         self.expires_at = 0;
         self.ended = Some(reason);
-        // Bounded, so a database that hangs doesn't keep the session going.
-        let removal = delete(&self.state, &self.record.session_id);
-        self.removed = tokio::time::timeout(REMOVE_WAIT, removal)
-            .await
-            .unwrap_or(false);
+        self.removed = false;
+        let removed = self.remove().await;
         self.state.turn.session_ended(&self.record.session_id).await;
         for role in [Role::Client, Role::Agent] {
             self.close_peer(role, 4001, reason);
@@ -589,5 +628,6 @@ impl SessionActor {
             reason,
             "remote session ended"
         );
+        removed
     }
 }

@@ -1002,6 +1002,108 @@ async fn a_role_change_the_database_cannot_confirm_is_not_forgotten() {
 }
 
 #[tokio::test]
+async fn an_end_the_database_did_not_take_is_an_error_until_it_did() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let close = format!("/v1/agents/{}/close-session", agent.device_id);
+        let live = start(&app, &mut admin, &agent, &mut control).await;
+        let mut viewer = live.client(&server).await;
+
+        // It stops at once, but a restarted server would go on with it.
+        for write in ["DELETE", "UPDATE"] {
+            common::refuse_writes(&app, write, "remote_sessions", true).await;
+        }
+        let ended = live.post(&mut app.browser(), "end").await;
+        assert_eq!(ended.status, 503, "{name}: {:?}", ended.body);
+        assert_eq!(ended.code(), "session_end_unrecorded", "{name}");
+        assert_eq!(receive_close(&mut viewer).await, 4001, "{name}");
+        assert_eq!(receive_json(&mut control).await, live.ended(), "{name}");
+        // Whoever asks again hears the same, but only with the right token.
+        let again = live.post(&mut app.browser(), "end").await;
+        assert_eq!(again.status, 503, "{name}: {:?}", again.body);
+        let closed = admin.post(&close, json!({})).await;
+        assert_eq!(closed.status, 503, "{name}: {:?}", closed.body);
+        assert_eq!(
+            audit_events(&app, "remote.session_close").await.len(),
+            1,
+            "{name}: it was closed all the same"
+        );
+        let stranger = viewer_end(&app, &live.id, &live.agent_token).await;
+        assert_eq!(stranger, 401, "{name}");
+
+        for write in ["DELETE", "UPDATE"] {
+            common::refuse_writes(&app, write, "remote_sessions", false).await;
+        }
+        let ended = live.post(&mut app.browser(), "end").await;
+        assert_eq!(ended.status, 204, "{name}: {:?}", ended.body);
+        let restarted = app.restarted().await;
+        let left = restarted.state.sessions.restore(&restarted.state).await;
+        assert_eq!(left.unwrap(), 0, "{name}");
+        restarted.finish().await;
+        app.finish().await;
+    }
+}
+
+/// The status of ending the session with `token`.
+async fn viewer_end(app: &App, session_id: &str, token: &str) -> u16 {
+    viewer(
+        &mut app.browser(),
+        Method::POST,
+        &format!("/v1/remote/sessions/{session_id}/end"),
+        token,
+        None,
+    )
+    .await
+    .status
+    .as_u16()
+}
+
+/// Lets the servers' timers run as if `time` had passed.
+async fn pass(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn a_running_session_is_checked_without_a_signal() {
+    use meshrmm_server::auth::accounts::ACCESS_RECHECK;
+
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let live = start(&app, &mut admin, &agent, &mut control).await;
+        let remove = |when: &str| {
+            format!(
+                "UPDATE agents SET deletion_requested_at = {when} WHERE id = '{}'",
+                agent.device_id
+            )
+        };
+
+        // A database that doesn't answer a routine check ends nothing.
+        common::hide_table(&app, "agents", true).await;
+        pass(ACCESS_RECHECK).await;
+        quiet(&mut control, Duration::from_millis(300)).await;
+        common::hide_table(&app, "agents", false).await;
+        pass(ACCESS_RECHECK).await;
+        quiet(&mut control, Duration::from_millis(300)).await;
+
+        // A change behind the server's back does.
+        common::run_sql(&app, vec![remove("1")]).await;
+        pass(ACCESS_RECHECK).await;
+        assert_eq!(receive_json(&mut control).await, live.ended(), "{name}");
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn a_stored_session_is_checked_before_it_goes_on() {
     for app in apps().await {
         let name = app.name;
