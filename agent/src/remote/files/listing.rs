@@ -22,8 +22,9 @@ const CACHE_LIFETIME: Duration = Duration::from_secs(60);
 /// Readings kept at once, and orders kept per reading.
 const CACHED_READINGS: usize = 4;
 const CACHED_ORDERS: usize = 4;
-/// A folder's entries past this many aren't listed.
-pub(super) const MAX_ENTRIES: usize = 250_000;
+/// A folder's entries past this many aren't listed. A filter counts only the
+/// entries it matches.
+const MAX_ENTRIES: usize = 250_000;
 
 /// What part of a listing to send, and how.
 pub(super) struct Page {
@@ -43,6 +44,34 @@ struct Reading {
     folded: Vec<String>,
     truncated: bool,
     read_at: i64,
+    /// Entry indexes in each order asked for. They are kept with the entries
+    /// they point into, as another reading of the folder has others.
+    orders: Mutex<Vec<(OrderKey, Arc<Vec<u32>>)>>,
+}
+
+impl Reading {
+    /// The entries `key` shows in its order, sorted once.
+    fn order(&self, key: &OrderKey) -> Arc<Vec<u32>> {
+        let orders = || {
+            self.orders
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let found = orders()
+            .iter()
+            .find(|(known, _)| known == key)
+            .map(|(_, order)| Arc::clone(order));
+        if let Some(order) = found {
+            return order;
+        }
+        let order = Arc::new(sorted(self, key));
+        let mut orders = orders();
+        if orders.len() >= CACHED_ORDERS {
+            orders.remove(0);
+        }
+        orders.push((key.clone(), Arc::clone(&order)));
+        order
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -56,16 +85,25 @@ struct OrderKey {
 struct Cached {
     account: String,
     path: PathBuf,
+    /// The filter the folder was read with, empty for the whole folder.
+    filter: String,
     read: Instant,
     reading: Arc<Reading>,
-    /// Entry indexes in each order asked for.
-    orders: Vec<(OrderKey, Arc<Vec<u32>>)>,
 }
 
 /// Recent readings, newest last.
-#[derive(Default)]
 pub(super) struct Cache {
     readings: Mutex<Vec<Cached>>,
+    max_entries: usize,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            readings: Mutex::default(),
+            max_entries: MAX_ENTRIES,
+        }
+    }
 }
 
 impl Cache {
@@ -80,64 +118,36 @@ impl Cache {
         self.lock().clear();
     }
 
-    fn reading(&self, account: &str, path: &Path) -> Option<Arc<Reading>> {
+    fn reading(&self, account: &str, path: &Path, filter: &str) -> Option<Arc<Reading>> {
         let mut readings = self.lock();
         readings.retain(|cached| cached.read.elapsed() < CACHE_LIFETIME);
         readings
             .iter()
-            .find(|cached| cached.account == account && cached.path == path)
+            .find(|cached| {
+                cached.account == account && cached.path == path && cached.filter == filter
+            })
             .map(|cached| Arc::clone(&cached.reading))
     }
 
-    fn keep(&self, account: &str, path: &Path, reading: Arc<Reading>) {
+    /// Keeps `reading`. A folder has its newest whole reading and the last
+    /// filtered one made since.
+    fn keep(&self, account: &str, path: &Path, filter: &str, reading: Arc<Reading>) {
         let mut readings = self.lock();
-        readings.retain(|cached| !(cached.account == account && cached.path == path));
+        readings.retain(|cached| {
+            cached.account != account
+                || cached.path != path
+                || (!filter.is_empty() && cached.filter.is_empty())
+        });
         if readings.len() >= CACHED_READINGS {
             readings.remove(0);
         }
         readings.push(Cached {
             account: account.to_owned(),
             path: path.to_path_buf(),
+            filter: filter.to_owned(),
             read: Instant::now(),
             reading,
-            orders: Vec::new(),
         });
-    }
-
-    /// `reading` in `key`'s order, sorted once.
-    fn order(
-        &self,
-        account: &str,
-        path: &Path,
-        reading: &Reading,
-        key: &OrderKey,
-    ) -> Arc<Vec<u32>> {
-        let found = self
-            .lock()
-            .iter()
-            .find(|cached| cached.account == account && cached.path == path)
-            .and_then(|cached| {
-                cached
-                    .orders
-                    .iter()
-                    .find(|(known, _)| known == key)
-                    .map(|(_, order)| Arc::clone(order))
-            });
-        if let Some(order) = found {
-            return order;
-        }
-        let order = Arc::new(sorted(reading, key));
-        if let Some(cached) = self
-            .lock()
-            .iter_mut()
-            .find(|cached| cached.account == account && cached.path == path)
-        {
-            if cached.orders.len() >= CACHED_ORDERS {
-                cached.orders.remove(0);
-            }
-            cached.orders.push((key.clone(), Arc::clone(&order)));
-        }
-        order
     }
 }
 
@@ -161,24 +171,29 @@ pub(super) fn list(
             "The filter is too long.",
         ));
     }
-    let cached = (!page.refresh)
-        .then(|| cache.reading(&account.label, &path))
-        .flatten();
-    let reading = match cached {
-        Some(reading) => reading,
-        None => {
-            let reading = Arc::new(account.run(|| read(&path))?);
-            cache.keep(&account.label, &path, Arc::clone(&reading));
-            reading
+    let read_with = |filter: &str, refresh: bool| {
+        let cached = (!refresh)
+            .then(|| cache.reading(&account.label, &path, filter))
+            .flatten();
+        if let Some(reading) = cached {
+            return Ok(reading);
         }
+        let reading = Arc::new(account.run(|| read(&path, filter, cache.max_entries))?);
+        cache.keep(&account.label, &path, filter, Arc::clone(&reading));
+        Ok(reading)
     };
+    let mut reading = read_with("", page.refresh)?;
+    if reading.truncated && !filter.is_empty() {
+        // What the filter matches may be among the entries left out.
+        reading = read_with(&filter, page.refresh)?;
+    }
     let key = OrderKey {
         sort: page.sort,
         descending: page.descending,
         hidden: page.hidden,
         filter,
     };
-    let order = cache.order(&account.label, &path, &reading, &key);
+    let order = reading.order(&key);
     let start = (page.offset as usize).min(order.len());
     let end = (start + page.limit as usize).min(order.len());
     Ok(FileReply::Listing(FileListing {
@@ -196,9 +211,10 @@ pub(super) fn list(
     }))
 }
 
-/// Reads `path`'s entries. Entries that vanish while it's read are left
-/// out; a folder that can't be read is an error.
-fn read(path: &Path) -> Result<Reading, FileError> {
+/// Reads `path`'s entries whose names contain `filter`, up to `max` of them.
+/// Entries that vanish while it's read are left out; a folder that can't be
+/// read is an error.
+fn read(path: &Path, filter: &str, max: usize) -> Result<Reading, FileError> {
     let metadata = fs::metadata(path).map_err(|error| io_error(&error, path))?;
     if !metadata.is_dir() {
         return Err(FileError::new(
@@ -208,24 +224,27 @@ fn read(path: &Path) -> Result<Reading, FileError> {
     }
     let listing = fs::read_dir(path).map_err(|error| io_error(&error, path))?;
     let mut entries = Vec::new();
+    let mut folded = Vec::new();
     let mut truncated = false;
     for item in listing {
         let Ok(item) = item else { continue };
-        if entries.len() >= MAX_ENTRIES {
+        let name = item.file_name().to_string_lossy().to_lowercase();
+        if !name.contains(filter) {
+            continue;
+        }
+        if entries.len() >= max {
             truncated = true;
             break;
         }
         entries.push(entry_of(&item));
+        folded.push(name);
     }
-    let folded = entries
-        .iter()
-        .map(|entry| entry.name.to_lowercase())
-        .collect();
     Ok(Reading {
         entries,
         folded,
         truncated,
         read_at: now_ms(),
+        orders: Mutex::default(),
     })
 }
 
@@ -474,6 +493,83 @@ mod tests {
         let mut fresh = page(0, 10, FileSort::Name, false);
         fresh.refresh = true;
         assert_eq!(names(list(&account, &cache, &path, fresh).unwrap()).1, 5);
+    }
+
+    /// A listing that sorts one reading while another refreshes the folder
+    /// must not leave its order for the newer reading.
+    #[test]
+    fn an_order_belongs_to_the_reading_it_was_made_from() {
+        let folder = Folder::new();
+        for index in 0..20 {
+            fs::write(folder.0.join(format!("old {index}")), b"").unwrap();
+        }
+        let cache = Cache::default();
+        let account = own();
+        let path = paths::text(&folder.0);
+        list(&account, &cache, &path, page(0, 1, FileSort::Name, false)).unwrap();
+        let older = cache.reading(&account.label, &folder.0, "").unwrap();
+        for index in 0..20 {
+            fs::remove_file(folder.0.join(format!("old {index}"))).unwrap();
+        }
+        fs::write(folder.0.join("new"), b"").unwrap();
+        let mut fresh = page(0, 10, FileSort::Name, false);
+        fresh.refresh = true;
+        list(&account, &cache, &path, fresh).unwrap();
+        // The slower request sorts the reading it began with only now.
+        let key = OrderKey {
+            sort: FileSort::Size,
+            descending: true,
+            hidden: false,
+            filter: String::new(),
+        };
+        assert_eq!(older.order(&key).len(), 20);
+        assert_eq!(
+            names(list(&account, &cache, &path, page(0, 10, FileSort::Size, true)).unwrap()),
+            (vec!["new".to_owned()], 1)
+        );
+    }
+
+    #[test]
+    fn a_filter_reaches_entries_past_the_limit() {
+        let folder = Folder::new();
+        for index in 0..30 {
+            fs::write(folder.0.join(format!("{index}.txt")), b"").unwrap();
+        }
+        let cache = Cache {
+            max_entries: 5,
+            ..Cache::default()
+        };
+        let account = own();
+        let path = paths::text(&folder.0);
+        let listing = |filter: &str, refresh: bool| {
+            let mut page = page(0, 10, FileSort::Name, false);
+            page.filter = Some(filter.into());
+            page.refresh = refresh;
+            match list(&account, &cache, &path, page).unwrap() {
+                FileReply::Listing(listing) => listing,
+                reply => panic!("{reply:?}"),
+            }
+        };
+        let whole = listing("", false);
+        assert!(whole.truncated);
+        assert_eq!(whole.total, 5);
+        for index in 0..30 {
+            let found = listing(&format!("{index}.TXT"), false);
+            assert!(!found.truncated);
+            let name = format!("{index}.txt");
+            assert!(found.entries.iter().any(|entry| entry.name == name));
+        }
+        assert!(
+            listing("txt", false).truncated,
+            "more match than are listed"
+        );
+        assert_eq!(cache.lock().len(), 2, "the folder and its last filter");
+        // Reading the folder again also forgets what the filter found.
+        fs::write(folder.0.join("a7.txt"), b"").unwrap();
+        assert_eq!(listing("7.txt", false).total, 4);
+        fs::write(folder.0.join("b7.txt"), b"").unwrap();
+        assert_eq!(listing("7.txt", false).total, 4);
+        assert_eq!(listing("7.txt", true).total, 5);
     }
 
     #[test]

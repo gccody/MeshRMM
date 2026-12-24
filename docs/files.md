@@ -71,7 +71,8 @@ page asks for the 500 entries around what's on screen, drawing only the rows
 in view; the Agent pages, sorts and filters that reading for a minute
 without reading the folder again. A folder of 50,000 entries opens in about
 a second and scrolls without delay. A folder of more than 250,000 entries
-lists its first 250,000 and says so; filter by name to reach the rest.
+lists its first 250,000 and says so; filter by name to reach the rest, since
+the Agent then reads the folder again and counts only the names that match.
 
 ## Changing files
 
