@@ -9,7 +9,7 @@ use sea_query::{Expr, ExprTrait, Query};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::signed_in_response;
+use super::{TokenAttempt, signed_in_response};
 use crate::{
     audit::{self, Actor, Target},
     auth::{
@@ -17,7 +17,7 @@ use crate::{
         session::{self, AuthMethod, Client},
     },
     db::tables::Settings as SettingsTable,
-    http::{ApiError, AppState, JsonBody, client_ip::ClientIp},
+    http::{ApiError, AppState, JsonBody},
     rbac::ADMINISTRATOR_ROLE_ID,
     settings,
     time::now_ms,
@@ -42,20 +42,15 @@ fn already_complete() -> ApiError {
 
 pub async fn complete(
     State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
+    attempt: TokenAttempt,
     headers: HeaderMap,
     JsonBody(request): JsonBody<SetupRequest>,
 ) -> Result<Response, ApiError> {
-    super::limit_token_attempts(&state, ip)?;
+    let ip = attempt.ip;
     let mut database = &state.database;
     if users::count(&mut database).await? > 0 {
         return Err(already_complete());
     }
-    let instance_name = validate_instance_name(&request.instance_name)?;
-    let email = users::normalize_email(&request.email)?;
-    let display_name = users::validate_display_name(&request.display_name)?;
-    let settings = settings::load(&mut database).await?;
-    password::check_policy(&request.password, settings.password_min_length)?;
     let invalid_token = || {
         ApiError::forbidden(
             "this setup link is invalid or was replaced; use the newest link in the server log",
@@ -66,7 +61,12 @@ pub async fn complete(
     if !state.auth.setup.matches(&request.token) {
         return Err(invalid_token());
     }
-    super::token_accepted(&state, ip);
+    attempt.accepted(&state);
+    let instance_name = validate_instance_name(&request.instance_name)?;
+    let email = users::normalize_email(&request.email)?;
+    let display_name = users::validate_display_name(&request.display_name)?;
+    let settings = settings::load(&mut database).await?;
+    password::check_policy(&request.password, settings.password_min_length)?;
     let password_hash = password::hash(&request.password).await?;
     if !state.auth.setup.consume(&request.token) {
         return Err(invalid_token());

@@ -156,9 +156,7 @@ pub async fn subscribe(
     actor.require(Permission::DevicesView)?;
     let allowed = Allowed::of(&actor);
     let token = session::token(&headers).expect("an authorized request has a session cookie");
-    Ok(upgrade
-        .max_message_size(MAX_MESSAGE_BYTES)
-        .max_frame_size(MAX_MESSAGE_BYTES)
+    Ok(super::limit_messages(upgrade, MAX_MESSAGE_BYTES)
         .read_buffer_size(READ_BUFFER_BYTES)
         .on_upgrade(move |socket| serve(state, token, ip, allowed, socket)))
 }

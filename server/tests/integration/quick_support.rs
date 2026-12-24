@@ -877,3 +877,61 @@ async fn a_session_nobody_views_does_not_keep_a_guest() {
         app.finish().await;
     }
 }
+
+/// A frame is refused by the size it says it has, before any of it is
+/// buffered.
+#[tokio::test]
+async fn a_frame_too_large_for_a_message_closes_the_socket() {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    let app = App::sqlite().await;
+    let server = app.serve().await;
+    let mut admin = set_up(&app).await;
+    turn_on(&mut admin).await;
+    let agent = app.enroll(&mut admin, "Desk").await;
+    let guest = guest(&app, &server, &mut admin).await;
+    for mut socket in [guest.socket, agent.connect(&server).await.unwrap()] {
+        // The start of a masked binary frame of 8 MiB, and none of it.
+        let mut header = vec![0x82, 0x80 | 127];
+        header.extend((8u64 * 1024 * 1024).to_be_bytes());
+        header.extend([0; 4]);
+        socket.get_mut().write_all(&header).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(Ok(message)) = socket.next().await {
+                if message.is_close() {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the server waits for the rest of the frame");
+    }
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn attempts_at_codes_count_before_the_body_is_read() {
+    let app = App::sqlite().await;
+    let mut admin = set_up(&app).await;
+    turn_on(&mut admin).await;
+    let (_, code) = create(&mut admin, None).await;
+    let join = async |body: Value| {
+        bearer(
+            &app,
+            Method::POST,
+            "/v1/quick-support/join",
+            &code,
+            "203.0.113.9",
+            Some(body),
+        )
+        .await
+        .status
+    };
+    assert_eq!(join(json!("x".repeat(70 * 1024))).await, 413);
+    for _ in 1..CODE_ATTEMPTS_PER_ADDRESS {
+        assert_eq!(join(json!({})).await, 400);
+    }
+    assert_eq!(join(json!({})).await, 429);
+    app.finish().await;
+}

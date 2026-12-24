@@ -3,8 +3,8 @@
 //! [`crate::quick_support`].
 use axum::{
     Json,
-    extract::{Path, State, WebSocketUpgrade},
-    http::{HeaderMap, StatusCode},
+    extract::{FromRequestParts, Path, State, WebSocketUpgrade},
+    http::{HeaderMap, StatusCode, request::Parts},
     response::Response,
 };
 use meshrmm_protocol_types::{JoinQuickSupport, JoinedQuickSupport, valid_connection_reason};
@@ -329,17 +329,35 @@ pub async fn offer_enrollment(
     Ok(StatusCode::ACCEPTED)
 }
 
+/// An attempt to join with the code in the request's `Authorization` header,
+/// counted before the body is read.
+pub struct JoinAttempt {
+    ip: std::net::IpAddr,
+    code: String,
+}
+
+impl FromRequestParts<AppState> for JoinAttempt {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let ClientIp(ip) = ClientIp::from_request_parts(parts, state)
+            .await
+            .unwrap_or_else(|never| match never {});
+        let code = bearer_token(&parts.headers).unwrap_or_default();
+        let code = quick_support::begin_join(state, ip, code).await?;
+        Ok(Self { ip, code })
+    }
+}
+
 /// `POST /v1/quick-support/join`: the program on the other person's computer
 /// trades the code they typed, its bearer token, for its credential. Open to
 /// anyone.
 pub async fn join(
     State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
-    headers: HeaderMap,
+    JoinAttempt { ip, code }: JoinAttempt,
     JsonBody(request): JsonBody<JoinQuickSupport>,
 ) -> Result<Json<JoinedQuickSupport>, ApiError> {
-    let code = bearer_token(&headers).unwrap_or_default();
-    Ok(Json(quick_support::join(&state, ip, code, request).await?))
+    Ok(Json(quick_support::join(&state, ip, &code, request).await?))
 }
 
 /// `GET /v1/quick-support/{id}/connect`: the guest's connection, with its
@@ -352,7 +370,6 @@ pub async fn connect(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let support = quick_support::authenticate(&state, &id, bearer_token(&headers)).await?;
-    Ok(upgrade
-        .max_message_size(MAX_GUEST_MESSAGE_BYTES)
+    Ok(super::limit_messages(upgrade, MAX_GUEST_MESSAGE_BYTES)
         .on_upgrade(move |socket| quick_support::serve(state, support.id, ip, socket)))
 }

@@ -10,17 +10,17 @@ use sea_query::{Expr, ExprTrait, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{companies, deployment_tokens, limit_token_attempts};
+use super::{TokenAttempt, companies, deployment_tokens};
 use crate::{
     agent_rollout,
     agents::{self, bearer_token, enrollment_token, hashes_match},
     audit::{self, Actor, Target},
-    auth::{Authorized, limits::ip_key},
+    auth::Authorized,
     db::{
         Executor,
         tables::{AgentInstallTokens, Agents},
     },
-    http::{ApiError, AppState, JsonBody, client_ip::ClientIp},
+    http::{ApiError, AppState, JsonBody},
     rbac::Permission,
     secrets::{new_token, token_hash},
     time::{MINUTE_MS, now_ms},
@@ -266,11 +266,11 @@ fn rejected() -> ApiError {
 /// whyever, gets the same answer.
 pub async fn redeem(
     State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
+    attempt: TokenAttempt,
     headers: HeaderMap,
     JsonBody(request): JsonBody<RedeemRequest>,
 ) -> Result<Json<AgentConfig>, ApiError> {
-    limit_token_attempts(&state, ip)?;
+    let ip = attempt.ip;
     let install_token = bearer_token(&headers).ok_or_else(rejected)?.to_owned();
     let name = agents::normalize_name(&request.name).ok_or_else(|| {
         ApiError::bad_request(format!(
@@ -344,7 +344,7 @@ pub async fn redeem(
     )
     .await?;
     transaction.commit().await?;
-    state.auth.token_attempts.refund(&ip_key(ip));
+    attempt.accepted(&state);
     tracing::info!(device_id = claim.device_id, recovered, "Agent enrolled");
     state.presence.refresh(&claim.device_id).await;
     // Also for a computer that asks again because the server stopped before

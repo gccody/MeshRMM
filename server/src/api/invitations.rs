@@ -10,7 +10,7 @@ use sea_query::{Expr, ExprTrait, Order, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{RoleRef, signed_in_response, users::grantable_roles};
+use super::{RoleRef, TokenAttempt, signed_in_response, users::grantable_roles};
 use crate::{
     audit::{self, Actor, Target},
     auth::{
@@ -21,7 +21,7 @@ use crate::{
         self, Executor,
         tables::{InvitationRoles, Invitations},
     },
-    http::{ApiError, AppState, JsonBody, client_ip::ClientIp},
+    http::{ApiError, AppState, JsonBody},
     mail::{self, Delivery},
     rbac::{self, Permission},
     secrets::{new_token, token_hash},
@@ -371,13 +371,12 @@ async fn find(executor: &mut impl Executor, token: &str) -> Result<InvitationRow
 /// `POST /v1/auth/invitation`: who an invitation link is for.
 pub async fn lookup(
     State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
+    attempt: TokenAttempt,
     JsonBody(request): JsonBody<InvitationToken>,
 ) -> Result<Json<InvitationDetails>, ApiError> {
     let mut database = &state.database;
-    super::limit_token_attempts(&state, ip)?;
     let row = find(&mut database, &request.token).await?;
-    super::token_accepted(&state, ip);
+    attempt.accepted(&state);
     let settings = settings::load(&mut database).await?;
     Ok(Json(InvitationDetails {
         email: row.email,
@@ -398,17 +397,18 @@ pub struct Acceptance {
 /// it in.
 pub async fn accept(
     State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
+    attempt: TokenAttempt,
     headers: HeaderMap,
     JsonBody(request): JsonBody<Acceptance>,
 ) -> Result<Response, ApiError> {
+    let ip = attempt.ip;
+    // The token is checked first, so that guessing is limited before the
+    // costly hash, and a refused password doesn't count as a guess.
+    find(&mut &state.database, &request.token).await?;
+    attempt.accepted(&state);
     let display_name = users::validate_display_name(&request.display_name)?;
     let settings = settings::load(&mut &state.database).await?;
     password::check_policy(&request.password, settings.password_min_length)?;
-    // The token is checked before the costly hash, so guessing is limited.
-    super::limit_token_attempts(&state, ip)?;
-    find(&mut &state.database, &request.token).await?;
-    super::token_accepted(&state, ip);
     let hash = password::hash(&request.password).await?;
     let mut transaction = state.database.begin().await?;
     let row = find(&mut transaction, &request.token).await?;
