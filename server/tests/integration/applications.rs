@@ -2534,3 +2534,70 @@ async fn a_job_on_outdated_packages_runs_on_the_devices_outdated_as_it_starts() 
         app.finish().await;
     }
 }
+
+/// Scans of many devices at once that gain, lose and change the same outdated
+/// packages: on PostgreSQL each waits for the others' rows, and none may wait
+/// in a circle, which would lose a scan.
+#[tokio::test]
+async fn scans_that_share_packages_do_not_deadlock() {
+    const DEVICES: usize = 8;
+    const ROUNDS: usize = 12;
+    const SHARED: usize = 10;
+
+    for app in apps().await {
+        let mut admin = set_up(&app).await;
+        let mut devices = Vec::new();
+        for index in 0..DEVICES {
+            let agent = app.enroll(&mut admin, &format!("DESK-{index}")).await;
+            devices.push(agent.device_id);
+        }
+        // Which of the packages a device has outdated in a round.
+        let outdated = |device: usize, round: usize, package: usize| {
+            (device + round * 3 + package * 7) % 5 < 2
+        };
+        for round in 0..ROUNDS {
+            let stored = devices.iter().enumerate().map(|(device, id)| {
+                let packages = (0..SHARED)
+                    .map(|index| {
+                        let id = format!("Vendor.App{index}");
+                        let newer = format!("{}.{device}", round + 2);
+                        let newer = outdated(device, round, index).then_some(newer.as_str());
+                        package("winget", &id, &id, "1.0", newer)
+                    })
+                    .collect();
+                let scan = scan(json!([{ "source": "winget" }]), packages);
+                let database = app.db();
+                async move {
+                    let scan = serde_json::from_value(scan).unwrap();
+                    applications::store::store_scan(database, id, scan, now_ms()).await
+                }
+            });
+            for stored in futures_util::future::join_all(stored).await {
+                assert!(stored.is_ok(), "{} round {round}: {stored:?}", app.name);
+            }
+        }
+
+        let mut counted: Vec<(String, i64)> = app
+            .db()
+            .fetch_all(
+                &sea_query::Query::select()
+                    .columns(["package_key", "devices"].map(sea_query::Alias::new))
+                    .from(sea_query::Alias::new("outdated_packages"))
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        counted.sort();
+        let expected = (0..SHARED)
+            .map(|index| {
+                let devices = (0..DEVICES)
+                    .filter(|device| outdated(*device, ROUNDS - 1, index))
+                    .count() as i64;
+                (format!("vendor.app{index}"), devices)
+            })
+            .filter(|(_, devices)| *devices > 0)
+            .collect::<Vec<_>>();
+        assert_eq!(counted, expected, "{}", app.name);
+        app.finish().await;
+    }
+}
