@@ -1903,3 +1903,53 @@ async fn a_wake_job_whose_requests_cannot_be_recorded_tries_again_and_then_fails
         app.finish().await;
     }
 }
+
+#[tokio::test]
+async fn overdue_relays_are_given_up_on_however_long_the_database_was_down() {
+    for app in apps().await {
+        let name = app.name;
+        set_up(&app).await;
+        let user = first_user(&app).await;
+        let sweeping = wake::spawn(app.state.clone());
+        // Past its first look.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // As left by a server that couldn't record the end of the wait.
+        let created = now_ms() - MINUTE_MS;
+        common::run_sql(
+            &app,
+            vec![
+                format!(
+                    "INSERT INTO wake_requests (id, device_id, requested_by_user_id, status, mac_addresses, created_at) \
+                     VALUES ('w', 'd', '{user}', 'sending', 'AA:00:00:00:00:01', {created})"
+                ),
+                "INSERT INTO wake_relays (wake_id, relay_device_id, relay_name, broadcast, prefix_length, status) \
+                 VALUES ('w', 'r', 'Relay', '10.0.0.255', 24, 'pending')"
+                    .to_owned(),
+            ],
+        )
+        .await;
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
+        tokio::time::resume();
+        let mut status = String::new();
+        for _ in 0..100 {
+            (status,) = app
+                .db()
+                .fetch_one(
+                    &Query::select()
+                        .column(Alias::new("status"))
+                        .from(Alias::new("wake_requests"))
+                        .to_owned(),
+                )
+                .await
+                .unwrap();
+            if status == "failed" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(status, "failed", "{name}");
+        sweeping.abort();
+        app.finish().await;
+    }
+}

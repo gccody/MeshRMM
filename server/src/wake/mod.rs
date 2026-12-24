@@ -53,6 +53,8 @@ use crate::{
 pub const MAX_RELAYS: usize = 3;
 /// How long relays get to report what they sent.
 pub const REPORT_WINDOW_MS: i64 = 15 * SECOND_MS;
+/// How often requests whose relays are overdue are looked for.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 /// How soon after its packets a device must come online to count as woken.
 pub const ONLINE_WINDOW_MS: i64 = 10 * MINUTE_MS;
 /// The most devices one request wakes.
@@ -936,31 +938,45 @@ async fn give_up(state: &AppState, wake_ids: &[String]) -> db::Result<()> {
     Ok(())
 }
 
-/// Fails the relays that never reported because the server stopped while
-/// they were due. Run at startup.
-pub async fn give_up_overdue(state: &AppState, now: i64) -> db::Result<()> {
-    let overdue: Vec<(String,)> = state
-        .database
-        .fetch_all(
-            &Query::select()
-                .distinct()
-                .column(WakeRelays::WakeId)
-                .from(WakeRelays::Table)
-                .and_where(Expr::col(WakeRelays::Status).eq(RelayStatus::Pending.as_str()))
-                .and_where(
-                    Expr::col(WakeRelays::WakeId).in_subquery(
-                        Query::select()
-                            .column(WakeRequests::Id)
-                            .from(WakeRequests::Table)
-                            .and_where(
-                                Expr::col(WakeRequests::CreatedAt).lte(now - REPORT_WINDOW_MS),
-                            )
-                            .to_owned(),
-                    ),
-                )
-                .to_owned(),
+/// Gives up on overdue relays now and then until aborted. [`send`] does so
+/// for its own requests in time; this finishes those it couldn't, as the
+/// server stopped or the database was down just then.
+pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(SWEEP_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(error) = give_up_overdue(&state, now_ms()).await {
+                tracing::warn!(%error, "could not finish overdue wake requests; trying again soon");
+            }
+        }
+    })
+}
+
+/// The wake requests with relays that should have reported by `now` and
+/// didn't.
+pub fn overdue(now: i64) -> sea_query::SelectStatement {
+    Query::select()
+        .distinct()
+        .column(WakeRelays::WakeId)
+        .from(WakeRelays::Table)
+        .and_where(Expr::col(WakeRelays::Status).eq(RelayStatus::Pending.as_str()))
+        .and_where(
+            Expr::col(WakeRelays::WakeId).in_subquery(
+                Query::select()
+                    .column(WakeRequests::Id)
+                    .from(WakeRequests::Table)
+                    .and_where(Expr::col(WakeRequests::CreatedAt).lte(now - REPORT_WINDOW_MS))
+                    .to_owned(),
+            ),
         )
-        .await?;
+        .to_owned()
+}
+
+/// Fails the relays that should have reported by `now` and didn't.
+pub async fn give_up_overdue(state: &AppState, now: i64) -> db::Result<()> {
+    let overdue: Vec<(String,)> = state.database.fetch_all(&overdue(now)).await?;
     let ids = overdue.into_iter().map(|(id,)| id).collect::<Vec<_>>();
     give_up(state, &ids).await
 }
