@@ -934,6 +934,36 @@ async fn an_item_runs_with_its_owners_access() {
             .unwrap()
             .to_owned();
         tray(&mut control, |tray| tray["items"][0]["id"] == id).await;
+
+        // Someone who couldn't run it may turn it off, and nothing else. It
+        // stays its owner's, so turning it on again takes their access.
+        let path = format!("/v1/tray/items/{id}");
+        let saved = |changes: Value| {
+            let mut body = body.clone();
+            for (key, value) in changes.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        };
+        for changes in [
+            json!({ "name": "Clean" }),
+            json!({ "name": "Clean", "enabled": false }),
+            json!({ "action": { "kind": "script", "script_id": clean, "run_as": "user" }, "enabled": false }),
+        ] {
+            let refused = trays.put(&path, saved(changes.clone())).await;
+            assert_eq!(refused.code(), "permission_denied", "{name}: {changes}");
+        }
+        let off = trays.put(&path, saved(json!({ "enabled": false }))).await;
+        assert_eq!(off.status, StatusCode::OK, "{name}: {:?}", off.body);
+        assert_eq!(off.body["enabled"], false, "{name}");
+        assert_eq!(off.body["owner"], "owner@example.com", "{name}");
+        tray(&mut control, |tray| tray.get("items").is_none()).await;
+        let refused = trays.put(&path, body.clone()).await;
+        assert_eq!(refused.code(), "permission_denied", "{name}");
+        let on = owner.put(&path, body.clone()).await;
+        assert_eq!(on.status, StatusCode::OK, "{name}: {:?}", on.body);
+        tray(&mut control, |tray| tray["items"][0]["id"] == id).await;
+
         let disabled = admin
             .patch(
                 &format!("/v1/users/{owner_id}"),

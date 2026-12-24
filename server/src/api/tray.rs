@@ -183,7 +183,8 @@ pub async fn create_item(
 }
 
 /// `PUT /v1/tray/items/{id}`: replaces the item, which then runs with the
-/// caller's access.
+/// caller's access. Who couldn't run it may still turn it off, which only
+/// takes power away: it keeps its owner, and nothing else may change.
 pub async fn update_item(
     State(state): State<AppState>,
     actor: Authorized,
@@ -193,13 +194,25 @@ pub async fn update_item(
     actor.require(Permission::TrayManage)?;
     let id = parse_id(&id, "self-service item")?;
     let valid = input.validate()?;
-    valid.require(&actor)?;
+    let only_turning_off = !valid.enabled && !valid.allowed(&actor.access);
+    if !only_turning_off {
+        valid.require(&actor)?;
+    }
     let mut transaction = state.database.begin().await?;
     let before = self_service::get(&mut transaction, &id)
         .await?
         .ok_or_else(item_not_found)?;
+    let owner = if only_turning_off {
+        &before.owner_user_id
+    } else {
+        &actor.user.id
+    };
     let item =
-        self_service::save(&mut transaction, Some(&id), valid, &actor.user.id, now_ms()).await?;
+        self_service::save(&mut transaction, Some(&id), valid.clone(), owner, now_ms()).await?;
+    if only_turning_off && !item.same_but_off(&before) {
+        // Dropping the transaction undoes the save.
+        valid.require(&actor)?;
+    }
     let mut metadata = audited(&item);
     if before.name != item.name {
         metadata["previous_name"] = before.name.as_str().into();

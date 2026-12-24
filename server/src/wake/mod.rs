@@ -168,7 +168,8 @@ pub struct Wake {
     /// `None` once the device is gone.
     pub device_name: Option<String>,
     pub status: Status,
-    /// Why there is no relay, or why every relay failed.
+    /// Why there is no relay, or that every relay failed. Those who may see
+    /// the relays are told why they failed too: [`Wake::explain_failure`].
     pub detail: Option<String>,
     pub mac_addresses: Vec<String>,
     /// The user who asked, or whose access the policy ran with.
@@ -180,6 +181,27 @@ pub struct Wake {
     /// Until when the device coming online counts as woken.
     pub watch_until: i64,
     pub relays: Vec<Relay>,
+}
+
+impl Wake {
+    /// Adds why each of `relays` failed to a failed request's detail. Call it
+    /// once the relays the caller may not see are gone: a relay can be
+    /// another company's device, and its name isn't theirs to know.
+    pub fn explain_failure(&mut self) {
+        if self.status != Status::Failed || self.relays.is_empty() {
+            return;
+        }
+        let reasons = self
+            .relays
+            .iter()
+            .map(|relay| {
+                let error = relay.error.as_deref().unwrap_or("failed");
+                format!("{}: {error}", relay.name)
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        self.detail = Some(format!("{ALL_FAILED} {reasons}"));
+    }
 }
 
 /// One relay of a wake request, on one subnet.
@@ -863,32 +885,27 @@ async fn record_results(
     Ok(true)
 }
 
+/// Why a request failed, as it is stored: anyone who may see the woken
+/// device reads it, so it names no relay.
+const ALL_FAILED: &str = "No relay could send the packets.";
+
 /// Sets a request's status from its relays'.
 async fn settle_status(executor: &mut impl Executor, wake_id: &str) -> db::Result<()> {
-    let relays: Vec<(String, String, Option<String>)> = executor
+    let relays: Vec<(String,)> = executor
         .fetch_all(
             &Query::select()
-                .columns([WakeRelays::RelayName, WakeRelays::Status, WakeRelays::Error])
+                .column(WakeRelays::Status)
                 .from(WakeRelays::Table)
                 .and_where(Expr::col(WakeRelays::WakeId).eq(wake_id))
-                .order_by(WakeRelays::RelayName, Order::Asc)
                 .to_owned(),
         )
         .await?;
-    let (status, detail) = if relays.iter().any(|(_, status, _)| status == "sent") {
+    let (status, detail) = if relays.iter().any(|(status,)| status == "sent") {
         (Status::Sent, None)
-    } else if relays.iter().any(|(_, status, _)| status == "pending") {
+    } else if relays.iter().any(|(status,)| status == "pending") {
         (Status::Sending, None)
     } else {
-        let reasons = relays
-            .iter()
-            .map(|(name, _, error)| format!("{name}: {}", error.as_deref().unwrap_or("failed")))
-            .collect::<Vec<_>>()
-            .join("; ");
-        (
-            Status::Failed,
-            Some(format!("No relay could send the packets. {reasons}")),
-        )
+        (Status::Failed, Some(ALL_FAILED))
     };
     executor
         .execute(

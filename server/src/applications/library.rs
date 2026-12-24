@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::tables::{ApplicationSources, Applications, DevicePackages};
 use crate::{
+    access::CompanySet,
     db::{self, Executor, tables::ToolboxFiles},
     http::ApiError,
 };
@@ -783,10 +784,12 @@ pub struct Usage {
     pub outdated: i64,
 }
 
-/// Each application's usage, by ID, from the devices' latest scans.
+/// Each application's usage on devices in `companies`, by ID, from the
+/// devices' latest scans.
 pub async fn usage(
     executor: &mut impl Executor,
     applications: &[Application],
+    companies: &CompanySet,
 ) -> db::Result<HashMap<String, Usage>> {
     let rows: Vec<(String, String, String, Option<String>)> = executor
         .fetch_all(
@@ -814,6 +817,9 @@ pub async fn usage(
                                 DevicePackages::PackageId,
                             )))),
                         ),
+                )
+                .and_where_option(
+                    companies.device_condition((DevicePackages::Table, DevicePackages::DeviceId)),
                 )
                 .distinct()
                 .to_owned(),

@@ -137,7 +137,8 @@ device's run history and the toolbox's **Recent runs**, with the user's name.
 An item runs with the access of **whoever saved it last**, like a policy. It
 needs `tray.manage`, and `scripts.run` or `applications.deploy`, in every
 company. Once its owner loses one of them, no device is offered the item, and
-the page says why.
+the page says why. Turning an item off and changing nothing else needs only
+`tray.manage`, and leaves its owner as they were.
 
 **Before offering a script as the system account**, read it as an attacker
 would. Whoever can run it can run it at any moment, with whatever is in

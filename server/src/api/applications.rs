@@ -50,7 +50,8 @@ fn not_found() -> ApiError {
     ApiError::not_found("Application not found")
 }
 
-/// A library application as lists show it, with how many devices have it.
+/// A library application as lists show it, with how many of the devices the
+/// caller may see have it.
 #[derive(Debug, Serialize)]
 pub struct ApplicationView {
     #[serde(flatten)]
@@ -63,9 +64,11 @@ pub struct ApplicationView {
 
 async fn view(
     executor: &mut impl crate::db::Executor,
+    actor: &Authorized,
     application: Application,
 ) -> Result<ApplicationView, ApiError> {
-    let usage = library::usage(executor, std::slice::from_ref(&application))
+    let companies = actor.companies(Permission::ApplicationsView);
+    let usage = library::usage(executor, std::slice::from_ref(&application), &companies)
         .await?
         .remove(&application.id)
         .unwrap_or_default();
@@ -85,7 +88,12 @@ pub async fn list(
     actor.require(Permission::ApplicationsView)?;
     let mut database = &state.database;
     let applications = library::load(&mut database, None).await?;
-    let mut usage = library::usage(&mut database, &applications).await?;
+    let mut usage = library::usage(
+        &mut database,
+        &applications,
+        &actor.companies(Permission::ApplicationsView),
+    )
+    .await?;
     let mut views = Vec::with_capacity(applications.len());
     for application in applications {
         let policies = policies::using_application(&mut database, &application.id).await?;
@@ -110,7 +118,7 @@ pub async fn get(
     let application = library::get(&mut database, &id)
         .await?
         .ok_or_else(not_found)?;
-    Ok(Json(view(&mut database, application).await?))
+    Ok(Json(view(&mut database, &actor, application).await?))
 }
 
 fn name_taken() -> ApiError {
@@ -185,7 +193,7 @@ pub async fn create(
     let application = library::get(&mut transaction, &id)
         .await?
         .ok_or_else(ApiError::internal)?;
-    let view = view(&mut transaction, application).await?;
+    let view = view(&mut transaction, &actor, application).await?;
     transaction.commit().await?;
     Ok((StatusCode::CREATED, Json(view)))
 }
@@ -233,7 +241,7 @@ pub async fn update(
     let application = library::get(&mut transaction, &id)
         .await?
         .ok_or_else(ApiError::internal)?;
-    let view = view(&mut transaction, application).await?;
+    let view = view(&mut transaction, &actor, application).await?;
     transaction.commit().await?;
     // Its installers decide which devices are offered it.
     state.support.wake();

@@ -127,7 +127,8 @@ packets; Hyper-V ignores them.
 ## Outcomes
 
 A wake request is `sending` until its relays report, `sent` once one of them
-sent the packets, `failed` when none could (each relay's error is kept), and
+sent the packets, `failed` when none could (each relay's error is kept, and
+shown to users who can see that relay), and
 `no_relay` when there was none. A relay that hasn't reported within 15
 seconds failed. If the device's Agent connects within 10 minutes of the
 request, the request records when (`online_at`): that is what counts as the
