@@ -7,8 +7,9 @@ today. Strike an item through once it ships.
 
 ## Why these
 
-From 1.0.0 on, each release must migrate the database of the one before it
-([upgrades](self-hosting.md#upgrades)). So 1.0 waits for two kinds of work:
+Each release must migrate the database of the one before it
+([upgrades](self-hosting.md#upgrades)). That was to start with 1.0.0, and
+started with 0.8.1 instead. So 1.0 waits for two kinds of work:
 
 - what a real fleet needs to run safely;
 - what reshapes permissions, the database or what a result means, which is

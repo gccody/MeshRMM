@@ -13,10 +13,11 @@ const RELEASED = migrations({
   "sqlite/0002_more.sql": "CREATE TABLE b (id INTEGER);",
 });
 
-test("only releases from 1.0.0 on must be upgraded, and the newest one counts", () => {
+test("only releases from 0.8.1 on must be upgraded, and the newest one counts", () => {
   assert.equal(upgradeBase([]), null);
-  assert.equal(upgradeBase(["v0.6.0", "v0.7.0", "v1.0.0-rc.1", "nightly"]), null);
-  assert.equal(upgradeBase(["v0.7.0", "v1.0.0"]), "v1.0.0");
+  assert.equal(upgradeBase(["v0.7.0", "v0.8.0", "v0.8.1-rc.1", "nightly"]), null);
+  assert.equal(upgradeBase(["v0.8.0", "v0.8.1"]), "v0.8.1");
+  assert.equal(upgradeBase(["v0.8.1", "v0.10.0", "v0.9.0"]), "v0.10.0");
   assert.equal(upgradeBase(["v1.10.0", "v1.9.0", "v1.0.0", "v0.7.0", "version"]), "v1.10.0");
 });
 

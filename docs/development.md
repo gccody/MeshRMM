@@ -1,9 +1,10 @@
 # Development
 
 Building MeshRMM from source, running it locally, and checking a change.
-MeshRMM is in heavy development with no deployments to protect: change wire
-protocols, database schemas and configuration formats freely, and don't add
-migrations or compatibility paths for old versions (see `AGENTS.md`).
+MeshRMM is in heavy development: change APIs, wire protocols and configuration
+formats freely, and don't add compatibility paths for old versions. The
+database is the exception: every change to it is a new
+[migration](#database-migrations) (see `AGENTS.md`).
 
 ## Prerequisites
 
@@ -254,14 +255,8 @@ already, and CI keeps its PostgreSQL's data in memory as well.
 
 `tests/integration/schema_parity.rs` checks that the two backends' migrations make the
 same tables and columns; change both `server/migrations/sqlite` and
-`server/migrations/postgres` together.
-
-Before 1.0.0, change the first migration in place. From 1.0.0 on, a migration
-that a release shipped can't change, because a server refuses to start on a
-database that had it applied as it was: put each change in a new migration
-with the next number, for both backends. `node scripts/migrations.mjs check`,
-which CI runs, compares them with the latest release's and passes until there
-is a 1.0.0.
+`server/migrations/postgres` together, in a new
+[migration](#database-migrations).
 
 The fuzz targets in `fuzz/` need nightly Rust and cargo-fuzz; see
 [fuzzing](fuzzing.md). CI checks that they build, and fuzzes each day.
@@ -299,6 +294,21 @@ nothing is installed on your machine, and leaves the release in
 `scripts/test-server-package.sh` without `--image` yourself: it installs the
 server on the machine it runs on.
 
+### Database migrations
+
+Every release from 0.8.1 on migrates the database of those before it. A
+migration that a release shipped can't change, not even in a comment, because
+a server refuses to start on a database that had it applied as it was: put
+each change in a new migration with the next number, for both backends. One
+that no release has shipped yet can still change. `node
+scripts/migrations.mjs check`, which CI runs, compares them with the latest
+release's.
+
+A new column is empty in the rows that are already there. If the server would
+take that for something else, fill it in the same migration, as
+`0002_after_0_8_1.sql` does, and test that with rows made before it
+(`tests/integration/migrations.rs`).
+
 ### Upgrade test
 
 `scripts/test-server-upgrade.py` runs the last release on an empty database,
@@ -311,8 +321,7 @@ the old one made. It installs nothing, and needs Linux and Node.js:
 python3 scripts/test-server-upgrade.py dist/package-test/meshrmm-server-*.tar.gz
 ```
 
-It downloads the latest release from 1.0.0 on; until there is one, it goes
-from the new release to itself. `--from <tarball>` names another release, and
+It downloads the latest release. `--from <tarball>` names another one, and
 `--postgres <url>` also upgrades that PostgreSQL database, which must be
 empty, though without restoring a backup or counting its rows.
 

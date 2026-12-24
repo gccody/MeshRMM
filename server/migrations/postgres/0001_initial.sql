@@ -660,9 +660,6 @@ CREATE TABLE local_admin_devices (
   device_id TEXT NOT NULL PRIMARY KEY REFERENCES agents (id) ON DELETE CASCADE,
   -- The account's name on the device, as its Agent reported it.
   account TEXT,
-  -- Whether that is Windows's built-in Administrator, which is the same
-  -- account whatever it is renamed to.
-  builtin BOOLEAN,
   password_encrypted BYTEA,
   password_rotation_id TEXT,
   password_set_at BIGINT,
@@ -717,23 +714,6 @@ CREATE TABLE local_admin_rotations (
 );
 
 CREATE INDEX idx_local_admin_rotations_device ON local_admin_rotations (device_id, started_at);
-
--- The last password of each account a device's policy managed before another:
--- it stays in force there, since nothing changes it any more. Kept until the
--- account is managed again or someone dismisses it.
-CREATE TABLE local_admin_former_accounts (
-  -- The rotation that set it, which its encryption is bound to.
-  rotation_id TEXT NOT NULL PRIMARY KEY,
-  device_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
-  account TEXT NOT NULL,
-  builtin BOOLEAN NOT NULL,
-  password_encrypted BYTEA NOT NULL,
-  password_set_at BIGINT NOT NULL,
-  -- When another account's password took its place.
-  replaced_at BIGINT NOT NULL
-);
-
-CREATE INDEX idx_local_admin_former_accounts_device ON local_admin_former_accounts (device_id, replaced_at);
 
 -- Each device's resource usage, one row per minute its Agent reported in.
 -- Rates and loads are averages over the minute's samples; storage is the
@@ -958,9 +938,6 @@ CREATE TABLE remote_handoffs (
   reason TEXT NOT NULL DEFAULT '',
   -- The help request the technician claimed and connects from.
   help_request_id TEXT,
-  -- The API token that asked for it, if one did: the session can do no more
-  -- than the token, and ends with it.
-  api_token_id TEXT,
   created_at BIGINT NOT NULL,
   expires_at BIGINT NOT NULL,
   used_at BIGINT,
@@ -1275,10 +1252,6 @@ CREATE TABLE jobs (
   expires_at BIGINT NOT NULL,
   -- Who started it: a user, or the user whose access a policy runs with.
   requested_by_user_id TEXT NOT NULL,
-  -- The API token they started it with, which must still work when a device
-  -- starts its part. Not a foreign key: a revoked token's row is gone, and
-  -- the job must know it had one.
-  api_token_id TEXT,
   -- The policy that started it, and its name then.
   policy_id TEXT,
   policy_name TEXT,
@@ -1310,9 +1283,6 @@ CREATE INDEX idx_jobs_creating ON jobs (id) WHERE creating;
 CREATE TABLE job_devices (
   job_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
   device_id TEXT NOT NULL,
-  -- The device's company when the job was made (NULL for none). The job is
-  -- for the device there: one that moves before its part starts misses it.
-  company_id TEXT,
   state TEXT NOT NULL CHECK (state IN ('queued', 'waiting', 'started', 'skipped', 'missed', 'cancelled')),
   -- Why it was skipped or missed.
   detail TEXT,
@@ -1430,18 +1400,6 @@ CREATE TABLE automation_policy_channels (
   channel_id TEXT NOT NULL REFERENCES notification_channels (id) ON DELETE CASCADE,
   PRIMARY KEY (policy_id, channel_id)
 );
-
--- The enrollment policies a new device has yet to run, written with the
--- device. Each is removed in the transaction that starts the policy's job on
--- it, so each runs once whenever the server stops.
-CREATE TABLE automation_enrollments (
-  device_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
-  policy_id TEXT NOT NULL REFERENCES automation_policies (id) ON DELETE CASCADE,
-  enrolled_at BIGINT NOT NULL,
-  PRIMARY KEY (device_id, policy_id)
-);
-
-CREATE INDEX idx_automation_enrollments_policy ON automation_enrollments (policy_id);
 
 -- Each device's latest update scan. See docs/patch-management.md.
 CREATE TABLE device_update_status (
@@ -1654,7 +1612,6 @@ CREATE TABLE wake_relays (
   reported_at BIGINT,
   PRIMARY KEY (wake_id, relay_device_id, broadcast)
 );
-CREATE INDEX idx_wake_relays_status ON wake_relays (status, wake_id);
 
 -- Third-party applications: the library, what devices' package managers
 -- have installed and outdated, and the installs, updates and uninstalls

@@ -1,10 +1,10 @@
 // Holds the server's database migrations to the promise in
-// docs/self-hosting.md: from 1.0.0 on, each release migrates the database of
+// docs/self-hosting.md: from 0.8.1 on, each release migrates the database of
 // the one before it.
 //
 //   node scripts/migrations.mjs base
-//     Prints the tag of the newest release from 1.0.0 on, whose databases this
-//     checkout must upgrade, or nothing before 1.0.0.
+//     Prints the tag of the newest release, whose databases this checkout must
+//     upgrade.
 //   node scripts/migrations.mjs check
 //     Fails if a migration that release shipped has changed or is gone, or if
 //     a new one doesn't come after all of its. A server refuses to start on a
@@ -22,7 +22,8 @@ import { compareVersions } from "./release-config.mjs";
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MIGRATIONS = "server/migrations";
 const BACKENDS = ["postgres", "sqlite"];
-const FIRST_PROMISED = "1.0.0";
+// The first release whose databases later ones migrate.
+const FIRST_PROMISED = "0.8.1";
 
 // The newest of `tags` whose databases must keep working, or null.
 export function upgradeBase(tags) {
@@ -119,12 +120,9 @@ async function main() {
     throw new Error("usage: node scripts/migrations.mjs <base|check>");
   }
   const tag = findBase();
+  if (!tag) throw new Error(`origin has no tag of a release from ${FIRST_PROMISED} on`);
   if (command === "base") {
-    if (tag) console.log(tag);
-    return;
-  }
-  if (!tag) {
-    console.log(`No release from ${FIRST_PROMISED} on yet, so migrations may still change.`);
+    console.log(tag);
     return;
   }
   const problems = migrationProblems(releasedMigrations(tag), await currentMigrations());
