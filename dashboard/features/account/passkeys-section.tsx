@@ -1,5 +1,6 @@
 import { Fingerprint, LoaderCircle, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, RequestError, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { ModalDialog } from "../../lib/modal-dialog";
@@ -150,7 +151,7 @@ function AddPasskeyDialog({ onAdded, onClose }: { onAdded: (added: AddedPasskey)
       <form onSubmit={(event) => void submit(event)}>
         <input type="email" autoComplete="username" value={account.user.email} readOnly hidden />
         <label htmlFor={`${id}-name`}>Passkey name
-          <input id={`${id}-name`} required maxLength={MAX_PASSKEY_NAME_LENGTH} value={name} onChange={(event) => setName(event.target.value)} />
+          <input id={`${id}-name`} {...NOT_A_LOGIN_FIELD} required maxLength={MAX_PASSKEY_NAME_LENGTH} value={name} onChange={(event) => setName(event.target.value)} />
         </label>
         <label htmlFor={`${id}-password`}>Your password
           <input id={`${id}-password`} type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
@@ -200,7 +201,7 @@ function RenamePasskeyDialog({ passkey, onRenamed, onClose }: {
       <p>Only you see this name.</p>
       <form onSubmit={(event) => void submit(event)}>
         <label htmlFor={`${id}-name`}>Passkey name
-          <input id={`${id}-name`} required maxLength={MAX_PASSKEY_NAME_LENGTH} value={name} onChange={(event) => setName(event.target.value)} />
+          <input id={`${id}-name`} {...NOT_A_LOGIN_FIELD} required maxLength={MAX_PASSKEY_NAME_LENGTH} value={name} onChange={(event) => setName(event.target.value)} />
         </label>
         {error && <p role="alert" className="dialog-error">{error}</p>}
         <div className="dialog-actions">

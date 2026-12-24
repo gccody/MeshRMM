@@ -488,9 +488,8 @@ toward the wait.
 
 Both backends hold the same data; choose one at install. The server creates
 its tables on first start and applies any new migrations when an upgraded
-server starts, though [not every upgrade before 1.0.0](#upgrades) can keep
-its database. There's no tool to move an install from one backend to the
-other.
+server starts ([upgrades](#upgrades)). There's no tool to move an install
+from one backend to the other.
 
 ## Sign the macOS builds
 
@@ -1069,9 +1068,9 @@ A release updates the server, the website, and the Agent and viewer builds
 together. The server applies database migrations when it starts, so there's
 nothing to run by hand.
 
-Before 1.0.0 the database's layout isn't settled, and a release can change it
-without a migration. The new server then refuses to start on the older
-release's database, logs `database migration failed`, and leaves the database
+Every release migrates the database of any release from 0.8.0 on, so you can
+skip releases. The layout wasn't settled before 0.8.0: a later server refuses
+to start on such a database, logs `database migration failed`, and leaves it
 as it was. Either go back to the old release, or start the new one on an
 empty database:
 
@@ -1088,7 +1087,7 @@ empty database:
   enroll every device again with a new installer from **Add device**, or a
   [deployment token](devices.md#deployment-tokens) for many at once.
 
-From 1.0.0 on, each release migrates the database of the one before it.
+To upgrade from 0.8.0 or later:
 
 1. Back up: **Back up now** on the website's Backups page, or
    `meshrmm-server backup create` ([backups](#backups)).

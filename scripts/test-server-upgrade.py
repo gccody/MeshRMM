@@ -12,10 +12,8 @@ and no table lost rows. It also restores a backup the old release made with
 the new one. With --postgres, it upgrades that database too, without counting
 rows or restoring a backup; it must be empty and is left with the test's data.
 
-Without --from, it downloads the newest release this checkout must upgrade
-(see scripts/migrations.mjs) for this machine's architecture. Before 1.0.0
-there is none, and it goes from the new release to itself, which still tests a
-restart, a restore and this script.
+Without --from, it downloads the newest release (see scripts/migrations.mjs)
+for this machine's architecture.
 
 It needs Linux and, without --from, Node.js. It installs nothing: both
 releases run from a temporary directory on a free local port.
@@ -275,7 +273,7 @@ def fill(instance, release):
     )
     admin.send("PUT", f"/v1/companies/{company}/custom-fields/vault", {"value": SECRET})
 
-    installer = admin.post("/v1/agent-installers", {"platform": "windows-x64"})
+    installer = admin.post("/v1/agent-installers", {"platform": "windows-x64", "company_id": company})
     device = Client(instance.port, installer["install_token"]).post(
         "/v1/agent-installers/redeem",
         {"name": "Upgrade device", "redemption_key": secrets.token_hex(32), "platform": "windows"},
@@ -292,7 +290,19 @@ def fill(instance, release):
             "duration_minutes": 1440,
         },
     )
-    return {"records": records, "company": company, "device": device}
+    # The device is offline, so its part of the job waits across the upgrade.
+    job = admin.post(
+        "/v1/jobs",
+        {
+            "script_id": script,
+            "run_as": "system",
+            "target": "devices",
+            "device_ids": [device["device_id"]],
+            "offline": "wait",
+            "wait_hours": 24,
+        },
+    )
+    return {"records": records, "company": company, "device": device, "job": job["id"]}
 
 
 def named(value, identifier):
@@ -323,6 +333,20 @@ def check(instance, filled):
     Client(instance.port, device["agent_token"]).post(
         f"/v1/agents/{device['device_id']}/update-check", {"version": "0.0.1"}
     )
+
+
+def check_waiting_job(instance, filled):
+    """Checks that the job still waits for the device in its company: a part
+    whose company isn't the device's is missed when the device connects."""
+    database = sqlite3.connect(instance.data / "meshrmm.db")
+    try:
+        part = database.execute(
+            "SELECT state, company_id FROM job_devices WHERE job_id = ?", (filled["job"],)
+        ).fetchone()
+    finally:
+        database.close()
+    if part != ("waiting", filled["company"]):
+        raise Failure(f"the waiting job's part became {part}")
 
 
 def sqlite_rows(instance):
@@ -377,6 +401,7 @@ def upgrade(instance, old, new):
     check(instance, filled)
     instance.stop()
     if before is not None:
+        check_waiting_job(instance, filled)
         after = sqlite_rows(instance)
         lost = [
             f"{table} ({count} rows before, {after[table]} after)"
@@ -396,12 +421,10 @@ def show_log(instance):
 
 
 def download_base(directory):
-    """The newest release this checkout must upgrade, or None before 1.0.0."""
+    """The newest release, which this checkout must upgrade."""
     tag = subprocess.run(
         ["node", ROOT / "scripts/migrations.mjs", "base"], check=True, capture_output=True, text=True
     ).stdout.strip()
-    if not tag:
-        return None
     arch = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
     name = f"meshrmm-server-{tag.removeprefix('v')}-linux-{arch}.tar.gz"
     print(f"Downloading {name}")
@@ -425,9 +448,6 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         base = arguments.base or download_base(work)
-        if base is None:
-            print("No release must be upgraded yet; going from the new release to itself.")
-            base = arguments.tarball
         for name in ("old", "new"):
             (work / name).mkdir()
         old = Release(base, work / "old")

@@ -40,7 +40,10 @@ async fn health_reports_the_schema_version() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({ "status": "ok", "schema_version": 1 })
+        serde_json::json!({
+            "status": "ok",
+            "schema_version": state.database.backend().expected_schema_version(),
+        })
     );
 
     // A database that stops answering makes the server unhealthy.

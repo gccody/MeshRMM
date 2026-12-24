@@ -25,6 +25,7 @@ mod job_outcomes;
 mod listener;
 mod local_admin_passwords;
 mod maintenance_windows;
+mod migrations;
 mod monitors;
 mod notifications;
 mod passkeys;
