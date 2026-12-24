@@ -307,6 +307,26 @@ async fn right_codes_use_up_no_attempts() {
 }
 
 #[tokio::test]
+async fn codes_made_at_once_keep_to_the_limit() {
+    for app in apps().await {
+        let mut admin = set_up(&app).await;
+        turn_on(&mut admin).await;
+        let made = futures_util::future::join_all((0..MAX_WAITING_PER_USER + 6).map(|_| {
+            let mut admin = admin.clone();
+            async move { admin.post("/v1/quick-support", json!({})).await.status }
+        }))
+        .await;
+        let created = made.iter().filter(|status| **status != 409).count();
+        assert_eq!(
+            created as i64, MAX_WAITING_PER_USER,
+            "{} {made:?}",
+            app.name
+        );
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn a_technician_connects_to_the_guest_and_either_side_ends_it() {
     for app in apps().await {
         let server = app.serve().await;
