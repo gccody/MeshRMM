@@ -86,6 +86,9 @@ pub fn prepare() -> anyhow::Result<PathBuf> {
         .mode(0o700)
         .create(&directory)
         .with_context(|| format!("could not create {}", directory.display()))?;
+    if let Some(applications) = applications() {
+        remove_stale_entries(&applications);
+    }
     let downloaded = std::env::current_exe()?;
     if kwin_wayland() {
         let program = directory.join("meshrmm-support");
@@ -134,6 +137,33 @@ fn applications() -> Option<PathBuf> {
         None => Path::new(&std::env::var_os("HOME")?).join(".local/share"),
     };
     Some(data.join("applications"))
+}
+
+/// Removes the desktop files of support programs that were killed, or whose
+/// computer lost power, before they could: unlike their directories, which
+/// are in memory, they stay. One whose program is still there may be running.
+fn remove_stale_entries(applications: &Path) {
+    for entry in std::fs::read_dir(applications)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name();
+        let ours = name.to_str().is_some_and(|name| {
+            name.starts_with(super::DIRECTORY_PREFIX) && name.ends_with(".desktop")
+        });
+        if !ours {
+            continue;
+        }
+        let gone = std::fs::read_to_string(entry.path()).is_ok_and(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("Exec="))
+                .is_some_and(|program| !Path::new(program).exists())
+        });
+        if gone {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn desktop_file(program: &Path) -> String {
@@ -378,6 +408,28 @@ impl View for SupportView {
 mod tests {
     use super::super::screen;
     use super::*;
+
+    #[test]
+    fn only_desktop_files_of_programs_that_are_gone_are_removed() {
+        let folder = std::env::temp_dir().join(new_directory_name());
+        std::fs::create_dir(&folder).unwrap();
+        let running = folder.join("meshrmm-support");
+        std::fs::write(&running, "").unwrap();
+        let gone = folder.join("gone/meshrmm-support");
+        for (name, program) in [
+            ("meshrmm-support-1.desktop", &running),
+            ("meshrmm-support-2.desktop", &gone),
+            ("someones.desktop", &gone),
+        ] {
+            std::fs::write(folder.join(name), desktop_file(program)).unwrap();
+        }
+        remove_stale_entries(&folder);
+        let left = |name| folder.join(name).exists();
+        assert!(left("meshrmm-support-1.desktop"));
+        assert!(!left("meshrmm-support-2.desktop"));
+        assert!(left("someones.desktop"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn root_runs_only_the_program_that_was_approved() {
