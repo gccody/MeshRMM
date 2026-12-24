@@ -46,16 +46,17 @@ export const ENROLLMENT_MAGIC = "MESHRMM-BOOTSTRAP-V1";
 // The commands that install the Mac and Linux Agents from the server at
 // `origin`. The Agent reads the authorization as hexadecimal JSON, which needs
 // no quoting, and gets it in front of the script: every user of the computer
-// can read the arguments of its programs. Without `sudo`, for what already runs as root, such as Jamf's
-// scripts.
+// can read the arguments of its programs. A script that can't be downloaded
+// fails the command, which a deployment tool goes by. Without `sudo`, for what
+// already runs as root, such as Jamf's scripts.
 export function macInstallCommand(origin: string, bootstrap: AgentInstallerBootstrap, { sudo = true } = {}): string {
   const { base, authorization } = installArguments(origin, bootstrap);
-  return `{ echo AUTHORIZATION=${authorization}; curl -fsSL ${base}/install-agent-macos.sh; } | ${sudo ? "sudo " : ""}/bin/sh -s -- ${base}`;
+  return `{ echo AUTHORIZATION=${authorization}; curl -fsSL ${base}/install-agent-macos.sh || echo exit 1; } | ${sudo ? "sudo " : ""}/bin/sh -s -- ${base}`;
 }
 
 export function linuxInstallCommand(origin: string, bootstrap: AgentInstallerBootstrap, { sudo = true } = {}): string {
   const { base, authorization } = installArguments(origin, bootstrap);
-  return `{ echo AUTHORIZATION=${authorization}; curl -fsSL ${base}/install-agent-linux.sh; } | ${sudo ? "sudo " : ""}sh -s -- ${base}`;
+  return `{ echo AUTHORIZATION=${authorization}; curl -fsSL ${base}/install-agent-linux.sh || echo exit 1; } | ${sudo ? "sudo " : ""}sh -s -- ${base}`;
 }
 
 // The command line that installs a downloaded Windows installer unattended,

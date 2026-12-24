@@ -111,7 +111,7 @@ carrying the token instead of a one-time authorization, and runs as root
 without `sudo`, as a Jamf policy script or another MDM's script does:
 
 ```sh
-{ echo AUTHORIZATION=<authorization>; curl -fsSL https://rmm.example.com/install-agent-macos.sh; } | /bin/sh -s -- https://rmm.example.com
+{ echo AUTHORIZATION=<authorization>; curl -fsSL https://rmm.example.com/install-agent-macos.sh || echo exit 1; } | /bin/sh -s -- https://rmm.example.com
 ```
 
 Every Mac that runs it joins the token's company until the token expires, is

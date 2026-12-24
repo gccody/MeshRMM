@@ -195,7 +195,7 @@ test("a build that can't carry an enrollment is refused before one is authorized
 test("the Mac install command passes the enrollment as hex JSON", () => {
   const bootstrap = { server: "https://rmm.example.com", install_token: "ab".repeat(32), expires_at_unix_ms: 1 };
   const command = macInstallCommand("https://rmm.example.com/", bootstrap);
-  const match = command.match(/^\{ echo AUTHORIZATION=([0-9a-f]+); curl -fsSL https:\/\/rmm\.example\.com\/install-agent-macos\.sh; \} \| sudo \/bin\/sh -s -- https:\/\/rmm\.example\.com$/);
+  const match = command.match(/^\{ echo AUTHORIZATION=([0-9a-f]+); curl -fsSL https:\/\/rmm\.example\.com\/install-agent-macos\.sh \|\| echo exit 1; \} \| sudo \/bin\/sh -s -- https:\/\/rmm\.example\.com$/);
   assert.ok(match, command);
   assert.deepEqual(JSON.parse(Buffer.from(match[1], "hex").toString("utf8")), bootstrap);
 });
@@ -203,7 +203,7 @@ test("the Mac install command passes the enrollment as hex JSON", () => {
 test("the Linux install command passes the same enrollment to the Linux script", () => {
   const bootstrap = { server: "https://rmm.example.com", install_token: "ab".repeat(32), expires_at_unix_ms: 1 };
   const command = linuxInstallCommand("https://rmm.example.com/", bootstrap);
-  const match = command.match(/^\{ echo AUTHORIZATION=([0-9a-f]+); curl -fsSL https:\/\/rmm\.example\.com\/install-agent-linux\.sh; \} \| sudo sh -s -- https:\/\/rmm\.example\.com$/);
+  const match = command.match(/^\{ echo AUTHORIZATION=([0-9a-f]+); curl -fsSL https:\/\/rmm\.example\.com\/install-agent-linux\.sh \|\| echo exit 1; \} \| sudo sh -s -- https:\/\/rmm\.example\.com$/);
   assert.ok(match, command);
   assert.deepEqual(JSON.parse(Buffer.from(match[1], "hex").toString("utf8")), bootstrap);
   assert.ok(macInstallCommand("https://rmm.example.com", bootstrap).includes(`=${match[1]};`));
