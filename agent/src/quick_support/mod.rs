@@ -116,10 +116,16 @@ pub enum Verdict {
 /// the computer, and only the person answers the program's questions.
 pub fn verdict(message: SessionMessage) -> Verdict {
     if active() {
-        judge(message, QUESTION_OPEN.load(Ordering::SeqCst))
+        judge(message, question_open())
     } else {
         Verdict::Act(message)
     }
+}
+
+/// Whether the person is deciding something the program asked. Files that
+/// arrive then are not dropped or pasted: that clicks and presses keys too.
+pub fn question_open() -> bool {
+    active() && QUESTION_OPEN.load(Ordering::SeqCst)
 }
 
 fn judge(message: SessionMessage, question_open: bool) -> Verdict {
@@ -141,7 +147,9 @@ fn judge(message: SessionMessage, question_open: bool) -> Verdict {
         SessionMessage::SelectDisplay { display_id } if display_id == BACKGROUND_DISPLAY_ID => {
             Verdict::Refuse("A support session has no background desktop")
         }
-        SessionMessage::SetSessionCloseAction { .. } => Verdict::Ignore,
+        // The clipboard is the person's own, and so is what they copied.
+        SessionMessage::SetSessionCloseAction { .. }
+        | SessionMessage::SetClearClipboardOnClose { .. } => Verdict::Ignore,
         // Windows and macOS keep this setting; a crash would leave it.
         SessionMessage::SetWallpaperHidden { .. } => Verdict::Ignore,
         // Releases still pass, so nothing stays pressed, but without moving
@@ -652,10 +660,12 @@ mod tests {
         ] {
             assert!(matches!(judge(message, false), Verdict::Refuse(_)));
         }
-        assert_eq!(
-            judge(SessionMessage::SetWallpaperHidden { hidden: true }, false),
-            Verdict::Ignore
-        );
+        for message in [
+            SessionMessage::SetWallpaperHidden { hidden: true },
+            SessionMessage::SetClearClipboardOnClose { enabled: true },
+        ] {
+            assert_eq!(judge(message, false), Verdict::Ignore);
+        }
         assert_eq!(
             judge(SessionMessage::SendSecureAttention, false),
             Verdict::Act(SessionMessage::SendSecureAttention)

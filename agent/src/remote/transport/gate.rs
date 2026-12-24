@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use meshrmm_protocol::{
-    Direction, Display, FileMessage, SessionCapability, SessionGrant, SessionMessage,
+    Direction, Display, FileDestination, FileMessage, SessionCapability, SessionGrant,
+    SessionMessage,
 };
 use tokio::sync::mpsc;
 
@@ -91,8 +92,11 @@ impl Offer {
 /// Refusals waiting for the viewer. One that asks for more at once is not
 /// answered for the rest.
 const MAX_ANSWERS: usize = 16;
-/// Refused transfers of the device whose later messages are dropped too.
+/// Refused transfers, of each side, whose later messages are dropped too.
 const MAX_REFUSED_TRANSFERS: usize = 16;
+/// Why files aren't dropped or pasted while a support session's program asks
+/// the person something. Both click or press keys on the computer.
+const QUESTION_OPEN: &str = "Files can't be dropped or pasted while the support program asks the person something. Try again once they have answered.";
 
 /// What to do with a file message of the device's.
 #[derive(Debug, PartialEq, Eq)]
@@ -108,25 +112,36 @@ pub(super) enum Outgoing {
 /// refused ones so that neither end waits for them.
 pub(super) struct FileRefusals {
     gate: Gate,
+    /// Whether a support session's person is deciding something.
+    question_open: fn() -> bool,
     answers: VecDeque<FileMessage>,
     refused: VecDeque<u64>,
+    /// The viewer's transfer under way, if its files are only stored: it does
+    /// nothing to the screen. The file helper receives one at a time.
+    stored: Option<u64>,
+    /// The viewer's transfers refused because of a question.
+    held_back: VecDeque<u64>,
 }
 
 impl FileRefusals {
-    pub(super) fn new(gate: Gate) -> Self {
+    pub(super) fn new(gate: Gate, question_open: fn() -> bool) -> Self {
         Self {
             gate,
+            question_open,
             answers: VecDeque::new(),
             refused: VecDeque::new(),
+            stored: None,
+            held_back: VecDeque::new(),
         }
     }
 
     /// The viewer's message, if it is granted. A refused transfer or request
     /// for files is answered with an error; the rest of a refused transfer
-    /// is dropped.
+    /// is dropped. One that ends only now that a question is open gives the
+    /// file helper an error in its place, which discards it there.
     pub(super) fn incoming(&mut self, message: FileMessage) -> Option<FileMessage> {
         let Err(missing) = self.gate.grant.check(message.needs(Direction::ToDevice)) else {
-            return Some(message);
+            return self.unless_question(message);
         };
         let id = match message {
             FileMessage::Begin { id, .. } => id,
@@ -138,10 +153,63 @@ impl FileRefusals {
             ?missing,
             "refused a file transfer the session does not grant"
         );
-        if self.answers.len() < MAX_ANSWERS {
-            self.answers.push_back(refusal(id, missing));
-        }
+        self.refuse(id, missing.denied());
         None
+    }
+
+    /// The viewer's granted message, unless it would click or press keys
+    /// while the person decides something.
+    fn unless_question(&mut self, message: FileMessage) -> Option<FileMessage> {
+        match &message {
+            FileMessage::Begin { id, destination } => {
+                let stores = match destination {
+                    FileDestination::Documents | FileDestination::Clipboard => true,
+                    FileDestination::ClipboardPaste { .. } | FileDestination::Drop { .. } => false,
+                };
+                if !stores && (self.question_open)() {
+                    self.hold_back(*id);
+                    return None;
+                }
+                self.stored = stores.then_some(*id);
+                self.held_back.retain(|held_back| held_back != id);
+            }
+            FileMessage::Entry { id, .. }
+            | FileMessage::Chunk { id, .. }
+            | FileMessage::EndEntry { id, .. }
+            | FileMessage::Totals { id, .. }
+            | FileMessage::Finish { id }
+                if self.held_back.contains(id) =>
+            {
+                return None;
+            }
+            FileMessage::Finish { id } if self.stored != Some(*id) && (self.question_open)() => {
+                self.hold_back(*id);
+                return Some(FileMessage::Error {
+                    id: *id,
+                    reason: QUESTION_OPEN.into(),
+                });
+            }
+            _ => {}
+        }
+        Some(message)
+    }
+
+    fn hold_back(&mut self, id: u64) {
+        tracing::info!(
+            id,
+            "refused files dropped or pasted while a question is open"
+        );
+        if self.held_back.len() == MAX_REFUSED_TRANSFERS {
+            self.held_back.pop_front();
+        }
+        self.held_back.push_back(id);
+        self.refuse(id, QUESTION_OPEN);
+    }
+
+    fn refuse(&mut self, id: u64, reason: &str) {
+        if self.answers.len() < MAX_ANSWERS {
+            self.answers.push_back(refusal(id, reason));
+        }
     }
 
     pub(super) fn waiting(&self) -> bool {
@@ -167,7 +235,7 @@ impl FileRefusals {
                     self.refused.pop_front();
                 }
                 self.refused.push_back(*id);
-                Outgoing::Refuse(refusal(*id, missing))
+                Outgoing::Refuse(refusal(*id, missing.denied()))
             }
             (_, Err(_)) => Outgoing::Drop,
             // The device's own report that a refused transfer ended.
@@ -177,18 +245,16 @@ impl FileRefusals {
     }
 }
 
-fn refusal(id: u64, missing: SessionCapability) -> FileMessage {
+fn refusal(id: u64, reason: &str) -> FileMessage {
     FileMessage::Error {
         id,
-        reason: missing.denied().into(),
+        reason: reason.into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use meshrmm_protocol::{
-        BACKGROUND_DISPLAY_ID, ClipboardContent, DesktopSession, FileDestination, RemoteInput,
-    };
+    use meshrmm_protocol::{BACKGROUND_DISPLAY_ID, ClipboardContent, DesktopSession, RemoteInput};
 
     use super::*;
 
@@ -318,7 +384,7 @@ mod tests {
             files_to_device: true,
             ..SessionGrant::default()
         };
-        let mut files = FileRefusals::new(Gate::for_test(to_device));
+        let mut files = FileRefusals::new(Gate::for_test(to_device), || false);
         let upload = begin(1, FileDestination::Documents);
         assert_eq!(files.incoming(upload.clone()), Some(upload));
         assert!(!files.waiting());
@@ -350,7 +416,7 @@ mod tests {
             files_from_device: true,
             ..SessionGrant::default()
         };
-        let mut files = FileRefusals::new(Gate::for_test(from_device));
+        let mut files = FileRefusals::new(Gate::for_test(from_device), || false);
         assert_eq!(files.incoming(begin(2, FileDestination::Documents)), None);
         assert_eq!(
             error_of(files.answer()),
@@ -367,8 +433,65 @@ mod tests {
     }
 
     #[test]
+    fn files_are_not_dropped_or_pasted_while_a_question_is_open() {
+        thread_local! {
+            static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        let everything = SessionGrant {
+            control: true,
+            clipboard_to_device: true,
+            files_to_device: true,
+            ..SessionGrant::default()
+        };
+        let mut files = FileRefusals::new(Gate::for_test(everything), || ASKING.get());
+        let display_id = meshrmm_protocol::DisplayId(1);
+        let acting = [
+            FileDestination::Drop {
+                display_id,
+                x: 1,
+                y: 1,
+            },
+            FileDestination::ClipboardPaste { display_id },
+        ];
+        let finish = |id| FileMessage::Finish { id };
+        for (id, destination) in (1..).zip(acting) {
+            // Asked for during the question.
+            ASKING.set(true);
+            assert_eq!(files.incoming(begin(id, destination.clone())), None);
+            assert_eq!(error_of(files.answer()), (id, QUESTION_OPEN.into()));
+            ASKING.set(false);
+            assert_eq!(files.incoming(finish(id)), None, "it was refused");
+
+            // Arrived when the question came up: the helper discards it.
+            let id = id + 10;
+            assert!(files.incoming(begin(id, destination.clone())).is_some());
+            ASKING.set(true);
+            assert_eq!(
+                error_of(files.incoming(finish(id))),
+                (id, QUESTION_OPEN.into())
+            );
+            assert_eq!(error_of(files.answer()), (id, QUESTION_OPEN.into()));
+            assert_eq!(files.incoming(finish(id)), None);
+
+            ASKING.set(false);
+            let id = id + 10;
+            assert!(files.incoming(begin(id, destination)).is_some());
+            assert_eq!(files.incoming(finish(id)), Some(finish(id)));
+        }
+        // Files that are only stored don't answer for the person.
+        ASKING.set(true);
+        for (id, destination) in
+            (31..).zip([FileDestination::Documents, FileDestination::Clipboard])
+        {
+            assert!(files.incoming(begin(id, destination)).is_some());
+            assert_eq!(files.incoming(finish(id)), Some(finish(id)));
+        }
+        assert!(!files.waiting());
+    }
+
+    #[test]
     fn a_viewer_that_keeps_asking_gets_a_bounded_number_of_answers() {
-        let mut files = FileRefusals::new(Gate::for_test(SessionGrant::default()));
+        let mut files = FileRefusals::new(Gate::for_test(SessionGrant::default()), || false);
         for id in 0..1000 {
             assert_eq!(files.incoming(begin(id, FileDestination::Documents)), None);
         }

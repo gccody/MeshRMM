@@ -64,11 +64,12 @@ devices. The Agent enforces this in the program itself:
 | Background desktop, blacking out the screens, blocking the person's input | Refused: the person must see what happens |
 | Restarting | Refused: it would end the session |
 | Stored credentials and credential autofill, the toolbox, terminals, file browser, scripts, updates, jobs | Not available: they are for devices, and the viewers leave them out |
-| Virtual display | Refused: it installs a driver |
-| Hiding the wallpaper, and what happens to the computer when the session ends | Ignored |
+| Virtual display | On Windows installing its driver is refused; one that is installed already can be used. A Mac or Linux computer without a screen shows a virtual one, which needs no driver |
+| Hiding the wallpaper, and what happens to the computer and its clipboard when the session ends | Ignored |
 
 While the program asks the person something, the technician's mouse and
-keyboard do nothing, so they can't answer for them.
+keyboard do nothing, and files they drop or paste are refused, so they can't
+answer for them.
 
 ### Administrator access
 
