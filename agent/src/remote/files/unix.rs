@@ -513,7 +513,10 @@ pub(super) fn copy_tree(
     made: &mut Option<Copied>,
 ) -> Result<(), FileError> {
     let mut top = Vec::new();
+    let failed = |error: io::Error| io_error(&error, target.path());
+    let disk = Disk::holding(target.dir()).map_err(failed)?;
     let copied = copy_entry(
+        &disk,
         target.adopts(),
         source.dir(),
         source.name(),
@@ -524,22 +527,83 @@ pub(super) fn copy_tree(
         deadline,
         &mut top,
     )
-    // The new entry itself, in the folder that was there before.
-    .and_then(|()| sync_folder(target.dir()).map_err(|error| io_error(&error, target.path())));
+    .and_then(|()| disk.finish().map_err(failed));
     *made = top.pop().map(|(_, copied)| copied);
     copied
 }
 
-/// Writes the entries of the open folder `dir` to the disk. A file system
-/// that can't sync a folder keeps them as it does.
-fn sync_folder(dir: BorrowedFd) -> io::Result<()> {
-    // Opened anew: `dir` may be open only to reach what is in it, and a
-    // folder one may not list can't be synced either.
-    match open_dir_at(dir, OsStr::new(".")) {
-        Ok(folder) => sync(&fs::File::from(folder)),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
-        Err(error) => Err(error),
+/// Writes a copy to the disk. Waiting for each file in turn would take a
+/// folder of small files many times as long as copying them, so the volume
+/// writes them together at the end where it can.
+struct Disk {
+    /// The folder the copy goes in, unless one may not list it.
+    folder: Option<fs::File>,
+    /// Whether the volume writes everything when asked through that folder.
+    together: bool,
+}
+
+impl Disk {
+    /// For a copy into the open folder `dir`. It is opened before the copy
+    /// begins, so what fails to be written from then on is reported.
+    fn holding(dir: BorrowedFd) -> io::Result<Self> {
+        // Opened anew: `dir` may be open only to reach what is in it, and a
+        // folder one may not list can't be synced.
+        let folder = match open_dir_at(dir, OsStr::new(".")) {
+            Ok(folder) => Some(fs::File::from(folder)),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            together: folder.as_ref().is_some_and(writes_together),
+            folder,
+        })
     }
+
+    /// Writes `entry`, a new file or folder that is whole.
+    fn add(&self, entry: &fs::File) -> io::Result<()> {
+        if !self.together {
+            return sync(entry);
+        }
+        // To the drive, which `finish` has write what it holds in its cache.
+        #[cfg(target_os = "macos")]
+        // SAFETY: fsync takes any open descriptor.
+        if unsafe { libc::fsync(entry.as_raw_fd()) } != 0 {
+            return sync(entry);
+        }
+        Ok(())
+    }
+
+    /// Returns once everything added is on the disk.
+    fn finish(&self) -> io::Result<()> {
+        let Some(folder) = &self.folder else {
+            return Ok(());
+        };
+        #[cfg(target_os = "linux")]
+        // SAFETY: syncfs takes any open descriptor.
+        if self.together && unsafe { libc::syncfs(folder.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // On macOS this has the drive write everything it holds.
+        sync(folder)
+    }
+}
+
+/// Whether the volume `folder` is on writes everything at once when asked. A
+/// FUSE one isn't told by Linux.
+#[cfg(target_os = "linux")]
+fn writes_together(folder: &fs::File) -> bool {
+    let mut stats = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: fstatfs fills `stats` for a valid descriptor.
+    if unsafe { libc::fstatfs(folder.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: fstatfs filled it in.
+    unsafe { stats.assume_init() }.f_type != libc::FUSE_SUPER_MAGIC
+}
+
+#[cfg(target_os = "macos")]
+fn writes_together(_: &fs::File) -> bool {
+    true
 }
 
 /// Writes `file` to the disk, so a copy that a full, failing or unplugged
@@ -580,6 +644,7 @@ fn sync(file: &fs::File) -> io::Result<()> {
 // casts are needed on one and a no-op on the other.
 #[allow(clippy::too_many_arguments, clippy::unnecessary_cast)]
 fn copy_entry(
+    disk: &Disk,
     adopt: bool,
     source_parent: BorrowedFd,
     source_name: &OsStr,
@@ -622,6 +687,7 @@ fn copy_entry(
         // copied, and stays with the original.
         for name in read_dir_names(source_dir.as_fd()).map_err(|error| io_error(&error, source))? {
             copy_entry(
+                disk,
                 adopt,
                 source_dir.as_fd(),
                 &name,
@@ -633,7 +699,9 @@ fn copy_entry(
                 entries,
             )?;
         }
-        return sync(&fs::File::from(target_dir)).map_err(|error| io_error(&error, target));
+        return disk
+            .add(&fs::File::from(target_dir))
+            .map_err(|error| io_error(&error, target));
     }
     if kind == (libc::S_IFREG as u32) {
         let source_file = open_no_follow(source_parent, source_name)
@@ -672,7 +740,9 @@ fn copy_entry(
         if adopt {
             adopt_owner(target_parent, target_file.as_fd());
         }
-        return sync(&target_file).map_err(|error| io_error(&error, target));
+        return disk
+            .add(&target_file)
+            .map_err(|error| io_error(&error, target));
     }
     Err(FileError::new(
         FileErrorCode::Failed,

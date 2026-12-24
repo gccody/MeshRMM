@@ -69,6 +69,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
+    "Win32_System_SystemServices",
     "Win32_System_Ioctl",
     "Win32_System_ProcessStatus",
     "Win32_System_Services",
@@ -117,6 +118,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
+    "Wdk_Storage_FileSystem",
     "Wdk_System_Threading",
 ] }
 

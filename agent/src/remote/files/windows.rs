@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use meshrmm_protocol::{
     FileError, FileErrorCode, FilePlace, FilePlaceKind, FileRoot, FileRootKind, RunAs,
 };
+use windows::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
 use windows::Win32::Foundation::{FILETIME, HANDLE, SYSTEMTIME};
 use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
 use windows::Win32::Storage::FileSystem::{
@@ -25,7 +26,9 @@ use windows::Win32::Storage::FileSystem::{
     INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, SetFileAttributesW,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::SystemServices::FLUSH_FLAGS_NO_SYNC;
 use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Profile, KNOWN_FOLDER_FLAG,
@@ -309,8 +312,9 @@ impl Stamp {
 /// with `FILE_FLAG_OPEN_REPARSE_POINT` and refused if it turns out to be a
 /// reparse point, and each new file is created with `CREATE_NEW` so a planted
 /// link can't be followed or an existing file overwritten. Stops at the
-/// deadline, before an entry or a piece of a file. `made` holds what it made,
-/// however it ends.
+/// deadline, before an entry or a piece of a file. Every file copied is on
+/// the disk once this succeeds, so the original can go. `made` holds what it
+/// made, however it ends.
 pub(super) fn copy_tree(
     _account: &Account,
     source: &Path,
@@ -319,17 +323,48 @@ pub(super) fn copy_tree(
     made: &mut Option<Copied>,
 ) -> Result<(), FileError> {
     let mut top = Vec::new();
-    let copied = copy_entry(source, target, deadline, &mut top);
+    let mut last = None;
+    let copied =
+        copy_entry(source, target, deadline, &mut last, &mut top).and_then(|()| match last {
+            // Has the drive write what it holds, the other files included.
+            Some(last) => last.sync_all().map_err(|error| io_error(&error, target)),
+            None => Ok(()),
+        });
     *made = top.pop().map(|(_, copied)| copied);
     copied
 }
 
+/// Writes `file` to its drive, which may still hold it in its cache. Waiting
+/// for the drive after each file would take a folder of small files many
+/// times as long as copying them.
+fn write_out(file: &fs::File) -> io::Result<()> {
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open, there are no parameters, and `status` is a
+    // valid out-parameter.
+    let written = unsafe {
+        NtFlushBuffersFileEx(
+            HANDLE(file.as_raw_handle() as _),
+            FLUSH_FLAGS_NO_SYNC,
+            std::ptr::null(),
+            0,
+            &mut status,
+        )
+    };
+    // Not every file system knows the difference.
+    if written.is_err() {
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
 /// Copies one entry, adding what it makes to `made` as soon as it exists,
-/// with what the original was when it read it.
+/// with what the original was when it read it. `last` is the last file
+/// written.
 fn copy_entry(
     source: &Path,
     target: &Path,
     deadline: &Deadline,
+    last: &mut Option<fs::File>,
     made: &mut Vec<(OsString, Copied)>,
 ) -> Result<(), FileError> {
     if deadline.passed() {
@@ -377,7 +412,13 @@ fn copy_entry(
             if is_reparse(&again_info) || identity(&again_info) != source_id {
                 return Err(changed(source));
             }
-            copy_entry(&source.join(&name), &target.join(&name), deadline, entries)?;
+            copy_entry(
+                &source.join(&name),
+                &target.join(&name),
+                deadline,
+                last,
+                entries,
+            )?;
         }
         return Ok(());
     }
@@ -424,6 +465,8 @@ fn copy_entry(
         if let Ok(modified) = metadata.modified() {
             let _ = target_file.set_modified(modified);
         }
+        write_out(&target_file).map_err(|error| io_error(&error, target))?;
+        *last = Some(target_file);
         return Ok(());
     }
     Err(FileError::new(

@@ -95,13 +95,13 @@ With `files.manage`:
   Nothing is replaced: an entry whose name is taken in the destination stays
   where it is, and the dialog lists it with the reason. A move to another
   volume copies, then deletes the original once the copy is whole (a copy
-  that fails is removed and the original kept). On macOS and Linux the copy
-  is also written out to the disk first, so a power cut right after can't
-  lose both. It deletes only what it copied, each entry while it is still as
-  the copy read it: a file that comes or changes while the move runs stays
-  in the original folder, with the folders it is in, and the move fails as
-  `changed`, naming it. Links are moved as links, never followed; on Windows
-  a link can't move to another drive.
+  that fails is removed and the original kept) and
+  written out to the disk, so a power cut right after can't lose both. It deletes only what
+  it copied, each entry while it is still as the copy read it: a file that
+  comes or changes while the move runs stays in the original folder, with the
+  folders it is in, and the move fails as `changed`, naming it. Links are
+  moved as links, never followed; on Windows a link can't move to another
+  drive.
 - **Delete**, after a confirmation that names what goes. As the signed-in
   user the default is the user's Recycle Bin or Trash, where they can find
   it (see [platform parity](platform-parity.md#file-browser) for each
