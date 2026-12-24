@@ -4,7 +4,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::{CACHE_BATCH_AGE, STALE_PARTIAL_AGE, TRANSFER_FOLDER, native};
+use crate::{CACHE_BATCH_AGE, PARTIAL_FOLDER, STALE_PARTIAL_AGE, TRANSFER_FOLDER, native};
 
 /// Removes what earlier sessions left behind: interrupted transfers in both
 /// transfer folders and clipboard/drop copies no app can still be reading.
@@ -13,21 +13,31 @@ pub(super) fn sweep_transfer_folders() {
         sweep_partials(&documents.join(TRANSFER_FOLDER), SystemTime::now());
     }
     if let Ok(cache) = crate::cache() {
-        let keep = native::clipboard_files().unwrap_or_default();
-        sweep_cache(&cache.join(TRANSFER_FOLDER), &keep);
+        let keep = native::clipboard_files().ok();
+        sweep_cache(&cache.join(TRANSFER_FOLDER), keep.as_deref());
     }
 }
 
-/// `keep` lists the files on the clipboard, whose batches stay.
-pub(super) fn sweep_cache(base: &Path, keep: &[PathBuf]) {
+/// `keep` lists the files on the clipboard, whose batches stay. It is `None`
+/// when the clipboard could not be read (another app may have it open): any
+/// batch could then be the one on it, so all of them stay until a later sweep.
+pub(super) fn sweep_cache(base: &Path, keep: Option<&[PathBuf]>) {
     sweep_partials(base, SystemTime::now());
-    sweep_batches(base, keep, SystemTime::now());
+    if let Some(keep) = keep {
+        sweep_batches(base, keep, SystemTime::now());
+    }
 }
 
-/// Deletes `.partial-*` folders nothing has written to for [`STALE_PARTIAL_AGE`].
-/// Another viewer may be receiving into the same folder, so recent ones stay.
+/// Deletes the interrupted transfers in [`PARTIAL_FOLDER`] nothing has written
+/// to for [`STALE_PARTIAL_AGE`]. Another viewer may be receiving into the same
+/// folder, so recent ones stay.
 pub(super) fn sweep_partials(base: &Path, now: SystemTime) {
-    sweep(base, ".partial-", STALE_PARTIAL_AGE, &[], now);
+    let partial = base.join(PARTIAL_FOLDER);
+    if fs::symlink_metadata(&partial).is_ok_and(|found| found.is_dir()) {
+        sweep(&partial, "", STALE_PARTIAL_AGE, &[], now);
+        // Fails while a transfer is still in it.
+        let _ = fs::remove_dir(&partial);
+    }
 }
 
 /// Deletes finished clipboard/drop batches older than [`CACHE_BATCH_AGE`]

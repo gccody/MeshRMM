@@ -77,6 +77,10 @@ fn display_point(display: &meshrmm_protocol::Display, x: u16, y: u16) -> (f64, f
 
 /// Folder, under Documents or the cache, that receives transferred files.
 pub const TRANSFER_FOLDER: &str = "MeshRMM Transferred Files";
+/// Folder, inside [`TRANSFER_FOLDER`], that holds transfers until they are
+/// complete. A folder of its own, which no received file is ever named, keeps
+/// the sweep of interrupted transfers from taking what the user received.
+const PARTIAL_FOLDER: &str = ".partial";
 /// The name of this process's own cache folder, instead of the shared one.
 static OWN_CACHE: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
 
@@ -119,7 +123,7 @@ const SEND_WINDOW: usize = 16;
 /// Commands a worker queues: a window of the peer's transfer, the
 /// acknowledgements for its own, and local requests.
 pub const COMMAND_QUEUE: usize = 64;
-/// Interrupted transfers leave `.partial-*` folders; untouched ones are removed.
+/// Interrupted transfers stay in [`PARTIAL_FOLDER`]; untouched ones are removed.
 const STALE_PARTIAL_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Clipboard and drop copies live in the cache while an app may still read them.
 const CACHE_BATCH_AGE: Duration = Duration::from_secs(60 * 60);
