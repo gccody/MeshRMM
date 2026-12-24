@@ -24,7 +24,7 @@
 //! offline devices, but is skipped, and says why, while those jobs still
 //! have online devices queued, so a policy can't pile up jobs faster than
 //! the dispatcher starts them.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use meshrmm_protocol_types::{
     MAX_APPROVAL_DAYS, MAX_REBOOT_DELAY_MINUTES, ParameterValues, RebootBehavior, RestartPostpone,
@@ -45,9 +45,9 @@ use crate::{
     db::{
         self, Executor, Transaction,
         tables::{
-            AutomationPolicies, AutomationPolicyChannels, AutomationPolicyCompanies,
-            AutomationPolicyDevices, AutomationPolicyTags, JobDevices, Jobs, NotificationChannels,
-            ToolboxScripts, Users,
+            AutomationEnrollments, AutomationPolicies, AutomationPolicyChannels,
+            AutomationPolicyCompanies, AutomationPolicyDevices, AutomationPolicyTags, JobDevices,
+            Jobs, NotificationChannels, ToolboxScripts, Users,
         },
     },
     http::{ApiError, AppState},
@@ -1642,49 +1642,92 @@ enum OnProblem {
     Refuse,
 }
 
-/// A firing's claim on its due time: the policy's next run moves on, as long
-/// as it is still enabled, due then and not saved since planning.
-struct Claim<'a> {
-    policy: &'a Policy,
-    due_at: i64,
-    next: Option<i64>,
+/// What a policy's own run takes, once, in the transaction that starts its
+/// job: a run that finds it taken starts nothing.
+enum Claim<'a> {
+    /// A firing's due time: the policy's next run moves on, as long as it
+    /// is still enabled, due then and not saved since planning.
+    Due {
+        policy: &'a Policy,
+        due_at: i64,
+        next: Option<i64>,
+    },
+    /// A new device's wait for the policy, which ends.
+    Enrollment {
+        policy_id: &'a str,
+        device_id: &'a str,
+    },
+}
+
+/// The policy, while a claim on its due time holds.
+fn due_policy(policy: &Policy, due_at: i64) -> sea_query::Condition {
+    sea_query::Cond::all()
+        .add(Expr::col(AutomationPolicies::Id).eq(policy.id.as_str()))
+        .add(Expr::col(AutomationPolicies::NextRunAt).eq(due_at))
+        .add(Expr::col(AutomationPolicies::Enabled).eq(true))
+        .add(Expr::col(AutomationPolicies::UpdatedAt).eq(policy.updated_at))
+}
+
+/// The device's wait for the enrollment policy.
+fn awaited_policy(policy_id: &str, device_id: &str) -> sea_query::Condition {
+    sea_query::Cond::all()
+        .add(Expr::col(AutomationEnrollments::DeviceId).eq(device_id))
+        .add(Expr::col(AutomationEnrollments::PolicyId).eq(policy_id))
 }
 
 impl Claim<'_> {
-    /// The policy, while the claim holds.
-    fn policy_row(&self) -> sea_query::Condition {
-        sea_query::Cond::all()
-            .add(Expr::col(AutomationPolicies::Id).eq(self.policy.id.as_str()))
-            .add(Expr::col(AutomationPolicies::NextRunAt).eq(self.due_at))
-            .add(Expr::col(AutomationPolicies::Enabled).eq(true))
-            .add(Expr::col(AutomationPolicies::UpdatedAt).eq(self.policy.updated_at))
-    }
-
     /// Takes the claim. Returns whether it held.
     async fn take(&self, executor: &mut impl Executor) -> db::Result<bool> {
-        let claimed = executor
-            .execute(
-                &Query::update()
-                    .table(AutomationPolicies::Table)
-                    .value(AutomationPolicies::NextRunAt, self.next)
-                    .cond_where(self.policy_row())
-                    .to_owned(),
-            )
-            .await?;
+        let claimed = match self {
+            Self::Due {
+                policy,
+                due_at,
+                next,
+            } => {
+                executor
+                    .execute(
+                        &Query::update()
+                            .table(AutomationPolicies::Table)
+                            .value(AutomationPolicies::NextRunAt, *next)
+                            .cond_where(due_policy(policy, *due_at))
+                            .to_owned(),
+                    )
+                    .await?
+            }
+            Self::Enrollment {
+                policy_id,
+                device_id,
+            } => {
+                executor
+                    .execute(
+                        &Query::delete()
+                            .from_table(AutomationEnrollments::Table)
+                            .cond_where(awaited_policy(policy_id, device_id))
+                            .to_owned(),
+                    )
+                    .await?
+            }
+        };
         Ok(claimed == 1)
     }
 
     /// Whether it would hold now, without taking it.
     async fn holds(&self, executor: &mut impl Executor) -> db::Result<bool> {
-        let row: Option<(String,)> = executor
-            .fetch_optional(
-                &Query::select()
-                    .column(AutomationPolicies::Id)
-                    .from(AutomationPolicies::Table)
-                    .cond_where(self.policy_row())
-                    .to_owned(),
-            )
-            .await?;
+        let mut select = Query::select();
+        match self {
+            Self::Due { policy, due_at, .. } => select
+                .column(AutomationPolicies::Id)
+                .from(AutomationPolicies::Table)
+                .cond_where(due_policy(policy, *due_at)),
+            Self::Enrollment {
+                policy_id,
+                device_id,
+            } => select
+                .column(AutomationEnrollments::PolicyId)
+                .from(AutomationEnrollments::Table)
+                .cond_where(awaited_policy(policy_id, device_id)),
+        };
+        let row: Option<(String,)> = executor.fetch_optional(&select).await?;
         Ok(row.is_some())
     }
 }
@@ -1727,8 +1770,8 @@ async fn supersede_waits(
 /// jobs if `supersede`, and noting it as the policy's last run. A job on
 /// many devices is stored with `transaction`, marked as being created, and
 /// its devices are written in transactions of their own before another
-/// ends its creation ([`jobs::Draft::write_devices`]). The firing's
-/// `claim`, if any, is taken in the transaction that ends the job's
+/// ends its creation ([`jobs::Draft::write_devices`]). The run's `claim`,
+/// if any, is taken in the transaction that ends the job's
 /// creation, with the waits the job replaces, so a job starts only with its
 /// claim: if another pass took it first, or the policy was saved, turned
 /// off or deleted meanwhile, the job is removed and this returns `None`.
@@ -2013,7 +2056,7 @@ pub async fn write_firing(state: &AppState, firing: &Firing) -> anyhow::Result<F
     } = firing;
     let (due_at, now) = (*due_at, *now);
     let anchor = policy.interval_anchor_at.unwrap_or(due_at);
-    let claim = Claim {
+    let claim = Claim::Due {
         policy,
         due_at,
         next: policy
@@ -2189,7 +2232,7 @@ pub async fn run_now(
     {
         Some(Ok(job_id)) => Ok(job_id),
         Some(Err(problem)) => Err(cannot_run(&problem)),
-        // Only a firing has a claim to lose.
+        // Only a policy's own run has a claim to lose.
         None => Err(ApiError::internal()),
     }
 }
@@ -2315,56 +2358,146 @@ pub async fn run_maintenance_now(
     })
 }
 
-/// Starts the enabled enrollment policies that cover a newly enrolled device
-/// on it. Returns how many started.
-pub async fn device_enrolled(state: &AppState, device_id: &str, now: i64) -> anyhow::Result<usize> {
-    let mut database = &state.database;
-    let Some(device) = crate::targets::device(&mut database, device_id).await? else {
-        return Ok(0);
+impl Policy {
+    /// Whether it runs on `device` when that enrolls.
+    fn runs_on_new(&self, device: &crate::targets::Device) -> bool {
+        self.enabled
+            && (self.trigger == Trigger::Enroll || self.action.installs_applications())
+            && self.target.covers(device)
+    }
+}
+
+/// Notes the policies that are to run on a device that is enrolling, as
+/// part of the transaction that adds it: whatever happens to the server
+/// next, [`start_enrollments`] runs each on it once.
+pub async fn device_enrolling(
+    executor: &mut impl Executor,
+    device_id: &str,
+    now: i64,
+) -> db::Result<()> {
+    let Some(device) = crate::targets::device(executor, device_id).await? else {
+        return Ok(());
     };
+    let policies = load(executor, None).await?;
+    let mut insert = Query::insert();
+    insert.into_table(AutomationEnrollments::Table).columns([
+        AutomationEnrollments::DeviceId,
+        AutomationEnrollments::PolicyId,
+        AutomationEnrollments::EnrolledAt,
+    ]);
+    let mut any = false;
+    for policy in policies.iter().filter(|policy| policy.runs_on_new(&device)) {
+        insert.values_panic([device_id.into(), policy.id.as_str().into(), now.into()]);
+        any = true;
+    }
+    if any {
+        executor.execute(&insert).await?;
+    }
+    Ok(())
+}
+
+/// Starts the policies that new devices have yet to run, on `only` or on
+/// every such device: a server that stopped, or a database that failed, as
+/// one enrolled left them. One that fails is logged and stays for the next
+/// full pass, while the others go on. Returns the devices with a job
+/// started.
+pub async fn start_enrollments(
+    state: &AppState,
+    only: Option<&str>,
+    now: i64,
+) -> anyhow::Result<HashSet<String>> {
+    let mut database = &state.database;
+    let waiting: Vec<(String, String)> = database
+        .fetch_all(
+            &Query::select()
+                .columns([
+                    AutomationEnrollments::DeviceId,
+                    AutomationEnrollments::PolicyId,
+                ])
+                .from(AutomationEnrollments::Table)
+                .and_where_option(only.map(|id| Expr::col(AutomationEnrollments::DeviceId).eq(id)))
+                .order_by(AutomationEnrollments::EnrolledAt, Order::Asc)
+                .order_by(AutomationEnrollments::DeviceId, Order::Asc)
+                .to_owned(),
+        )
+        .await?;
+    let mut started = HashSet::new();
+    if waiting.is_empty() {
+        return Ok(started);
+    }
     let policies = load(&mut database, None).await?;
-    let mut started = 0;
-    for policy in policies.iter().filter(|policy| {
-        policy.enabled
-            && (policy.trigger == Trigger::Enroll || policy.action.installs_applications())
-            && policy.target.covers(&device)
-    }) {
-        let mut enrolling = policy.clone();
-        // A device that just enrolled connects in a moment.
-        enrolling.offline = Offline::Wait;
-        let prepared = prepare(
-            state,
-            &enrolling,
-            Target::Devices(vec![device_id.to_owned()]),
-            Starter::Policy,
-            now,
-        )
-        .await
-        .map_err(failed)?;
-        let transaction = state.database.begin().await?;
-        if let Some(Ok(job_id)) = start_job(
-            state,
-            transaction,
-            &enrolling,
-            &prepared,
-            false,
-            None,
-            OnProblem::Record(None),
-            now,
-        )
-        .await
-        .map_err(failed)?
-        {
-            tracing::info!(
-                policy_id = policy.id,
+    for (device_id, policy_id) in waiting {
+        let Some(policy) = policies.iter().find(|policy| policy.id == policy_id) else {
+            // Deleted meanwhile, its waits with it.
+            continue;
+        };
+        match start_enrollment(state, policy, &device_id, now).await {
+            Ok(Some(job_id)) => {
+                tracing::info!(
+                    policy_id,
+                    device_id,
+                    job_id,
+                    "an automation policy started a job on a new device"
+                );
+                started.insert(device_id);
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(
+                policy_id,
                 device_id,
-                job_id,
-                "an automation policy started a job on a new device"
-            );
-            started += 1;
+                error = format!("{error:#}"),
+                "could not start an automation policy on a new device; it is tried again"
+            ),
         }
     }
     Ok(started)
+}
+
+/// Starts the policy's job on a new device that waits for it, together with
+/// ending its wait, so it runs once. A policy that was turned off or no
+/// longer covers the device doesn't run, nor one that can't, which says
+/// why. Returns the job.
+async fn start_enrollment(
+    state: &AppState,
+    policy: &Policy,
+    device_id: &str,
+    now: i64,
+) -> anyhow::Result<Option<String>> {
+    let claim = Claim::Enrollment {
+        policy_id: &policy.id,
+        device_id,
+    };
+    let device = crate::targets::device(&mut &state.database, device_id).await?;
+    if !device.is_some_and(|device| policy.runs_on_new(&device)) {
+        claim.take(&mut &state.database).await?;
+        return Ok(None);
+    }
+    let mut enrolling = policy.clone();
+    // A device that just enrolled connects in a moment.
+    enrolling.offline = Offline::Wait;
+    let prepared = prepare(
+        state,
+        &enrolling,
+        Target::Devices(vec![device_id.to_owned()]),
+        Starter::Policy,
+        now,
+    )
+    .await
+    .map_err(failed)?;
+    let transaction = state.database.begin().await?;
+    let started = start_job(
+        state,
+        transaction,
+        &enrolling,
+        &prepared,
+        false,
+        Some(&claim),
+        OnProblem::Record(None),
+        now,
+    )
+    .await
+    .map_err(failed)?;
+    Ok(started.and_then(Result::ok))
 }
 
 /// Why a script can't be deleted or unshared: the policies that run it.

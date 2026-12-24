@@ -326,6 +326,12 @@ A new device is waited for even if the policy skips offline devices, because
 it connects moments after enrolling; it gets the policy's catch-up time. An
 enrollment policy can't choose devices, since new devices have none chosen.
 
+Which policies a new device is owed is stored in the same transaction as the
+device, and each is crossed off in the transaction that creates its job. So
+if the server stops in between, or one policy's job can't be created, the
+next full pass (the first after a restart, then every minute) starts what is
+missing, once, and the other policies aren't held up.
+
 When a recurring policy runs again, its earlier jobs stop waiting for offline
 devices (they are missed: "the policy ran again before the device
 connected"), so a device that was away for several runs catches up once, not
@@ -532,7 +538,8 @@ should read the lists again.
 - Tables: `jobs` (what it sends, its target and expiry, who or which policy
   started it), `job_devices` (each device's state and outcome), `automation_policies`
   (with `tag_match`) and `automation_policy_companies`, `_devices`, `_tags`
-  and `_channels`. Runs,
+  and `_channels`, and `automation_enrollments` (the policies a new device
+  is still owed). Runs,
   deliveries and update runs carry `job_id`; a job's runs have the source
   `job`. An update job's kind is `update_scan` or `update_install`, its
   `item_name` says what it does, and its `item_id` is empty. A wake job's
