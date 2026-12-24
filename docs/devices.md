@@ -454,7 +454,9 @@ For a newer release it:
 4. stops cleanly and has an independent LocalSystem helper replace the
    installed binary and restart the service;
 5. restores and starts the previous binary if the new service does not reach
-   `Running`.
+   `Running`, or does not connect to the server within 15 minutes. On macOS
+   and Linux a job of the service manager's watches for that, and goes on
+   after a restart of the computer.
 
 A check that fails is logged and does not disconnect the Agent. A release is
 tried at most three times in 24 hours, so one that installs and then rolls
@@ -529,6 +531,9 @@ online.
 
 To remove such an Agent, or any Agent the server can't reach, uninstall it on
 the computer itself:
+
+On a Mac or a Linux computer, what can't be removed is named and the program
+stays, so that the same command can be run again.
 
 - Mac: `sudo "/Library/Application Support/MeshRMM/MeshRMM Agent.app/Contents/MacOS/meshrmm-agent" --uninstall`
 - Linux: `sudo /opt/meshrmm/meshrmm-agent --uninstall`

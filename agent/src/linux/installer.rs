@@ -14,8 +14,12 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, bail};
+
+use crate::install_files::{Removal, Replacement};
+use crate::update_files::InstallLock;
 
 const SYSTEM_CONFIG_DIRECTORY: &str = "/var/lib/meshrmm-agent";
 pub(crate) const INSTALL_DIRECTORY: &str = "/opt/meshrmm";
@@ -29,6 +33,8 @@ const SUPPORT_DESKTOP_FILE: &str = "/usr/share/applications/meshrmm-support.desk
 /// The icon the desktop entry names, which docks and window switchers show
 /// for the Agent's windows.
 const ICON_FILE: &str = "/opt/meshrmm/meshrmm-agent.png";
+/// How long a repair waits for the stopped coordinator's lock.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Replaces `path` atomically with a file only its owner can read.
 pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
@@ -80,17 +86,19 @@ pub(crate) fn identity_directory() -> anyhow::Result<PathBuf> {
 }
 
 /// Installs or repairs the Agent from the running copy, enrolling it with the
-/// hex-encoded installer authorization the dashboard's install command passes.
-pub fn install(authorization: &str) -> anyhow::Result<()> {
+/// installer authorization the dashboard's install command writes to the
+/// standard input, whose SHA-256 may be `sha256`. An installed Agent keeps
+/// running, as it was, if this fails.
+pub fn install(sha256: Option<&str>) -> anyhow::Result<()> {
     require_root()?;
     anyhow::ensure!(
         Path::new("/run/systemd/system").is_dir(),
         "the MeshRMM Agent needs systemd, which this computer does not run"
     );
-    let bootstrap = crate::enrollment::validate_bootstrap(
-        &crate::enrollment::decode_hex(authorization.trim())
-            .context("the installer authorization is not valid hexadecimal")?,
-    )?;
+    let bootstrap = crate::enrollment::validate_bootstrap(&crate::enrollment::read_authorization(
+        std::io::stdin().lock(),
+        sha256,
+    )?)?;
     let config_directory = config_directory()?;
     let config_path = config_directory.join("agent.json");
     let config = match std::fs::read(&config_path) {
@@ -118,21 +126,26 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
         );
     }
 
-    let _ = systemctl(&["stop", SERVICE]);
-    install_executable()?;
     replace_file(&config_path, &serde_json::to_vec_pretty(&config)?)?;
-    write_public_file(Path::new(UNIT), unit(&config_path).as_bytes())?;
-    write_public_file(
-        Path::new(ICON_FILE),
-        &crate::remote::linux::tray::icon_png()?,
-    )?;
-    write_public_file(Path::new(DESKTOP_FILE), desktop_file().as_bytes())?;
-    write_public_file(
-        Path::new(SUPPORT_DESKTOP_FILE),
-        support_desktop_file().as_bytes(),
-    )?;
-    systemctl(&["daemon-reload"])?;
-    systemctl(&["enable", "--now", SERVICE])?;
+    let staged = stage_executable()?;
+    let files = [
+        (UNIT, unit(&config_path).into_bytes()),
+        (ICON_FILE, crate::remote::linux::tray::icon_png()?),
+        (DESKTOP_FILE, desktop_file().into_bytes()),
+        (SUPPORT_DESKTOP_FILE, support_desktop_file().into_bytes()),
+    ];
+    let updates = crate::linux_updater::updates_directory()?;
+    let installed = Path::new(UNIT).exists();
+    if let Err(error) = replace(staged.as_deref(), &files, &updates) {
+        let _ = systemctl(&["daemon-reload"]);
+        if installed {
+            match systemctl(&["enable", "--now", SERVICE]) {
+                Ok(_) => crate::linux_updater::resume_job(&updates),
+                Err(error) => eprintln!("Could not start the installed Agent again: {error:#}"),
+            }
+        }
+        return Err(error);
+    }
     crate::enrollment::finish(&config_directory);
     println!(
         "MeshRMM Agent installed. It runs as the {SERVICE} systemd service; `sudo {EXECUTABLE} --uninstall` removes it."
@@ -140,25 +153,84 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Removes the Agent. Stopping the service comes last, since the service may
-/// be what started this.
+/// Puts the build at `staged` and `files` in place and restarts the service,
+/// or puts back what was there. An installed Agent runs until the restart,
+/// which systemd finishes even if it ends this, as from a terminal session.
+fn replace(staged: Option<&Path>, files: &[(&str, Vec<u8>)], updates: &Path) -> anyhow::Result<()> {
+    // An update that is being installed or confirmed gives way.
+    crate::linux_updater::stop_installers()?;
+    let mut replacement = Replacement::default();
+    if let Some(staged) = staged {
+        replacement.build(staged, Path::new(EXECUTABLE))?;
+    }
+    for (path, contents) in files {
+        replacement.file(Path::new(path), contents)?;
+    }
+    systemctl(&["daemon-reload"])?;
+    systemctl(&["enable", SERVICE])?;
+    systemctl(&["restart", SERVICE])?;
+    replacement.keep();
+    if staged.is_some() {
+        // The Agent that stopped may have held it.
+        let dropped = InstallLock::queue(updates)
+            .and_then(|lock| lock.wait(LOCK_TIMEOUT))
+            .and_then(|_lock| crate::linux_updater::replaced(updates));
+        if let Err(error) = dropped {
+            eprintln!("Could not remove what an earlier update left: {error:#}");
+        }
+    } else {
+        crate::linux_updater::resume_job(updates);
+    }
+    Ok(())
+}
+
+/// Removes the Agent. A step that fails doesn't keep the others from being
+/// done, but the executable stays then, to run this again. Stopping the
+/// service comes last, since the service may be what started this.
 pub fn uninstall() -> anyhow::Result<()> {
     require_root()?;
-    let _ = systemctl(&["disable", SERVICE]);
-    for path in [UNIT, DESKTOP_FILE, SUPPORT_DESKTOP_FILE] {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(error).with_context(|| format!("could not remove {path}"));
-            }
-            _ => {}
-        }
+    let mut removal = Removal::default();
+    // Before an update puts back what this removes.
+    removal.step(
+        "could not stop an Agent update",
+        crate::linux_updater::stop_installers().and_then(|()| crate::linux_updater::remove_job()),
+    );
+    if Path::new(UNIT).exists() {
+        removal.step(
+            "could not disable the service",
+            systemctl(&["disable", SERVICE]).map(drop),
+        );
     }
-    let _ = std::fs::remove_dir_all(INSTALL_DIRECTORY);
-    let _ = std::fs::remove_dir_all(SYSTEM_CONFIG_DIRECTORY);
+    for path in [UNIT, DESKTOP_FILE, SUPPORT_DESKTOP_FILE] {
+        removal.path(Path::new(path));
+    }
     forget_user_files(user_homes());
-    let _ = systemctl(&["stop", SERVICE]);
-    let _ = systemctl(&["daemon-reload"]);
-    Ok(())
+    removal.path(Path::new(SYSTEM_CONFIG_DIRECTORY));
+    if removal.complete() {
+        removal.path(Path::new(INSTALL_DIRECTORY));
+    }
+    if active() && systemctl(&["stop", SERVICE]).is_err() {
+        let _ = systemctl(&["kill", "--signal=SIGKILL", SERVICE]);
+    }
+    removal.step(
+        "could not reload systemd",
+        systemctl(&["daemon-reload"]).map(drop),
+    );
+    if active() {
+        removal.step(
+            "could not stop the Agent",
+            Err("it still runs; restart the computer to end it"),
+        );
+    }
+    // The service may have written there until it stopped.
+    removal.path(Path::new(SYSTEM_CONFIG_DIRECTORY));
+    removal.finish()
+}
+
+/// Whether the service runs, or is about to again.
+fn active() -> bool {
+    systemctl(&["show", "--property", "ActiveState", "--value", SERVICE])
+        .is_ok_and(|state| !matches!(state.as_str(), "inactive" | "failed"))
 }
 
 /// The home folders of the accounts other than root, including the display
@@ -232,13 +304,18 @@ fn forget_user_files(homes: impl IntoIterator<Item = PathBuf>) {
         let menus = home.join(".config/menus");
         let menu: Vec<OsString> = vec![
             "-c".into(),
-            r#"grep -qF -- "$1" "$2" && rm -f -- "$2" && rmdir -- "$3"; true"#.into(),
+            r#"PATH=/usr/bin:/bin; grep -qF -- "$1" "$2" && rm -f -- "$2" && rmdir -- "$3"; true"#
+                .into(),
             "sh".into(),
             crate::remote::linux::kde_menu::MARKER.into(),
             menus.join("applications.menu").into(),
             menus.into(),
         ];
-        for (program, arguments) in [("rm", files), ("rmdir", folders), ("sh", menu)] {
+        for (program, arguments) in [
+            ("/bin/rm", files),
+            ("/bin/rmdir", folders),
+            ("/bin/sh", menu),
+        ] {
             let mut command = Command::new(program);
             command
                 .args(arguments)
@@ -280,15 +357,15 @@ fn require_root() -> anyhow::Result<()> {
 
 /// Writes a file root owns and everyone can read, as systemd and the desktop
 /// expect.
-fn write_public_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_public_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     replace_file(path, contents)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
     Ok(())
 }
 
-/// Copies the running executable into place, unless it already runs from
-/// there, without what the website may have appended to it.
-fn install_executable() -> anyhow::Result<()> {
+/// Copies the running executable, without what the website may have appended
+/// to it, beside where it is installed, unless it already runs from there.
+fn stage_executable() -> anyhow::Result<Option<PathBuf>> {
     let running = std::env::current_exe()?;
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -297,10 +374,10 @@ fn install_executable() -> anyhow::Result<()> {
         .with_context(|| format!("failed to create {INSTALL_DIRECTORY}"))?;
     std::fs::set_permissions(INSTALL_DIRECTORY, std::fs::Permissions::from_mode(0o755))?;
     if running == Path::new(EXECUTABLE) {
-        return Ok(());
+        return Ok(None);
     }
-    // Staged beside the target, so the rename is atomic and the new file
-    // gets the folder's SELinux label.
+    // Beside the target, so the exchange is atomic and the new file gets the
+    // folder's SELinux label.
     let staged = Path::new(INSTALL_DIRECTORY).join("meshrmm-agent.new");
     let program = crate::running_program::read()?;
     let agent =
@@ -308,7 +385,7 @@ fn install_executable() -> anyhow::Result<()> {
     // Only root's from the start, unlike a copy that keeps the file's mode.
     replace_file(&staged, agent)?;
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
-    std::fs::rename(&staged, EXECUTABLE).with_context(|| format!("could not install {EXECUTABLE}"))
+    Ok(Some(staged))
 }
 
 pub(crate) fn systemctl(arguments: &[&str]) -> anyhow::Result<String> {

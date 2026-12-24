@@ -3,7 +3,8 @@
 //! there, and deletes everything once it ends, so this has no process of its
 //! own for that.
 use std::cell::RefCell;
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 
 use anyhow::Context;
 use objc2::rc::Retained;
@@ -18,16 +19,18 @@ use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCapture
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
 use tokio::sync::{mpsc, watch};
 
-use super::authorization;
 use super::guest::Enrollment;
 use super::screen::{Action, Screen, TITLE};
+use super::{authorization, sha256};
 use crate::remote::macos::on_main;
 use crate::running_program;
 
 /// What the administrator approves: copies the app at $1 into a directory
 /// only root can enter, and runs it from there with the installer
-/// authorization $2 if `codesign` with the remaining arguments finds it
-/// unchanged. The person's own programs could change any file they own between
+/// authorization in the file $2 if `codesign` with the remaining arguments
+/// finds it unchanged. The Agent checks that the authorization's SHA-256 is
+/// $3: every user of the Mac can read these arguments, so it isn't one. The
+/// person's own programs could change any file they own between
 /// the approval and the start. `cp` gives root the copy, unlike `ditto`.
 const INSTALL: &str = r#"PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 022
@@ -37,13 +40,16 @@ trap 'exit 1' HUP INT TERM
 app="$work/MeshRMM Agent.app"
 cp -R "$1" "$app" || exit 1
 authorization=$2
-shift 2
+approved=$3
+shift 3
 # A link could lead back to files the person's programs can change.
 if [ -n "$(find "$app" -type l)" ] || ! codesign "$@" "$app"; then
     echo "The program was changed on its way to the installer" >&2
     exit 1
 fi
-"$app/Contents/MacOS/meshrmm-agent" --install "$authorization""#;
+"$app/Contents/MacOS/meshrmm-agent" --install "$approved" <"$authorization""#;
+/// The authorization's file, in the support session's directory.
+const AUTHORIZATION_FILE: &str = "authorization";
 
 const WIDTH: f64 = 440.0;
 const PADDING: f64 = 20.0;
@@ -62,8 +68,37 @@ pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
         .nth(3)
         .filter(|app| app.extension().is_some_and(|extension| extension == "app"))
         .context("this program is not in an app")?;
+    let authorization = authorization(enrollment);
+    let file = super::directory()
+        .context("this is no support session")?
+        .join(AUTHORIZATION_FILE);
+    // Readable only by its owner.
+    crate::installer::replace_file(&file, authorization.as_bytes())?;
+    let output = run_installer(app, &file, &sha256(authorization.as_bytes()));
+    let _ = std::fs::remove_file(&file);
+    let output = output?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    tracing::warn!(status = %output.status, %said, "the Agent was not installed");
+    // userCanceledErr
+    if said.contains("(-128)") {
+        anyhow::bail!("An administrator's approval was not given");
+    }
+    anyhow::bail!(
+        "{}",
+        said.lines()
+            .next()
+            .unwrap_or("The installation failed")
+            .trim()
+    )
+}
+
+/// Runs [`INSTALL`] for `app` as an administrator.
+fn run_installer(app: &Path, authorization: &Path, approved: &str) -> anyhow::Result<Output> {
     // The script quotes what it is given, so nothing in the path is a command.
-    let output = Command::new("/usr/bin/osascript")
+    Command::new("/usr/bin/osascript")
         .args([
             "-e",
             "on run arguments",
@@ -82,29 +117,14 @@ pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
         ])
         .args([INSTALL, "sh"])
         .arg(app)
-        .arg(authorization(enrollment))
+        .arg(authorization)
+        .arg(approved)
         .args(running_program::codesign_arguments(
             &running_program::code_hash()?,
         ))
         .stdin(Stdio::null())
         .output()
-        .context("could not ask for an administrator's password")?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let said = String::from_utf8_lossy(&output.stderr);
-    tracing::warn!(status = %output.status, %said, "the Agent was not installed");
-    // userCanceledErr
-    if said.contains("(-128)") {
-        anyhow::bail!("An administrator's approval was not given");
-    }
-    anyhow::bail!(
-        "{}",
-        said.lines()
-            .next()
-            .unwrap_or("The installation failed")
-            .trim()
-    )
+        .context("could not ask for an administrator's password")
 }
 
 /// Asks macOS for the permissions a session needs, one at a time, and names
@@ -441,8 +461,6 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     /// Makes an app of these tests, which run in place of the Agent.
@@ -496,11 +514,14 @@ mod tests {
             std::env::temp_dir().join(format!("meshrmm-approved-{}", uuid::Uuid::new_v4()));
         let app = app(&directory);
         let approved = running_program::codesign_arguments(&hash(&app));
+        let authorization = directory.join(AUTHORIZATION_FILE);
+        std::fs::write(&authorization, "7b7d").unwrap();
         let run = || {
             let output = Command::new("/bin/sh")
                 .args(["-c", INSTALL, "sh"])
                 .arg(&app)
-                .arg("7b7d")
+                .arg(&authorization)
+                .arg(sha256(b"7b7d"))
                 .args(&approved)
                 .output()
                 .unwrap();

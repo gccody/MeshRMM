@@ -3,11 +3,13 @@
 //! The coordinator checks the release manifest on the same schedule as the
 //! Windows service, stages a newer Agent once its SHA-256 and code signature
 //! check out, and starts the new Agent's `--apply-update`. That process waits
-//! for the coordinator to stop, swaps the app bundle, restarts the launchd
-//! jobs, and puts the previous bundle back if the new coordinator does not
-//! stay up or does not connect to the server within [`CONFIRM_TIMEOUT`]. See
-//! [`crate::update_files`] for how the swap, and the removal of what earlier
-//! updates left, work.
+//! for the coordinator to stop and swaps the app bundle. A launchd daemon it
+//! installs for the purpose, [`JOB_LABEL`], then runs `--confirm-update`: it
+//! restarts the launchd jobs, and puts the previous bundle back if the new
+//! coordinator does not stay up or does not connect to the server within
+//! [`crate::update_policy::CONFIRM_TIMEOUT`]. See [`crate::update_rollback`]
+//! for how that survives a restart of the Mac, and [`crate::update_files`] for
+//! the swap and the removal of what earlier updates left.
 //!
 //! An Agent signed with a Developer ID takes only the server's build signed
 //! by the same team; an ad-hoc signed one takes the release build, which the
@@ -17,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use meshrmm_self_update::{AGENT_MACOS, CURRENT_VERSION, macos};
 
 use super::installer::{APP, BUNDLE_IDENTIFIER, DAEMON_LABEL, HELPER_LABEL};
@@ -25,9 +27,10 @@ use crate::remote::config::Config;
 use crate::remote::service_link::ServiceLink;
 use crate::update_files::{self, InstallLock};
 use crate::update_policy::{
-    CONFIRM_TIMEOUT, Confirmation, NEXT_CHECK_FILE, NextCheck, UpdateAttempts, UpdateSchedule,
-    random_bits, read_attempts, read_next_check, unix_seconds,
+    NEXT_CHECK_FILE, NextCheck, UpdateAttempts, UpdateSchedule, random_bits, read_attempts,
+    read_next_check, unix_seconds,
 };
+use crate::update_rollback::{self, Settled, sync_directory};
 
 const SCHEDULE_TICK: Duration = Duration::from_secs(30);
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
@@ -36,7 +39,7 @@ const COORDINATOR_EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the installer waits for the coordinator's lock once the coordinator has exited.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the new coordinator must keep running before the installer waits for it to connect,
-/// so one that crashes at once is rolled back without waiting for [`CONFIRM_TIMEOUT`].
+/// so one that crashes at once is rolled back without waiting for that.
 const HEALTHY_AFTER: Duration = Duration::from_secs(15);
 const ATTEMPTS_FILE: &str = "update-attempts.json";
 /// A release is staged in a folder of the update directory named this, its version and the
@@ -45,6 +48,11 @@ const ATTEMPTS_FILE: &str = "update-attempts.json";
 const STAGING_PREFIX: &str = "agent-";
 /// In the update directory: the installer's output from the last update that failed.
 const FAILED_LOG_FILE: &str = "failed-update.log";
+/// In a staging folder: the output of the installer, and of the job that settles the update.
+const LOG_FILE: &str = "apply.log";
+/// The daemon that settles an update; only there while one is unconfirmed.
+const JOB_LABEL: &str = "com.meshrmm.agent.update";
+const JOB_PLIST: &str = "/Library/LaunchDaemons/com.meshrmm.agent.update.plist";
 
 /// Checks for updates until one is staged, then stops the coordinator so the
 /// new Agent can replace it.
@@ -69,8 +77,8 @@ pub(crate) async fn run(config: Config, link: Arc<ServiceLink>) {
     // A release a check found, waiting for the Agent to be free to stop.
     let mut staged: Option<Staged> = None;
     loop {
-        // The installer of this build can put the previous one back until it has connected,
-        // so this build does not replace itself meanwhile.
+        // The previous build can be put back until this one has connected, so this build does
+        // not replace itself meanwhile.
         if staged.is_none() && !confirming() && schedule.due(Instant::now(), link.busy()) {
             let check_config = config.clone();
             let succeeded = match tokio::task::spawn_blocking(move || stage(&check_config)).await {
@@ -115,16 +123,25 @@ pub(crate) async fn run(config: Config, link: Arc<ServiceLink>) {
     }
 }
 
-fn updates_directory() -> anyhow::Result<PathBuf> {
+pub(crate) fn updates_directory() -> anyhow::Result<PathBuf> {
     let directory = super::installer::config_directory()?.join("updates");
     std::fs::create_dir_all(&directory)?;
     Ok(directory)
 }
 
-/// Whether the installer of this build is still waiting for it to connect.
+/// Whether the update that installed this build can still be undone. Settles it if this build has
+/// connected and the job that should do it is gone.
 fn confirming() -> bool {
-    updates_directory()
-        .is_ok_and(|updates| crate::update_policy::confirming(&updates, unix_seconds()))
+    let Ok(updates) = updates_directory() else {
+        return false;
+    };
+    match update_rollback::settle_without_job(&Launchd, &updates) {
+        Ok(true) => tracing::info!("settled an Agent update whose job was gone"),
+        Ok(false) => {}
+        Err(error) => tracing::warn!(error = ?error, "could not settle an Agent update"),
+    }
+    update_rollback::unconfirmed(&updates)
+        || crate::update_policy::confirming(&updates, unix_seconds())
 }
 
 /// Records that the coordinator connected, which confirms an update being installed.
@@ -152,9 +169,12 @@ impl Staged {
 }
 
 /// Removes the staging folders earlier updates left in `updates`, with the downloads and
-/// bundles they hold, unless an installer holds the lock there and so may still need them.
+/// bundles they hold, unless an installer holds the lock there, or an update is unconfirmed,
+/// and so they may still be needed.
 fn remove_leftovers_unless_installing(updates: &Path) -> anyhow::Result<()> {
-    if let Some(_lock) = InstallLock::try_take(updates)? {
+    if let Some(_lock) = InstallLock::try_take(updates)?
+        && !update_rollback::unconfirmed(updates)
+    {
         remove_leftovers(updates);
     }
     Ok(())
@@ -199,6 +219,10 @@ fn stage(config: &Config) -> anyhow::Result<Option<Staged>> {
     // Held until the installer takes over, so nothing removes what is staged meanwhile.
     let lock =
         InstallLock::try_take(&updates)?.context("an Agent update is still being installed")?;
+    anyhow::ensure!(
+        !update_rollback::unconfirmed(&updates),
+        "an Agent update is still unconfirmed"
+    );
     remove_leftovers(&updates);
     tracing::info!(version = %release.version, "downloading an Agent update");
     let body = http
@@ -263,7 +287,7 @@ fn record_next_check(next: &NextCheck) {
 fn start_installer(app: &Path, staging: &Path) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
 
-    let log = std::fs::File::create(staging.join("apply.log"))?;
+    let log = std::fs::File::create(staging.join(LOG_FILE))?;
     let mut command = std::process::Command::new(app.join("Contents/MacOS/meshrmm-agent"));
     command
         .arg("--apply-update")
@@ -314,14 +338,141 @@ pub fn apply(staged: &Path, coordinator: u32) -> anyhow::Result<()> {
             return Err(error);
         }
     };
-    let result = install(staged, &updates);
-    // The folder holds the download, and the new bundle if it was never installed, the previous
-    // one once the update is committed, or the failed one after a rollback.
-    if let Some(staging) = staging_folder(staged, &updates) {
-        let failed_log = updates.join(FAILED_LOG_FILE);
-        update_files::discard_staging(staging, result.is_err().then_some(failed_log.as_path()));
+    // The new Agent secures its own bundle, whatever the Agent that staged
+    // it did.
+    if let Err(error) = super::installer::secure_bundle(staged) {
+        restart();
+        return Err(error);
     }
-    result
+    update_rollback::install(&Launchd, &updates, staged)
+}
+
+/// Entry point of `--confirm-update`, which [`JOB_LABEL`] runs until it succeeds.
+pub fn confirm() -> anyhow::Result<()> {
+    let updates = updates_directory()?;
+    let _lock = InstallLock::take(&updates)?;
+    let settled = update_rollback::settle(&Launchd, &updates, Instant::now, std::thread::sleep)?;
+    if let Settled::RolledBack(reason) = settled {
+        tracing::warn!("the Agent update {reason}; the previous Agent runs");
+    }
+    Ok(())
+}
+
+/// Ends the job of an update, for a repair or removal of the Agent. What it was doing is settled
+/// later if the Agent stays.
+pub(crate) fn stop_job() {
+    super::installer::unload(&format!("system/{JOB_LABEL}"));
+}
+
+/// Starts the job again if an update is still unconfirmed, after [`stop_job`].
+pub(crate) fn resume_job(updates: &Path) {
+    if update_rollback::unconfirmed(updates)
+        && let Err(error) = super::installer::launchctl(&["bootstrap", "system", JOB_PLIST])
+    {
+        eprintln!(
+            "The Agent update that was being installed goes on when the Mac restarts: {error:#}"
+        );
+    }
+}
+
+/// Drops the update a repair replaced the build of, and what earlier ones left. The caller holds
+/// the lock.
+pub(crate) fn replaced(updates: &Path) -> anyhow::Result<()> {
+    update_rollback::replaced(&Launchd, updates)?;
+    remove_leftovers(updates);
+    Ok(())
+}
+
+/// Keeps the job from starting again. launchd forgets it when the Mac restarts, or the next
+/// update replaces it: ending it here would end the job itself, which may be what runs this.
+pub(crate) fn remove_job() -> anyhow::Result<()> {
+    crate::install_files::remove(Path::new(JOB_PLIST))
+        .with_context(|| format!("could not remove {JOB_PLIST}"))
+}
+
+/// The Agent as launchd runs it.
+struct Launchd;
+
+impl update_rollback::Platform for Launchd {
+    fn installed(&self) -> &Path {
+        Path::new(APP)
+    }
+
+    fn start_job(&self, staged: &Path) -> anyhow::Result<()> {
+        stop_job();
+        let plist = Path::new(JOB_PLIST);
+        super::installer::write_public_file(plist, job_plist(staged).as_bytes())?;
+        sync_directory(plist.parent().context("no folder")?)?;
+        super::installer::launchctl(&["bootstrap", "system", JOB_PLIST])
+    }
+
+    fn remove_job(&self) {
+        if let Err(error) = remove_job() {
+            tracing::warn!(error = ?error, "could not remove the Agent update's job");
+        }
+    }
+
+    fn exchanged(&self, previous: &Path) {
+        // Before the new build starts: macOS keeps the previous build's permissions on record and
+        // doesn't ask the user about an app while it holds one for another build of it, so the new
+        // helpers would wait for permissions nobody is asked for. A rolled-back build asks again.
+        if let Err(error) = super::installer::forget_lost_permissions(previous, Path::new(APP)) {
+            tracing::warn!(error = ?error, "the Agent's privacy permissions may be out of date");
+        }
+    }
+
+    fn restart(&self) {
+        restart();
+    }
+
+    fn stays_running(&self) -> bool {
+        stays_running()
+    }
+
+    fn discard(&self, staged: &Path, failed: bool) {
+        let Ok(updates) = updates_directory() else {
+            return;
+        };
+        if let Some(staging) = staging_folder(staged, &updates) {
+            let failed_log = updates.join(FAILED_LOG_FILE);
+            update_files::discard_staging(staging, failed.then_some(failed_log.as_path()));
+        }
+    }
+}
+
+fn job_plist(staged: &Path) -> String {
+    let escape = |path: &Path| super::installer::escape(&path.to_string_lossy());
+    let log = escape(&staged.with_file_name(LOG_FILE));
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{JOB_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{}</string>
+        <string>--confirm-update</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+    <key>StandardOutPath</key>
+    <string>{log}</string>
+    <key>StandardErrorPath</key>
+    <string>{log}</string>
+</dict>
+</plist>
+"#,
+        escape(&staged.join("Contents/MacOS/meshrmm-agent")),
+    )
 }
 
 /// The staging folder in `updates` that `staged` was unpacked in.
@@ -333,62 +484,6 @@ fn staging_folder<'a>(staged: &'a Path, updates: &Path) -> Option<&'a Path> {
                 .and_then(OsStr::to_str)
                 .is_some_and(|name| name.starts_with(STAGING_PREFIX))
     })
-}
-
-/// Swaps the staged bundle in, and back out unless it proves it works.
-fn install(staged: &Path, updates: &Path) -> anyhow::Result<()> {
-    // The new Agent secures its own bundle, whatever the Agent that staged
-    // it did.
-    super::installer::secure_bundle(staged)?;
-    // Before the new build starts, so only its own connection confirms it, and it holds back
-    // updates of its own meanwhile.
-    let confirmation =
-        match Confirmation::begin(updates, CURRENT_VERSION, Instant::now(), unix_seconds()) {
-            Ok(confirmation) => confirmation,
-            Err(error) => {
-                restart();
-                return Err(error).context("could not prepare to confirm the Agent update");
-            }
-        };
-    if let Err(error) = update_files::exchange(staged, Path::new(APP)) {
-        drop(confirmation);
-        restart();
-        return Err(error).context("could not install the Agent update");
-    }
-    // Before the new build starts: macOS keeps the previous build's permissions on record and
-    // doesn't ask the user about an app while it holds one for another build of it, so the new
-    // helpers would wait for permissions nobody is asked for. A rolled-back build asks again.
-    if let Err(error) = super::installer::forget_lost_permissions(staged, Path::new(APP)) {
-        tracing::warn!(error = ?error, "the Agent's privacy permissions may be out of date");
-    }
-    restart();
-    let failure = if !stays_running() {
-        "did not stay running"
-    } else {
-        tracing::info!(
-            timeout_minutes = CONFIRM_TIMEOUT.as_secs() / 60,
-            "the updated Agent is running; waiting for it to connect to the server"
-        );
-        if confirmation.wait(Instant::now, std::thread::sleep) {
-            println!("Agent {CURRENT_VERSION} installed");
-            tracing::info!(
-                release_version = CURRENT_VERSION,
-                "Agent update installed: the updated Agent connected to the server"
-            );
-            return Ok(());
-        }
-        "did not connect to the server in time"
-    };
-    tracing::error!(
-        failure,
-        "the updated Agent did not prove it works; restoring the previous Agent"
-    );
-    let restored = update_files::exchange(staged, Path::new(APP))
-        .context("could not restore the previous Agent");
-    drop(confirmation);
-    restart();
-    restored?;
-    bail!("the updated Agent {failure}; restored the previous Agent")
 }
 
 fn restart() {
@@ -459,10 +554,38 @@ mod tests {
         remove_leftovers_unless_installing(&updates.0).unwrap();
         assert!(staging.join("agent.zip").is_file());
         drop(installer);
+        InstallLock::wait_until_free(&updates.0);
+        // So may one that puts the previous build back after a restart of the Mac.
+        let record = updates.0.join("update-rollback.json");
+        std::fs::write(&record, "{}").unwrap();
+        remove_leftovers_unless_installing(&updates.0).unwrap();
+        assert!(staging.join("agent.zip").is_file());
+        std::fs::remove_file(&record).unwrap();
         crate::update_files::eventually(|| {
             remove_leftovers_unless_installing(&updates.0).unwrap();
             updates.names() == ["install.lock"]
         });
+    }
+
+    #[test]
+    fn the_job_runs_the_build_at_the_staged_path_until_it_succeeds() {
+        let plist = job_plist(Path::new("/updates/agent-1.2.3-41/MeshRMM Agent.app"));
+        for part in [
+            "<string>/updates/agent-1.2.3-41/MeshRMM Agent.app/Contents/MacOS/meshrmm-agent</string>",
+            "<string>--confirm-update</string>",
+            "<string>/updates/agent-1.2.3-41/apply.log</string>",
+            "<key>SuccessfulExit</key>\n        <false/>",
+        ] {
+            assert!(plist.contains(part), "{part}");
+        }
+        let mut lint = std::process::Command::new("/usr/bin/plutil")
+            .args(["-lint", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut lint.stdin.take().unwrap(), plist.as_bytes()).unwrap();
+        assert!(lint.wait().unwrap().success());
     }
 
     #[test]

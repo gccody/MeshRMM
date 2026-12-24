@@ -2,23 +2,24 @@
 # Installs the MeshRMM Agent on this Mac. The website's "Add a device" dialog
 # shows the command that runs it:
 #
-#   curl -fsSL https://rmm.example.com/install-agent-macos.sh |
-#     sudo /bin/sh -s -- https://rmm.example.com <authorization>
+#   { echo AUTHORIZATION=<authorization>
+#     curl -fsSL https://rmm.example.com/install-agent-macos.sh; } |
+#     sudo /bin/sh -s -- https://rmm.example.com
 #
 # It downloads the server's Agent, which the server signs with the company's
 # Developer ID when it's set up to, checks its code signature, and enrolls
-# this Mac with the one-time authorization.
+# this Mac with the one-time authorization, which comes in
+# front of this script: every user can read a program's arguments.
 set -eu
 # Not the caller's, whose folders their other programs may write to.
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
-if [ "$#" -ne 2 ]; then
-    echo "Usage: install-agent-macos.sh <server URL> <authorization>" >&2
+if [ "$#" -ne 1 ] || [ -z "${AUTHORIZATION:-}" ]; then
+    echo "Use the command the website shows under \"Add a device\"." >&2
     exit 2
 fi
 ORIGIN=${1%/}
-AUTHORIZATION=$2
 case "$ORIGIN" in
     https://*) ;;
     *) echo "The server URL must use HTTPS." >&2; exit 2 ;;
@@ -45,4 +46,4 @@ if ! codesign --verify --strict --deep "$WORK/MeshRMM Agent.app"; then
     echo "The downloaded Agent's code signature is invalid." >&2
     exit 1
 fi
-"$WORK/MeshRMM Agent.app/Contents/MacOS/meshrmm-agent" --install "$AUTHORIZATION"
+printf '%s' "$AUTHORIZATION" | "$WORK/MeshRMM Agent.app/Contents/MacOS/meshrmm-agent" --install

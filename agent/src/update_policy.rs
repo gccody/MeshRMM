@@ -338,6 +338,25 @@ pub(crate) fn record_connected(updates: &Path) -> anyhow::Result<()> {
     crate::installer::replace_file(&updates.join(CONNECTED_FILE), &serde_json::to_vec(&record)?)
 }
 
+/// Whether a coordinator of `version` has connected since the record was last removed.
+pub(crate) fn connected(updates: &Path, version: &str) -> bool {
+    std::fs::read(updates.join(CONNECTED_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Connected>(&bytes).ok())
+        .is_some_and(|record| record.version == version)
+}
+
+/// Removes the record of the last coordinator that connected.
+pub(crate) fn forget_connected(updates: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(updates.join(CONNECTED_FILE)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(anyhow::Error::new(error)
+                .context("could not remove the last coordinator's connection record"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What an installer waiting for the new build has seen.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Confirmed {
@@ -365,13 +384,7 @@ impl Confirmation {
         now: Instant,
         now_unix: u64,
     ) -> anyhow::Result<Self> {
-        match std::fs::remove_file(updates.join(CONNECTED_FILE)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(anyhow::Error::new(error)
-                    .context("could not remove the last coordinator's connection record"));
-            }
-            _ => {}
-        }
+        forget_connected(updates)?;
         let pending = PendingUpdate {
             version: version.to_owned(),
             until_unix: now_unix.saturating_add(CONFIRM_TIMEOUT.as_secs()),
@@ -389,11 +402,7 @@ impl Confirmation {
 
     /// Whether the new build has connected by `now`.
     pub(crate) fn poll(&self, now: Instant) -> Confirmed {
-        let connected = std::fs::read(self.updates.join(CONNECTED_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Connected>(&bytes).ok())
-            .is_some_and(|record| record.version == self.version);
-        if connected {
+        if connected(&self.updates, &self.version) {
             Confirmed::Connected
         } else if now >= self.deadline {
             Confirmed::TimedOut

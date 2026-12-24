@@ -57,5 +57,6 @@ test("the Linux program carries the server and code after the executable", async
 });
 
 test("the Mac command names the server and the code", () => {
-  assert.equal(macSupportCommand("https://rmm.example.com", "123456789"), "curl -fsSL https://rmm.example.com/support-macos.sh | /bin/sh -s -- https://rmm.example.com 123456789");
+  assert.equal(macSupportCommand("https://rmm.example.com", "123456789"), "{ echo CODE=123456789; curl -fsSL https://rmm.example.com/support-macos.sh; } | /bin/sh -s -- https://rmm.example.com");
+  assert.equal(macSupportCommand("https://rmm.example.com", ""), "curl -fsSL https://rmm.example.com/support-macos.sh | /bin/sh -s -- https://rmm.example.com");
 });

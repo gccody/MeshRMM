@@ -10,8 +10,12 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
+
+use crate::install_files::{Removal, Replacement};
+use crate::update_files::InstallLock;
 
 const SYSTEM_CONFIG_DIRECTORY: &str = "/Library/Application Support/MeshRMM/Agent";
 
@@ -71,15 +75,21 @@ const HELPER_PLIST: &str = "/Library/LaunchAgents/com.meshrmm.agent.session.plis
 /// files in `/var/run`, so no other process can take the name first.
 pub(crate) const HELPER_SOCKET: &str = "/var/run/com.meshrmm.agent.sock";
 pub(crate) const BUNDLE_IDENTIFIER: &str = "com.meshrmm.agent";
+/// How long launchd may take to end a job.
+const UNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a repair waits for the stopped coordinator's lock.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Installs or repairs the Agent from the running copy, enrolling it with the
-/// hex-encoded installer authorization the dashboard's install command passes.
-pub fn install(authorization: &str) -> anyhow::Result<()> {
+/// installer authorization the dashboard's install command writes to the
+/// standard input, whose SHA-256 may be `sha256`. An installed Agent keeps
+/// running, as it was, if this fails.
+pub fn install(sha256: Option<&str>) -> anyhow::Result<()> {
     require_root()?;
-    let bootstrap = crate::enrollment::validate_bootstrap(
-        &crate::enrollment::decode_hex(authorization.trim())
-            .context("the installer authorization is not valid hexadecimal")?,
-    )?;
+    let bootstrap = crate::enrollment::validate_bootstrap(&crate::enrollment::read_authorization(
+        std::io::stdin().lock(),
+        sha256,
+    )?)?;
     create_directory(Path::new(SUPPORT_DIRECTORY), 0o755)?;
     let config_directory = config_directory()?;
     let config_path = config_directory.join("agent.json");
@@ -108,31 +118,26 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
         );
     }
 
-    // What is refused leaves the installed Agent running.
-    let staged = stage_app()?;
-    stop_services();
-    match staged {
-        Some(staged) => replace_app(&staged)?,
-        None => secure_bundle(Path::new(APP))?,
-    }
     replace_file(&config_path, &serde_json::to_vec_pretty(&config)?)?;
+    let staged = stage_app()?;
     let executable = Path::new(APP).join(EXECUTABLE);
-    write_root_file(
-        Path::new(DAEMON_PLIST),
-        daemon_plist(&executable, &config_path).as_bytes(),
-    )?;
-    write_root_file(
-        Path::new(HELPER_PLIST),
-        helper_plist(&executable).as_bytes(),
-    )?;
-    launchctl(&["bootstrap", "system", DAEMON_PLIST])?;
-    // Users signed in now get their helper here; launchd starts it for later
-    // sign-ins and for the login window.
-    for uid in graphical_users() {
-        let domain = format!("gui/{uid}");
-        if let Err(error) = launchctl(&["bootstrap", &domain, HELPER_PLIST]) {
-            eprintln!("Could not start the MeshRMM session helper for user {uid}: {error:#}");
+    let files = [
+        (DAEMON_PLIST, daemon_plist(&executable, &config_path)),
+        (HELPER_PLIST, helper_plist(&executable)),
+    ];
+    let updates = crate::macos_updater::updates_directory()?;
+    let installed = Path::new(DAEMON_PLIST).exists();
+    if let Err(error) = replace(staged.as_deref(), &files, &updates) {
+        if installed {
+            // They still run unless the failure was in starting the new ones.
+            if !loaded(DAEMON_LABEL)
+                && let Err(error) = start_services()
+            {
+                eprintln!("Could not start the installed Agent again: {error:#}");
+            }
+            crate::macos_updater::resume_job(&updates);
         }
+        return Err(error);
     }
     crate::enrollment::finish(&config_directory);
     println!(
@@ -142,32 +147,88 @@ pub fn install(authorization: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Removes the Agent. Stopping the coordinator comes last, since the
-/// coordinator may be the process running this.
+/// Puts the app at `staged` and `files` in place and starts the services from
+/// them, or puts back what was there. An installed Agent runs until then.
+fn replace(staged: Option<&Path>, files: &[(&str, String)], updates: &Path) -> anyhow::Result<()> {
+    // An update that is being installed or confirmed gives way.
+    crate::macos_updater::stop_job();
+    let mut replacement = Replacement::default();
+    match staged {
+        Some(staged) => {
+            let repaired = Path::new(APP).exists();
+            replacement.build(staged, Path::new(APP))?;
+            // The replaced app is where the new one was.
+            if repaired && let Err(error) = forget_lost_permissions(staged, Path::new(APP)) {
+                eprintln!("{error:#}");
+            }
+        }
+        None => secure_bundle(Path::new(APP))?,
+    }
+    for (path, contents) in files {
+        replacement.file(Path::new(path), contents.as_bytes())?;
+    }
+    stop_services();
+    if let Err(error) = start_services() {
+        stop_services();
+        return Err(error);
+    }
+    replacement.keep();
+    if staged.is_some() {
+        // The Agent that stopped may have held it.
+        let dropped = InstallLock::queue(updates)
+            .and_then(|lock| lock.wait(LOCK_TIMEOUT))
+            .and_then(|_lock| crate::macos_updater::replaced(updates));
+        if let Err(error) = dropped {
+            eprintln!("Could not remove what an earlier update left: {error:#}");
+        }
+    } else {
+        crate::macos_updater::resume_job(updates);
+    }
+    Ok(())
+}
+
+/// Removes the Agent. A step that fails doesn't keep the others from being
+/// done, but the app stays then, to run this again. Stopping the coordinator
+/// comes last, since the coordinator may be the process running this.
 pub fn uninstall() -> anyhow::Result<()> {
     require_root()?;
+    let mut removal = Removal::default();
+    // Before an update puts back what this removes.
+    crate::macos_updater::stop_job();
+    removal.step(
+        "could not remove an Agent update's job",
+        crate::macos_updater::remove_job(),
+    );
     for uid in graphical_users() {
         let _ = launchctl(&["bootout", &format!("gui/{uid}/{HELPER_LABEL}")]);
     }
     for path in [HELPER_PLIST, DAEMON_PLIST] {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(error).with_context(|| format!("could not remove {path}"));
-            }
-            _ => {}
-        }
+        removal.path(Path::new(path));
     }
     // A later installation may be another build, which they wouldn't apply
     // to. The bundle must still be there: when the website deletes the
     // device, tccd takes the coordinator as the program asking, and ignores
     // the request once the coordinator's executable is gone.
     let _ = forget_permissions();
-    let _ = std::fs::remove_dir_all(SUPPORT_DIRECTORY);
-    let _ = std::fs::remove_dir_all("/Library/Logs/MeshRMM");
     forget_user_files(Path::new("/Users"));
-    let _ = launchctl(&["bootout", &format!("system/{DAEMON_LABEL}")]);
-    let _ = std::fs::remove_file(HELPER_SOCKET);
-    Ok(())
+    removal.path(Path::new("/Library/Logs/MeshRMM"));
+    removal.path(Path::new(SYSTEM_CONFIG_DIRECTORY));
+    if removal.complete() {
+        removal.path(Path::new(SUPPORT_DIRECTORY));
+    }
+    if !unload(&format!("system/{DAEMON_LABEL}")) {
+        removal.step(
+            "could not stop the Agent",
+            Err("it still runs; restart the Mac to end it"),
+        );
+    }
+    // The coordinator may have written there until it stopped.
+    removal.path(Path::new(SYSTEM_CONFIG_DIRECTORY));
+    if removal.complete() {
+        removal.path(Path::new(SUPPORT_DIRECTORY));
+    }
+    removal.path(Path::new(HELPER_SOCKET));
+    removal.finish()
 }
 
 /// Removes what session helpers leave in the users' homes under `homes`:
@@ -284,7 +345,7 @@ fn create_directory(path: &Path, mode: u32) -> anyhow::Result<()> {
 }
 
 /// Writes a file root owns and everyone can read, as launchd requires.
-fn write_root_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_public_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     replace_file(path, contents)?;
@@ -341,15 +402,6 @@ fn wrap_executable(executable: &Path, app: &Path) -> anyhow::Result<()> {
     std::fs::rename(&copy, app.join(EXECUTABLE))?;
     std::fs::write(contents.join("Info.plist"), info_plist())?;
     Ok(())
-}
-
-/// Puts the app [`stage_app`] made where the installed one is.
-fn replace_app(staged: &Path) -> anyhow::Result<()> {
-    if let Err(error) = forget_lost_permissions(Path::new(APP), staged) {
-        eprintln!("{error:#}");
-    }
-    let _ = std::fs::remove_dir_all(APP);
-    std::fs::rename(staged, APP).with_context(|| format!("could not install {APP}"))
 }
 
 /// Checks that `copy` is the program that runs, so nothing the user's other
@@ -460,10 +512,42 @@ fn stop_services() {
     for uid in graphical_users() {
         let _ = launchctl(&["bootout", &format!("gui/{uid}/{HELPER_LABEL}")]);
     }
-    let _ = launchctl(&["bootout", &format!("system/{DAEMON_LABEL}")]);
+    unload(&format!("system/{DAEMON_LABEL}"));
 }
 
-fn launchctl(arguments: &[&str]) -> anyhow::Result<()> {
+fn start_services() -> anyhow::Result<()> {
+    launchctl(&["bootstrap", "system", DAEMON_PLIST])?;
+    // Users signed in now get their helper here; launchd starts it for later
+    // sign-ins and for the login window.
+    for uid in graphical_users() {
+        let domain = format!("gui/{uid}");
+        if let Err(error) = launchctl(&["bootstrap", &domain, HELPER_PLIST]) {
+            eprintln!("Could not start the MeshRMM session helper for user {uid}: {error:#}");
+        }
+    }
+    Ok(())
+}
+
+/// Whether launchd has the system job `label`.
+fn loaded(label: &str) -> bool {
+    launchctl(&["print", &format!("system/{label}")]).is_ok()
+}
+
+/// Ends the job `target` and waits until launchd has forgotten it, as it
+/// refuses to start one it is still ending. Returns whether it has.
+pub(crate) fn unload(target: &str) -> bool {
+    let _ = launchctl(&["bootout", target]);
+    let deadline = Instant::now() + UNLOAD_TIMEOUT;
+    while launchctl(&["print", target]).is_ok() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+pub(crate) fn launchctl(arguments: &[&str]) -> anyhow::Result<()> {
     let output = std::process::Command::new("/bin/launchctl")
         .args(arguments)
         .output()
@@ -515,7 +599,7 @@ pub(crate) fn computer_name() -> anyhow::Result<String> {
     Ok(name)
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

@@ -2,23 +2,24 @@
 # Installs the MeshRMM Agent on this Linux computer as a systemd service. The
 # website's "Add a device" dialog shows the command that runs it:
 #
-#   curl -fsSL https://rmm.example.com/install-agent-linux.sh |
-#     sudo sh -s -- https://rmm.example.com <authorization>
+#   { echo AUTHORIZATION=<authorization>
+#     curl -fsSL https://rmm.example.com/install-agent-linux.sh; } |
+#     sudo sh -s -- https://rmm.example.com
 #
 # It downloads the server's Agent for this computer's architecture and enrolls
-# this computer with the one-time authorization. It's plain POSIX sh, so it
+# this computer with the one-time authorization, which comes in front of this
+# script: every user can read a program's arguments. It's plain POSIX sh, so it
 # runs under dash and BusyBox too.
 set -eu
 # Not the caller's, whose folders their other programs may write to.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-if [ "$#" -ne 2 ]; then
-    echo "Usage: install-agent-linux.sh <server URL> <authorization>" >&2
+if [ "$#" -ne 1 ] || [ -z "${AUTHORIZATION:-}" ]; then
+    echo "Use the command the website shows under \"Add a device\"." >&2
     exit 2
 fi
 ORIGIN=${1%/}
-AUTHORIZATION=$2
 case "$ORIGIN" in
     https://*) ;;
     *) echo "The server URL must use HTTPS." >&2; exit 2 ;;
@@ -63,4 +64,4 @@ else
     exit 1
 fi
 chmod 755 "$WORK/meshrmm-agent"
-"$WORK/meshrmm-agent" --install "$AUTHORIZATION"
+printf '%s' "$AUTHORIZATION" | "$WORK/meshrmm-agent" --install

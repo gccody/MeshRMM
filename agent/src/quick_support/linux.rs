@@ -14,16 +14,19 @@ use tokio::sync::{mpsc, watch};
 
 use super::guest::Enrollment;
 use super::screen::{Action, Screen, TITLE};
-use super::{Invitation, authorization, new_directory_name, parse_invitation};
+use super::{Invitation, authorization, new_directory_name, parse_invitation, sha256};
 use crate::remote::linux::window::{Shown, Spec, View, show};
 use crate::running_program;
 
 /// This process's executable, also once its file is deleted.
 const RUNNING: &str = "/proc/self/exe";
-/// What the administrator approves: takes the Agent from standard input into a
-/// directory only root can enter, and runs it from there if its SHA-256 is $1.
-/// The person's own programs could change any file they own, and what this
-/// program sends, between the approval and the start.
+/// What the administrator approves: takes the installer authorization, a line,
+/// and the Agent from standard input, the Agent into a directory only root can
+/// enter, and runs it from there if its SHA-256 is $1. The Agent checks that
+/// the authorization's is $2. The person's own programs could change any file
+/// they own, and what this program sends, between the approval and the start;
+/// and every user of the computer can read these arguments meanwhile, so the
+/// authorization isn't one.
 const INSTALL: &str = r#"# Installs the MeshRMM Agent
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
@@ -31,12 +34,13 @@ work=$(mktemp -d /var/tmp/meshrmm-agent-install.XXXXXX) || exit 1
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 agent="$work/meshrmm-agent"
+IFS= read -r authorization || exit 1
 cat >"$agent" && chmod 700 "$agent" && sum=$(sha256sum <"$agent") || exit 1
 if [ "${sum%% *}" != "$1" ]; then
     echo "The program was changed on its way to the installer" >&2
     exit 1
 fi
-"$agent" --install "$2" || exit 1"#;
+printf '%s' "$authorization" | "$agent" --install "$2" || exit 1"#;
 /// How often the window looks for something new to show.
 const POLL: Duration = Duration::from_millis(100);
 
@@ -118,13 +122,18 @@ fn write_program(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 /// The desktop file that names this program to KWin, which only
 /// [`prepare`] writes.
 fn desktop_entry(directory: &Path) -> Option<PathBuf> {
+    let mut name = directory.file_name()?.to_owned();
+    name.push(".desktop");
+    Some(applications()?.join(name))
+}
+
+/// The folder of the person's own desktop files.
+fn applications() -> Option<PathBuf> {
     let data = match std::env::var_os("XDG_DATA_HOME").filter(|data| !data.is_empty()) {
         Some(data) => PathBuf::from(data),
         None => Path::new(&std::env::var_os("HOME")?).join(".local/share"),
     };
-    let mut name = directory.file_name()?.to_owned();
-    name.push(".desktop");
-    Some(data.join("applications").join(name))
+    Some(data.join("applications"))
 }
 
 fn desktop_file(program: &Path) -> String {
@@ -206,30 +215,23 @@ pub fn install(enrollment: &Enrollment) -> anyhow::Result<()> {
     }
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-/// Runs [`INSTALL`] with `shell`, and gives it `agent`.
+/// Runs [`INSTALL`] with `shell`, and gives it `authorization` and `agent`.
 fn run_installer(
     mut shell: Command,
     agent: &[u8],
-    sha256: &str,
+    approved: &str,
     authorization: &str,
 ) -> std::io::Result<Output> {
     let mut installer = shell
-        .args(["-c", INSTALL, "sh", sha256, authorization])
+        .args(["-c", INSTALL, "sh", approved])
+        .arg(sha256(authorization.as_bytes()))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
     if let Some(mut input) = installer.stdin.take() {
         // Fails when nothing was approved, which the exit code says.
-        let _ = input.write_all(agent);
+        let _ = writeln!(input, "{authorization}").and_then(|()| input.write_all(agent));
     }
     installer.wait_with_output()
 }
@@ -380,14 +382,16 @@ mod tests {
     #[test]
     fn root_runs_only_the_program_that_was_approved() {
         // Stands in for the Agent.
-        let agent = b"#!/bin/sh\necho \"$0 $*\" >&2\n";
+        let agent = b"#!/bin/sh\necho \"$0 $* $(cat)\" >&2\n";
         let run = |sent: &[u8]| {
             run_installer(Command::new("/bin/sh"), sent, &sha256(agent), "7b7d").unwrap()
         };
         let installed = run(agent);
         let said = String::from_utf8(installed.stderr).unwrap();
         assert!(installed.status.success(), "{said}");
-        let program = said.strip_suffix(" --install 7b7d\n").unwrap();
+        // The authorization itself is on the input, not among the arguments.
+        let given = format!(" --install {} 7b7d\n", sha256(b"7b7d"));
+        let program = said.strip_suffix(&given).unwrap();
         assert!(program.starts_with("/var/tmp/meshrmm-agent-install."));
         assert!(!Path::new(program).parent().unwrap().exists());
 

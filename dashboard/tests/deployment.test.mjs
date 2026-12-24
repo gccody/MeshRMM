@@ -75,11 +75,11 @@ test("mass deployment runs the Windows installer quietly and the Unix commands a
   const authorization = Buffer.from(JSON.stringify(bootstrap)).toString("hex");
   assert.equal(
     linuxInstallCommand("https://rmm.example.com/", bootstrap, { sudo: false }),
-    `curl -fsSL https://rmm.example.com/install-agent-linux.sh | sh -s -- https://rmm.example.com ${authorization}`,
+    `{ echo AUTHORIZATION=${authorization}; curl -fsSL https://rmm.example.com/install-agent-linux.sh; } | sh -s -- https://rmm.example.com`,
   );
   assert.equal(
     macInstallCommand("https://rmm.example.com", bootstrap, { sudo: false }),
-    `curl -fsSL https://rmm.example.com/install-agent-macos.sh | /bin/sh -s -- https://rmm.example.com ${authorization}`,
+    `{ echo AUTHORIZATION=${authorization}; curl -fsSL https://rmm.example.com/install-agent-macos.sh; } | /bin/sh -s -- https://rmm.example.com`,
   );
   // The single-use dialog keeps sudo, for a person at a terminal.
   assert.match(linuxInstallCommand("https://rmm.example.com", bootstrap), /\| sudo sh -s -- /);

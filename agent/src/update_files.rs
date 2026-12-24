@@ -2,16 +2,17 @@
 //! lock that tells whether an installer may still need them.
 //!
 //! The coordinator takes the [`InstallLock`] before it stages a release and holds it until it
-//! exits; the installer it starts queues for the lock at once and holds it to the end, through
-//! the wait for the new build to connect and any rollback. So whoever finds the lock free knows
-//! that no installer can still need the staged files or the previous build, and removes what
-//! earlier updates left: one cut short when the Agent restarted while it waited for running
-//! work, the computer restarted, or the installer was killed.
+//! exits; the installer it starts queues for the lock at once, and the job that then waits for
+//! the new build to connect, and undoes the update if it doesn't, takes it from there. So whoever
+//! finds the lock free, and no update unconfirmed ([`crate::update_rollback`]), knows that
+//! nothing can still need the staged files or the previous build, and removes what earlier
+//! updates left: one cut short when the Agent restarted while it waited for running work, the
+//! computer restarted, or the installer was killed.
 //!
 //! The swap is one atomic exchange of the staged build with the installed one, which leaves the
 //! previous build where the staged one was, and the rollback is the same exchange again. The
 //! installed path holds a complete build at every moment, so an installer that dies at any point
-//! leaves an Agent that starts, and only leftovers to remove.
+//! leaves an Agent that starts.
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -25,8 +26,8 @@ const INSTALL_LOCK_FILE: &str = "install.lock";
 /// How often the installer checks whether the coordinator has exited.
 const COORDINATOR_POLL: Duration = Duration::from_millis(250);
 
-/// Held by the coordinator from staging a release until it exits, and by that release's
-/// installer from its start to its end. The operating system releases it when its holder exits
+/// Held by the coordinator from staging a release until it exits, by that release's installer
+/// from then to its end, by the job that settles the update, and by a repair. The operating system releases it when its holder exits
 /// or dies.
 pub(crate) struct InstallLock {
     _file: File,
@@ -57,6 +58,14 @@ impl InstallLock {
                 Err(error).context("could not lock the Agent update directory")
             }
         }
+    }
+
+    /// Takes the lock once it is free, however long that takes.
+    pub(crate) fn take(updates: &Path) -> anyhow::Result<Self> {
+        let file = Self::open(updates)?;
+        file.lock()
+            .context("could not lock the Agent update directory")?;
+        Ok(Self { _file: file })
     }
 
     /// Starts waiting for the lock on a thread of its own. The installer queues before the

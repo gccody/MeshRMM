@@ -82,9 +82,10 @@ Seen on macOS 27.2 with an ad-hoc signed Agent:
 The website's **Add device** dialog creates a one-time Terminal command for
 Macs. It runs `install-agent-macos.sh` from the server, which downloads the
 server's universal (Apple silicon and Intel) Agent, checks its code
-signature, and runs `sudo meshrmm-agent --install <authorization>`. That
-enrolls the Mac with the hex-encoded installer authorization and installs the
-app bundle in `/Library/Application Support/MeshRMM`.
+signature, and runs `meshrmm-agent --install` as root. That enrolls the Mac
+with the hex-encoded installer authorization, which it reads from its standard
+input because every user of the Mac can read a running program's arguments,
+and installs the app bundle in `/Library/Application Support/MeshRMM`.
 
 The configuration and the WebRTC identity live in
 `/Library/Application Support/MeshRMM/Agent`, which only root can read.
@@ -100,7 +101,9 @@ sudo "/Library/Application Support/MeshRMM/MeshRMM Agent.app/Contents/MacOS/mesh
 Either way the Agent removes its launchd jobs, app bundle, configuration and
 logs, the privacy permissions macOS gave it, and what its session helpers
 left in each user's home: their log and their preferences. Files sent to the
-Mac stay where they were delivered.
+Mac stay where they were delivered. If something can't be removed it goes on
+with the rest, says what is left and exits with an error; the app bundle stays
+then, to run it again.
 
 To install on many Macs, make a
 [deployment token](devices.md#deployment-tokens). Its command is the same,
@@ -108,12 +111,13 @@ carrying the token instead of a one-time authorization, and runs as root
 without `sudo`, as a Jamf policy script or another MDM's script does:
 
 ```sh
-curl -fsSL https://rmm.example.com/install-agent-macos.sh | /bin/sh -s -- https://rmm.example.com <authorization>
+{ echo AUTHORIZATION=<authorization>; curl -fsSL https://rmm.example.com/install-agent-macos.sh; } | /bin/sh -s -- https://rmm.example.com
 ```
 
 Every Mac that runs it joins the token's company until the token expires, is
 revoked or reaches its limit. Running it on an enrolled Mac repairs the
-install and keeps its identity. Each Mac's user still grants the
+install and keeps its identity; the installed Agent runs until the new app is
+in place, and is put back if anything goes wrong. Each Mac's user still grants the
 [privacy permissions](#privacy-permissions) before its screen can be watched
 or controlled.
 
@@ -182,7 +186,14 @@ this by having their server
 The coordinator updates the Agent as the Windows service does: on the
 [spread-out six-hour schedule](devices.md#agent-updates), and postponed while
 a remote session or a job is running, it stages a newer
-`agent-macos` release once its SHA-256 and signature check out.
+`agent-macos` release once its SHA-256 and signature check out. The new Agent
+waits for the coordinator to stop and exchanges the two app bundles. A launchd
+daemon of its own, `com.meshrmm.agent.update`, then starts the Agent, and puts
+the previous app back if the new coordinator doesn't keep running or doesn't
+[connect to the server](devices.md#agent-updates). launchd starts that daemon
+again if it is killed or the Mac restarts, until the update is settled, so
+whatever interrupts an update, the Mac ends up with the confirmed new build or
+the previous one.
 
 - An Agent signed with a Developer ID takes only builds signed by the same
   team.
