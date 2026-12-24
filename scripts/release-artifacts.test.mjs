@@ -146,6 +146,18 @@ test("a local build describes only what it built", async t => {
   await assert.rejects(writeArtifacts(await builds(t, []), { version, publicKey }), /contains none/);
 });
 
+test("a new version leaves out the last one's builds", async t => {
+  const directory = await builds(t, ["client-linux-x64", "agent-linux-x64", "agent-linux-arm64"]);
+  await writeArtifacts(directory, { version, publicKey, signingKey });
+  // Written again as the same version, all of them stay.
+  assert.equal(Object.keys((await writeArtifacts(directory, { version, publicKey })).artifacts).length, 3);
+
+  await writeFile(join(directory, ARTIFACTS["agent-linux-x64"]), "the new version's build");
+  const manifest = await writeArtifacts(directory, { version: "1.3.0", publicKey, signingKey });
+  assert.deepEqual(Object.keys(manifest.artifacts), ["agent-linux-x64"]);
+  await assert.rejects(readFile(join(directory, ARTIFACTS["client-linux-x64"])), { code: "ENOENT" });
+});
+
 test("verification refuses tampered, mislabeled or extra files", async t => {
   const directory = await builds(t);
   await writeArtifacts(directory, { version, publicKey, signingKey });
@@ -161,7 +173,7 @@ test("verification refuses tampered, mislabeled or extra files", async t => {
   await writeFile(join(directory, MANIFEST), JSON.stringify(manifest));
   await assert.rejects(verifyArtifacts(directory, { version: "9.9.9", publicKey }), /not signed/);
 
-  await writeArtifacts(directory, { version, publicKey, signingKey });
+  await writeFile(join(directory, MANIFEST), JSON.stringify({ ...manifest, version }));
   await writeFile(join(directory, ARTIFACTS["agent-macos"]), "tampered");
   await assert.rejects(verifyArtifacts(directory, { version, publicKey }), /agent-macos SHA-256/);
 });

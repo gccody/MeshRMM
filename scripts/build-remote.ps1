@@ -17,7 +17,7 @@ $downloadExecutable = Join-Path $downloadDirectory 'meshrmm-remote-windows-x64.e
 $artifactsWriter = Join-Path $PSScriptRoot 'release-artifacts.mjs'
 
 . (Join-Path $PSScriptRoot 'use-cmake.ps1')
-& cargo build --locked --profile dist --manifest-path $manifestPath
+& cargo build --locked --profile dist --target-dir (Join-Path $repositoryRoot 'target') --manifest-path $manifestPath
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
