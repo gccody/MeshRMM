@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type AuthorizedFetch, RequestError, errorText, expectOk } from "../../lib/http";
+import { useLeaveWarning } from "../../lib/use-leave-warning";
 import { useNow } from "../../lib/use-now";
 import { type RemoteTarget, requestHandoff } from "../session/use-remote-handoff";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -135,13 +136,8 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
     if (online) session.retryNow();
   }, [online, session]);
 
-  // Leaving the page ends the session, so the browser asks first.
-  useEffect(() => {
-    if (!active) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [active]);
+  // Leaving the page ends the session, so it asks first.
+  useLeaveWarning(active, "Leave this page? The remote session will end.");
 
   useEffect(() => {
     const changed = () => setFullScreen(document.fullscreenElement !== null && document.fullscreenElement === screen.current);

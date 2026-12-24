@@ -26,6 +26,11 @@ origin as its API. Nothing runs on Node in production.
 - **Permissions.** Pages and controls follow the account's permissions
   (`features/workspace/views.ts`, `features/toolbox/access.ts`); the server
   enforces them regardless.
+- **Leaving a page.** A page whose work ends with it, such as uploads, a
+  terminal or a remote session, calls `useLeaveWarning`
+  (`lib/use-leave-warning.ts`), which asks first both when the tab closes and
+  for links and the Back button within the site. The second needs React
+  Router's data router, so `src/main.tsx` wraps the app's routes in one.
 - **Live devices.** `/v1/events` is a WebSocket authenticated by the cookie. It
   sends a snapshot, then revision-numbered changes (`features/agents/inventory-stream.ts`).
   Revisions restart with the server, so the page compares them only within one
@@ -51,7 +56,7 @@ origin as its API. Nothing runs on Node in production.
   device's row in the table, or its tile on the wall, redraws for its own
   device and reading only.
 - **One bundle, two lazy chunks.** Every page hydrates from a single entry
-  script (kept under 1,100 kB by `tests/prerender.test.mjs`). Only the
+  script (kept under 1,250 kB by `tests/prerender.test.mjs`). Only the
   [terminal](../docs/terminal.md)'s xterm.js is split out, loaded with
   `React.lazy` when a terminal opens (`features/terminal/terminal-view.tsx`),
   and the [remote tools](../docs/remote-tools.md)' panels, loaded when their

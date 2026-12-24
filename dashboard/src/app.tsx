@@ -89,8 +89,8 @@ const PAGE_CONTENT: Record<View, ReactNode> = {
   account: <AccountPanel />,
 };
 
-// The whole website. The browser renders it under a BrowserRouter, and the
-// build prerenders each page under a StaticRouter.
+// The whole website. The browser renders it under the browser's router, and
+// the build prerenders each page under a StaticRouter.
 export function App() {
   return (
     <SessionProvider>
