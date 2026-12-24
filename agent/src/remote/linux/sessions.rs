@@ -80,6 +80,15 @@ const SESSION_VARIABLES: &[&str] = &[
     "DESKTOP_SESSION",
     // sway's IPC socket, through which a helper adds a virtual monitor.
     "SWAYSOCK",
+    // Where applications and their settings are: without the folders of snap
+    // and Flatpak a browser from either isn't found, and a link's page opens
+    // in the text editor instead.
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_DIRS",
+    "XDG_MENU_PREFIX",
+    // What xdg-open tells KDE Plasma's versions apart by.
+    "KDE_FULL_SESSION",
+    "KDE_SESSION_VERSION",
     "LANG",
     "LANGUAGE",
     "LC_ALL",
@@ -88,8 +97,15 @@ const SESSION_VARIABLES: &[&str] = &[
 
 /// The session variables a helper that started before its desktop set them is
 /// started again for: without them it has no clipboard on GNOME, which is
-/// reached through Xwayland, or doesn't know which desktop it is in.
-const DESKTOP_VARIABLES: &[&str] = &["DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "SWAYSOCK"];
+/// reached through Xwayland, or doesn't know which desktop it is in or where
+/// its applications are.
+const DESKTOP_VARIABLES: &[&str] = &[
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_DATA_DIRS",
+    "SWAYSOCK",
+];
 /// How long a new session's helper is checked for variables it lacks. A
 /// desktop sets them while it starts; later ones are not worth interrupting a
 /// remote session for.
@@ -1112,7 +1128,7 @@ fn session_environment(
         let Ok(raw) = std::fs::read(format!("/proc/{pid}/environ")) else {
             continue;
         };
-        let environment = parse_environment(&raw);
+        let environment = without_package_folders(parse_environment(&raw));
         let Some(rank) =
             environment_rank(session, &environment, || in_user_manager(pid, session.uid))
         else {
@@ -1300,6 +1316,16 @@ fn in_user_manager(pid: u32, uid: u32) -> bool {
         .is_ok_and(|cgroup| cgroup.contains(&format!("/user@{uid}.service/")))
 }
 
+/// A process's `environment` without the folders a snap or Flatpak gives the
+/// programs in it in place of the session's.
+fn without_package_folders(mut environment: HashMap<String, String>) -> HashMap<String, String> {
+    if environment.contains_key("SNAP") || environment.contains_key("FLATPAK_ID") {
+        environment.remove("XDG_DATA_DIRS");
+        environment.remove("XDG_CONFIG_DIRS");
+    }
+    environment
+}
+
 fn parse_environment(raw: &[u8]) -> HashMap<String, String> {
     raw.split(|&byte| byte == 0)
         .filter_map(|entry| {
@@ -1326,6 +1352,12 @@ pub(crate) fn run_helper() -> anyhow::Result<()> {
     // SAFETY: the coordinator passed this descriptor, which this process
     // owns from here on.
     let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    // It had to survive this program's start, and is not for the programs
+    // the helper starts, such as the browser a link opens in.
+    // SAFETY: the descriptor is open.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error()).context("could not keep the helper's socket");
+    }
     let login_window = login_window();
     if let (Ok(id), Ok(kind)) = (
         std::env::var(OFFERED_SESSION_VARIABLE),
@@ -1387,6 +1419,34 @@ mod tests {
             "nothing comes from another display"
         );
         assert!(most_telling(Vec::new(), "WAYLAND_DISPLAY").is_none());
+    }
+
+    #[test]
+    fn a_helper_finds_the_applications_the_desktop_does() {
+        // A snap in the session, which has folders of its own, ranks above
+        // the user's service manager.
+        let snap = environment(&[
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("XDG_SESSION_ID", "10"),
+            ("XDG_DATA_DIRS", "/snap/brave/1/usr/share"),
+            ("SNAP", "/snap/brave/1"),
+        ]);
+        let manager = environment(&[
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("XDG_DATA_DIRS", "/usr/share:/var/lib/snapd/desktop"),
+            ("XDG_CONFIG_DIRS", "/etc/xdg/xdg-ubuntu:/etc/xdg"),
+        ]);
+        let candidates = vec![
+            (3, without_package_folders(snap)),
+            (2, without_package_folders(manager)),
+        ];
+        let chosen = most_telling(candidates, "WAYLAND_DISPLAY").unwrap();
+        assert_eq!(chosen["XDG_SESSION_ID"], "10");
+        assert_eq!(chosen["XDG_DATA_DIRS"], "/usr/share:/var/lib/snapd/desktop");
+        assert_eq!(chosen["XDG_CONFIG_DIRS"], "/etc/xdg/xdg-ubuntu:/etc/xdg");
+        // A helper that started before the desktop said so starts again.
+        let early = environment(&[("WAYLAND_DISPLAY", "wayland-0")]);
+        assert_eq!(gained_variables(&early, &chosen), ["XDG_DATA_DIRS"]);
     }
 
     #[test]

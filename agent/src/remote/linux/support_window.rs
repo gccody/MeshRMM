@@ -3,6 +3,7 @@
 //! and what the menu's entries need a window for: writing a request for help
 //! and confirming a self-service item. It runs as the user and decides
 //! nothing; the Agent's service checks what they chose (`support/mod.rs`).
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -132,18 +133,53 @@ fn open_link(url: &str) {
     if !meshrmm_protocol::valid_tray_url(url) {
         return;
     }
-    match std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+    let mut command = match SCOPES
+        .iter()
+        .find(|options| run(in_scope(options, &["true"])))
     {
-        Ok(mut child) => {
-            let _ = child.wait();
+        Some(options) => in_scope(options, &["xdg-open", url]),
+        None => {
+            let mut command = Command::new("xdg-open");
+            command.arg(url);
+            command
         }
+    };
+    match quiet(&mut command).status() {
+        Ok(status) if !status.success() => tracing::warn!(%status, "could not open a link"),
+        Ok(_) => {}
         Err(error) => tracing::warn!(%error, "could not open a link"),
     }
+}
+
+/// How `systemd-run` starts a program in a scope of the user's own. A browser
+/// the link starts would otherwise be part of the Agent's service, and end
+/// whenever that stops or updates. systemd 254 and later expand `$NAME` in
+/// the command line, so in a link, unless told not to; earlier ones neither
+/// do nor know the option.
+const SCOPES: [&[&str]; 2] = [&["--expand-environment=no"], &[]];
+
+fn in_scope(options: &[&str], program: &[&str]) -> Command {
+    let mut command = Command::new("systemd-run");
+    command
+        .args(["--user", "--scope", "--quiet", "--collect"])
+        .args(options)
+        .arg("--")
+        .args(program);
+    command
+}
+
+fn quiet(command: &mut Command) -> &mut Command {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+}
+
+/// Whether `command` runs and succeeds.
+fn run(mut command: Command) -> bool {
+    quiet(&mut command)
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// What the window shows.
