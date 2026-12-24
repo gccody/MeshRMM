@@ -2591,13 +2591,12 @@ async fn a_waiting_part_starts_only_while_its_starter_may_run_it_there() {
             .await;
         assert_eq!(changed.status, StatusCode::OK, "{:?}", changed.body);
 
-        let token = admin
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "CI", "expires_in_days": 7,
-                        "permissions": ["devices.view", "scripts.run"] }),
-            )
-            .await;
+        let token = common::new_token(
+            &mut admin,
+            json!({ "name": "CI", "expires_in_days": 7,
+                    "permissions": ["devices.view", "scripts.run"] }),
+        )
+        .await;
         assert_eq!(token.status, StatusCode::CREATED, "{:?}", token.body);
         let by_token = |body: Value| {
             axum::http::Request::builder()
