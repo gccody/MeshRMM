@@ -7,6 +7,8 @@
 //! keeps the input descriptors and does the injection itself.
 pub(crate) mod coordinator;
 pub(crate) mod host;
+#[cfg(target_os = "macos")]
+mod peer;
 pub(crate) mod protocol;
 
 #[cfg(target_os = "linux")]
@@ -14,13 +16,17 @@ pub(crate) use crate::remote::linux as platform;
 #[cfg(target_os = "macos")]
 pub(crate) use crate::remote::macos as platform;
 
-/// The helper socket, which tests and development builds may move.
+/// The helper socket. Only a development build may move it: a user can set
+/// the environment launchd starts their helper with, and the helper, which
+/// may see and control the screen, does what the socket's owner asks.
 #[cfg(target_os = "macos")]
 pub(crate) fn socket_path() -> std::path::PathBuf {
-    std::env::var_os("MESHRMM_HELPER_SOCKET").map_or_else(
-        || crate::installer::HELPER_SOCKET.into(),
-        std::path::PathBuf::from,
-    )
+    std::env::var_os("MESHRMM_HELPER_SOCKET")
+        .filter(|_| cfg!(debug_assertions))
+        .map_or_else(
+            || crate::installer::HELPER_SOCKET.into(),
+            std::path::PathBuf::from,
+        )
 }
 
 /// The size of the virtual display a Mac or Linux session adds when it has

@@ -142,7 +142,6 @@ fn serve(
         &mut writer,
         &Hello {
             version: protocol::VERSION,
-            login_window,
         },
     )?;
     let (events, outgoing) = mpsc::sync_channel::<Event>(QUEUED_EVENTS);

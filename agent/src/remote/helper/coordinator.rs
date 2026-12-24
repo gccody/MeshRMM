@@ -11,8 +11,6 @@ use std::io::BufReader;
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "macos")]
-use std::os::unix::io::AsRawFd;
-#[cfg(target_os = "macos")]
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 #[cfg(target_os = "macos")]
@@ -51,11 +49,19 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// keyframe among them.
 const KEYFRAME_RETRY: Duration = Duration::from_secs(1);
 
+/// How many helpers one user may have connected: launchd runs one, and the
+/// next may connect before the last is gone.
+#[cfg(target_os = "macos")]
+const MAX_HELPERS_PER_USER: usize = 4;
+
 static REGISTRY: OnceLock<Arc<Registry>> = OnceLock::new();
 
 /// Connected helpers, newest last.
 pub(crate) struct Registry {
     helpers: Mutex<Vec<Arc<Connection>>>,
+    /// The users of the helpers that are saying hello.
+    #[cfg(target_os = "macos")]
+    arriving: Mutex<Vec<u32>>,
     /// Who holds the console: the platform's answer, or a test's.
     console: Box<dyn Fn() -> Console + Send + Sync>,
     /// Injects input on Linux, where the coordinator holds the uinput
@@ -75,10 +81,43 @@ pub(crate) struct Registry {
     sessions: AtomicU64,
 }
 
+/// Whose session a helper runs in. The coordinator knows it from how the
+/// helper was started and never asks the helper: a login window's helper is
+/// given credentials that no user may see, and a user can change what
+/// their own processes say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    LoginWindow,
+    User,
+}
+
+/// A helper that is saying hello.
+#[cfg(target_os = "macos")]
+struct Arrival {
+    registry: Arc<Registry>,
+    uid: u32,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Arrival {
+    fn drop(&mut self) {
+        let mut arriving = self
+            .registry
+            .arriving
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(position) = arriving.iter().position(|uid| *uid == self.uid) {
+            arriving.swap_remove(position);
+        }
+    }
+}
+
 impl Default for Registry {
     fn default() -> Self {
         Self {
             helpers: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            arriving: Mutex::default(),
             console: Box::new(Console::now),
             #[cfg(target_os = "linux")]
             inject: uinput_injector(),
@@ -253,29 +292,25 @@ impl Console {
 }
 
 /// Starts accepting helpers on `path`. Only processes running this Agent's
-/// executable are accepted.
+/// own code are accepted.
 #[cfg(target_os = "macos")]
 pub(crate) fn listen(path: &Path) -> anyhow::Result<()> {
+    let code = super::peer::Code::own()?;
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)
         .with_context(|| format!("could not listen for session helpers at {}", path.display()))?;
-    // Helpers run as each signed-in user; the peer check below admits only
-    // this Agent's executable.
+    // Helpers run as each signed-in user; `peer` admits only this Agent's
+    // code.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
-    let executable = std::fs::canonicalize(std::env::current_exe()?)?;
     let registry = Arc::clone(REGISTRY.get_or_init(Arc::default));
     std::thread::Builder::new()
         .name("meshrmm-helper-listener".into())
         .spawn(move || {
             for stream in listener.incoming() {
-                let stream = match stream {
-                    Ok(stream) => stream,
-                    Err(error) => {
-                        tracing::warn!(%error, "could not accept a session helper");
-                        continue;
-                    }
-                };
-                if let Err(error) = registry.admit(stream, &executable) {
+                let admitted = stream
+                    .context("could not accept a session helper")
+                    .and_then(|stream| registry.admit(stream, &code));
+                if let Err(error) = admitted {
                     tracing::warn!(error = ?error, "refused a session helper");
                 }
             }
@@ -298,17 +333,53 @@ pub(crate) fn create_registry() -> Arc<Registry> {
 }
 
 impl Registry {
+    /// Attaches the helper at the other end of `stream` in a thread of its
+    /// own, so one that says nothing doesn't keep the others waiting.
     #[cfg(target_os = "macos")]
-    fn admit(self: &Arc<Self>, stream: UnixStream, executable: &Path) -> anyhow::Result<()> {
-        let (uid, pid) = peer(&stream)?;
-        let peer_executable = process_path(pid)?;
-        if peer_executable != executable {
-            bail!(
-                "process {pid} runs {}, not the Agent",
-                peer_executable.display()
-            );
-        }
-        self.attach(stream, uid, None, None, None).map(|_| ())
+    fn admit(self: &Arc<Self>, stream: UnixStream, code: &super::peer::Code) -> anyhow::Result<()> {
+        let uid = super::peer::identify(&stream, code)?;
+        let arrival = self.arrive(uid)?;
+        let registry = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("meshrmm-helper-attach".into())
+            .spawn(move || {
+                let _arrival = arrival;
+                // launchd runs the login window's helper as root, and every
+                // other as the session's user.
+                let role = if uid == 0 {
+                    Role::LoginWindow
+                } else {
+                    Role::User
+                };
+                if let Err(error) = registry.attach(stream, uid, role, None, None, None) {
+                    tracing::warn!(uid, error = ?error, "refused a session helper");
+                }
+            })?;
+        Ok(())
+    }
+
+    /// Counts a helper of `uid` that is saying hello, unless the user has as
+    /// many helpers as one may.
+    #[cfg(target_os = "macos")]
+    fn arrive(self: &Arc<Self>, uid: u32) -> anyhow::Result<Arrival> {
+        let mut arriving = self.arriving.lock().unwrap_or_else(|e| e.into_inner());
+        let connected = self
+            .helpers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|helper| helper.uid == uid)
+            .count();
+        let hello = arriving.iter().filter(|other| **other == uid).count();
+        anyhow::ensure!(
+            connected + hello < MAX_HELPERS_PER_USER,
+            "user {uid} has {MAX_HELPERS_PER_USER} session helpers already"
+        );
+        arriving.push(uid);
+        Ok(Arrival {
+            registry: Arc::clone(self),
+            uid,
+        })
     }
 
     /// Adds the helper at the other end of `stream`, which runs as `uid` in
@@ -320,10 +391,14 @@ impl Registry {
         self: &Arc<Self>,
         stream: UnixStream,
         uid: u32,
+        role: Role,
         login_session: Option<String>,
         offered: Option<DesktopSession>,
         sign_in: Option<String>,
     ) -> anyhow::Result<Arc<Connection>> {
+        let login_window = role == Role::LoginWindow;
+        // A helper that stopped reading loses its connection.
+        stream.set_write_timeout(Some(CALL_TIMEOUT))?;
         stream.set_read_timeout(Some(CALL_TIMEOUT))?;
         let hello: Hello = protocol::read(&mut &stream)?.context("the helper closed at once")?;
         stream.set_read_timeout(None)?;
@@ -336,7 +411,7 @@ impl Registry {
         }
         let connection = Arc::new(Connection {
             uid,
-            login_window: hello.login_window,
+            login_window,
             login_session,
             offered,
             sign_in: sign_in.map_or_else(OnceLock::new, OnceLock::from),
@@ -357,7 +432,7 @@ impl Registry {
         connection.connect_tray();
         tracing::info!(
             uid,
-            login_window = hello.login_window,
+            login_window,
             login_session = connection.login_session.as_deref(),
             offered = connection.offered.as_ref().map(DesktopSession::label),
             "session helper connected"
@@ -572,47 +647,6 @@ impl Target {
                 .to_owned(),
         }
     }
-}
-
-/// The peer's user ID and process ID.
-#[cfg(target_os = "macos")]
-fn peer(stream: &UnixStream) -> anyhow::Result<(u32, i32)> {
-    let mut uid = 0;
-    let mut gid = 0;
-    // SAFETY: the descriptor is a connected socket and the out pointers are valid.
-    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0 {
-        return Err(std::io::Error::last_os_error()).context("could not identify the helper");
-    }
-    let mut pid: libc::pid_t = 0;
-    let mut length = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: as above; LOCAL_PEERPID writes a pid_t.
-    if unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&raw mut pid).cast(),
-            &mut length,
-        )
-    } != 0
-    {
-        return Err(std::io::Error::last_os_error()).context("could not identify the helper");
-    }
-    Ok((uid, pid))
-}
-
-#[cfg(target_os = "macos")]
-fn process_path(pid: i32) -> anyhow::Result<PathBuf> {
-    let mut buffer = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: the buffer is as large as the size passed.
-    let length =
-        unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-    if length <= 0 {
-        return Err(std::io::Error::last_os_error())
-            .context("could not find the helper's executable");
-    }
-    buffer.truncate(length as usize);
-    Ok(PathBuf::from(String::from_utf8(buffer)?))
 }
 
 /// One helper process.
@@ -2858,11 +2892,10 @@ mod tests {
             &helper,
             &Hello {
                 version: protocol::VERSION,
-                login_window: false,
             },
         );
         let connection = Arc::new(Registry::default())
-            .attach(coordinator, 501, None, None, None)
+            .attach(coordinator, 501, Role::User, None, None, None)
             .unwrap();
         helper.set_read_timeout(Some(PROMPTLY)).unwrap();
         (connection, helper)
@@ -3130,6 +3163,7 @@ mod tests {
         let console = Arc::clone(console);
         let registry = Arc::new(Registry {
             helpers: Mutex::default(),
+            arriving: Mutex::default(),
             console: Box::new(move || console.lock().unwrap().clone()),
             restart: Mutex::default(),
             sessions: AtomicU64::new(0),
@@ -3179,13 +3213,17 @@ mod tests {
                 &helper,
                 &Hello {
                     version: protocol::VERSION,
-                    login_window,
                 },
             );
             let connection = registry
                 .attach(
                     coordinator,
                     seat.uid,
+                    if login_window {
+                        Role::LoginWindow
+                    } else {
+                        Role::User
+                    },
                     Some(seat.session.to_owned()),
                     offered.clone(),
                     Some(seat.session.to_owned()),
@@ -4726,7 +4764,14 @@ mod tests {
         let console = Arc::new(Mutex::new(Console::Nobody));
         let (registry, injected) = registry_on(&console);
         registry
-            .attach(coordinator, 1000, Some(id), Some(session.clone()), None)
+            .attach(
+                coordinator,
+                1000,
+                Role::User,
+                Some(id),
+                Some(session.clone()),
+                None,
+            )
             .unwrap();
         let remote = Arc::new(Remote::with_registry(
             Arc::clone(&registry),

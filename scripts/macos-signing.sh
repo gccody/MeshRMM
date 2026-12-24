@@ -27,13 +27,16 @@ meshrmm_codesign_identity() {
     return 1
 }
 
-# Signs an app bundle. Extra arguments, such as --deep, are passed to codesign.
+# Signs an app bundle, always with the hardened runtime: the Agent tells its
+# session helpers by their code (agent/src/remote/helper/peer.rs), so no other
+# program may load code into them. Extra arguments, such as --deep, are passed
+# to codesign.
 meshrmm_sign_app() {
     identity=$1
     app=$2
     shift 2
     if [ "$identity" = "-" ]; then
-        codesign --force "$@" --sign - "$app"
+        codesign --force "$@" --options runtime --sign - "$app"
     else
         codesign --force "$@" --options runtime --timestamp --sign "$identity" "$app"
     fi
