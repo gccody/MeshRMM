@@ -131,6 +131,12 @@
 .auth-page { min-height: 100vh; min-height: 100dvh; padding: 12vh 20px 48px; display: flex; flex-direction: column; align-items: center; background: var(--bg); }
 .auth-brand { margin-bottom: 26px; display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 640; letter-spacing: -.01em; }
 .auth-brand .brand-mark { color: var(--accent); }
+.sign-out-warning {
+  width: min(560px, 100%); margin: 0 auto 18px; padding: 10px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  border: 1px solid var(--danger-border); border-radius: var(--radius); color: var(--danger-text); background: var(--danger-soft); font-size: 13px; line-height: 1.45;
+}
+.sign-out-warning > svg { flex: 0 0 auto; }
+.sign-out-warning > span { flex: 1 1 260px; }
 .auth-card { width: min(400px, 100%); padding: 30px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-md); }
 .auth-card-wide { width: min(500px, 100%); }
 .auth-context { margin: 0 0 4px; color: var(--text-subtle); font-size: 13px; }

@@ -2,6 +2,7 @@ import { LoaderCircle } from "lucide-react";
 import { BrandMark } from "../workspace/workspace-shell";
 import type { ReactNode } from "react";
 import { Outlet } from "react-router";
+import { SignOutWarning } from "./sign-out-warning";
 
 // The pages for people who aren't signed in: one card under the brand.
 export function PublicLayout() {
@@ -11,6 +12,7 @@ export function PublicLayout() {
         <BrandMark />
         <span>MeshRMM</span>
       </div>
+      <SignOutWarning />
       <Outlet />
     </main>
   );

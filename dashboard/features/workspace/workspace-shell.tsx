@@ -18,6 +18,7 @@ import type { InventoryConnection } from "../agents/inventory-stream";
 import type { Agent } from "../agents/types";
 import { loginPath } from "../auth/next-path";
 import { type LockReason, useDocumentTitle, useSession } from "../auth/session";
+import { SignOutWarning } from "../auth/sign-out-warning";
 import type { Account, Permission } from "../auth/types";
 import { BackupWarning } from "../backups/backup-warning";
 import { formatIdleTimeout } from "../session/idle-session";
@@ -73,7 +74,7 @@ export function WorkspaceShell() {
   return (
     <Frame instanceName={instance?.name} status={status}>
       {state.status === "signed-out" && state.reason !== null
-        ? <PausedCard reason={state.reason} idleTimeoutMinutes={state.idleTimeoutMinutes ?? null} />
+        ? <><SignOutWarning /><PausedCard reason={state.reason} idleTimeoutMinutes={state.idleTimeoutMinutes ?? null} /></>
         : (
           <>
             <PageHeading title={title} />
