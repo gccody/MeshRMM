@@ -391,7 +391,7 @@ impl update_rollback::Platform for Service {
         }
     }
 
-    fn exchanged(&self, _previous: &Path) {}
+    fn exchanged(&self, _replaced: &Path) {}
 
     fn restart(&self) {
         restart();

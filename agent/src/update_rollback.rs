@@ -39,8 +39,9 @@ pub(crate) trait Platform {
     fn start_job(&self, staged: &Path) -> anyhow::Result<()>;
     /// Keeps the job from starting again. The job may be what calls this.
     fn remove_job(&self);
-    /// Runs once the builds are exchanged, before the new one starts.
-    fn exchanged(&self, previous: &Path);
+    /// Runs once the builds are exchanged, either way, before the installed one starts.
+    /// `replaced` is the one that was installed.
+    fn exchanged(&self, replaced: &Path);
     /// Starts the installed build in place of the one that runs.
     fn restart(&self);
     /// Whether the build that was started keeps running for a while.
@@ -263,6 +264,7 @@ pub(crate) fn settle(
                     // Until this works the previous build stays where it is.
                     swap(platform, &update.staged)
                         .context("could not restore the previous Agent")?;
+                    platform.exchanged(&update.staged);
                     failure
                 }
             }
@@ -341,6 +343,7 @@ mod tests {
         /// The build that runs, started from the installed path.
         running: RefCell<String>,
         starts: Cell<u32>,
+        exchanges: Cell<u32>,
         new_build_runs: Cell<bool>,
         new_build_connects: Cell<bool>,
         /// Something in the way of the next exchange.
@@ -364,6 +367,7 @@ mod tests {
                 job_starts: true,
                 running: RefCell::new(PREVIOUS.into()),
                 starts: Cell::new(0),
+                exchanges: Cell::new(0),
                 new_build_runs: Cell::new(true),
                 new_build_connects: Cell::new(true),
                 blocked: Cell::new(false),
@@ -413,8 +417,11 @@ mod tests {
         fn remove_job(&self) {
             self.job.set(false);
         }
-        fn exchanged(&self, previous: &Path) {
-            assert_eq!(self.read(previous).as_deref(), Some(PREVIOUS));
+        fn exchanged(&self, replaced: &Path) {
+            let (replaced, installed) = (self.read(replaced), self.read(&self.installed));
+            assert_ne!(replaced, installed);
+            assert_eq!(*self.running.borrow(), replaced.unwrap());
+            self.exchanges.set(self.exchanges.get() + 1);
         }
         fn restart(&self) {
             let build = self.read(&self.installed).unwrap();
@@ -472,6 +479,7 @@ mod tests {
             let settled = computer.settle().unwrap();
             assert!(matches!(settled, Settled::RolledBack(_)), "{settled:?}");
             computer.is_settled_with(PREVIOUS);
+            assert_eq!(computer.exchanges.get(), 2);
         }
     }
 
