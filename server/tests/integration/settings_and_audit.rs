@@ -123,6 +123,84 @@ async fn general_settings_validate_and_apply_partial_updates() {
 }
 
 #[tokio::test]
+async fn a_setting_someone_else_changed_since_is_not_overwritten() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = common::set_up(&app).await;
+        let read = admin.get("/v1/settings").await.body;
+        // Another administrator turns approval on after `read`.
+        let other = admin
+            .patch("/v1/settings", json!({ "connection_approval": true }))
+            .await;
+        assert_eq!(other.status, StatusCode::OK, "{name}");
+
+        // A change to another setting leaves theirs alone.
+        let renamed = admin
+            .patch(
+                "/v1/settings",
+                json!({
+                    "instance_name": "Acme Support",
+                    "expected": { "instance_name": read["instance_name"] },
+                }),
+            )
+            .await;
+        assert_eq!(renamed.status, StatusCode::OK, "{name}: {:?}", renamed.body);
+        assert_eq!(renamed.body["connection_approval"], true, "{name}");
+
+        // A change to the same one is refused, and saves nothing else.
+        let message = "Working on it, {user_name}.";
+        let stale = admin
+            .patch(
+                "/v1/settings",
+                json!({
+                    "blackout_message": message,
+                    "instance_name": "Acme Helpdesk",
+                    "expected": {
+                        "blackout_message": read["blackout_message"],
+                        "instance_name": read["instance_name"],
+                    },
+                }),
+            )
+            .await;
+        assert_eq!(stale.status, StatusCode::CONFLICT, "{name}");
+        assert_eq!(stale.body["code"], "settings_changed", "{name}");
+        let current = admin.get("/v1/settings").await.body;
+        assert_eq!(current["instance_name"], "Acme Support", "{name}");
+        assert_eq!(current["blackout_message"], read["blackout_message"]);
+
+        // Setting what the other administrator already did is no conflict.
+        let same = admin
+            .patch(
+                "/v1/settings",
+                json!({
+                    "connection_approval": true,
+                    "expected": { "connection_approval": false },
+                }),
+            )
+            .await;
+        assert_eq!(same.status, StatusCode::OK, "{name}: {:?}", same.body);
+
+        let unknown = admin
+            .patch(
+                "/v1/settings",
+                json!({ "quick_support": true, "expected": { "unknown_setting": 1 } }),
+            )
+            .await;
+        assert_eq!(unknown.status, StatusCode::BAD_REQUEST, "{name}");
+        // The audit log records what changed, not what was expected.
+        let audit = admin
+            .get("/v1/audit?action=settings.update&limit=1")
+            .await
+            .body;
+        assert_eq!(
+            audit["events"][0]["metadata"],
+            json!({ "connection_approval": true }),
+            "{name}: {audit:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn settings_need_their_permissions() {
     let app = common::App::sqlite().await;
     let mut admin = common::set_up(&app).await;

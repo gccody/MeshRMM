@@ -5,7 +5,7 @@ use lettre::message::Mailbox;
 use meshrmm_protocol_types as protocol;
 use sea_query::{Expr, ExprTrait, Query, SimpleExpr};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use super::{double_option, require_administrator, setup::validate_instance_name};
 use crate::{
@@ -209,6 +209,11 @@ pub struct GeneralUpdate {
     terminal_idle_timeout_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_transfer_limit_mb: Option<u32>,
+    /// What the caller last read for the settings it changes. If one has
+    /// changed since, to something else than the caller sets, nothing is
+    /// saved. Not itself a change, so the audit log leaves it out.
+    #[serde(default, skip_serializing)]
+    expected: Map<String, Value>,
 }
 
 fn check(valid: bool, message: &'static str) -> Result<(), ApiError> {
@@ -369,6 +374,30 @@ impl GeneralUpdate {
     }
 }
 
+/// Refuses an update over someone else's change to the same setting. Takes the
+/// settings row's lock, so of two such updates at once the second sees the
+/// first.
+async fn refuse_stale(
+    transaction: &mut Transaction,
+    expected: &Map<String, Value>,
+    changes: &Value,
+) -> Result<(), ApiError> {
+    let current = GeneralSettings::from(settings::load_for_update(transaction).await?);
+    let current = serde_json::to_value(current).unwrap_or_default();
+    for (name, expected) in expected {
+        let Some(current) = current.get(name) else {
+            return Err(ApiError::bad_request("expected names an unknown setting"));
+        };
+        if current != expected && Some(current) != changes.get(name) {
+            return Err(ApiError::conflict(
+                "someone else changed one of these settings since you read them",
+            )
+            .with_code("settings_changed"));
+        }
+    }
+    Ok(())
+}
+
 /// `PATCH /v1/settings`
 pub async fn update(
     State(state): State<AppState>,
@@ -388,7 +417,20 @@ pub async fn update(
         ),
         None => None,
     };
-    let settings = save(&state, &actor, "settings.update", values, metadata).await?;
+    let mut transaction = state.database.begin().await?;
+    if !request.expected.is_empty() {
+        refuse_stale(&mut transaction, &request.expected, &metadata).await?;
+    }
+    let settings = write(
+        &mut transaction,
+        &actor,
+        "settings.update",
+        values,
+        metadata,
+    )
+    .await?;
+    transaction.commit().await?;
+    state.settings.forget();
     // Agents keep the schedule, so the connected ones hear of the change.
     if scan_interval.is_some_and(|before| before != settings.update_scan_interval_hours) {
         crate::updates::interval_changed(&state, settings.update_scan_interval_hours);

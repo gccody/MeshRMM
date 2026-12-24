@@ -1,9 +1,9 @@
 //! The instance's single row of settings.
 use std::sync::{Arc, Mutex, PoisonError};
 
-use sea_query::{Expr, ExprTrait, Query};
+use sea_query::{Expr, ExprTrait, LockType, Query, SelectStatement};
 
-use crate::db::{self, Database, Executor, tables::Settings as SettingsTable};
+use crate::db::{self, Database, Executor, Transaction, tables::Settings as SettingsTable};
 
 /// Every column of `settings`. The SMTP password stays encrypted here; only
 /// [`crate::mail`] decrypts it.
@@ -119,16 +119,21 @@ const COLUMNS: [SettingsTable; 42] = [
     SettingsTable::UpdatedByUserId,
 ];
 
+fn row() -> SelectStatement {
+    Query::select()
+        .columns(COLUMNS)
+        .from(SettingsTable::Table)
+        .and_where(Expr::col(SettingsTable::Id).eq(1))
+        .to_owned()
+}
+
 pub async fn load(executor: &mut impl Executor) -> db::Result<Settings> {
-    executor
-        .fetch_one(
-            &Query::select()
-                .columns(COLUMNS)
-                .from(SettingsTable::Table)
-                .and_where(Expr::col(SettingsTable::Id).eq(1))
-                .to_owned(),
-        )
-        .await
+    executor.fetch_one(&row()).await
+}
+
+/// [`load`], keeping others from changing the row until the transaction ends.
+pub async fn load_for_update(transaction: &mut Transaction) -> db::Result<Settings> {
+    transaction.fetch_one(row().lock(LockType::Update)).await
 }
 
 /// The settings row as last read, for readers outside a transaction. The

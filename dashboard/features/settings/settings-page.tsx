@@ -1,7 +1,7 @@
 
-import { LoaderCircle, RefreshCw } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
-import { AuthenticationRequired, errorText, expectJson, jsonBody } from "../../lib/http";
+import { LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { AuthenticationRequired, RequestError, errorText, expectJson, jsonBody } from "../../lib/http";
 import { CategoryPage } from "../workspace/category-tabs";
 import { useWorkspace } from "../workspace/workspace-context";
 import { AgentRolloutSection } from "./agent-rollout-section";
@@ -21,8 +21,8 @@ import {
   UPDATE_SCAN_INTERVALS,
   type GeneralSettings,
   type SettingsDraft,
-  settingsBody,
-  draftMatchesSettings,
+  SETTING_LABELS,
+  settingsUpdate,
   formatIdleDisconnect,
   formatScanInterval,
   isBlackoutMessageValid,
@@ -44,31 +44,39 @@ const numberInputValue = (value: number) => (Number.isNaN(value) ? "" : value);
 export function SettingsPanel() {
   const { account, authorizedFetch, refreshAccount, settings, setSettings, settingsDraft } = useWorkspace();
   const displayName = account.user.display_name;
-  const { draft, updateDraft, settingsTab, setSettingsTab } = settingsDraft;
+  const { draft, updateDraft, discardDraft, isDirty, overwrites, settingsTab, setSettingsTab } = settingsDraft;
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Loads once per visit to the workspace; the shell keeps them after that.
+  // Counts saves, so a read begun before one doesn't bring back what it
+  // replaced.
+  const saves = useRef(0);
+
+  const fetchSettings = useCallback(
+    async () => expectJson<GeneralSettings>(await authorizedFetch("/v1/settings"), "The settings could not be loaded."),
+    [authorizedFetch],
+  );
+
+  // Loads on each visit, as someone else may have changed them since the last
+  // one; until then the page shows what the shell kept.
   useEffect(() => {
-    if (settings) return;
     let cancelled = false;
-    authorizedFetch("/v1/settings")
-      .then((response) => expectJson<GeneralSettings>(response, "The settings could not be loaded."))
-      .then(
-        (loaded) => {
-          if (!cancelled) setSettings(loaded);
-        },
-        (error: unknown) => {
-          if (!cancelled && !(error instanceof AuthenticationRequired)) setLoadError(errorText(error, "The settings could not be loaded."));
-        },
-      );
+    const before = saves.current;
+    fetchSettings().then(
+      (loaded) => {
+        if (!cancelled && saves.current === before) setSettings(loaded);
+      },
+      (error: unknown) => {
+        if (!cancelled && !(error instanceof AuthenticationRequired)) setLoadError(errorText(error, "The settings could not be loaded."));
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [authorizedFetch, loadAttempt, setSettings, settings]);
+  }, [fetchSettings, loadAttempt, setSettings]);
 
   const instanceNameValid = isInstanceNameValid(draft.instanceName);
 
@@ -78,16 +86,23 @@ export function SettingsPanel() {
 
   const saveSettings = async (event: FormEvent) => {
     event.preventDefault();
+    if (!settings) return;
+    saves.current += 1;
     setIsSaving(true);
     setSettingsNotice(null);
     setSaveError(null);
     try {
-      const response = await authorizedFetch("/v1/settings", jsonBody(settingsBody(draft), "PATCH"));
+      const response = await authorizedFetch("/v1/settings", jsonBody(settingsUpdate(draft, settings), "PATCH"));
       setSettings(await expectJson<GeneralSettings>(response, "The settings could not be saved."));
       setSettingsNotice("Settings saved.");
       // The server's name and idle timeout reach every page through these.
       void refreshAccount().catch(() => {});
     } catch (requestError) {
+      if (requestError instanceof RequestError && requestError.code === "settings_changed") {
+        // The newer settings go under the edits, which stay, and the page
+        // names those someone else changed too.
+        await fetchSettings().then(setSettings, () => {});
+      }
       if (!(requestError instanceof AuthenticationRequired)) {
         setSaveError(errorText(requestError, "The settings could not be saved."));
       }
@@ -216,9 +231,16 @@ export function SettingsPanel() {
           {settingsTab !== "blackout" && !blackoutMessageValid && <p role="alert">Check the blackout message before saving: it must contain text and be no larger than 2 KB.</p>}
           {settingsTab !== "connection-notification" && !notificationMessageValid && <p role="alert">Check the connection notification message before saving: it must contain text and be no larger than 512 bytes.</p>}
           {settingsTab !== "connection-approval" && !approvalValid && <p role="alert">Check the connection approval settings before saving.</p>}
+          {overwrites.length > 0 && (
+            <div className="notice-banner" role="alert">
+              <TriangleAlert size={16} aria-hidden="true" />
+              <span>Someone else changed {overwrites.length === 1 ? "a setting" : "settings"} you have edited: {overwrites.map((name) => `“${SETTING_LABELS[name]}”`).join(", ")}. Saving replaces their change with yours.</span>
+              <button type="button" className="secondary-button" disabled={isSaving} onClick={() => { discardDraft(); setSaveError(null); }}>Discard my changes</button>
+            </div>
+          )}
           <div className="settings-save">
             {saveError && <p className="settings-save-error" role="alert">{saveError}</p>}
-            <button className="primary-button" disabled={isSaving || !instanceNameValid || !blackoutMessageValid || !notificationMessageValid || !approvalValid || draftMatchesSettings(draft, settings)}>{isSaving && <LoaderCircle size={16} className="spin" />} Save settings</button>
+            <button className="primary-button" disabled={isSaving || !instanceNameValid || !blackoutMessageValid || !notificationMessageValid || !approvalValid || !isDirty}>{isSaving && <LoaderCircle size={16} className="spin" />} Save settings</button>
           </div>
           {settingsNotice && <p role="status" className="session-notice">{settingsNotice}</p>}
           </>}
