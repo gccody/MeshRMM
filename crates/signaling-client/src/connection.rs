@@ -519,7 +519,9 @@ mod tests {
     async fn a_long_write_keeps_the_connection_alive_though_nothing_is_read() {
         let limits = Limits {
             ping_interval: Duration::from_millis(50),
-            liveness: Duration::from_millis(400),
+            // The last of the message is still in the kernels' buffers once it is written: a
+            // Mac's hold most of a second of these reads.
+            liveness: Duration::from_secs(1),
             stall: Duration::from_secs(5),
         };
         let (client, server) = pair_with(SLOW_READS, Some(SMALL_BUFFER)).await;
@@ -534,8 +536,9 @@ mod tests {
                 }
             }
         });
+        let message = Message::Text("x".repeat(2 * LARGE).into());
         let started = Instant::now();
-        tokio::time::timeout(Duration::from_secs(60), connection.send(large()))
+        tokio::time::timeout(Duration::from_secs(60), connection.send(message))
             .await
             .unwrap()
             .unwrap();
@@ -544,7 +547,7 @@ mod tests {
             took > limits.liveness,
             "the write took {took:?}, too short to show anything"
         );
-        assert_eq!(received.recv().await, Some(LARGE));
+        assert_eq!(received.recv().await, Some(2 * LARGE));
         server_tx
             .send(Message::Text("still here".into()))
             .await
