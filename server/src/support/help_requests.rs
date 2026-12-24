@@ -29,6 +29,9 @@ pub const HISTORY_MS: i64 = 365 * DAY_MS;
 /// request, and after the request ended.
 pub const SCREENSHOT_MS: i64 = 30 * DAY_MS;
 pub const ENDED_SCREENSHOT_MS: i64 = 7 * DAY_MS;
+/// The most screenshots kept for a device, the newest: a device that keeps
+/// asking must not fill the database. Its requests stay without them.
+pub const MAX_DEVICE_SCREENSHOTS: u64 = 20;
 /// How long an ended request is still told to its device, which may have
 /// been offline when it ended.
 const TOLD_MS: i64 = 7 * DAY_MS;
@@ -453,6 +456,39 @@ pub async fn reported(
         .await?;
     // One its user took back needs no picture of their screen.
     if let Some(jpeg) = jpeg.filter(|_| !report.cancelled) {
+        // Make room for this one among the device's newest.
+        let kept = Query::select()
+            .column((
+                HelpRequestScreenshots::Table,
+                HelpRequestScreenshots::RequestId,
+            ))
+            .from(HelpRequestScreenshots::Table)
+            .inner_join(
+                HelpRequests::Table,
+                Expr::col((HelpRequests::Table, HelpRequests::Id)).equals((
+                    HelpRequestScreenshots::Table,
+                    HelpRequestScreenshots::RequestId,
+                )),
+            )
+            .and_where(Expr::col((HelpRequests::Table, HelpRequests::DeviceId)).eq(device_id))
+            .order_by((HelpRequests::Table, HelpRequests::ReceivedAt), Order::Desc)
+            .order_by((HelpRequests::Table, HelpRequests::Id), Order::Desc)
+            .limit(MAX_DEVICE_SCREENSHOTS - 1)
+            .to_owned();
+        let of_device = Query::select()
+            .column(HelpRequests::Id)
+            .from(HelpRequests::Table)
+            .and_where(Expr::col(HelpRequests::DeviceId).eq(device_id))
+            .to_owned();
+        transaction
+            .execute(
+                &Query::delete()
+                    .from_table(HelpRequestScreenshots::Table)
+                    .and_where(Expr::col(HelpRequestScreenshots::RequestId).in_subquery(of_device))
+                    .and_where(Expr::col(HelpRequestScreenshots::RequestId).not_in_subquery(kept))
+                    .to_owned(),
+            )
+            .await?;
         transaction
             .execute(
                 &Query::insert()
