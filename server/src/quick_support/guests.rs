@@ -14,6 +14,7 @@ use std::{
 
 use meshrmm_protocol_types::QuickSupportCommand;
 use tokio::sync::mpsc;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::realtime::Unsent;
 
@@ -28,7 +29,7 @@ pub struct Guests {
 
 #[derive(Debug)]
 struct Guest {
-    connection: Option<(u64, mpsc::Sender<QuickSupportCommand>)>,
+    connection: Option<Registered>,
     /// When it was last connected, or first missed after a restart.
     seen: Instant,
     /// When a technician was last connected to it.
@@ -37,13 +38,38 @@ struct Guest {
     answered: Option<String>,
 }
 
+#[derive(Debug)]
+struct Registered {
+    number: u64,
+    sender: mpsc::Sender<QuickSupportCommand>,
+    /// Ends the connection once this registration is gone, though a
+    /// [`Place`] may still hold a sender.
+    _registered: DropGuard,
+}
+
 impl Guest {
+    /// Its connection, if that is still the one numbered `number`.
+    fn connection(&self, number: u64) -> Option<&Registered> {
+        self.connection
+            .as_ref()
+            .filter(|connection| connection.number == number)
+    }
+
     fn new(now: Instant) -> Self {
         Self {
             connection: None,
             seen: now,
             used: now,
             answered: None,
+        }
+    }
+
+    /// Tells the guest its support session is over.
+    fn end(self, reason: &str) {
+        if let Some(connection) = self.connection {
+            let _ = connection.sender.try_send(QuickSupportCommand::End {
+                reason: reason.to_owned(),
+            });
         }
     }
 }
@@ -62,28 +88,47 @@ pub struct Connection {
     id: String,
     number: u64,
     guests: Guests,
-    /// What to send the guest. Ends when a newer connection replaces this
-    /// one or the support session is over.
-    pub commands: mpsc::Receiver<QuickSupportCommand>,
+    commands: mpsc::Receiver<QuickSupportCommand>,
+    ended: CancellationToken,
 }
 
 impl Connection {
+    /// What to send the guest next. `None` once a newer connection replaced
+    /// this one or the support session is over, after what was queued by
+    /// then: the last of it says why it is over. Cancel safe.
+    pub async fn next_command(&mut self) -> Option<QuickSupportCommand> {
+        tokio::select! {
+            biased;
+            command = self.commands.recv() => command,
+            () = self.ended.cancelled() => None,
+        }
+    }
+
     pub fn is_current(&self) -> bool {
         self.guests
             .lock()
             .get(&self.id)
-            .and_then(|guest| guest.connection.as_ref())
-            .is_some_and(|(number, _)| *number == self.number)
+            .is_some_and(|guest| guest.connection(self.number).is_some())
+    }
+
+    /// Ends the support session for this connection, unless a newer one
+    /// replaced it: that finds out for itself.
+    pub fn end(&self, reason: &str) {
+        let mut guests = self.guests.lock();
+        if guests
+            .get(&self.id)
+            .is_some_and(|guest| guest.connection(self.number).is_some())
+            && let Some(guest) = guests.remove(&self.id)
+        {
+            guest.end(reason);
+        }
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         if let Some(guest) = self.guests.lock().get_mut(&self.id)
-            && guest
-                .connection
-                .as_ref()
-                .is_some_and(|(number, _)| *number == self.number)
+            && guest.connection(self.number).is_some()
         {
             guest.connection = None;
             guest.seen = Instant::now();
@@ -91,20 +136,30 @@ impl Drop for Connection {
     }
 }
 
-/// A place held in a guest's backlog.
+/// A place held in the backlog of one of a guest's connections.
+#[derive(Debug)]
 pub struct Place {
     permit: mpsc::OwnedPermit<QuickSupportCommand>,
-    sender: mpsc::Sender<QuickSupportCommand>,
+    id: String,
+    number: u64,
+    guests: Guests,
 }
 
 impl Place {
-    /// Queues `command`. Returns whether the connection was still open.
+    /// Queues `command`. Returns false if the connection closed or a newer
+    /// one replaced it since the place was held.
     pub fn send(self, command: QuickSupportCommand) -> bool {
-        if self.sender.is_closed() {
-            return false;
+        // Held while it is queued, so the connection can't be replaced
+        // between the two.
+        let guests = self.guests.lock();
+        let current = guests
+            .get(&self.id)
+            .and_then(|guest| guest.connection(self.number))
+            .is_some_and(|connection| !connection.sender.is_closed());
+        if current {
+            self.permit.send(command);
         }
-        self.permit.send(command);
-        true
+        current
     }
 }
 
@@ -114,15 +169,21 @@ impl Guests {
     pub fn connect(&self, id: &str) -> Connection {
         let number = self.next_connection.fetch_add(1, Ordering::Relaxed);
         let (sender, commands) = mpsc::channel(BACKLOG);
+        let ended = CancellationToken::new();
         self.lock()
             .entry(id.to_owned())
             .or_insert_with(|| Guest::new(Instant::now()))
-            .connection = Some((number, sender));
+            .connection = Some(Registered {
+            number,
+            sender,
+            _registered: ended.clone().drop_guard(),
+        });
         Connection {
             id: id.to_owned(),
             number,
             guests: self.clone(),
             commands,
+            ended,
         }
     }
 
@@ -130,19 +191,25 @@ impl Guests {
         self.sender(id).is_some()
     }
 
-    fn sender(&self, id: &str) -> Option<mpsc::Sender<QuickSupportCommand>> {
+    /// The guest's connection: its number and how to reach it.
+    fn sender(&self, id: &str) -> Option<(u64, mpsc::Sender<QuickSupportCommand>)> {
         self.lock()
             .get(id)?
             .connection
             .as_ref()
-            .map(|(_, sender)| sender.clone())
-            .filter(|sender| !sender.is_closed())
+            .filter(|connection| !connection.sender.is_closed())
+            .map(|connection| (connection.number, connection.sender.clone()))
     }
 
     pub fn reserve(&self, id: &str) -> Result<Place, Unsent> {
-        let sender = self.sender(id).ok_or(Unsent::Offline)?;
-        match sender.clone().try_reserve_owned() {
-            Ok(permit) => Ok(Place { permit, sender }),
+        let (number, sender) = self.sender(id).ok_or(Unsent::Offline)?;
+        match sender.try_reserve_owned() {
+            Ok(permit) => Ok(Place {
+                permit,
+                id: id.to_owned(),
+                number,
+                guests: self.clone(),
+            }),
             Err(mpsc::error::TrySendError::Full(_)) => Err(Unsent::Full),
             Err(mpsc::error::TrySendError::Closed(_)) => Err(Unsent::Offline),
         }
@@ -151,8 +218,10 @@ impl Guests {
     /// Queues `command` if the guest is connected and keeping up. Returns
     /// whether it was queued.
     pub fn send(&self, id: &str, command: QuickSupportCommand) -> bool {
-        self.sender(id)
-            .is_some_and(|sender| sender.try_send(command).is_ok())
+        self.lock()
+            .get(id)
+            .and_then(|guest| guest.connection.as_ref())
+            .is_some_and(|connection| connection.sender.try_send(command).is_ok())
     }
 
     /// Records that the guest's user answered for `session_id`. Returns
@@ -179,7 +248,7 @@ impl Guests {
         if guest
             .connection
             .as_ref()
-            .is_some_and(|(_, sender)| !sender.is_closed())
+            .is_some_and(|connection| !connection.sender.is_closed())
         {
             guest.seen = now;
         }
@@ -194,10 +263,8 @@ impl Guests {
 
     /// Tells the guest its support session is over, and forgets it.
     pub fn end(&self, id: &str, reason: &str) {
-        if let Some((_, sender)) = self.lock().remove(id).and_then(|guest| guest.connection) {
-            let _ = sender.try_send(QuickSupportCommand::End {
-                reason: reason.to_owned(),
-            });
+        if let Some(guest) = self.lock().remove(id) {
+            guest.end(reason);
         }
     }
 
@@ -228,9 +295,9 @@ mod tests {
         let mut new = guests.connect("a");
         assert!(!old.is_current() && new.is_current());
         assert!(guests.send("a", QuickSupportCommand::OfferEnrollment));
-        assert_eq!(old.commands.recv().await, None);
+        assert_eq!(old.next_command().await, None);
         assert_eq!(
-            new.commands.recv().await,
+            new.next_command().await,
             Some(QuickSupportCommand::OfferEnrollment)
         );
         // The old one going away leaves the new one connected.
@@ -239,6 +306,32 @@ mod tests {
         drop(new);
         assert!(!guests.is_connected("a"));
         assert!(!guests.send("a", QuickSupportCommand::OfferEnrollment));
+    }
+
+    #[tokio::test]
+    async fn a_place_held_on_a_replaced_connection_reaches_no_one() {
+        let guests = Guests::default();
+        let mut old = guests.connect("a");
+        let place = guests.reserve("a").unwrap();
+        let mut new = guests.connect("a");
+        // Even while the place is held, the old connection ends.
+        assert_eq!(old.next_command().await, None);
+        assert!(!place.send(QuickSupportCommand::OfferEnrollment));
+
+        // One whose support session is over hears why, and then ends, too.
+        let place = guests.reserve("a").unwrap();
+        old.end("Replaced.");
+        assert!(new.is_current(), "only a connection's own end counts");
+        new.end("Over.");
+        assert!(!place.send(QuickSupportCommand::OfferEnrollment));
+        assert_eq!(
+            new.next_command().await,
+            Some(QuickSupportCommand::End {
+                reason: "Over.".to_owned()
+            })
+        );
+        assert_eq!(new.next_command().await, None);
+        assert!(!guests.is_connected("a"));
     }
 
     #[test]

@@ -2,6 +2,8 @@
 //! and what a guest or a stranger can't do.
 use crate::common;
 
+use std::time::{Duration, Instant};
+
 use axum::{
     body::Body,
     extract::ConnectInfo,
@@ -177,7 +179,7 @@ async fn it_is_off_until_an_administrator_turns_it_on() {
             .patch("/v1/settings", json!({ "quick_support": false }))
             .await;
         assert_eq!(join(&app, &code).await.code(), "quick_support_disabled");
-        sweep(&app.state).await.unwrap();
+        sweep(&app.state, Instant::now()).await.unwrap();
         let end = receive_json(&mut guest.socket).await;
         assert_eq!(end["type"], "end", "{}", app.name);
         assert_eq!(listed(&mut admin).await.len(), 0);
@@ -640,7 +642,7 @@ async fn only_its_technician_connects_and_only_while_allowed() {
         admin
             .patch(&format!("/v1/users/{tech_id}"), json!({ "disabled": true }))
             .await;
-        sweep(&app.state).await.unwrap();
+        sweep(&app.state, Instant::now()).await.unwrap();
         assert_eq!(receive_json(&mut guest.socket).await["type"], "end_session");
         assert_eq!(receive_json(&mut guest.socket).await["type"], "end");
         app.finish().await;
@@ -764,7 +766,7 @@ async fn technicians_of_some_companies_support_only_those() {
             .delete(&format!("/v1/companies/{}", companies[0]))
             .await;
         assert_eq!(deleted.status, 204);
-        sweep(&app.state).await.unwrap();
+        sweep(&app.state, Instant::now()).await.unwrap();
         assert_eq!(receive_json(&mut socket).await["type"], "end");
         app.finish().await;
     }
@@ -778,21 +780,80 @@ async fn codes_and_support_sessions_run_out() {
         turn_on(&mut admin).await;
         let (unused, _) = create(&mut admin, None).await;
         let mut guest = guest(&app, &server, &mut admin).await;
-        sweep(&app.state).await.unwrap();
+        sweep(&app.state, Instant::now()).await.unwrap();
         assert_eq!(listed(&mut admin).await.len(), 2);
         expire(&app, &unused).await;
         expire(&app, &guest.id).await;
-        sweep(&app.state).await.unwrap();
+        sweep(&app.state, Instant::now()).await.unwrap();
         assert_eq!(receive_json(&mut guest.socket).await["type"], "end");
         assert_eq!(audit_events(&app, "quick_support.end").await.len(), 2);
 
         // A restarted server knows its guests, and gives one time to return.
         let guest = self::guest(&app, &server, &mut admin).await;
         let restarted = app.restarted().await;
-        sweep(&restarted.state).await.unwrap();
+        sweep(&restarted.state, Instant::now()).await.unwrap();
         let server = restarted.serve().await;
         connect(&server, &guest.id, &guest.token).await.unwrap();
         restarted.finish().await;
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_session_nobody_views_does_not_keep_a_guest() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        turn_on(&mut admin).await;
+        let mut guest = guest(&app, &server, &mut admin).await;
+        let (bootstrap, _) = start(&app, &mut admin, &mut guest).await;
+        let session_id = bootstrap["session_id"].as_str().unwrap();
+        let mut viewer = common::ws(
+            &server.ws_url(&format!(
+                "/v1/remote/sessions/{session_id}/signal?role=client"
+            )),
+            &[(
+                "authorization",
+                &format!("Bearer {}", bootstrap["signaling_token"].as_str().unwrap()),
+            )],
+        )
+        .await
+        .unwrap();
+        // The server answers once it has the viewer.
+        send_json(&mut viewer, json!({ "type": "activity" })).await;
+        for _ in 0..100 {
+            let session = app
+                .state
+                .sessions
+                .get(&app.state, session_id)
+                .await
+                .unwrap()
+                .unwrap();
+            if session.viewer_connected().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let minutes = |minutes: u64| Instant::now() + Duration::from_secs(minutes * 60);
+
+        // The technician is connected, for as long as it takes.
+        sweep(&app.state, minutes(20)).await.unwrap();
+        assert_eq!(listed(&mut admin).await.len(), 1, "{name}");
+
+        // Their viewer goes without ending the session, which outlives it.
+        drop(viewer);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sweep(&app.state, minutes(30)).await.unwrap();
+        assert_eq!(listed(&mut admin).await.len(), 1, "{name}");
+        sweep(&app.state, minutes(36)).await.unwrap();
+        assert_eq!(listed(&mut admin).await.len(), 0, "{name}");
+        let ended = audit_events(&app, "quick_support.end").await;
+        assert_eq!(
+            ended[0].metadata["reason"],
+            meshrmm_server::quick_support::reason::UNUSED,
+            "{name}"
+        );
         app.finish().await;
     }
 }
