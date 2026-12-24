@@ -11,6 +11,9 @@ pub use signaling::*;
 mod session_grant;
 pub use session_grant::*;
 
+mod message_parts;
+pub use message_parts::*;
+
 mod maintenance;
 pub use maintenance::*;
 

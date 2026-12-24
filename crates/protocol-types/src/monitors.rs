@@ -39,6 +39,10 @@ pub const MAX_MONITOR_FAILURES: u32 = 100;
 pub const MONITOR_REFRESH_INTERVAL_SECONDS: u64 = 15 * 60;
 /// The most monitors one device runs, and results one report carries.
 pub const MAX_MONITORS: usize = 256;
+/// The most the JSON of one device's monitors takes, their scripts included.
+/// The server sends a device no monitor that doesn't fit in what the ones
+/// before it leave.
+pub const MAX_MONITORS_BYTES: usize = 8 * 1024 * 1024;
 /// A result's detail, in characters, and its output, in bytes.
 pub const MAX_MONITOR_DETAIL_CHARS: usize = 500;
 pub const MAX_MONITOR_OUTPUT_BYTES: usize = 16 * 1024;

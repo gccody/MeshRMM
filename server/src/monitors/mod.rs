@@ -33,7 +33,8 @@ use std::{
 
 use meshrmm_protocol_types::{
     AgentCommand, DevicePlatform, MAX_MONITOR_DETAIL_CHARS, MAX_MONITOR_OUTPUT_BYTES, MAX_MONITORS,
-    MonitorCheck, MonitorDefinition, MonitorResult, ScriptLanguage, truncate_text,
+    MAX_MONITORS_BYTES, MonitorCheck, MonitorDefinition, MonitorResult, ScriptLanguage,
+    truncate_text,
 };
 use sea_query::{Expr, ExprTrait, Query};
 use serde::Serialize;
@@ -535,19 +536,32 @@ impl Catalog {
     }
 
     /// The monitor rules that cover the device, each with its definition or
-    /// why the device doesn't run it.
+    /// why the device doesn't run it: one that doesn't fit in what the ones
+    /// before it leave of [`MAX_MONITORS_BYTES`] isn't sent.
     fn applicable(&self, device_id: &str) -> Vec<(&Rule, Result<MonitorDefinition, String>)> {
         let (Some(device), Some(platform)) =
             (self.devices.get(device_id), self.platforms.get(device_id))
         else {
             return Vec::new();
         };
+        let mut room = MAX_MONITORS_BYTES;
         self.rules
             .rules
             .iter()
             .filter(|(rule, _)| rule.covers(device))
             .take(MAX_MONITORS)
-            .map(|(rule, problem)| (rule, self.definition(rule, problem.as_deref(), *platform)))
+            .map(|(rule, problem)| {
+                let definition = self
+                    .definition(rule, problem.as_deref(), *platform)
+                    .and_then(|definition| {
+                        let size = serde_json::to_vec(&definition)
+                            .expect("monitors serialize")
+                            .len();
+                        room = room.checked_sub(size).ok_or(TOO_MUCH)?;
+                        Ok(definition)
+                    });
+                (rule, definition)
+            })
             .collect()
     }
 
@@ -651,6 +665,7 @@ pub async fn problem(executor: &mut impl Executor, rule: &Rule) -> db::Result<Op
     owner_problem(executor, rule).await
 }
 
+const TOO_MUCH: &str = "The device's monitors and their scripts already take the most a device is sent; use shorter scripts, or fewer monitors that run one";
 const SCRIPT_GONE: &str = "A script it runs was deleted or is no longer shared";
 
 /// Why devices can't check the rule's monitor, if its check runs with its

@@ -151,7 +151,11 @@ the Agent's.
 
 - **Distribution.** When an Agent connects, the server sends it the monitors
   that apply to it (`set_monitors`, with each rule's ID, interval, time limit
-  and check; a script check carries the script's language and body). The
+  and check; a script check carries the script's language and body). A long
+  set goes in parts of 128 KiB, which the Agent joins before it takes any of
+  it, so the server hears from the Agent in between. A device's set holds at
+  most 8 MB, scripts included: a monitor that doesn't fit isn't sent, and is
+  shown on the device with that reason. The
   engine's task (`monitors::spawn`) sends a device its set again whenever it
   changes: after a rule, its targets, a device's company or tags, a script,
   or a rule owner's access changes. A presence change (an Agent connecting

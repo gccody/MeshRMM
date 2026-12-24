@@ -9,7 +9,8 @@
 //! what the API sends, tells the Agent when those intervals change, and
 //! records the resource usage and
 //! reports the Agent sends, until the Agent disconnects or a newer
-//! connection from the device replaces it. Snapshots, which can be megabytes,
+//! connection from the device replaces it. A device deleted since its Agent
+//! authenticated is told to uninstall instead. Snapshots, which can be megabytes,
 //! don't travel here: the Agent posts them over HTTPS (`crate::api::agent`),
 //! so they never hold up the connection, or keep the server from hearing the
 //! Agent's pings.
@@ -17,7 +18,8 @@ use std::{net::IpAddr, time::Instant};
 
 use axum::extract::ws::{Message, WebSocket};
 use meshrmm_protocol_types::{
-    AgentCommand, AgentSessionRequest, AgentStatusMessage, is_release_version,
+    AGENT_MESSAGE_PART_BYTES, AgentCommand, AgentSessionRequest, AgentStatusMessage,
+    agent_message_parts, is_release_version,
 };
 
 use super::{ToAgent, close_frame, send, sessions::repeats_session};
@@ -42,6 +44,23 @@ pub async fn serve(
     // application runs asked for before it are the ones its Agent may not have.
     let connected_at = crate::time::now_ms();
     let mut connection = state.agents.connect(&device_id);
+    // A deletion since the Agent authenticated found no connection to tell.
+    // One from here on finds this one.
+    match agents::is_active(&mut &state.database, &device_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            drop(connection);
+            uninstall(socket, silence).await;
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(device_id, %error, "could not check that a connecting device isn't deleted");
+            drop(connection);
+            // The Agent connects again shortly.
+            send(&mut socket, close_frame(1011, "try again")).await;
+            return;
+        }
+    }
     // How often the Agent reports and refreshes its thumbnail follows
     // whether a website tab watches the device, from before the Agent is
     // greeted with it.
@@ -66,7 +85,11 @@ pub async fn serve(
     // Jobs waiting for the device start now.
     state.automation.device_connected(&device_id);
     tracing::info!(device_id, "Agent connected");
-    if let Ok(replayed) = greet(&state, &device_id, system, connected_at, &mut socket).await
+    let greeted = tokio::select! {
+        greeted = greet(&state, &device_id, system, connected_at, &mut socket) => greeted,
+        () = connection.ended() => Err(()),
+    };
+    if let Ok(replayed) = greeted
         && send_all(&mut socket, reporting.greeting()).await
     {
         let mut last_session = replayed;
@@ -83,7 +106,7 @@ pub async fn serve(
                     {
                         continue;
                     }
-                    if !send(&mut socket, Message::Text(outgoing.to_json().into())).await {
+                    if !send_message(&mut socket, &outgoing).await {
                         break;
                     }
                 }
@@ -213,8 +236,29 @@ pub async fn serve(
     tracing::info!(device_id, "Agent disconnected");
 }
 
-fn command(command: AgentCommand) -> Message {
-    Message::Text(ToAgent::Command(command).to_json().into())
+/// Sends `message`, in parts if it is long. Returns whether the Agent took
+/// each in time, which is what a slow connection needs of a long one.
+async fn send_message(socket: &mut WebSocket, message: &ToAgent) -> bool {
+    let json = message.to_json();
+    if json.len() <= AGENT_MESSAGE_PART_BYTES {
+        return send(socket, Message::Text(json.into())).await;
+    }
+    for part in agent_message_parts(&json) {
+        let part = ToAgent::Command(part).to_json();
+        if !send(socket, Message::Text(part.into())).await {
+            return false;
+        }
+    }
+    true
+}
+
+/// [`send_message`] for the greeting, which ends if the Agent doesn't take
+/// one.
+async fn say(socket: &mut WebSocket, message: impl Into<ToAgent>) -> Result<(), ()> {
+    send_message(socket, &message.into())
+        .await
+        .then_some(())
+        .ok_or(())
 }
 
 /// Sends each command in turn, and returns whether the socket took them all.
@@ -223,7 +267,7 @@ async fn send_all(
     commands: impl IntoIterator<Item = AgentCommand>,
 ) -> bool {
     for each in commands {
-        if !send(socket, command(each)).await {
+        if !send_message(socket, &each.into()).await {
             return false;
         }
     }
@@ -248,11 +292,7 @@ async fn greet(
         .replay(state, &super::sessions::Remote::device(device_id))
         .await;
     if let Some(request) = &replayed {
-        let message = ToAgent::Session(request.clone()).to_json();
-        socket
-            .send(Message::Text(message.into()))
-            .await
-            .map_err(drop)?;
+        say(socket, ToAgent::Session(request.clone())).await?;
         tracing::info!(device_id, "replayed the device's remote session");
     }
     let staged = match agents::pending_credential(&mut &state.database, device_id).await {
@@ -262,11 +302,7 @@ async fn greet(
     };
     match staged {
         Ok(Some(token)) => {
-            let message = ToAgent::Command(AgentCommand::RotateToken { token }).to_json();
-            socket
-                .send(Message::Text(message.into()))
-                .await
-                .map_err(drop)?;
+            say(socket, AgentCommand::RotateToken { token }).await?;
             tracing::info!(device_id, "resent the Agent's rotated credential");
         }
         Ok(None) => {}
@@ -282,29 +318,15 @@ async fn greet(
     // itself once it has handled the first text message after connecting
     // (`record_connection` in agent/src/remote/mod.rs), so every connect
     // must get at least one.
-    let message = ToAgent::Command(AgentCommand::StoredApplications {
+    let stored = AgentCommand::StoredApplications {
         applications_hash: system.applications_hash,
-    })
-    .to_json();
-    socket
-        .send(Message::Text(message.into()))
-        .await
-        .map_err(drop)?;
+    };
+    say(socket, stored).await?;
     if system.stale {
-        let message = ToAgent::Command(AgentCommand::CollectSystemInfo).to_json();
-        socket
-            .send(Message::Text(message.into()))
-            .await
-            .map_err(drop)?;
+        say(socket, AgentCommand::CollectSystemInfo).await?;
     }
     match updates::greeting(state, device_id).await {
-        Ok(command) => {
-            let message = ToAgent::Command(command).to_json();
-            socket
-                .send(Message::Text(message.into()))
-                .await
-                .map_err(drop)?;
-        }
+        Ok(command) => say(socket, command).await?,
         Err(error) => tracing::warn!(
             device_id,
             %error,
@@ -312,13 +334,7 @@ async fn greet(
         ),
     }
     match monitors::greeting(state, device_id).await {
-        Ok(Some(command)) => {
-            let message = ToAgent::Command(command).to_json();
-            socket
-                .send(Message::Text(message.into()))
-                .await
-                .map_err(drop)?;
-        }
+        Ok(Some(command)) => say(socket, command).await?,
         Ok(None) => {}
         Err(error) => tracing::warn!(
             device_id,
@@ -327,13 +343,7 @@ async fn greet(
         ),
     }
     match crate::support::greeting(state, device_id).await {
-        Ok(Some(command)) => {
-            let message = ToAgent::Command(command).to_json();
-            socket
-                .send(Message::Text(message.into()))
-                .await
-                .map_err(drop)?;
-        }
+        Ok(Some(command)) => say(socket, command).await?,
         Ok(None) => {}
         Err(error) => tracing::warn!(device_id, %error, "could not read the device's tray"),
     }
@@ -365,9 +375,7 @@ async fn uninstall(mut socket: WebSocket, silence: std::time::Duration) {
                 ) =>
             {
                 tracing::info!("a deleted device's Agent scheduled its uninstall");
-                let _ = socket
-                    .send(close_frame(4001, "Agent uninstall scheduled"))
-                    .await;
+                send(&mut socket, close_frame(4001, "Agent uninstall scheduled")).await;
                 return;
             }
             Message::Close(_) => return,

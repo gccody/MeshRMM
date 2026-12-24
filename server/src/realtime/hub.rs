@@ -5,8 +5,9 @@
 //! sends commands and session requests with [`AgentHub::send`], or holds a
 //! place with [`AgentHub::reserve`] first when it records what it sends. A
 //! connection whose backlog is full is behind, not offline. A new
-//! connection from the same device replaces the old one, whose stream then
-//! ends.
+//! connection from the same device replaces the old one, which then sends
+//! nothing more: what was queued for it is dropped, and a place held in its
+//! backlog can't be used.
 //!
 //! The instance's update scan interval is not queued: the hub holds the
 //! newest one announced ([`AgentHub::announce_scan_interval`]), and every
@@ -22,6 +23,7 @@ use std::{
 
 use meshrmm_protocol_types::{AgentCommand, AgentSessionRequest, UpdateScanSchedule};
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::http::ApiError;
 
@@ -86,6 +88,9 @@ impl Default for AgentHub {
 struct Registered {
     id: u64,
     sender: mpsc::Sender<ToAgent>,
+    /// Ends the connection once it is no longer registered. The sender
+    /// can't: a [`Reserved`] place keeps the channel open.
+    _registered: DropGuard,
 }
 
 /// Why a message couldn't be queued for an Agent.
@@ -114,19 +119,25 @@ impl Unsent {
 #[derive(Debug)]
 pub struct Reserved {
     permit: mpsc::OwnedPermit<ToAgent>,
-    sender: mpsc::Sender<ToAgent>,
+    device_id: String,
+    connection_id: u64,
+    hub: AgentHub,
 }
 
 impl Reserved {
     /// Queues `message` in the held place. Returns whether the connection
-    /// was still open: one that closed since the place was held doesn't get
-    /// it.
+    /// is still the device's: one that closed or was replaced since the
+    /// place was held doesn't get it, and neither does a newer one.
     pub fn send(self, message: impl Into<ToAgent>) -> bool {
-        if self.sender.is_closed() {
-            return false;
+        // Held while queueing, so the connection isn't replaced in between.
+        let connections = self.hub.lock();
+        let current = connections
+            .get(&self.device_id)
+            .is_some_and(|registered| registered.id == self.connection_id);
+        if current {
+            self.permit.send(message.into());
         }
-        self.permit.send(message.into());
-        true
+        current
     }
 }
 
@@ -153,10 +164,18 @@ pub struct AgentConnection {
     /// The announced update scan interval, seen as of when the connection
     /// registered.
     scan_interval: watch::Receiver<Option<u32>>,
+    /// Cancelled once it is no longer the device's connection.
+    ended: CancellationToken,
     hub: AgentHub,
 }
 
 impl AgentConnection {
+    /// Returns once another connection replaced this one or the device was
+    /// disconnected.
+    pub fn ended(&self) -> impl Future<Output = ()> + use<> {
+        self.ended.clone().cancelled_owned()
+    }
+
     /// What to send the Agent next: the update scan interval if one was
     /// announced since it was last sent (only the newest of several), else
     /// the next queued message. `None` once the connection was replaced or
@@ -164,6 +183,8 @@ impl AgentConnection {
     pub async fn next_message(&mut self) -> Option<ToAgent> {
         tokio::select! {
             biased;
+            // What is still queued is for an Agent that has gone.
+            () = self.ended.cancelled() => return None,
             // The hub, which holds the sender, outlives the connection.
             Ok(()) = self.scan_interval.changed() => {}
             message = self.commands.recv() => return message,
@@ -199,13 +220,21 @@ impl AgentHub {
         // Watched before the connection reads the interval to greet its
         // Agent with, so an announcement after that read is not missed.
         let scan_interval = self.scan_interval.subscribe();
-        self.lock()
-            .insert(device_id.to_owned(), Registered { id, sender });
+        let ended = CancellationToken::new();
+        self.lock().insert(
+            device_id.to_owned(),
+            Registered {
+                id,
+                sender,
+                _registered: ended.clone().drop_guard(),
+            },
+        );
         AgentConnection {
             device_id: device_id.to_owned(),
             id,
             commands,
             scan_interval,
+            ended,
             hub: self.clone(),
         }
     }
@@ -262,13 +291,18 @@ impl AgentHub {
     /// of a place. Says why there is none: the device isn't connected, or
     /// its backlog is full.
     pub fn reserve(&self, device_id: &str) -> Result<Reserved, Unsent> {
-        let sender = self
+        let (connection_id, sender) = self
             .lock()
             .get(device_id)
-            .map(|registered| registered.sender.clone())
+            .map(|registered| (registered.id, registered.sender.clone()))
             .ok_or(Unsent::Offline)?;
-        match sender.clone().try_reserve_owned() {
-            Ok(permit) => Ok(Reserved { permit, sender }),
+        match sender.try_reserve_owned() {
+            Ok(permit) => Ok(Reserved {
+                permit,
+                device_id: device_id.to_owned(),
+                connection_id,
+                hub: self.clone(),
+            }),
             Err(mpsc::error::TrySendError::Full(_)) => Err(Unsent::Full),
             Err(mpsc::error::TrySendError::Closed(_)) => Err(Unsent::Offline),
         }
@@ -397,6 +431,25 @@ mod tests {
         drop(connection);
         assert!(!held.send(AgentCommand::Uninstall), "it went away");
         assert_eq!(hub.reserve("device-1").unwrap_err(), Unsent::Offline);
+    }
+
+    #[tokio::test]
+    async fn a_place_held_on_a_replaced_connection_reaches_no_one() {
+        let hub = AgentHub::default();
+        let mut first = hub.connect("device-1");
+        let held = hub.reserve("device-1").unwrap();
+        assert_eq!(hub.send("device-1", AgentCommand::Uninstall), Ok(()));
+        let mut second = hub.connect("device-1");
+        // Although the held place keeps the first one's channel open.
+        first.ended().await;
+        assert_eq!(first.next_message().await, None);
+        assert!(!held.send(AgentCommand::Uninstall));
+        assert_eq!(first.next_message().await, None);
+        assert!(second.commands.try_recv().is_err());
+
+        let held = hub.reserve("device-1").unwrap();
+        assert!(held.send(AgentCommand::Uninstall));
+        assert_eq!(second.next_message().await, uninstall());
     }
 
     fn schedule(interval_hours: Option<u32>) -> Option<ToAgent> {

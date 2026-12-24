@@ -9,8 +9,9 @@ use common::{
     App, Browser, Ws, apps, audit_events, greeted, receive, send_json, set_up, user_with,
 };
 use meshrmm_protocol_types::{
-    AgentCommand, MonitorActionResult, MonitorCheck, MonitorResult, RemediationAction, RunAs,
-    Severity,
+    AGENT_MESSAGE_PART_BYTES, AgentCommand, AgentMessageParts, MAX_MONITORS_BYTES,
+    MAX_SCRIPT_BODY_BYTES, MonitorActionResult, MonitorCheck, MonitorResult, RemediationAction,
+    RunAs, Severity,
 };
 use meshrmm_server::{
     alerts, monitors,
@@ -462,6 +463,78 @@ async fn monitors_follow_their_targets_and_platforms() {
                 other => panic!("unexpected {other:?}"),
             }
         }
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_long_set_of_monitors_reaches_the_agent_in_parts() {
+    for app in apps().await {
+        let name = app.name;
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let linux = app.enroll_on(&mut admin, "Web", "linux").await;
+        // Quotes take twice their size once sent.
+        let body = "'\"'\n".repeat(MAX_SCRIPT_BODY_BYTES / 4);
+        let script = admin
+            .post(
+                "/v1/toolbox/scripts",
+                json!({ "name": "Long", "language": "shell", "body": body, "timeout_seconds": 30, "shared": true }),
+            )
+            .await;
+        assert_eq!(script.status, StatusCode::CREATED, "{:?}", script.body);
+        let size = serde_json::to_string(&body).unwrap().len();
+        let fitting = MAX_MONITORS_BYTES / size;
+        for index in 0..=fitting {
+            create_rule(
+                &mut admin,
+                json!({ "name": format!("Check {index}"), "severity": "warning", "condition": "script_check",
+                    "monitor": { "interval_seconds": 300, "timeout_seconds": 60,
+                        "check": { "kind": "script_check", "script_id": script.body["id"], "run_as": "system" } } }),
+            )
+            .await;
+        }
+
+        let mut control = linux.connect(&server).await.unwrap();
+        let mut parts = AgentMessageParts::default();
+        let monitors = loop {
+            let command: AgentCommand =
+                serde_json::from_value(common::receive_json(&mut control).await).unwrap();
+            let AgentCommand::Part { text, last } = command else {
+                panic!("{name}: expected a part, got {command:?}");
+            };
+            assert!(text.len() <= AGENT_MESSAGE_PART_BYTES, "{name}");
+            if let Some(whole) = parts.add(&text, last).unwrap() {
+                match serde_json::from_str(&whole).unwrap() {
+                    AgentCommand::SetMonitors { monitors, .. } => break monitors,
+                    other => panic!("{name}: expected monitors, got {other:?}"),
+                }
+            }
+        };
+        assert!(!monitors.is_empty() && monitors.len() <= fitting, "{name}");
+        assert!(monitors.iter().all(|monitor| matches!(
+            &monitor.check,
+            MonitorCheck::ScriptCheck { body: sent, .. } if *sent == body
+        )));
+
+        // The rest say why they don't run.
+        let listed = admin
+            .get(&format!("/v1/agents/{}/monitors", linux.device_id))
+            .await
+            .body;
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), fitting + 1, "{name}");
+        let problems = listed
+            .iter()
+            .filter_map(|monitor| monitor["problem"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(problems.len(), listed.len() - monitors.len(), "{name}");
+        assert!(
+            problems
+                .iter()
+                .all(|problem| problem.contains("the most a device is sent")),
+            "{name}: {problems:?}"
+        );
         app.finish().await;
     }
 }
