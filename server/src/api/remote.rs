@@ -134,7 +134,9 @@ pub async fn redeem(
     // since.
     let mut access = user_access(&mut database, &user.id).await?;
     if let Some(id) = &handoff.api_token_id {
-        access = api_tokens::access(&state, id, &access).await?;
+        access = api_tokens::access(&state, id, &access)
+            .await?
+            .unwrap_or_default();
     }
     let for_help = handoff.help_request_id.is_some();
     let required = remote.required_permissions(handoff.start_in_background, for_help);

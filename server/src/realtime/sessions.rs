@@ -770,20 +770,10 @@ impl Sessions {
     }
 
     /// Ends every session of the user. Called once the change that ends
-    /// them is committed, so a failure is only logged.
+    /// them is committed, so a failure is only logged, and doesn't keep the
+    /// other sessions going.
     pub async fn end_for_user(&self, state: &AppState, user_id: &str, reason: &'static str) {
-        if let Err(error) = self.try_end_for_user(state, user_id, reason).await {
-            tracing::error!(user_id, ?error, "could not end a user's remote sessions");
-        }
-    }
-
-    async fn try_end_for_user(
-        &self,
-        state: &AppState,
-        user_id: &str,
-        reason: &'static str,
-    ) -> Result<(), ApiError> {
-        let ids: Vec<(String,)> = state
+        let ids: db::Result<Vec<(String,)>> = state
             .database
             .fetch_all(
                 &Query::select()
@@ -792,13 +782,26 @@ impl Sessions {
                     .and_where(Expr::col(RemoteSessions::UserId).eq(user_id))
                     .to_owned(),
             )
-            .await?;
-        for (id,) in ids {
-            if let Some(handle) = self.get(state, &id).await? {
-                handle.expire(reason).await;
+            .await;
+        let ids = ids.unwrap_or_else(|error| {
+            tracing::error!(user_id, %error, "could not find a user's remote sessions to end");
+            Vec::new()
+        });
+        for (session_id,) in ids {
+            let ended = match self.get(state, &session_id).await {
+                Ok(Some(handle)) => handle.expire(reason).await,
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = ended {
+                tracing::error!(
+                    user_id,
+                    session_id,
+                    error = error.message(),
+                    "could not end a user's remote session"
+                );
             }
         }
-        Ok(())
     }
 
     /// Starts a session on the device for the user and asks its Agent to
@@ -1068,6 +1071,7 @@ mod tests {
             grant: SessionGrant::default(),
             reason: "",
             help_request_id: None,
+            api_token_id: None,
             actor: Actor::user("ada", "ada@example.com", None),
         };
         let policy = settings::load(&mut &state.database).await.unwrap();

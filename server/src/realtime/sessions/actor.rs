@@ -578,7 +578,9 @@ impl SessionActor {
             return Ok(Err("the technician's account was disabled"));
         };
         let access = match &self.record.api_token_id {
-            Some(id) => crate::api_tokens::access(&self.state, id, &account.access).await?,
+            Some(id) => crate::api_tokens::access(&self.state, id, &account.access)
+                .await?
+                .unwrap_or_default(),
             None => account.access.clone(),
         };
         let for_help = self.record.agent_request.help_request_id.is_some();

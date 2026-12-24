@@ -1072,7 +1072,7 @@ async fn try_wakes(
     // Read before the transaction: on SQLite it holds the one writer.
     let planned = crate::wake::plan_wakes(state, &asleep).await?;
     let starter = job.starter(Kind::Wake);
-    let reached = authority::reached(state, starter, now).await?;
+    let reached = authority::reached(state, starter).await?;
     let mut claimed = Vec::new();
     let mut transaction = state.database.begin().await?;
     let companies = authority::companies(&mut transaction, &job.id, devices).await?;
@@ -1272,7 +1272,7 @@ async fn start(state: &AppState, job: &JobRow, device_id: &str, now: i64) -> any
         UpdateHolds::default()
     };
     let starter = job.starter(kind);
-    let within = match authority::reached(state, starter, now).await? {
+    let within = match authority::reached(state, starter).await? {
         Ok(within) => within,
         Err(reason) => {
             let mut database = &state.database;
