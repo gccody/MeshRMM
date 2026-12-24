@@ -319,17 +319,16 @@ pub async fn authenticate(
 }
 
 /// What the token `id` lets something it started do now, given what its user
-/// may do: nothing once it is revoked or expired, or tokens are turned off.
-pub async fn access(state: &AppState, id: &str, user: &Access) -> db::Result<Access> {
+/// may do. `None` once it is revoked or expired, or tokens are turned off.
+pub async fn access(state: &AppState, id: &str, user: &Access) -> db::Result<Option<Access>> {
     let mut database = &state.database;
     if !state.settings.get(database).await?.api_tokens_enabled {
-        return Ok(Access::default());
+        return Ok(None);
     }
     Ok(by_id(&mut database, id)
         .await?
         .filter(|token| !token.expired(now_ms()))
-        .map(|token| token.limit(user))
-        .unwrap_or_default())
+        .map(|token| token.limit(user)))
 }
 
 /// What a token may be limited to: the permissions its user holds now.

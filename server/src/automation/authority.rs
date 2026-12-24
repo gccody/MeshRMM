@@ -82,9 +82,8 @@ impl Starter<'_> {
 pub(super) async fn reached(
     state: &AppState,
     starter: Starter<'_>,
-    now: i64,
 ) -> db::Result<Result<CompanySet, String>> {
-    let mut database = &state.database;
+    let database = &state.database;
     let Some(account) = state
         .accounts
         .get(database, starter.user_id)
@@ -95,18 +94,12 @@ pub(super) async fn reached(
     };
     let mut access = account.access.clone();
     if let Some(id) = starter.api_token_id {
-        let enabled = state.settings.get(database).await?.api_tokens_enabled;
-        let token = api_tokens::by_id(&mut database, id)
-            .await?
-            .filter(|token| enabled && token.user.id == starter.user_id && !token.expired(now));
-        let Some(token) = token else {
+        let Some(limited) = api_tokens::access(state, id, &access).await? else {
             return Ok(Err(
                 "The API token it was started with was revoked, expired or turned off".to_owned(),
             ));
         };
-        if let Some(scope) = &token.permissions {
-            access = access.limited_to(scope);
-        }
+        access = limited;
     }
     let within = jobs::reach(&access, starter.kind, starter.maintenance, starter.wide);
     if starter.policy && !(within.is_all() && access.everywhere(Permission::AutomationManage)) {
