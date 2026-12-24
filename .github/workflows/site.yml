@@ -9,6 +9,7 @@ on:
       - 'site/**'
       - '!site/**/*.md'
       - '.github/workflows/site.yml'
+      - '.github/wrangler/**'
   workflow_dispatch:
 
 permissions:
@@ -32,4 +33,6 @@ jobs:
         working-directory: site
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: npx --yes wrangler@4.149.0 deploy
+        run: |
+          npm ci --prefix ../.github/wrangler
+          ../.github/wrangler/node_modules/.bin/wrangler deploy

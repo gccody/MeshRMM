@@ -1,0 +1,45 @@
+name: Dependencies
+
+# Checks the locked dependencies for published vulnerabilities: when a
+# lockfile changes, and each day for advisories published since.
+on:
+  pull_request:
+    paths: &paths
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
+      - 'deny.toml'
+      - '**/package-lock.json'
+      - '.github/workflows/dependencies.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # deny.toml says which advisories are ignored, and why.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check advisories
+
+  npm:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [dashboard, .github/wrangler]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+      - run: npm audit
+        working-directory: ${{ matrix.directory }}

@@ -1,0 +1,19 @@
+# One pull request a month for each kind of dependency. Vulnerable ones are
+# found sooner, by .github/workflows/dependencies.yml.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      cargo: { patterns: ["*"], update-types: [minor, patch] }
+  - package-ecosystem: npm
+    directories: [/dashboard, /.github/wrangler]
+    schedule: { interval: monthly }
+    groups:
+      npm: { patterns: ["*"], update-types: [minor, patch] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      actions: { patterns: ["*"] }

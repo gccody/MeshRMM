@@ -356,8 +356,9 @@ jobs:
           cat dist/release/SHA256SUMS
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # BuildKit from CI's copy of Docker Hub's image (see mirror-ci-images.yml).
-          driver-opts: image=ghcr.io/gccody/meshrmm-ci-buildkit:buildx-stable-1
+          # BuildKit from CI's copy of Docker Hub's image (see
+          # mirror-ci-images.yml), pinned since it builds what is published.
+          driver-opts: image=ghcr.io/gccody/meshrmm-ci-buildkit@sha256:2695f05a5df23e2c19a363f4f5eaae18b7e4fbd2da3fe656832f6537b3671983
       - name: Test the tarball and Docker image
         run: sudo sh scripts/test-server-package.sh dist/release
       - name: Test upgrading from the last release
@@ -401,8 +402,9 @@ jobs:
         run: tar -C dist/release -xf dist/release/image.tar
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # BuildKit from CI's copy of Docker Hub's image (see mirror-ci-images.yml).
-          driver-opts: image=ghcr.io/gccody/meshrmm-ci-buildkit:buildx-stable-1
+          # BuildKit from CI's copy of Docker Hub's image (see
+          # mirror-ci-images.yml), pinned since it builds what is published.
+          driver-opts: image=ghcr.io/gccody/meshrmm-ci-buildkit@sha256:2695f05a5df23e2c19a363f4f5eaae18b7e4fbd2da3fe656832f6537b3671983
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
