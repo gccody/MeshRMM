@@ -134,6 +134,10 @@ last piece until they do: a browser that got every byte would keep the file.
 A download whose device goes offline, or whose file shrinks while it's read,
 fails the same way.
 
+So does a single file that is rewritten while it's read, rather than
+arriving as a mix of two versions: when its size or modification time
+changed, the Agent reads what it sent once more and compares. One that only
+grew, such as a log, arrives as long as it was when the download began.
 ## Uploads
 
 **Upload files** and **Upload folder** pick from your computer, and files

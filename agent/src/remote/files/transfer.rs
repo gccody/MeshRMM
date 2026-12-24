@@ -7,11 +7,14 @@
 //! file's reading where it is instead of filling memory: the socket's send
 //! waits on TCP, the channel fills, and the reading thread waits on the
 //! channel. A download's SHA-256 is worked out as it's read, and sent last
-//! for the server to check against what it relayed. An upload's pieces are
+//! for the server to check against what it relayed. A file that changed
+//! meanwhile is read again first: unless what was sent is still in it, such
+//! as when a log only grew, the download fails instead of mixing two of its
+//! versions. An upload's pieces are
 //! written as they arrive; a socket that drops leaves the partial file to
 //! go on from.
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -299,7 +302,7 @@ fn read(
                     "A file download has one file.",
                 ));
             };
-            let (mut file, size, modified) = account.run(|| {
+            let (mut file, before) = account.run(|| {
                 let file = std::fs::File::open(path).map_err(|error| io_error(&error, path))?;
                 let metadata = file.metadata().map_err(|error| io_error(&error, path))?;
                 if metadata.is_dir() {
@@ -308,12 +311,10 @@ fn read(
                         format!("{} is a folder.", path.display()),
                     ));
                 }
-                Ok((
-                    file,
-                    metadata.len(),
-                    metadata.modified().ok().and_then(unix_ms),
-                ))
+                Ok((file, metadata))
             })?;
+            let size = before.len();
+            let modified = before.modified().ok().and_then(unix_ms);
             if let Some(expect) = job.expect
                 && (expect.size != size || expect.modified != modified)
             {
@@ -370,11 +371,20 @@ fn read(
                     .blocking_send(Piece::Data(piece))
                     .map_err(|_| gone())?;
             }
+            let sha256 = hex(&hasher.finalize());
+            let after = file.metadata().map_err(|error| io_error(&error, path))?;
+            let changed = after.len() != size || after.modified().ok() != before.modified().ok();
+            if changed && !still_holds(&mut file, job.offset, bytes, &sha256, path, pieces)? {
+                return Err(FileError::new(
+                    FileErrorCode::Changed,
+                    format!(
+                        "{} changed while it was sent; download it again.",
+                        path.display()
+                    ),
+                ));
+            }
             pieces
-                .blocking_send(Piece::Done {
-                    bytes,
-                    sha256: hex(&hasher.finalize()),
-                })
+                .blocking_send(Piece::Done { bytes, sha256 })
                 .map_err(|_| gone())
         }
         FileDownloadKind::Archive => {
@@ -399,6 +409,40 @@ fn read(
                 .map_err(|_| gone())
         }
     }
+}
+
+/// Whether the `bytes` of `file` from `offset` still have `sha256`.
+fn still_holds(
+    file: &mut std::fs::File,
+    offset: u64,
+    bytes: u64,
+    sha256: &str,
+    path: &Path,
+    pieces: &mpsc::Sender<Piece>,
+) -> Result<bool, FileError> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| io_error(&error, path))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; FILE_STREAM_CHUNK_BYTES];
+    let mut remaining = bytes;
+    while remaining > 0 {
+        if pieces.is_closed() {
+            return Err(FileError::new(
+                FileErrorCode::Failed,
+                "The transfer was closed.",
+            ));
+        }
+        let room = buffer.len().min(remaining as usize);
+        let read = file
+            .read(&mut buffer[..room])
+            .map_err(|error| io_error(&error, path))?;
+        if read == 0 {
+            return Ok(false);
+        }
+        hasher.update(&buffer[..read]);
+        remaining -= read as u64;
+    }
+    Ok(hex(&hasher.finalize()) == sha256)
 }
 
 /// Collects an archive into pieces for the socket, hashing it on the way.
@@ -564,4 +608,81 @@ fn write(mut file: std::fs::File, mut pieces: mpsc::Receiver<Vec<u8>>) -> std::i
     file.flush()?;
     file.sync_data()?;
     Ok(file.metadata()?.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Downloads a file of many pieces, calling `meanwhile` once its first
+    /// piece was read, and returns what arrived.
+    fn download_while(
+        name: &str,
+        meanwhile: impl FnOnce(&std::fs::File),
+    ) -> Result<(Vec<u8>, String), FileError> {
+        let path = std::env::temp_dir().join(format!("meshrmm-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, vec![1; 12 * FILE_STREAM_CHUNK_BYTES]).unwrap();
+        let open = || std::fs::File::options().write(true).open(&path).unwrap();
+        // Older than a clock tick, so that any change shows. Windows keeps a
+        // time set through a handle whatever is written through it after.
+        open()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        let writer = open();
+        let job = Download {
+            paths: vec![paths::text(&path)],
+            kind: FileDownloadKind::File,
+            offset: 0,
+            length: None,
+            expect: None,
+            max_bytes: u64::MAX,
+        };
+        let (sender, mut pieces) = mpsc::channel(1);
+        let reading =
+            std::thread::spawn(move || read(ExecutionMode::Console, RunAs::System, job, &sender));
+        let mut meanwhile = Some(meanwhile);
+        let mut data = Vec::new();
+        let mut done = None;
+        while let Some(piece) = pieces.blocking_recv() {
+            match piece {
+                Piece::Begin { .. } => {}
+                Piece::Data(bytes) => {
+                    data.extend(bytes);
+                    if let Some(meanwhile) = meanwhile.take() {
+                        meanwhile(&writer);
+                    }
+                }
+                Piece::Done { bytes, sha256 } => {
+                    assert_eq!(bytes, data.len() as u64);
+                    done = Some(sha256);
+                }
+            }
+        }
+        let result = reading.join().unwrap();
+        drop(writer);
+        let _ = std::fs::remove_file(&path);
+        result.map(|()| (data, done.expect("a download that worked says so")))
+    }
+
+    #[test]
+    fn a_download_of_a_file_that_is_rewritten_meanwhile_fails() {
+        let error = download_while("rewritten", |mut file| {
+            file.write_all(&vec![2; 12 * FILE_STREAM_CHUNK_BYTES])
+                .unwrap();
+        })
+        .map(|(data, _)| data.len())
+        .unwrap_err();
+        assert_eq!(error.code, FileErrorCode::Changed);
+    }
+
+    #[test]
+    fn a_file_that_only_grows_meanwhile_still_downloads() {
+        let (data, sha256) = download_while("grown", |mut file| {
+            file.seek(SeekFrom::End(0)).unwrap();
+            file.write_all(b"another line").unwrap();
+        })
+        .unwrap();
+        assert_eq!(data, vec![1; 12 * FILE_STREAM_CHUNK_BYTES]);
+        assert_eq!(sha256, hex(&Sha256::digest(&data)));
+    }
 }
