@@ -552,6 +552,16 @@ mod tests {
         let own = alice.join(".config/menus/applications.menu");
         std::fs::create_dir_all(own.parent().unwrap()).unwrap();
         std::fs::write(&own, "<Menu/>").unwrap();
+        // Root owns no home, so give these away if it runs the test.
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            let status = Command::new("chown")
+                .args(["-R", "65534:65534"])
+                .arg(&homes)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
 
         forget_user_files(["alice", "bob", "carol", "sddm", "nobody"].map(|name| homes.join(name)));
 
