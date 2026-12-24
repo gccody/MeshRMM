@@ -3,6 +3,7 @@
 use crate::common;
 
 use axum::http::StatusCode;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use common::{ADMIN_EMAIL, ADMIN_PASSWORD, App, Browser, ORIGIN, passkey::SoftPasskey};
 use serde_json::{Value, json};
 
@@ -512,4 +513,58 @@ async fn only_unfinished_passkey_prompts_count_against_the_cap() {
     let limited = browser.post("/v1/auth/passkey/options", json!({})).await;
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
     app.finish().await;
+}
+
+/// A body nested far deeper than any credential is refused like another
+/// wrong one, and the server goes on.
+#[tokio::test]
+async fn a_deeply_nested_credential_is_refused() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = common::set_up(&app).await;
+        let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        for client_data in [None, Some(nested(20_000))] {
+            let options = admin
+                .post(
+                    "/v1/account/passkeys/options",
+                    json!({ "password": ADMIN_PASSWORD }),
+                )
+                .await;
+            let (_, credential) = SoftPasskey::register(&options.body["options"], ORIGIN);
+            let mut body = json!({
+                "ceremony": options.body["ceremony"],
+                "name": "Nested",
+                "credential": credential,
+            });
+            let body = match client_data {
+                // Inside the credential's own JSON.
+                Some(client_data) => {
+                    body["credential"]["response"]["clientDataJSON"] =
+                        json!(URL_SAFE_NO_PAD.encode(client_data));
+                    body.to_string()
+                }
+                // In the request's.
+                None => {
+                    body["credential"]["response"]["clientDataJSON"] = json!("nested");
+                    body.to_string().replace("\"nested\"", &nested(200_000))
+                }
+            };
+            let request = admin
+                .request(axum::http::Method::POST, "/v1/account/passkeys")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            let refused = admin.raw(request).await;
+            assert_eq!(
+                refused.status,
+                StatusCode::BAD_REQUEST,
+                "{name}: {:?}",
+                refused.body
+            );
+        }
+        let account = admin.get("/v1/account").await;
+        assert_eq!(account.status, StatusCode::OK, "{name}");
+        add_passkey(&mut admin, ADMIN_PASSWORD, "Laptop").await;
+        app.finish().await;
+    }
 }
