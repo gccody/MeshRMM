@@ -185,6 +185,9 @@ With the caller's session or an [API token](api.md#api-tokens):
 | `POST /v1/quick-support/{id}/handoff` | `{ "reason": … }`; a [handoff](remote-sessions.md#starting-and-ending) for a viewer |
 | `POST /v1/quick-support/{id}/enrollment` | Asks the person to keep the computer managed |
 
+A session started with an API token that is limited to some permissions is
+limited to them too, and ends when the token is revoked.
+
 The program itself uses `POST /v1/quick-support/join`, with the code as its
 bearer token, and then the WebSocket `GET /v1/quick-support/{id}/connect`,
 with the credential it got. `reported_` fields are what the computer said of

@@ -148,6 +148,9 @@ struct Record {
     session_id: String,
     remote: Remote,
     user_id: String,
+    /// The API token that asked for the session: it can do no more than the
+    /// token, and ends with it.
+    api_token_id: Option<String>,
     client_token: String,
     idle_timeout_ms: i64,
     idle_disconnect: IdleDisconnectPolicy,
@@ -168,6 +171,7 @@ impl Record {
         Self {
             remote: new.remote.clone(),
             user_id: new.user.id.clone(),
+            api_token_id: new.api_token_id.map(str::to_owned),
             client_token: new_token(),
             idle_timeout_ms: millis(timeouts.idle),
             idle_disconnect: IdleDisconnectPolicy {
@@ -538,6 +542,8 @@ pub struct NewSession<'a> {
     pub reason: &'a str,
     /// The help request it answers, which the technician claimed.
     pub help_request_id: Option<&'a str>,
+    /// The API token that asked for it, which limits it.
+    pub api_token_id: Option<&'a str>,
     pub actor: Actor,
 }
 

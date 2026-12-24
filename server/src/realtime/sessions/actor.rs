@@ -577,12 +577,16 @@ impl SessionActor {
         else {
             return Ok(Err("the technician's account was disabled"));
         };
+        let access = match &self.record.api_token_id {
+            Some(id) => crate::api_tokens::access(&self.state, id, &account.access).await?,
+            None => account.access.clone(),
+        };
         let for_help = self.record.agent_request.help_request_id.is_some();
         // Moving the device out of the technician's companies ends it too.
         if !remote
             .required_permissions(self.record.agent_request.start_in_background, for_help)
             .iter()
-            .all(|permission| account.access.covers(*permission, company_id.as_deref()))
+            .all(|permission| access.covers(*permission, company_id.as_deref()))
         {
             return Ok(Err("the technician may no longer connect"));
         }
@@ -597,11 +601,7 @@ impl SessionActor {
         {
             return Ok(Err("the help request is over"));
         }
-        Ok(Ok(remote.grant(
-            &account.access,
-            company_id.as_deref(),
-            for_help,
-        )))
+        Ok(Ok(remote.grant(&access, company_id.as_deref(), for_help)))
     }
 
     /// Ends the session: its row, its TURN relays, both sockets, and the

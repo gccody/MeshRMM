@@ -961,6 +961,9 @@ CREATE TABLE remote_handoffs (
   reason TEXT NOT NULL DEFAULT '',
   -- The help request the technician claimed and connects from.
   help_request_id TEXT,
+  -- The API token that asked for it, if one did: the session can do no more
+  -- than the token, and ends with it.
+  api_token_id TEXT,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   used_at INTEGER,

@@ -291,7 +291,7 @@ pub async fn handoff(
         &state,
         &mut transaction,
         &Remote::guest(&support.id),
-        &actor.user.id,
+        &actor,
         false,
         reason,
         None,
