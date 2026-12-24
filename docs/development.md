@@ -91,7 +91,8 @@ name and certificate for the server, or a development CA it trusts.
 ## Build the Agent and the viewer
 
 These scripts read the version from `release.json`, put the build in
-`dist/downloads/`, and describe it in `dist/downloads/artifacts.json`:
+`dist/downloads/`, and describe it in `dist/downloads/artifacts.json`, deleting
+any builds there of another version:
 
 ```powershell
 & .\scripts\build-agent.ps1      # also dist\agent\

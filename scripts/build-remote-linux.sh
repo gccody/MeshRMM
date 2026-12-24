@@ -31,7 +31,7 @@ for ARCH in "$@"; do
             ;;
     esac
     cargo zigbuild --locked --profile dist -p meshrmm-remote --target "$TARGET.$GLIBC" \
-        --manifest-path "$ROOT_DIR/Cargo.toml"
+        --target-dir "$ROOT_DIR/target" --manifest-path "$ROOT_DIR/Cargo.toml"
     OUTPUT="$DOWNLOAD_DIR/meshrmm-remote-linux-$ARCH"
     cp -- "$ROOT_DIR/target/$TARGET/dist/meshrmm-remote" "$OUTPUT"
     chmod 755 "$OUTPUT"

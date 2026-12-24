@@ -17,7 +17,7 @@
 //     Says which of release.json's keys <private-key.pem> is, and fails if it
 //     is neither, to check a stored copy of one.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -123,8 +123,39 @@ async function describe(target, file, path) {
   return { artifact, digest: artifact.authenticode_sha256 };
 }
 
-// Writes `directory`/artifacts.json for the builds it contains. With
-// `signingKey`, which must match `publicKey`, every build is signed.
+// Deletes the builds in `directory` that its artifacts.json says are another
+// version's: a build script writes only some of the builds, and the others
+// would be described as `version` though they were built before it. Returns
+// their files.
+async function removeOldBuilds(directory, version) {
+  let manifest;
+  try {
+    manifest = JSON.parse(await readFile(join(directory, MANIFEST), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw new Error(`could not read ${join(directory, MANIFEST)}: ${error.message}; delete it if it is damaged`);
+  }
+  if (manifest.version === version) return [];
+  const removed = [];
+  for (const [target, artifact] of Object.entries(manifest.artifacts ?? {})) {
+    const file = ARTIFACTS[target];
+    if (!file) continue;
+    const path = join(directory, file);
+    const bytes = await readFile(path).catch(error => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (bytes && createHash("sha256").update(bytes).digest("hex") === artifact.sha256) {
+      await rm(path);
+      removed.push(`${file} (${manifest.version})`);
+    }
+  }
+  return removed;
+}
+
+// Writes `directory`/artifacts.json for the builds it contains, after
+// deleting those it was written for as another version. With `signingKey`,
+// which must match `publicKey`, every build is signed.
 export async function writeArtifacts(directory, { version, publicKey, signingKey }) {
   let key = null;
   if (signingKey) {
@@ -134,6 +165,10 @@ export async function writeArtifacts(directory, { version, publicKey, signingKey
         "MESHRMM_RELEASE_SIGNING_KEY is not the key in release.json (or MESHRMM_RELEASE_PUBLIC_KEY)",
       );
     }
+  }
+  const removed = await removeOldBuilds(directory, version);
+  if (removed.length > 0) {
+    console.warn(`Deleted another version's builds from ${directory}: ${removed.join(", ")}`);
   }
   const present = new Set(await readdir(directory));
   const artifacts = {};

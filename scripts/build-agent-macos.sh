@@ -17,7 +17,7 @@ CODESIGN_IDENTITY=$(meshrmm_codesign_identity)
 VERSION=$(node "$ROOT_DIR/scripts/release-config.mjs" version)
 
 for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --locked --profile dist --target "$TARGET" --manifest-path "$ROOT_DIR/agent/Cargo.toml"
+    cargo build --locked --profile dist --target "$TARGET" --target-dir "$ROOT_DIR/target" --manifest-path "$ROOT_DIR/agent/Cargo.toml"
 done
 
 APP_DIR="$ROOT_DIR/dist/agent-macos/MeshRMM Agent.app"
