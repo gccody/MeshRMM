@@ -136,8 +136,9 @@ where
     let mut last_heard = Instant::now();
     let mut dropped_input_logged: Option<Instant> = None;
     loop {
-        if let Some((code, _)) = exit
-            && !output_open
+        // A program the shell left running can write for as long as it lives.
+        if let Some((code, exited_at)) = exit
+            && (!output_open || exited_at.elapsed() >= MAX_EXIT_DRAIN)
         {
             return finish(socket, code).await;
         }
@@ -209,8 +210,8 @@ where
                     if let Err(error) = send(socket, Message::Binary(chunk.into())).await {
                         return Ending::Failed(error);
                     }
-                    if exit.is_some() {
-                        drain_until = Instant::now() + EXIT_DRAIN;
+                    if let Some((_, exited_at)) = exit {
+                        drain_until = until_drained(exited_at);
                     }
                 }
                 None => output_open = false,
@@ -225,7 +226,7 @@ where
                 let (code, exited_at) = exit.expect("the shell exited");
                 // Output held back for the browser gets a little longer.
                 if !window.open() && exited_at.elapsed() < MAX_EXIT_DRAIN {
-                    drain_until = Instant::now() + EXIT_DRAIN;
+                    drain_until = until_drained(exited_at);
                 } else {
                     return finish(socket, code).await;
                 }
@@ -240,6 +241,11 @@ where
             }
         }
     }
+}
+
+/// How long to wait for more output of a shell that exited at `exited_at`.
+fn until_drained(exited_at: Instant) -> Instant {
+    (Instant::now() + EXIT_DRAIN).min(exited_at + MAX_EXIT_DRAIN)
 }
 
 /// Tells the browser the shell exited, and closes.
@@ -472,6 +478,49 @@ mod tests {
             queued += bytes.len();
         }
         assert!(queued <= MAX_PENDING_INPUT_BYTES, "{queued}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_program_that_keeps_writing_does_not_keep_an_exited_shells_terminal() {
+        let (mut agent, mut server) = pair().await;
+        let (io, shell) = fake();
+        let sizes = Sizes::default();
+        let started = Instant::now();
+        let relay = async { relay(&mut agent, io, &sizes).await };
+        let peer = async {
+            shell.exited.send(Some(0)).unwrap();
+            let program = async {
+                while shell.output.send(b"y\n".to_vec()).await.is_ok() {
+                    tokio::time::sleep(EXIT_DRAIN / 3).await;
+                }
+            };
+            let browser = async {
+                let mut received = 0;
+                loop {
+                    match next(&mut server).await {
+                        Message::Binary(bytes) => received += bytes.len(),
+                        Message::Text(text) => {
+                            assert_eq!(text, r#"{"type":"exited","code":0}"#);
+                            assert!(received > 0);
+                            return;
+                        }
+                        other => panic!("unexpected {other:?}"),
+                    }
+                    let ack = format!(r#"{{"type":"ack","bytes":{received}}}"#);
+                    server.send(Message::Text(ack.into())).await.unwrap();
+                }
+            };
+            tokio::select! {
+                () = program => panic!("the relay stopped taking output first"),
+                () = browser => {}
+            }
+        };
+        let ending =
+            tokio::time::timeout(4 * MAX_EXIT_DRAIN, async { tokio::join!(relay, peer).0 })
+                .await
+                .expect("the relay went on");
+        assert!(matches!(ending, Ending::Exited(Some(0))), "{ending:?}");
+        assert!(started.elapsed() <= MAX_EXIT_DRAIN + EXIT_DRAIN);
     }
 
     #[tokio::test]
