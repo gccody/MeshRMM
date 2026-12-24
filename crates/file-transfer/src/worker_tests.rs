@@ -362,7 +362,13 @@ fn a_drop_that_fails_after_its_acknowledgement_is_reported() {
 
     // One under way and one queued don't hide it.
     send(&mut worker, FileDestination::Documents);
-    wait_for_status(&status, |status| status == "Transferring files…");
+    let deadline = Instant::now() + DEADLINE;
+    while *status.lock().unwrap() != "Transferring files…" {
+        assert!(Instant::now() < deadline, "{}", status.lock().unwrap());
+        // It's queued while the last transfer's thread is still ending.
+        worker.step(None).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     send(&mut worker, FileDestination::Documents);
     worker.step(failed(drops[1])).unwrap();
     accept_next(&mut worker, &outgoing);

@@ -87,7 +87,10 @@ pub async fn serve(
     tracing::info!(device_id, "Agent connected");
     let greeted = tokio::select! {
         greeted = greet(&state, &device_id, system, connected_at, &mut socket) => greeted,
-        () = connection.ended() => Err(()),
+        () = connection.ended() => {
+            send(&mut socket, close_frame(4000, "superseded Agent connection")).await;
+            Err(())
+        }
     };
     if let Ok(replayed) = greeted
         && send_all(&mut socket, reporting.greeting()).await
