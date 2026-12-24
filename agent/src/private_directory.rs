@@ -76,7 +76,7 @@ impl std::error::Error for UntrustedOwner {}
 /// or an administrator by replacing its owner and DACL. Fails with [`UntrustedOwner`] instead of
 /// reusing a directory another account owns. The parent must already be trustworthy.
 pub fn secure(path: &Path) -> anyhow::Result<()> {
-    let _privileges = Privileges::enable()?;
+    let _privileges = Privileges::enable(&BACKUP_AND_RESTORE)?;
     match create(path) {
         Ok(()) => {}
         Err(error) if error.code() == ERROR_ALREADY_EXISTS.to_hresult() => {}
@@ -94,7 +94,7 @@ pub fn secure(path: &Path) -> anyhow::Result<()> {
 
 /// Creates a new private directory, failing if anything already exists at `path`.
 pub fn create_new(path: &Path) -> anyhow::Result<()> {
-    let _privileges = Privileges::enable()?;
+    let _privileges = Privileges::enable(&BACKUP_AND_RESTORE)?;
     create(path)
         .with_context(|| format!("failed to create private directory {}", path.display()))?;
     let (handle, information) = open_without_following(path)?;
@@ -114,7 +114,7 @@ pub fn create_new_readable_by(path: &Path, reader_sid: &str) -> anyhow::Result<(
     if !valid_sid {
         bail!("{reader_sid} is not a SID");
     }
-    let _privileges = Privileges::enable()?;
+    let _privileges = Privileges::enable(&BACKUP_AND_RESTORE)?;
     // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, inherited by the script file.
     let sddl = format!("{}(A;OICI;0x1200a9;;;{reader_sid})", PRIVATE_DIRECTORY_SDDL);
     create_with(path, &sddl)
@@ -127,7 +127,7 @@ pub fn create_new_readable_by(path: &Path, reader_sid: &str) -> anyhow::Result<(
 /// files planted before it was protected cannot keep an owner or explicit ACEs. Refuses to walk
 /// through reparse points rather than changing security on their targets.
 pub fn secure_contents(path: &Path) -> anyhow::Result<()> {
-    let _privileges = Privileges::enable()?;
+    let _privileges = Privileges::enable(&BACKUP_AND_RESTORE)?;
     let mut pending = vec![path.to_owned()];
     while let Some(directory) = pending.pop() {
         let entries = std::fs::read_dir(&directory)
@@ -266,7 +266,7 @@ pub fn read_protected_file(file: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     let product = directory
         .parent()
         .with_context(|| format!("{} has no parent directory", directory.display()))?;
-    let _privileges = Privileges::enable()?;
+    let _privileges = Privileges::enable(&BACKUP_AND_RESTORE)?;
     let entries = [
         (product, true, REPLACE_RIGHTS),
         (directory, true, MODIFY_RIGHTS),
@@ -316,7 +316,7 @@ pub fn ensure_trusted_program(install: &Path, program: &Path) -> anyhow::Result<
             install.display()
         );
     }
-    let _privileges = Privileges::enable()?;
+    let _privileges = Privileges::enable(&BACKUP_AND_RESTORE)?;
     for (index, path) in program.ancestors().enumerate() {
         let forbidden = if path.starts_with(install) {
             MODIFY_RIGHTS
@@ -344,7 +344,7 @@ pub fn ensure_only_administrators_change(directory: &Path) -> anyhow::Result<()>
     if !on_local_disk(directory) {
         bail!("{} is not a folder on a local disk", directory.display());
     }
-    let _privileges = Privileges::enable()?;
+    let _privileges = Privileges::enable(&BACKUP_AND_RESTORE)?;
     for (index, path) in directory.ancestors().enumerate() {
         let forbidden = if index == 0 {
             MODIFY_RIGHTS
@@ -854,11 +854,14 @@ fn process_token(
     Ok(OwnedHandle(token))
 }
 
-/// Temporarily enables the backup and restore privileges that elevated administrators and
-/// LocalSystem hold, restoring their previous state on drop. A missing privilege only means a
-/// hostile DACL can make the later open fail. Privileges belong to the whole process token, so
-/// guards are serialized to keep one caller from disabling them while another still needs them.
-struct Privileges {
+/// What opens a file or folder whatever its DACL says.
+const BACKUP_AND_RESTORE: [PCWSTR; 2] = [SE_BACKUP_NAME, SE_RESTORE_NAME];
+
+/// Temporarily enables privileges that elevated administrators and LocalSystem hold, restoring
+/// their previous state on drop. A missing privilege only means that a DACL can make the later
+/// open fail. Privileges belong to the whole process token, so guards are serialized to keep one
+/// caller from disabling them while another still needs them.
+pub(crate) struct Privileges {
     token: OwnedHandle,
     previous: Vec<TOKEN_PRIVILEGES>,
     _serialized: MutexGuard<'static, ()>,
@@ -867,13 +870,13 @@ struct Privileges {
 static PRIVILEGE_LOCK: Mutex<()> = Mutex::new(());
 
 impl Privileges {
-    fn enable() -> anyhow::Result<Self> {
+    pub(crate) fn enable(names: &[PCWSTR]) -> anyhow::Result<Self> {
         let serialized = PRIVILEGE_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let token = process_token(TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY)?;
         let mut previous = Vec::new();
-        for name in [SE_BACKUP_NAME, SE_RESTORE_NAME] {
+        for &name in names {
             let mut luid = LUID::default();
             if unsafe { LookupPrivilegeValueW(PCWSTR::null(), name, &mut luid) }.is_err() {
                 continue;
@@ -999,14 +1002,14 @@ pub(crate) mod test_support {
     }
 
     pub fn sddl_of(path: &Path) -> String {
-        let _privileges = Privileges::enable().unwrap();
+        let _privileges = Privileges::enable(&BACKUP_AND_RESTORE).unwrap();
         let (handle, _) = open_without_following(path).unwrap();
         sddl(&handle).unwrap()
     }
 
     /// Stores `descriptor` exactly, as a squatter or an older installer might have left it.
     pub fn set_sddl(path: &Path, descriptor: &str) {
-        let _privileges = Privileges::enable().unwrap();
+        let _privileges = Privileges::enable(&BACKUP_AND_RESTORE).unwrap();
         let (handle, _) = open_without_following(path).unwrap();
         store(&handle, descriptor).unwrap();
     }

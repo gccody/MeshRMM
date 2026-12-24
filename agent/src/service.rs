@@ -121,6 +121,9 @@ fn run_service() -> anyhow::Result<()> {
 
     if let Some(config_directory) = config.config_path.parent() {
         crate::updater::remove_stale_files(config_directory);
+        if let Err(error) = crate::updater::resume_confirmation(config) {
+            tracing::warn!(?error, "could not go on confirming the last Agent update");
+        }
     }
     crate::power::finish_safe_mode_restart();
 

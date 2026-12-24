@@ -314,13 +314,15 @@ impl PendingUpdate {
     }
 }
 
+/// The update an installer is confirming, or was when it ended.
+pub(crate) fn pending(updates: &Path) -> Option<PendingUpdate> {
+    serde_json::from_slice(&std::fs::read(updates.join(PENDING_FILE)).ok()?).ok()
+}
+
 /// Whether an installer is confirming the update that started this build; see
 /// [`PendingUpdate::holds`].
 pub(crate) fn confirming(updates: &Path, now_unix: u64) -> bool {
-    serde_json::from_slice::<PendingUpdate>(
-        &std::fs::read(updates.join(PENDING_FILE)).unwrap_or_default(),
-    )
-    .is_ok_and(|pending| pending.holds(now_unix))
+    pending(updates).is_some_and(|pending| pending.holds(now_unix))
 }
 
 /// Written by a coordinator the first time the server accepts it and it handles the server's
@@ -385,6 +387,17 @@ impl Confirmation {
         now_unix: u64,
     ) -> anyhow::Result<Self> {
         forget_connected(updates)?;
+        Self::resume(updates, version, now, now_unix)
+    }
+
+    /// Goes on confirming `version`, which is installed, after what waited for it ended: it has
+    /// the whole time again, and a connection it recorded meanwhile counts.
+    pub(crate) fn resume(
+        updates: &Path,
+        version: &str,
+        now: Instant,
+        now_unix: u64,
+    ) -> anyhow::Result<Self> {
         let pending = PendingUpdate {
             version: version.to_owned(),
             until_unix: now_unix.saturating_add(CONFIRM_TIMEOUT.as_secs()),
@@ -837,6 +850,23 @@ mod tests {
         let confirmation = Confirmation::begin(&updates.0, "9.9.9", start, NOW).unwrap();
         assert_eq!(confirmation.poll(start), Confirmed::Waiting);
         assert!(!updates.0.join(CONNECTED_FILE).exists());
+    }
+
+    #[test]
+    fn a_resumed_wait_counts_what_connected_meanwhile() {
+        let updates = Updates::new();
+        let start = Instant::now();
+        // What waited is gone, as after a restart of the computer, and its record is left.
+        std::mem::forget(Confirmation::begin(&updates.0, "9.9.9", start, NOW).unwrap());
+        assert_eq!(pending(&updates.0).unwrap().version, "9.9.9");
+        let later = NOW + CONFIRM_TIMEOUT.as_secs();
+        assert!(!confirming(&updates.0, later));
+        let confirmation = Confirmation::resume(&updates.0, "9.9.9", start, later).unwrap();
+        assert!(confirming(&updates.0, later));
+        assert_eq!(confirmation.poll(start), Confirmed::Waiting);
+        updates.connected("9.9.9");
+        let confirmation = Confirmation::resume(&updates.0, "9.9.9", start, later).unwrap();
+        assert_eq!(confirmation.poll(start), Confirmed::Connected);
     }
 
     #[test]
