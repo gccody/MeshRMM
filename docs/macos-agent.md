@@ -127,9 +127,15 @@ or controlled.
 - Capture and input need a graphical session, so a launchd agent runs a
   **session helper** in each one, the login window's included (though not on
   macOS 27; see [what doesn't work yet](#what-doesnt-work-yet)). Helpers
-  connect to the coordinator's socket at `/var/run/com.meshrmm.agent.sock`,
-  which admits only processes running the Agent's own executable. A user's
-  helper logs to `~/Library/Logs/MeshRMM/agent-session-helper.log`.
+  connect to the coordinator's socket at `/var/run/com.meshrmm.agent.sock`.
+  Any user can reach it, so the coordinator asks the kernel for each peer's
+  code directory hash and admits only processes that run its own code. The
+  builds are signed with the hardened runtime, ad-hoc ones too, so macOS lets
+  no other program load code into a helper or debug it. (With System Integrity
+  Protection turned off, macOS doesn't enforce that, and a user's programs
+  could pose as that user's helper, but never as the login window's.) A user
+  may have four helpers connected at once. A user's helper logs to
+  `~/Library/Logs/MeshRMM/agent-session-helper.log`.
 
 A session follows the console: when another user takes it, capture moves to
 that user's helper.

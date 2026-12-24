@@ -15,7 +15,7 @@ use crate::remote::support::menu::{FromTray, ToTray};
 use crate::remote::thumbnail::{Capture, Signature};
 
 /// Bumped whenever a message changes; the coordinator refuses other helpers.
-pub(crate) const VERSION: u32 = 15;
+pub(crate) const VERSION: u32 = 16;
 /// A 2560x1600 keyframe is well under this.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -23,9 +23,6 @@ const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Hello {
     pub version: u32,
-    /// Whether the helper runs in the login window's session rather than a
-    /// user's.
-    pub login_window: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

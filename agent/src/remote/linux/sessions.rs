@@ -42,7 +42,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use super::compositors::{self, Compositor};
 use super::screen_locker::Server;
-use crate::remote::helper::coordinator::{Connection, Registry};
+use crate::remote::helper::coordinator::{Connection, Registry, Role};
 use crate::remote::support::sign_in;
 
 const LOGIN1: &str = "org.freedesktop.login1";
@@ -883,6 +883,11 @@ impl Supervisor {
         // An X server outside logind has no logind session for a screen
         // locker's environment to name.
         let login_session = session.logind.then(|| id.clone());
+        let role = if session.greeter {
+            Role::LoginWindow
+        } else {
+            Role::User
+        };
         let sign_in = if session.logind {
             sign_in::of_logind_session(uid, &id)
         } else {
@@ -893,7 +898,7 @@ impl Supervisor {
         let server = session.server(&environment);
         std::thread::Builder::new()
             .name("meshrmm-helper-attach".into())
-            .spawn(move || match registry.attach(coordinator, uid, login_session, attached_as, sign_in) {
+            .spawn(move || match registry.attach(coordinator, uid, role, login_session, attached_as, sign_in) {
                 Ok(attached) => {
                     if let Some(server) = server {
                         attached.set_server(server);

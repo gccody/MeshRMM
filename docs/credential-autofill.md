@@ -113,9 +113,10 @@ that fills them, so that user could read what is filled there
 ([why](credential-passthrough.md#linux)). The credential therefore fills
 the prompts of the user in whose session it was typed, who knows it
 already, and login screens, which run as the display manager's own
-account; in another user's session autofill refuses. A Mac's prompts and
-helper are protected from the user's other programs, so there it fills any
-session's prompts.
+account; in another user's session autofill refuses. The Agent knows which
+sessions are login screens from the system, not from their helpers. A Mac's
+prompts and [helper](macos-agent.md#processes) are protected from the user's
+other programs, so there it fills any session's prompts.
 
 The password the dialog holds stays in the helper's memory until the
 dialog closes; the helper wipes its own copies, but the toolkit's text

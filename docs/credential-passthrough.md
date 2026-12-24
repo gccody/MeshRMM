@@ -132,7 +132,9 @@ whose value the Accessibility API lets the Agent set; a dialog with several,
 as when changing a password, is refused.
 
 The coordinator hands the credential to the session's helper over their
-socket, which only root and the session's user can reach. The helper
+socket. It admits only processes that run its own code
+([macOS Agent](macos-agent.md#processes)), and counts a helper as the login
+window's only if it runs as root. The helper
 checks the prompt again, sets the fields' values through the Accessibility
 permission it already has, and wipes its copies. A text field beside the
 password in the same window, as in an authorization dialog or the login
