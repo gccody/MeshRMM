@@ -129,6 +129,20 @@ export class HeldInput {
     return this.#keys;
   }
 
+  // Forgets a key let go of where the device can't be told.
+  forgetKey(scanCode: number, extended: boolean) {
+    this.#keys = this.#keys.filter(([code, prefixed]) => code !== scanCode || prefixed !== extended);
+  }
+
+  forgetButton(button: PointerButton) {
+    this.#buttons = this.#buttons.filter((other) => other !== button);
+  }
+
+  forgetAll() {
+    this.#keys = [];
+    this.#buttons = [];
+  }
+
   // Releases the held keys `which` picks, and forgets them.
   releaseKeys(displayId: DisplayId, which: (scanCode: number, extended: boolean) => boolean): RemoteInput[] {
     const released = this.#keys.filter(([scanCode, extended]) => which(scanCode, extended));
@@ -142,8 +156,7 @@ export class HeldInput {
       ...this.#keys.map(([scanCode, extended]): RemoteInput => ({ Key: { display_id: displayId, scan_code: scanCode, extended, pressed: false } })),
       ...this.#buttons.map((button): RemoteInput => ({ PointerButton: { display_id: displayId, button, pressed: false } })),
     ];
-    this.#keys = [];
-    this.#buttons = [];
+    this.forgetAll();
     return released;
   }
 }

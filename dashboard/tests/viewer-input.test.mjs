@@ -145,3 +145,38 @@ test("a paste shortcut cut off by losing focus presses nothing more", async () =
   input.detach();
   assert.deepEqual(input.keys(), ["1d+", "1d-"]);
 });
+
+test("a key let go of between connections isn't pressed again by a paste", async () => {
+  for (const letGo of [
+    // The page lost focus, so the key's release never comes.
+    () => window.dispatchEvent(event("blur")),
+    // Or it came while there was no display to send it to.
+    ({ key }) => key("keyup", "ShiftLeft"),
+  ]) {
+    let display = 1;
+    const input = attached({ displayId: () => display });
+    input.key("keydown", "ShiftLeft");
+    assert.deepEqual(input.keys(), ["2a+"]);
+    display = null;
+    letGo(input);
+    display = 1;
+    input.sent.length = 0;
+    input.key("keydown", "KeyV", { ctrlKey: true, metaKey: /Mac/.test(navigator.platform) });
+    document.dispatchEvent(event("paste", { clipboardData: {} }));
+    await sleep(5);
+    assert.deepEqual(input.keys(), ["1d+", "2f+", "2f-", "1d-"]);
+    input.detach();
+  }
+});
+
+test("a button let go of between connections isn't held after", () => {
+  let display = 1;
+  const input = attached({ displayId: () => display });
+  input.pointer("pointerdown", { button: 0, clientX: 500, clientY: 250 });
+  display = null;
+  input.pointer("pointerup", { button: 0, clientX: 500, clientY: 250 });
+  display = 1;
+  input.sent.length = 0;
+  input.detach();
+  assert.deepEqual(input.sent, []);
+});
