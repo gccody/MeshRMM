@@ -412,11 +412,12 @@ impl update_rollback::Platform for Launchd {
         }
     }
 
-    fn exchanged(&self, previous: &Path) {
-        // Before the new build starts: macOS keeps the previous build's permissions on record and
-        // doesn't ask the user about an app while it holds one for another build of it, so the new
-        // helpers would wait for permissions nobody is asked for. A rolled-back build asks again.
-        if let Err(error) = super::installer::forget_lost_permissions(previous, Path::new(APP)) {
+    fn exchanged(&self, replaced: &Path) {
+        // Before the installed build starts: macOS keeps the replaced build's permissions on
+        // record and doesn't ask the user about an app while it holds one for another build of it,
+        // so the installed one's helpers would wait for permissions nobody is asked for. The user
+        // may have allowed an update that is rolled back, too.
+        if let Err(error) = super::installer::forget_lost_permissions(replaced, Path::new(APP)) {
             tracing::warn!(error = ?error, "the Agent's privacy permissions may be out of date");
         }
     }
