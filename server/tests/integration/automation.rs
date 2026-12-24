@@ -2456,3 +2456,21 @@ async fn a_connected_device_with_a_full_backlog_waits_its_turn_rather_than_being
         app.finish().await;
     }
 }
+
+#[tokio::test]
+async fn a_page_past_every_device_is_empty() {
+    for app in apps().await {
+        let mut admin = set_up(&app).await;
+        app.enroll(&mut admin, "DESK").await;
+        let id = create_job(&app, automation::jobs::Target::All).await;
+        for offset in [1, i64::MAX as u64, u64::MAX] {
+            let page = admin
+                .get(&format!("/v1/jobs/{id}/devices?offset={offset}"))
+                .await;
+            assert_eq!(page.status, StatusCode::OK, "{offset}: {:?}", page.body);
+            assert_eq!(page.body["devices"], json!([]), "{offset}");
+            assert_eq!(page.body["matching"], 1, "{offset}");
+        }
+        app.finish().await;
+    }
+}
