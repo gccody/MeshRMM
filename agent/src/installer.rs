@@ -343,6 +343,9 @@ fn remove_agent(trash: &Path) -> anyhow::Result<bool> {
     let mut found = false;
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .context("administrator access is required to uninstall the Agent service")?;
+    let config_directory = config_directory()?;
+    // It could start the service again once it is stopped.
+    crate::updater::stop_helpers(&config_directory)?;
     let mut removed = Ok(());
     for service_name in [SERVICE_NAME, LEGACY_SERVICE_NAME] {
         found |= remove_service(&manager, service_name).unwrap_or_else(|error| {
@@ -352,6 +355,8 @@ fn remove_agent(trash: &Path) -> anyhow::Result<bool> {
     }
     drop(manager);
     removed?;
+    // One that the service started before it stopped.
+    crate::updater::stop_helpers(&config_directory)?;
 
     crate::power::finish_safe_mode_restart();
     crate::power::unregister_safe_mode_service()?;
@@ -364,11 +369,12 @@ fn remove_agent(trash: &Path) -> anyhow::Result<bool> {
     }
 
     let install_directory = program_files()?.join("MeshRMM").join("Agent");
-    let config_directory = config_directory()?;
-    found |= remove_directory_if_present(&config_directory)?;
+    // Each is removed even if the other can't be.
+    let config_removed = remove_directory_if_present(&config_directory);
     remove_empty_parent(&config_directory);
-    found |= remove_install_directory(&install_directory, trash)?;
+    let install_removed = remove_install_directory(&install_directory, trash);
     remove_empty_parent(&install_directory);
+    found |= config_removed? | install_removed?;
     found |= remove_legacy_directories()?;
     Ok(found)
 }
@@ -509,9 +515,20 @@ fn install(keep_installed: bool, enrollment: Option<&[u8]>) -> anyhow::Result<In
         );
     }
     let agent_path = install_directory.join("meshrmm-agent.exe");
+    let agent_backup = crate::updater::backup_path(&agent_path);
+    // An update that isn't confirmed yet ends here: its helper would put the previous build back
+    // over this one. If the repair fails, that build, which is known to work, is restored.
+    let unconfirmed = crate::updater::stop_helpers(&config_directory)?;
+    let mut previous_agent = None;
+    if unconfirmed {
+        previous_agent = read_optional(&agent_backup)?;
+    }
+    if previous_agent.is_none() {
+        previous_agent = read_optional(&agent_path)?;
+    }
     let mut rollback = InstallationRollback {
         files: vec![
-            (agent_path.clone(), read_optional(&agent_path)?),
+            (agent_path.clone(), previous_agent),
             (config_path.clone(), read_optional(&config_path)?),
         ],
         restart: Vec::new(),
@@ -522,8 +539,10 @@ fn install(keep_installed: bool, enrollment: Option<&[u8]>) -> anyhow::Result<In
         (SERVICE_NAME, existing_service.as_ref()),
         (LEGACY_SERVICE_NAME, legacy_service.as_ref()),
     ] {
+        // The helper may have stopped the service to replace its executable.
         if let Some(service) = service
-            && service.query_status()?.current_state == ServiceState::Running
+            && (service.query_status()?.current_state == ServiceState::Running
+                || (unconfirmed && name == SERVICE_NAME))
         {
             rollback.restart.push(name);
         }
@@ -536,6 +555,8 @@ fn install(keep_installed: bool, enrollment: Option<&[u8]>) -> anyhow::Result<In
     if let Some(service) = legacy_service.as_ref() {
         stop_service(service)?;
     }
+    // One that the service started before it stopped.
+    crate::updater::stop_helpers(&config_directory)?;
 
     replace_file(&agent_path, &embedded.executable)?;
     replace_file(&config_path, &config_bytes)?;
@@ -559,6 +580,7 @@ fn install(keep_installed: bool, enrollment: Option<&[u8]>) -> anyhow::Result<In
         return Err(error);
     }
     rollback.committed = true;
+    let _ = std::fs::remove_file(&agent_backup);
     enrollment::finish(&config_directory);
     if let Some(legacy_service) = legacy_service {
         legacy_service

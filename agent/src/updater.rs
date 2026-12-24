@@ -1,5 +1,6 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Seek};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,6 +14,10 @@ use meshrmm_self_update::windows::{
 use meshrmm_self_update::{CURRENT_VERSION, WindowsApp};
 use tracing_subscriber::EnvFilter;
 use windows::Win32::Foundation::ERROR_SERVICE_ALREADY_RUNNING;
+use windows::Win32::Security::SE_DEBUG_NAME;
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_service::service::{Service, ServiceAccess, ServiceState};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
@@ -21,8 +26,9 @@ use crate::remote::config::Config;
 use crate::service::service_name_for_path;
 use crate::update_policy::{
     CONFIRM_TIMEOUT, Confirmation, MAX_ATTEMPTS_PER_VERSION, NEXT_CHECK_FILE, NextCheck,
-    UpdateAttempts, read_attempts, read_next_check, unix_seconds,
+    PENDING_FILE, UpdateAttempts, read_attempts, read_next_check, unix_seconds,
 };
+use crate::win32::OwnedHandle;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -68,22 +74,14 @@ impl StagedUpdate {
             .arg(std::process::id().to_string())
             // And for this version's coordinator to connect before it commits the update.
             .arg(&self.version);
-        if self.json_logs {
-            command.arg("--json-logs");
-        }
-        let started = command
-            .current_dir(&self.update_directory)
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-            .spawn()
-            .with_context(|| {
-                format!(
-                    "failed to start Agent update helper {}",
-                    self.helper.display()
-                )
-            });
+        let started = start_helper(
+            command,
+            &self.helper,
+            &self.update_directory,
+            self.json_logs,
+        );
         if let Err(error) = started {
             remove_if_present(&self.staged);
-            remove_if_present(&self.helper);
             return Err(error);
         }
         tracing::info!(
@@ -94,6 +92,86 @@ impl StagedUpdate {
         );
         Ok(self.version)
     }
+}
+
+/// Starts `helper` with `command`, or removes it.
+fn start_helper(
+    mut command: Command,
+    helper: &Path,
+    update_directory: &Path,
+    json_logs: bool,
+) -> anyhow::Result<()> {
+    if json_logs {
+        command.arg("--json-logs");
+    }
+    let started = command
+        .current_dir(update_directory)
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn();
+    if let Err(error) = started {
+        remove_if_present(helper);
+        return Err(error)
+            .with_context(|| format!("failed to start Agent update helper {}", helper.display()));
+    }
+    Ok(())
+}
+
+/// Goes on confirming the update that installed this build when its helper ended before it was
+/// settled, as when the computer restarted meanwhile: a new helper waits for this build to
+/// connect, and puts the previous one back if it doesn't. For the start of the service, after
+/// [`remove_stale_files`].
+pub fn resume_confirmation(config: &Config) -> anyhow::Result<()> {
+    let config_directory = config
+        .config_path
+        .parent()
+        .context("Agent configuration has no parent directory")?;
+    let current = std::env::current_exe().context("could not locate the Agent executable")?;
+    let updates = config_directory.join("updates");
+    if !left_unconfirmed(&updates, &backup_path(&current))? {
+        return Ok(());
+    }
+    let updates = prepare_update_directory(config_directory)
+        .context("failed to prepare a private Agent update directory")?;
+    let helper = updates.join(format!("update-helper-{}.exe", unique_suffix()));
+    if let Err(error) = std::fs::copy(&current, &helper) {
+        remove_if_present(&helper);
+        return Err(error)
+            .with_context(|| format!("failed to create Agent update helper {}", helper.display()));
+    }
+    let mut command = Command::new(&helper);
+    command
+        .arg("--confirm-agent-update")
+        .arg(&current)
+        .arg(CURRENT_VERSION);
+    start_helper(command, &helper, &updates, config.json_logs)?;
+    tracing::info!(
+        helper = %helper.display(),
+        "the last Agent update was interrupted before it was confirmed; started a helper that goes on"
+    );
+    Ok(())
+}
+
+/// Whether this build is an update that nothing confirms any more and `backup`, the build before
+/// it, is there to go back to. A record that says nothing of the kind is removed.
+fn left_unconfirmed(updates: &Path, backup: &Path) -> anyhow::Result<bool> {
+    let pending_file = updates.join(PENDING_FILE);
+    if !pending_file.exists() {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(updates).context("could not list the Agent update directory")? {
+        let entry = entry.context("could not list the Agent update directory")?;
+        // The stale ones are gone, so this one runs.
+        if is_helper(&entry.file_name().to_string_lossy()) {
+            return Ok(false);
+        }
+    }
+    let installed = crate::update_policy::pending(updates)
+        .is_some_and(|pending| pending.version == CURRENT_VERSION);
+    if installed && backup.is_file() {
+        return Ok(true);
+    }
+    remove_if_present(&pending_file);
+    Ok(false)
 }
 
 /// Downloads and stages a newer release, if there is one; [`StagedUpdate::start`] installs it.
@@ -267,6 +345,50 @@ pub fn apply_scheduled_update() -> anyhow::Result<()> {
     result
 }
 
+/// Runs as a copy of the updated Agent that [`resume_confirmation`] started.
+pub fn confirm_resumed_update() -> anyhow::Result<()> {
+    let arguments = std::env::args_os().skip(2).collect::<Vec<_>>();
+    let [target, version, options @ ..] = arguments.as_slice() else {
+        bail!("the Agent update helper requires the installed executable's path and its version");
+    };
+    let target = PathBuf::from(target);
+    let version = version
+        .to_str()
+        .filter(|version| meshrmm_protocol::is_release_version(version))
+        .context("the Agent update helper received an invalid release version")?;
+    let helper = std::env::current_exe().context("could not locate the Agent update helper")?;
+    let updates = helper
+        .parent()
+        .context("Agent update helper has no parent directory")?
+        .to_owned();
+    initialize_helper_log(
+        &updates,
+        options.iter().any(|option| option == "--json-logs"),
+    );
+    let result = Confirmation::resume(&updates, version, Instant::now(), unix_seconds())
+        .context("could not go on confirming the Agent update")
+        .and_then(|confirmation| {
+            let proved = wait_for_connection(&confirmation);
+            settle(
+                service_name_for_path(&target),
+                &target,
+                confirmation,
+                proved,
+            )
+        });
+    match &result {
+        Ok(()) => tracing::info!(
+            release_version = version,
+            "Agent update confirmed: the updated Agent connected to the server"
+        ),
+        Err(error) => tracing::error!(error = ?error, "Agent update failed"),
+    }
+    if let Err(error) = schedule_cleanup(&helper, &updates) {
+        tracing::warn!(error = ?error, "could not schedule Agent update helper cleanup");
+    }
+    result
+}
+
 /// Removes helpers and staged executables that earlier updates left behind, for example when an
 /// older helper failed before deleting itself. A helper that is still running cannot be deleted,
 /// so the one that has just started this service is left to finish and remove itself.
@@ -317,7 +439,101 @@ pub fn remove_stale_files(config_directory: &Path) {
 
 fn is_update_file(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.ends_with(".exe") && (name.starts_with("update-helper-") || name.starts_with("agent-"))
+    is_helper(&name) || (name.ends_with(".exe") && name.starts_with("agent-"))
+}
+
+fn is_helper(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".exe") && name.starts_with("update-helper-")
+}
+
+/// Stops the update helpers and removes them, and whether the installed build is an update that
+/// hadn't been confirmed. For a repair or an uninstall: a helper waits up to [`CONFIRM_TIMEOUT`]
+/// for the new build, then puts the previous one back over whatever is installed, and Windows
+/// doesn't delete the configuration directory it runs from.
+///
+/// The service can start another until it is stopped.
+pub fn stop_helpers(config_directory: &Path) -> anyhow::Result<bool> {
+    let updates = config_directory.join("updates");
+    let entries = match std::fs::read_dir(&updates) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(error).context("could not list the Agent update directory");
+        }
+    };
+    for entry in entries {
+        let entry = entry.context("could not list the Agent update directory")?;
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && is_helper(&entry.file_name().to_string_lossy())
+        {
+            stop_helper(&entry.path())?;
+        }
+    }
+    let pending = updates.join(PENDING_FILE);
+    let unconfirmed = pending.exists();
+    remove_if_present(&pending);
+    Ok(unconfirmed)
+}
+
+/// Removes a helper, terminating it first if it runs: only then can't it be removed.
+fn stop_helper(helper: &Path) -> anyhow::Result<()> {
+    let deadline = Instant::now() + TERMINATED_INSTANCE_TIMEOUT;
+    loop {
+        let error = match std::fs::remove_file(helper) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => error,
+        };
+        if Instant::now() >= deadline {
+            return Err(error).with_context(|| {
+                format!(
+                    "could not stop the Agent update that is being installed ({})",
+                    helper.display()
+                )
+            });
+        }
+        for process in running_from(helper)? {
+            process
+                .terminate()
+                .context("could not stop the Agent update helper")?;
+            process.wait(TERMINATED_INSTANCE_TIMEOUT);
+        }
+        // Its file can stay in use for a moment after it exits.
+        sleep(POLL_INTERVAL);
+    }
+}
+
+/// The processes that run `image`. Those that this account may not open are left out.
+fn running_from(image: &Path) -> anyhow::Result<Vec<PreviousProcess>> {
+    // The helper runs as LocalSystem, whose processes administrators can't otherwise terminate.
+    let _privileges = private_directory::Privileges::enable(&[SE_DEBUG_NAME])?;
+    let listed_at = meshrmm_self_update::windows::now();
+    let snapshot = OwnedHandle(
+        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
+            .context("could not list the running processes")?,
+    );
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let name = image.file_name().context("the update helper has no name")?;
+    let mut processes = Vec::new();
+    let mut listed = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+    while listed.is_ok() {
+        let length = entry.szExeFile.iter().position(|&unit| unit == 0);
+        let running = OsString::from_wide(&entry.szExeFile[..length.unwrap_or(260)]);
+        if running.eq_ignore_ascii_case(name) {
+            processes.extend(PreviousProcess::open(entry.th32ProcessID, image, listed_at));
+        }
+        listed = unsafe { Process32NextW(snapshot.0, &mut entry) };
+    }
+    Ok(processes)
+}
+
+/// Where the executable an update replaces is kept until the update is confirmed.
+pub fn backup_path(target: &Path) -> PathBuf {
+    target.with_extension("exe.previous")
 }
 
 /// The release a helper installs, and the private update directory its coordinator confirms it in.
@@ -360,7 +576,7 @@ fn install_update(
             ));
         }
     };
-    let backup = target.with_extension("exe.previous");
+    let backup = backup_path(target);
     if let Err(error) = replace_executable(target, staged, &backup) {
         drop(confirmation);
         return Err(restart_installed(service_name, error));
@@ -369,20 +585,33 @@ fn install_update(
 
     let proved = start_and_confirm(service_name, UPDATE_STARTUP_GRACE)
         .context("the updated Agent service did not stay running")
-        .and_then(|()| {
-            tracing::info!(
-                timeout_minutes = CONFIRM_TIMEOUT.as_secs() / 60,
-                "the updated Agent service is running; waiting for its coordinator to connect to the server"
-            );
-            if confirmation.wait(Instant::now, sleep) {
-                Ok(())
-            } else {
-                bail!(
-                    "the updated Agent did not connect to the server within {} minutes",
-                    CONFIRM_TIMEOUT.as_secs() / 60
-                )
-            }
-        });
+        .and_then(|()| wait_for_connection(&confirmation));
+    settle(service_name, target, confirmation, proved)
+}
+
+fn wait_for_connection(confirmation: &Confirmation) -> anyhow::Result<()> {
+    tracing::info!(
+        timeout_minutes = CONFIRM_TIMEOUT.as_secs() / 60,
+        "the updated Agent service is running; waiting for its coordinator to connect to the server"
+    );
+    if confirmation.wait(Instant::now, sleep) {
+        return Ok(());
+    }
+    bail!(
+        "the updated Agent did not connect to the server within {} minutes",
+        CONFIRM_TIMEOUT.as_secs() / 60
+    )
+}
+
+/// Commits the update at `target` if it `proved` that it works, and otherwise puts the previous
+/// executable back and starts it.
+fn settle(
+    service_name: &str,
+    target: &Path,
+    confirmation: Confirmation,
+    proved: anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let backup = backup_path(target);
     let Err(update_error) = proved else {
         remove_if_present(&backup);
         return Ok(());
@@ -804,6 +1033,81 @@ mod tests {
         remaining.sort();
         assert_eq!(remaining, ["agent-directory.exe", ATTEMPTS_FILE]);
         std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn stops_the_helper_of_an_unconfirmed_update() {
+        let config = Staging::new();
+        assert!(!stop_helpers(&config.0).unwrap(), "no update directory");
+        let updates = config.0.join("updates");
+        std::fs::create_dir(&updates).unwrap();
+        // A program that runs until it is stopped, and one by the same name elsewhere.
+        let shell = meshrmm_self_update::windows::system_directory()
+            .unwrap()
+            .join("cmd.exe");
+        let start = |directory: &Path| {
+            let program = directory.join("update-helper-1-2.exe");
+            std::fs::copy(&shell, &program).unwrap();
+            Command::new(program)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut helper = start(&updates);
+        let mut other = start(&config.0);
+        let confirmation =
+            Confirmation::begin(&updates, "1.2.3", Instant::now(), unix_seconds()).unwrap();
+        let left = updates.join("update-helper-3-4.exe");
+        std::fs::write(&left, b"MZ").unwrap();
+        assert!(std::fs::remove_file(updates.join("update-helper-1-2.exe")).is_err());
+
+        assert!(
+            stop_helpers(&config.0).unwrap(),
+            "the update is unconfirmed"
+        );
+        assert!(helper.try_wait().unwrap().is_some());
+        assert!(other.try_wait().unwrap().is_none());
+        assert!(!left.exists());
+        assert!(!confirming(&config.0));
+        std::fs::remove_dir_all(&updates).unwrap();
+        assert!(!stop_helpers(&config.0).unwrap());
+
+        drop(confirmation);
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+
+    #[test]
+    fn an_update_whose_helper_ended_is_confirmed_again() {
+        let config = Staging::new();
+        let updates = config.0.join("updates");
+        std::fs::create_dir(&updates).unwrap();
+        let backup = config.0.join("meshrmm-agent.exe.previous");
+        std::fs::write(&backup, b"MZ").unwrap();
+        let interrupt = |version: &str| {
+            std::mem::forget(
+                Confirmation::begin(&updates, version, Instant::now(), unix_seconds()).unwrap(),
+            );
+        };
+        assert!(!left_unconfirmed(&updates, &backup).unwrap(), "no update");
+        interrupt(CURRENT_VERSION);
+        assert!(left_unconfirmed(&updates, &backup).unwrap());
+        // Its helper still runs.
+        let helper = updates.join("update-helper-1-2.exe");
+        std::fs::write(&helper, b"MZ").unwrap();
+        assert!(!left_unconfirmed(&updates, &backup).unwrap());
+        assert!(confirming(&config.0));
+        std::fs::remove_file(&helper).unwrap();
+        // The previous build is back already, or there is none to go back to.
+        interrupt("9999.0.0");
+        assert!(!left_unconfirmed(&updates, &backup).unwrap());
+        assert!(!updates.join(PENDING_FILE).exists());
+        interrupt(CURRENT_VERSION);
+        std::fs::remove_file(&backup).unwrap();
+        assert!(!left_unconfirmed(&updates, &backup).unwrap());
+        assert!(!updates.join(PENDING_FILE).exists());
     }
 
     #[test]

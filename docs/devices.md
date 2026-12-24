@@ -454,9 +454,11 @@ For a newer release it:
 4. stops cleanly and has an independent LocalSystem helper replace the
    installed binary and restart the service;
 5. restores and starts the previous binary if the new service does not reach
-   `Running`, or does not connect to the server within 15 minutes. On macOS
-   and Linux a job of the service manager's watches for that, and goes on
-   after a restart of the computer.
+   `Running`, or does not connect to the server within 15 minutes. This goes
+   on after a restart of the computer: a job of the service manager's
+   watches for it on macOS and Linux, and on Windows the new service starts
+   the helper again, with the whole 15 minutes. Repairing or uninstalling
+   the Agent on the computer in that time ends the update.
 
 A check that fails is logged and does not disconnect the Agent. A release is
 tried at most three times in 24 hours, so one that installs and then rolls
