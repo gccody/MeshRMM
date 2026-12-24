@@ -10,10 +10,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
-use crate::{ReconnectBackoff, SignalingConnection, Socket, SupersededClose};
+use crate::{ReconnectBackoff, STABLE_CONNECTION, SignalingConnection, Socket, SupersededClose};
 
 type Connect =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = anyhow::Result<Socket>> + Send>> + Send + Sync>;
@@ -24,7 +25,10 @@ type Connect =
 const PENDING_LIMIT: usize = 64;
 
 enum Link {
-    Open(SignalingConnection),
+    Open {
+        connection: SignalingConnection,
+        since: Instant,
+    },
     Reconnecting(JoinHandle<anyhow::Result<Socket>>),
 }
 
@@ -34,6 +38,15 @@ pub struct SessionSignaling {
     backoff: ReconnectBackoff,
     peer_connected: bool,
     pending: VecDeque<Message>,
+}
+
+impl Link {
+    fn open(connection: SignalingConnection) -> Self {
+        Self::Open {
+            connection,
+            since: Instant::now(),
+        }
+    }
 }
 
 impl SessionSignaling {
@@ -55,7 +68,7 @@ impl SessionSignaling {
         let socket = connect().await?;
         Ok(Self {
             connect,
-            link: Link::Open(SignalingConnection::new(socket)),
+            link: Link::open(SignalingConnection::new(socket)),
             backoff: ReconnectBackoff::new(Duration::from_secs(1), Duration::from_secs(15)),
             peer_connected: false,
             pending: VecDeque::new(),
@@ -73,7 +86,7 @@ impl SessionSignaling {
     pub async fn next(&mut self) -> Option<anyhow::Result<Message>> {
         loop {
             match &mut self.link {
-                Link::Open(connection) => {
+                Link::Open { connection, since } => {
                     let error = match connection.next().await {
                         Some(Ok(message)) => return Some(Ok(message)),
                         Some(Err(error)) => error,
@@ -86,8 +99,17 @@ impl SessionSignaling {
                         error = %format!("{error:#}"),
                         "session signaling lost; the peer connection continues while it reconnects"
                     );
-                    self.backoff.reset();
-                    self.reconnect_after(Duration::ZERO);
+                    // A socket that had been open a while reconnects at once.
+                    // One lost soon after it opened waits, longer each time, or
+                    // a server that accepts and closes would be asked without
+                    // a pause.
+                    let delay = if since.elapsed() >= STABLE_CONNECTION {
+                        self.backoff.reset();
+                        Duration::ZERO
+                    } else {
+                        self.backoff.next_delay()
+                    };
+                    self.reconnect_after(delay);
                 }
                 Link::Reconnecting(attempt) => {
                     let result = attempt.await.unwrap_or_else(|error| {
@@ -101,7 +123,7 @@ impl SessionSignaling {
                                     tracing::warn!(%error, "dropped a signaling message queued while reconnecting");
                                 }
                             }
-                            self.link = Link::Open(connection);
+                            self.link = Link::open(connection);
                             tracing::info!("session signaling reconnected");
                         }
                         Err(error) if crate::is_terminal_websocket_error(&error) => {
@@ -126,7 +148,7 @@ impl SessionSignaling {
     /// socket is down is delivered once it reconnects.
     pub async fn send(&mut self, message: Message) -> anyhow::Result<()> {
         let result = match &self.link {
-            Link::Open(connection) => connection.send(message.clone()).await,
+            Link::Open { connection, .. } => connection.send(message.clone()).await,
             Link::Reconnecting(_) => Err(anyhow::anyhow!("signaling is reconnecting")),
         };
         match result {
@@ -266,6 +288,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(server_text(&mut second).await, "from peer");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_accepts_and_closes_is_asked_less_and_less_often() {
+        let (connect, mut accepted, _gate) = server().await;
+        let mut signaling = SessionSignaling::open(connect).await.unwrap();
+        signaling.peer_connected();
+        signaling.backoff =
+            ReconnectBackoff::new(Duration::from_millis(100), Duration::from_secs(10));
+        let mut sockets = 0;
+        let asking = async {
+            tokio::select! {
+                result = signaling.next() => panic!("the session ended: {result:?}"),
+                () = async {
+                    while let Some(socket) = accepted.recv().await {
+                        sockets += 1;
+                        drop(socket);
+                    }
+                } => {}
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_millis(600), asking).await;
+        // The first one, then after 100, 200 and 400 ms.
+        assert!((2..=3).contains(&sockets), "{sockets} connections");
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_was_open_a_while_reconnects_at_once() {
+        let (connect, mut accepted, _gate) = server().await;
+        let mut signaling = SessionSignaling::open(connect).await.unwrap();
+        signaling.peer_connected();
+        signaling.backoff = ReconnectBackoff::new(Duration::from_secs(60), Duration::from_secs(60));
+        let Link::Open { since, .. } = &mut signaling.link else {
+            unreachable!()
+        };
+        *since -= STABLE_CONNECTION;
+        drop(accepted.recv().await.unwrap());
+        tokio::select! {
+            result = signaling.next() => panic!("the session ended: {result:?}"),
+            socket = tokio::time::timeout(Duration::from_secs(5), accepted.recv()) => {
+                assert!(socket.unwrap().is_some());
+            }
+        }
     }
 
     #[tokio::test]
