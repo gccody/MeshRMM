@@ -193,9 +193,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             "resumed remote sessions that were live at shutdown"
         );
     }
-    if let Err(error) = wake::give_up_overdue(&state, time::now_ms()).await {
-        tracing::warn!(%error, "could not finish wake requests from before the restart");
-    }
     state.turn.start(&state.config).await?;
     let maintenance = maintenance::spawn(state.database.clone(), state.storage.clone());
     let alerting = alerts::spawn(state.clone());
@@ -210,6 +207,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let exporting_audit = audit_export::spawn(state.clone());
     let backing_up = backups::spawn(state.clone());
     let quick_supporting = quick_support::spawn(state.clone());
+    let waking = wake::spawn(state.clone());
     let storing_metrics = state.metrics.spawn_writer();
     let handle = Handle::<serve::Endpoint>::new();
     tokio::spawn({
@@ -232,6 +230,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     monitoring.abort();
     automating.abort();
     quick_supporting.abort();
+    waking.abort();
     updating.abort();
     applying.abort();
     rotating.abort();

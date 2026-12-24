@@ -183,8 +183,8 @@ error, reported_at}]}`. A job's devices carry `wake_id`.
   blocking thread; the coordinator reports the results.
 - `server/src/wake/`: `relays.rs` chooses relays; `mod.rs` plans, records
   and sends wake requests, records relays' reports, fails relays that don't
-  report (and, at startup, those a restart interrupted), and marks devices
-  that come online. The coordinator calls it when an Agent connects and when
+  report (looking every 30 seconds for those a restart or a database outage
+  left waiting), and marks devices that come online. The coordinator calls it when an Agent connects and when
   a relay reports.
 - Tables: `wake_requests` and `wake_relays`; `device_ip_addresses.kind`
   and `.network`, which `system_info` writes with each snapshot's

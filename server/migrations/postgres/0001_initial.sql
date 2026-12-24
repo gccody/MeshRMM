@@ -1612,6 +1612,7 @@ CREATE TABLE wake_relays (
   reported_at BIGINT,
   PRIMARY KEY (wake_id, relay_device_id, broadcast)
 );
+CREATE INDEX idx_wake_relays_status ON wake_relays (status, wake_id);
 
 -- Third-party applications: the library, what devices' package managers
 -- have installed and outdated, and the installs, updates and uninstalls

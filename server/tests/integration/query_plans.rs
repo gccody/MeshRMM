@@ -77,6 +77,11 @@ fn statements() -> Vec<(&'static str, Statement, &'static [&'static str])> {
             &["idx_script_runs_status"],
         ),
         (
+            "the sweep for wake requests whose relays didn't report",
+            Statement::Select(wake::overdue(NOW)),
+            &["idx_wake_relays_status"],
+        ),
+        (
             "the alert engine's sweep for lost runs",
             Statement::Select(
                 Query::select()
