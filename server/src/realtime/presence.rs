@@ -19,7 +19,9 @@
 //! ticket of the read it came from; a read with an older ticket than that is
 //! dropped. A read sees every change made before its ticket was taken, so
 //! however reads finish, what stays published comes from a read that began
-//! after the last change: the last refresh still sees the last change. A
+//! after the last change: the last refresh still sees the last change. What
+//! was deleted is remembered only while a read that began before is under
+//! way, which could otherwise bring it back. A
 //! snapshot keeps what a newer read published in place of what it read
 //! itself, so it never shows anything older than an event already sent, and
 //! once it has published what it found changed it is exactly what is
@@ -35,11 +37,8 @@
 //! once, by the first socket that sends it, and every other socket sends the
 //! same bytes.
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{
-        Arc, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::{Arc, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -218,8 +217,7 @@ struct Inner {
     maintenance: crate::maintenance_windows::MaintenanceWindows,
     update_grace: Duration,
     state: Mutex<State>,
-    /// Numbers reads in the order they start.
-    tickets: AtomicU64,
+    reads: std::sync::Mutex<Reads>,
     /// The snapshot being built that requesters may still share.
     building: std::sync::Mutex<Option<Build>>,
     events: broadcast::Sender<Arc<PresenceEvent>>,
@@ -230,6 +228,35 @@ struct Inner {
     /// Bumped when users' access may have changed, so event sockets check
     /// their user's session and permissions again at once.
     access: watch::Sender<u64>,
+}
+
+/// The reads of the database for publishing.
+#[derive(Debug, Default)]
+struct Reads {
+    /// Numbers reads in the order they start.
+    last_ticket: u64,
+    /// The tickets of those whose result wasn't published yet.
+    open: BTreeSet<u64>,
+}
+
+impl Inner {
+    fn reads(&self) -> std::sync::MutexGuard<'_, Reads> {
+        // The set stays consistent even if a holder panicked.
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A read's ticket, open until it is dropped. Keep it until what was read
+/// is published.
+struct Ticket {
+    number: u64,
+    inner: Arc<Inner>,
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.inner.reads().open.remove(&self.number);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -250,7 +277,7 @@ struct State {
 struct Published<T> {
     /// The ticket of the read it came from.
     read: u64,
-    /// `None` once it was deleted.
+    /// `None` once it was deleted, until [`State::forget_deleted`].
     value: Option<T>,
 }
 
@@ -272,14 +299,14 @@ struct Details {
 
 /// One device as a refresh read it.
 struct DeviceRead {
-    ticket: u64,
+    ticket: Ticket,
     device_id: String,
     found: db::Result<Option<(AgentRow, Details)>>,
 }
 
 /// Everything a snapshot reads.
 struct FleetRead {
-    ticket: u64,
+    ticket: Ticket,
     rows: Vec<AgentRow>,
     systems: HashMap<String, system_info::Summary>,
     device_tags: HashMap<String, Vec<String>>,
@@ -349,7 +376,7 @@ impl Presence {
                 maintenance,
                 update_grace,
                 state: Mutex::default(),
-                tickets: AtomicU64::new(0),
+                reads: std::sync::Mutex::default(),
                 building: std::sync::Mutex::default(),
                 events: broadcast::channel(EVENT_BACKLOG).0,
                 frames: broadcast::channel(EVENT_BACKLOG).0,
@@ -475,23 +502,29 @@ impl Presence {
         // New companies and tags first and deleted ones last, so a device
         // never names a company or tag subscribers don't know.
         for company in companies {
-            self.publish_company(&mut state, ticket, &company.id.clone(), Some(company));
+            self.publish_company(
+                &mut state,
+                ticket.number,
+                &company.id.clone(),
+                Some(company),
+            );
         }
         for tag in tags {
-            self.publish_tag(&mut state, ticket, &tag.id.clone(), Some(tag));
+            self.publish_tag(&mut state, ticket.number, &tag.id.clone(), Some(tag));
         }
         for id in gone {
-            self.publish(&mut state, ticket, &id, None);
+            self.publish(&mut state, ticket.number, &id, None);
         }
         for agent in agents {
-            self.publish(&mut state, ticket, &agent.id.clone(), Some(agent));
+            self.publish(&mut state, ticket.number, &agent.id.clone(), Some(agent));
         }
         for id in gone_companies {
-            self.publish_company(&mut state, ticket, &id, None);
+            self.publish_company(&mut state, ticket.number, &id, None);
         }
         for id in gone_tags {
-            self.publish_tag(&mut state, ticket, &id, None);
+            self.publish_tag(&mut state, ticket.number, &id, None);
         }
+        state.forget_deleted(&self.inner);
         let mut agents = present(&state.published);
         let mut companies = present(&state.published_companies);
         let mut tags = present(&state.published_tags);
@@ -577,6 +610,26 @@ impl Presence {
         }
     }
 
+    /// Publishes the device after its Agent connected or disconnected. The
+    /// Agent of a deleted device does too, which is no news once the
+    /// deletion was forgotten.
+    async fn refresh_connection(&self, device_id: &str) {
+        let read = self.read_device(device_id).await;
+        let deleted = matches!(read.found, Ok(None));
+        if deleted
+            && !self
+                .inner
+                .state
+                .lock()
+                .await
+                .published
+                .contains_key(device_id)
+        {
+            return;
+        }
+        self.publish_device(read).await;
+    }
+
     async fn publish_device(&self, read: DeviceRead) {
         let device_id = read.device_id.as_str();
         let found = match read.found {
@@ -589,7 +642,11 @@ impl Presence {
         let mut state = self.inner.state.lock().await;
         state.prune_updates();
         let agent = found.map(|(row, details)| self.agent(&state, row, details));
-        self.publish(&mut state, read.ticket, device_id, agent);
+        let deleted = agent.is_none();
+        self.publish(&mut state, read.ticket.number, device_id, agent);
+        if deleted {
+            state.forget_deleted(&self.inner);
+        }
     }
 
     /// Publishes the company's current state, if it changed. Refresh the
@@ -608,7 +665,11 @@ impl Presence {
         match row {
             Ok(company) => {
                 let mut state = self.inner.state.lock().await;
-                self.publish_company(&mut state, ticket, company_id, company);
+                let deleted = company.is_none();
+                self.publish_company(&mut state, ticket.number, company_id, company);
+                if deleted {
+                    state.forget_deleted(&self.inner);
+                }
             }
             Err(error) => {
                 tracing::warn!(company_id, %error, "could not read a company to publish it")
@@ -632,7 +693,11 @@ impl Presence {
         match row {
             Ok(tag) => {
                 let mut state = self.inner.state.lock().await;
-                self.publish_tag(&mut state, ticket, tag_id, tag);
+                let deleted = tag.is_none();
+                self.publish_tag(&mut state, ticket.number, tag_id, tag);
+                if deleted {
+                    state.forget_deleted(&self.inner);
+                }
             }
             Err(error) => tracing::warn!(tag_id, %error, "could not read a tag to publish it"),
         }
@@ -661,13 +726,13 @@ impl Presence {
     /// The device's Agent connected; any update it was installing is over.
     pub async fn connected(&self, device_id: &str) {
         self.inner.state.lock().await.updating.remove(device_id);
-        self.refresh(device_id).await;
+        self.refresh_connection(device_id).await;
     }
 
     /// The device's Agent disconnected. If it said it was updating, it shows
     /// as updating until it reconnects or the grace period passes.
     pub async fn disconnected(&self, device_id: &str) {
-        self.refresh(device_id).await;
+        self.refresh_connection(device_id).await;
         let until = self
             .inner
             .state
@@ -681,7 +746,7 @@ impl Presence {
             let device_id = device_id.to_owned();
             tokio::spawn(async move {
                 tokio::time::sleep_until(until.into()).await;
-                presence.refresh(&device_id).await;
+                presence.refresh_connection(&device_id).await;
             });
         }
     }
@@ -717,11 +782,18 @@ impl Presence {
         self.inner.access.subscribe()
     }
 
-    /// Numbers a read about to start. Acquire-release, so a read with a
-    /// later ticket starts after every change made before an earlier one
-    /// was taken.
-    fn ticket(&self) -> u64 {
-        self.inner.tickets.fetch_add(1, Ordering::AcqRel) + 1
+    /// Numbers a read about to start. Under a lock, so a read with a later
+    /// ticket starts after every change made before an earlier one was
+    /// taken.
+    fn ticket(&self) -> Ticket {
+        let mut reads = self.inner.reads();
+        reads.last_ticket += 1;
+        let number = reads.last_ticket;
+        reads.open.insert(number);
+        Ticket {
+            number,
+            inner: Arc::clone(&self.inner),
+        }
     }
 
     fn agent(
@@ -832,6 +904,16 @@ impl State {
         let now = Instant::now();
         self.updating.retain(|_, update| update.until > now);
     }
+
+    /// Forgets the deleted devices, companies and tags that no read under
+    /// way can bring back: every one that began before the read that found
+    /// them deleted has ended.
+    fn forget_deleted(&mut self, inner: &Inner) {
+        let oldest = inner.reads().open.first().copied().unwrap_or(u64::MAX);
+        forget_deleted(&mut self.published, oldest);
+        forget_deleted(&mut self.published_companies, oldest);
+        forget_deleted(&mut self.published_tags, oldest);
+    }
 }
 
 /// Records `value`, read with `ticket`, as `id`'s state, and returns whether
@@ -864,6 +946,12 @@ fn record<T: PartialEq + Clone>(
             true
         }
     }
+}
+
+/// Forgets what was deleted by a read no newer than `oldest`, the oldest
+/// under way.
+fn forget_deleted<T>(published: &mut HashMap<String, Published<T>>, oldest: u64) {
+    published.retain(|_, last| last.value.is_some() || last.read > oldest);
 }
 
 /// The IDs published as present that a read didn't find.
@@ -1087,6 +1175,41 @@ mod tests {
             PresenceEvent::AgentUpsert { agent, .. } => agent,
             _ => panic!("not an upsert: {event:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn deleted_devices_are_forgotten_once_no_older_read_is_under_way() {
+        let presence = presence().await;
+        enroll(&presence, &["a", "b", "c"]).await;
+        presence.snapshot().await.unwrap();
+        let known = async || presence.inner.state.lock().await.published.len();
+        assert_eq!(known().await, 3);
+
+        // One read before the deletion may still bring the device back.
+        let older = presence.read_device("a").await;
+        delete(&presence, Expr::col(Agents::Id).eq("a")).await;
+        presence.refresh("a").await;
+        assert_eq!(known().await, 3);
+        let mut events = presence.subscribe();
+        presence.publish_device(older).await;
+        assert!(drain(&mut events).is_empty());
+
+        // Without one, it goes at the next chance, as do later ones at once.
+        delete(&presence, Expr::col(Agents::Id).eq("b")).await;
+        presence.refresh("b").await;
+        assert_eq!(known().await, 1);
+        delete(&presence, Expr::col(Agents::Id).eq("c")).await;
+        presence.snapshot().await.unwrap();
+        assert_eq!(known().await, 0);
+        // Its Agent coming and going afterwards is no news.
+        let mut events = presence.subscribe();
+        presence.connected("c").await;
+        presence.disconnected("c").await;
+        assert!(drain(&mut events).is_empty());
+        // Nor is an ID that never was a device kept.
+        presence.refresh("nobody").await;
+        assert_eq!(known().await, 0);
+        assert!(presence.inner.reads().open.is_empty());
     }
 
     #[tokio::test]
