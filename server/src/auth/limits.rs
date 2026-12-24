@@ -303,6 +303,7 @@ pub struct Challenges {
 #[derive(Debug)]
 struct Challenge {
     user_id: String,
+    password_hash: Option<String>,
     passkey: Option<PasskeyAuthentication>,
     attempts: u32,
 }
@@ -312,6 +313,9 @@ struct Challenge {
 #[derive(Debug)]
 pub struct ChallengeAttempt {
     pub user_id: String,
+    /// The hash the password matched. The challenge is worthless once the
+    /// account has another password.
+    pub password_hash: Option<String>,
     pub passkey: Option<PasskeyAuthentication>,
 }
 
@@ -323,14 +327,21 @@ impl Challenges {
         }
     }
 
-    /// Issues a challenge for `user_id` and returns its token. `passkey` is
-    /// the state of the passkey prompt sent with it.
-    pub fn issue(&self, user_id: &str, passkey: Option<PasskeyAuthentication>) -> String {
+    /// Issues a challenge for `user_id`, whose password matched
+    /// `password_hash`, and returns its token. `passkey` is the state of the
+    /// passkey prompt sent with it.
+    pub fn issue(
+        &self,
+        user_id: &str,
+        password_hash: Option<&str>,
+        passkey: Option<PasskeyAuthentication>,
+    ) -> String {
         let token = new_token();
         self.lock().insert_at(
             token_hash(&token),
             Challenge {
                 user_id: user_id.to_owned(),
+                password_hash: password_hash.map(str::to_owned),
                 passkey,
                 attempts: 0,
             },
@@ -354,6 +365,7 @@ impl Challenges {
         challenge.attempts += 1;
         Some(ChallengeAttempt {
             user_id: challenge.user_id.clone(),
+            password_hash: challenge.password_hash.clone(),
             passkey: if take_passkey {
                 challenge.passkey.take()
             } else {
@@ -624,7 +636,7 @@ mod tests {
     fn challenges_allow_limited_attempts() {
         let user = |attempt: Option<ChallengeAttempt>| attempt.map(|attempt| attempt.user_id);
         let challenges = Challenges::new(Duration::from_secs(60), 2);
-        let token = challenges.issue("user-1", None);
+        let token = challenges.issue("user-1", None, None);
         assert_eq!(
             user(challenges.attempt(&token, false)).as_deref(),
             Some("user-1")
@@ -637,12 +649,12 @@ mod tests {
         assert_eq!(user(challenges.attempt(&token, false)), None);
         assert_eq!(user(challenges.attempt("unknown", false)), None);
 
-        let token = challenges.issue("user-2", None);
+        let token = challenges.issue("user-2", None, None);
         challenges.complete(&token);
         assert_eq!(user(challenges.attempt(&token, false)), None);
 
         let expired = Challenges::new(Duration::ZERO, 5);
-        let token = expired.issue("user-3", None);
+        let token = expired.issue("user-3", None, None);
         assert_eq!(user(expired.attempt(&token, false)), None);
     }
 

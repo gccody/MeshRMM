@@ -155,6 +155,7 @@ pub async fn register(
                 .with_code("invalid_passkey")
         })?;
     let mut transaction = state.database.begin().await?;
+    signed_in.ensure_live(&mut transaction).await?;
     let had_second_factor = users::second_factors(&mut transaction, &signed_in.user.id)
         .await?
         .any();
@@ -339,7 +340,7 @@ pub async fn sign_in(
     let (user_handle, credential_id) = relying_party
         .identify_discoverable_authentication(&request.credential)
         .map_err(|_| invalid_passkey())?;
-    let Some(mut stored) = passkeys::by_credential_id(&mut database, credential_id)
+    let Some(stored) = passkeys::by_credential_id(&mut database, credential_id)
         .await?
         .filter(|stored| stored.user_id == user_handle.to_string())
     else {
@@ -375,6 +376,12 @@ pub async fn sign_in(
         return Err(ApiError::forbidden("this account is disabled").with_code("account_disabled"));
     }
     let mut transaction = state.database.begin().await?;
+    // It may have been removed while it was checked.
+    users::lock(&mut transaction, &user.id).await?;
+    let mut stored = passkeys::by_credential_id(&mut transaction, credential_id)
+        .await?
+        .filter(|stored| stored.user_id == user.id)
+        .ok_or_else(invalid_passkey)?;
     passkeys::record_use(&mut transaction, &mut stored, &result).await?;
     let client = Client::new(ip, &headers);
     let cookie = session::start(

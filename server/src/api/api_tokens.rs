@@ -11,19 +11,19 @@ use sea_query::{Expr, ExprTrait, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{double_option, ensure_within};
+use super::{confirm_password, double_option, ensure_within};
 use crate::{
     api_tokens::{
         self, MAX_LIFETIME_DAYS, MAX_NAME_LENGTH, MAX_TOKENS_PER_USER, PermissionChoice, Token,
     },
     audit::{self, Target},
-    auth::Authorized,
+    auth::{Authorized, SignedIn},
     db::tables::ApiTokens,
     http::{ApiError, AppState, JsonBody},
     rbac::{Permission, Permissions},
     secrets::token_hash,
     settings::{self, Settings},
-    time::{DAY_MS, now_ms},
+    time::{DAY_MS, MINUTE_MS, now_ms},
     users::new_id,
 };
 
@@ -104,6 +104,39 @@ pub struct NewToken {
     /// user's.
     #[serde(default)]
     permissions: Option<Permissions>,
+    /// The user's password, if they have one.
+    #[serde(default)]
+    password: Option<String>,
+}
+
+/// How recently a user with no password must have signed in to make a
+/// token.
+const RECENT_SIGN_IN_MS: i64 = 10 * MINUTE_MS;
+
+/// Checks that it is the user making a token, which outlasts the session, and
+/// not someone who got hold of their browser or its session: with their
+/// password, or for a user who has none and signs in only through the
+/// identity provider, with a sign-in just now.
+async fn confirm_user(
+    state: &AppState,
+    signed_in: &SignedIn,
+    password: Option<&str>,
+) -> Result<(), ApiError> {
+    if signed_in.user.password_hash.is_some() {
+        let password = password.ok_or_else(|| {
+            ApiError::bad_request("enter your password to make an API token")
+                .with_code("password_required")
+        })?;
+        return confirm_password(state, &signed_in.user, password).await;
+    }
+    if now_ms() - signed_in.session_created_at > RECENT_SIGN_IN_MS {
+        return Err(ApiError::forbidden(
+            "sign out and in again first: without a password, you can make an API token only \
+             within 10 minutes of signing in",
+        )
+        .with_code("recent_sign_in_required"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -114,14 +147,15 @@ pub struct CreatedToken {
     secret: String,
 }
 
-/// `POST /v1/api-tokens`: makes a token for the signed-in user. Only the
-/// website can, so a leaked token can't make more of itself.
+/// `POST /v1/api-tokens`: makes a token for the signed-in user, who confirms
+/// it with their password. Only the website can, so a leaked token can't make
+/// more of itself.
 pub async fn create(
     State(state): State<AppState>,
-    actor: Authorized,
+    signed_in: SignedIn,
     JsonBody(request): JsonBody<NewToken>,
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
-    actor.require_website()?;
+    let actor = Authorized::new(signed_in.clone())?;
     let name = request.name.trim();
     if name.is_empty()
         || name.chars().count() > MAX_NAME_LENGTH
@@ -144,7 +178,9 @@ pub async fn create(
         }
         ensure_within(&actor, permissions, "limit a token to these permissions")?;
     }
+    confirm_user(&state, &signed_in, request.password.as_deref()).await?;
     let mut transaction = state.database.begin().await?;
+    signed_in.ensure_live(&mut transaction).await?;
     let settings = settings::load(&mut transaction).await?;
     if !settings.api_tokens_enabled {
         return Err(

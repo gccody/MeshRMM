@@ -461,3 +461,58 @@ async fn an_authenticator_app_shows_on_the_next_request() {
         app.finish().await;
     }
 }
+
+/// A password reset is how someone locks out whoever has their password, so
+/// a sign-in that got past the old one doesn't go on.
+#[tokio::test]
+async fn a_password_reset_ends_half_finished_sign_ins() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = common::set_up(&app).await;
+        let (mut tech, tech_id) =
+            common::add_user(&app, &mut admin, "tech@example.com", &["technician"]).await;
+        let (_, codes, _) = enroll(&mut tech, common::USER_PASSWORD).await;
+
+        let mut stranger = app.browser();
+        let challenge =
+            password_step(&mut stranger, "tech@example.com", common::USER_PASSWORD).await;
+        let reset = admin
+            .post(&format!("/v1/users/{tech_id}/password-reset"), json!({}))
+            .await;
+        let token = common::link_token(reset.body["link"].as_str().unwrap());
+        let done = app
+            .browser()
+            .post(
+                "/v1/auth/password-reset/complete",
+                json!({ "token": token, "password": "another long password" }),
+            )
+            .await;
+        assert_eq!(
+            done.status,
+            StatusCode::NO_CONTENT,
+            "{name}: {:?}",
+            done.body
+        );
+        let refused = stranger
+            .post(
+                "/v1/auth/sign-in/second-factor",
+                json!({ "challenge": challenge, "recovery_code": codes[0] }),
+            )
+            .await;
+        assert_eq!(refused.code(), "challenge_expired", "{name}");
+        assert!(stranger.cookie.is_none(), "{name}");
+
+        // The code is still the owner's to use.
+        let mut owner = app.browser();
+        let challenge =
+            password_step(&mut owner, "tech@example.com", "another long password").await;
+        let signed_in = owner
+            .post(
+                "/v1/auth/sign-in/second-factor",
+                json!({ "challenge": challenge, "recovery_code": codes[0] }),
+            )
+            .await;
+        assert_eq!(signed_in.body["status"], "signed_in", "{name}");
+        app.finish().await;
+    }
+}

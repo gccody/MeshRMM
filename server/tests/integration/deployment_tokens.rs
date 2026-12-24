@@ -394,12 +394,11 @@ async fn tokens_are_made_and_revoked_only_on_the_website_with_the_permission() {
         let (id, _) = make(&mut admin, json!({ "name": "Rollout", "company_id": acme })).await;
 
         // An administrator's API token may list them, but not make or revoke one.
-        let api_token = admin
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "script", "expires_in_days": 30 }),
-            )
-            .await;
+        let api_token = common::new_token(
+            &mut admin,
+            json!({ "name": "script", "expires_in_days": 30 }),
+        )
+        .await;
         assert_eq!(api_token.status, StatusCode::CREATED, "{name}");
         let api_token = api_token.body["secret"].as_str().unwrap().to_owned();
         let read =

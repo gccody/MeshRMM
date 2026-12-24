@@ -196,6 +196,18 @@ async fn by_secret(executor: &mut impl Executor, secret: &str) -> db::Result<Opt
     Ok(row.map(Token::from))
 }
 
+/// Revokes all of a user's tokens. Returns how many there were.
+pub async fn revoke_all(executor: &mut impl Executor, user_id: &str) -> db::Result<u64> {
+    executor
+        .execute(
+            &Query::delete()
+                .from_table(ApiTokens::Table)
+                .and_where(Expr::col(ApiTokens::UserId).eq(user_id))
+                .to_owned(),
+        )
+        .await
+}
+
 /// Shortens every token that would outlive a new lifetime cap, so lowering
 /// the cap applies to existing tokens too.
 pub async fn apply_lifetime_cap(executor: &mut impl Executor, days: i64) -> db::Result<u64> {

@@ -1723,9 +1723,11 @@ async fn reports_need_their_permissions_and_are_audited() {
         }
 
         // API tokens reach reports.
-        let token = admin
-            .post("/v1/api-tokens", json!({ "name": "Reporting", "expires_in_days": 30, "permissions": ["reports.view"] }))
-            .await;
+        let token = common::new_token(
+            &mut admin,
+            json!({ "name": "Reporting", "expires_in_days": 30, "permissions": ["reports.view"] }),
+        )
+        .await;
         assert_eq!(token.status, StatusCode::CREATED, "{:?}", token.body);
         let secret = token.body["secret"].as_str().unwrap();
         let by_token = app

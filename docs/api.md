@@ -21,8 +21,10 @@ development, so fields and routes may change between releases.
 A personal API token acts as the user who made it. Make one on **Your
 account → API tokens → New API token**: give it a name that says what will
 use it, choose when it expires, and either let it do everything you can or
-choose the permissions it needs. The website shows the token once; the
-server keeps only its SHA-256 hash.
+choose the permissions it needs. Making one takes your password, since a
+token outlasts the session it is made in; without a password (you sign in
+only through single sign-on), it takes a sign-in in the last 10 minutes. The
+website shows the token once; the server keeps only its SHA-256 hash.
 
 Tokens look like `mrmm_pat_` followed by 64 hex digits, so secret scanners
 (GitHub's, gitleaks, trufflehog) can match `mrmm_pat_[0-9a-f]{64}` and catch
@@ -150,7 +152,7 @@ rather than poll the API: see [audit log export](audit-log-export.md).
 | Route | |
 |---|---|
 | `GET /v1/api-tokens` | The caller's tokens, the server's `policy` (`enabled`, `max_lifetime_days`) and the `permissions` a new token may be limited to. `?user_id=` for another user's and `?all=true` for everyone's (`api_tokens.manage`). With an API token, `api_tokens.manage` is needed for any of them. |
-| `POST /v1/api-tokens` | Website only. `{name, expires_in_days, permissions}`: `expires_in_days` is required, `null` for never (only without a lifetime limit); `permissions` `null` or missing for all of the user's. `201` with the token and its `secret`, the only time it is shown. `400 lifetime_too_long`, `403 permission_escalation`, `403 api_tokens_disabled`, `409 too_many_tokens` (50 per user). |
+| `POST /v1/api-tokens` | Website only. `{name, expires_in_days, permissions, password}`: `expires_in_days` is required, `null` for never (only without a lifetime limit); `permissions` `null` or missing for all of the user's; `password` is the user's own, `400 password_required` without it if they have one, and `403 recent_sign_in_required` if they have none and signed in more than 10 minutes ago. `201` with the token and its `secret`, the only time it is shown. `400 lifetime_too_long`, `403 permission_escalation`, `403 api_tokens_disabled`, `409 too_many_tokens` (50 per user). |
 | `DELETE /v1/api-tokens/{id}` | Revokes the caller's token, or anyone's with `api_tokens.manage`. An API token revokes itself, and any other token only with `api_tokens.manage`. |
 | `GET /v1/api-tokens/current` | The token the request carries and what it may do now. `400 not_an_api_token` from the website. |
 

@@ -1072,13 +1072,12 @@ async fn reveals_and_rotations_respect_permissions_companies_and_tokens() {
         );
 
         // API tokens see the status, but never a password.
-        let token = admin
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "Passwords", "expires_in_days": 7,
+        let token = common::new_token(
+            &mut admin,
+            json!({ "name": "Passwords", "expires_in_days": 7,
                         "permissions": ["devices.view", "local_admin_passwords.reveal"] }),
-            )
-            .await;
+        )
+        .await;
         assert_eq!(token.status, StatusCode::CREATED, "{:?}", token.body);
         let secret = token.body["secret"].as_str().unwrap();
         let seen = bearer(&app, secret, Method::GET, &status_path(&inside)).await;

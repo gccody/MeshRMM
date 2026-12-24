@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::TokenAttempt;
 use crate::{
+    api_tokens,
     audit::{self, Actor, Target},
     auth::limits::ip_key,
     auth::password,
@@ -107,6 +108,12 @@ async fn email_reset(state: &AppState, email: &str, ip: std::net::IpAddr) -> any
     else {
         return Ok(());
     };
+    // The answer went out before this, so it doesn't tell that the account
+    // exists.
+    if state.auth.reset_emails.hit(&user.id).is_err() {
+        tracing::info!(%ip, user_id = user.id, "too many password reset emails; sent none");
+        return Ok(());
+    }
     let mut transaction = state.database.begin().await?;
     let (token, _) =
         create_reset(&mut transaction, &user.id, None, SELF_SERVICE_RESET_TTL_MS).await?;
@@ -125,7 +132,12 @@ async fn email_reset(state: &AppState, email: &str, ip: std::net::IpAddr) -> any
         &link,
         SELF_SERVICE_RESET_TTL_MS / HOUR_MS,
     );
-    smtp.send(&user.email, &subject, body).await
+    let sent = smtp.send(&user.email, &subject, body).await;
+    if sent.is_err() {
+        // They have no link, so it doesn't count.
+        state.auth.reset_emails.refund(&user.id);
+    }
+    sent
 }
 
 #[derive(Debug, Deserialize)]
@@ -198,9 +210,10 @@ pub struct ResetCompletion {
     password: String,
 }
 
-/// `POST /v1/auth/password-reset/complete`: sets the new password and signs
-/// the user out everywhere. They then sign in normally, second factor
-/// included.
+/// `POST /v1/auth/password-reset/complete`: sets the new password, signs
+/// the user out everywhere and revokes their API tokens, so nobody who had
+/// got into the account keeps a way in. They then sign in normally, second
+/// factor included.
 pub async fn complete(
     State(state): State<AppState>,
     attempt: TokenAttempt,
@@ -230,14 +243,17 @@ pub async fn complete(
         return Err(invalid_link());
     }
     users::set_password(&mut transaction, &user.id, &hash, None, now_ms()).await?;
+    let revoked = api_tokens::revoke_all(&mut transaction, &user.id).await?;
     audit::record(
         &mut transaction,
         &Actor::user(&user.id, &user.email, Some(ip)),
         "user.password_reset_complete",
         Target::user(&user.id),
-        json!({}),
+        json!({ "api_tokens_revoked": revoked }),
     )
     .await?;
     transaction.commit().await?;
+    // This made their other links stop working, so they may ask for more.
+    state.auth.reset_emails.clear(&user.id);
     Ok(StatusCode::NO_CONTENT)
 }

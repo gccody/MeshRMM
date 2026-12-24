@@ -2239,13 +2239,12 @@ async fn monitors_and_self_healing_need_their_permissions() {
             .post(&format!("/v1/agents/{device}/monitors/check"), json!({}))
             .await;
         assert_eq!(checked.status, StatusCode::FORBIDDEN);
-        let token = admin
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "Monitoring", "expires_in_days": 30 }),
-            )
-            .await
-            .body["secret"]
+        let token = common::new_token(
+            &mut admin,
+            json!({ "name": "Monitoring", "expires_in_days": 30 }),
+        )
+        .await
+        .body["secret"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -2253,13 +2252,12 @@ async fn monitors_and_self_healing_need_their_permissions() {
         assert_eq!(listed.status, StatusCode::OK, "{name}: {:?}", listed.body);
         assert_eq!(listed.body.as_array().unwrap().len(), 4);
         // A token limited to watching can't save a probe either.
-        let limited = admin
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "Watching", "expires_in_days": 30,
+        let limited = common::new_token(
+            &mut admin,
+            json!({ "name": "Watching", "expires_in_days": 30,
                     "permissions": ["devices.view", "alerts.view", "alerts.manage"] }),
-            )
-            .await;
+        )
+        .await;
         assert_eq!(limited.status, StatusCode::CREATED, "{:?}", limited.body);
         let limited = limited.body["secret"].as_str().unwrap().to_owned();
         for (rule, allowed) in [

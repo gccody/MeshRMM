@@ -29,7 +29,7 @@ async fn get(app: &App, token: &str, path: &str) -> Response {
 
 /// Makes a token as `browser`'s user and returns its ID and secret.
 async fn make(browser: &mut common::Browser, body: Value) -> (String, String) {
-    let created = browser.post("/v1/api-tokens", body).await;
+    let created = common::new_token(browser, body).await;
     assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
     (
         created.body["id"].as_str().unwrap().to_owned(),
@@ -42,12 +42,11 @@ async fn tokens_act_for_their_user_within_their_scope() {
     for app in common::apps().await {
         let name = app.name;
         let mut admin = common::set_up(&app).await;
-        let created = admin
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "Inventory sync", "expires_in_days": 30 }),
-            )
-            .await;
+        let created = common::new_token(
+            &mut admin,
+            json!({ "name": "Inventory sync", "expires_in_days": 30 }),
+        )
+        .await;
         assert_eq!(
             created.status,
             StatusCode::CREATED,
@@ -250,12 +249,11 @@ async fn tokens_never_exceed_their_users_current_access() {
         let (mut auditor, auditor_id) =
             common::add_user(&app, &mut admin, "auditor@example.com", &[&role]).await;
 
-        let escalation = auditor
-            .post(
-                "/v1/api-tokens",
-                json!({ "name": "Too much", "expires_in_days": 7, "permissions": ["users.manage"] }),
-            )
-            .await;
+        let escalation = common::new_token(
+            &mut auditor,
+            json!({ "name": "Too much", "expires_in_days": 7, "permissions": ["users.manage"] }),
+        )
+        .await;
         assert_eq!(escalation.code(), "permission_escalation", "{name}");
         assert_eq!(
             auditor.get("/v1/api-tokens").await.body["permissions"]
@@ -347,7 +345,7 @@ async fn tokens_are_revoked_expire_and_follow_the_policy() {
                 "",
             ),
         ] {
-            let response = tech.post("/v1/api-tokens", body.clone()).await;
+            let response = common::new_token(&mut tech, body.clone()).await;
             assert_eq!(response.status, StatusCode::BAD_REQUEST, "{name}: {body}");
             assert_eq!(response.code(), code, "{name}: {body}");
         }
@@ -496,12 +494,9 @@ async fn tokens_are_revoked_expire_and_follow_the_policy() {
         assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{name}");
         assert_eq!(refused.code(), "api_tokens_disabled");
         assert_eq!(
-            tech.post(
-                "/v1/api-tokens",
-                json!({ "name": "New", "expires_in_days": 7 })
-            )
-            .await
-            .code(),
+            common::new_token(&mut tech, json!({ "name": "New", "expires_in_days": 7 }))
+                .await
+                .code(),
             "api_tokens_disabled"
         );
         assert_eq!(
@@ -1029,6 +1024,98 @@ async fn tokens_cant_change_users_or_roles() {
             StatusCode::NOT_FOUND,
             "{name}"
         );
+        app.finish().await;
+    }
+}
+
+/// A token outlasts the session that made it, so whoever borrows a session
+/// can't make one without the password, and a password reset revokes them.
+#[tokio::test]
+async fn making_a_token_takes_the_password_and_a_reset_revokes_it() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = common::set_up(&app).await;
+        let (mut tech, tech_id) =
+            common::add_user(&app, &mut admin, "tech@example.com", &["technician"]).await;
+        let token = json!({ "name": "Script", "expires_in_days": 7 });
+        let missing = tech.post("/v1/api-tokens", token.clone()).await;
+        assert_eq!(missing.status, StatusCode::BAD_REQUEST, "{name}");
+        assert_eq!(missing.code(), "password_required", "{name}");
+        let mut guess = token.clone();
+        guess["password"] = json!("not it");
+        let wrong = tech.post("/v1/api-tokens", guess).await;
+        assert_eq!(wrong.code(), "incorrect_password", "{name}");
+        let (_, secret) = make(&mut tech, token.clone()).await;
+        let (_, admins) = make(&mut admin, token.clone()).await;
+
+        let reset = admin
+            .post(&format!("/v1/users/{tech_id}/password-reset"), json!({}))
+            .await;
+        // Asking for a link changes nothing yet.
+        assert_eq!(
+            get(&app, &secret, "/v1/agents").await.status,
+            StatusCode::OK
+        );
+        let link = common::link_token(reset.body["link"].as_str().unwrap());
+        let done = app
+            .browser()
+            .post(
+                "/v1/auth/password-reset/complete",
+                json!({ "token": link, "password": "another long password" }),
+            )
+            .await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{name}");
+        assert_eq!(
+            get(&app, &secret, "/v1/agents").await.code(),
+            "invalid_token",
+            "{name}"
+        );
+        assert_eq!(
+            get(&app, &admins, "/v1/agents").await.status,
+            StatusCode::OK,
+            "{name}: other users keep theirs"
+        );
+        let event = &common::audit_events(&app, "user.password_reset_complete").await[0];
+        assert_eq!(event.metadata["api_tokens_revoked"], 1, "{name}");
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_user_without_a_password_makes_tokens_soon_after_signing_in() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = common::set_up(&app).await;
+        let (mut tech, tech_id) =
+            common::add_user(&app, &mut admin, "tech@example.com", &["technician"]).await;
+        // As an account that only ever signed in through SSO.
+        app.db()
+            .execute(
+                &Query::update()
+                    .table("users")
+                    .value("password_hash", Option::<String>::None)
+                    .and_where(Expr::col("id").eq(tech_id.as_str()))
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        app.state.presence.recheck_access();
+        let token = json!({ "name": "Script", "expires_in_days": 7 });
+        let made = tech.post("/v1/api-tokens", token.clone()).await;
+        assert_eq!(made.status, StatusCode::CREATED, "{name}: {:?}", made.body);
+        app.db()
+            .execute(
+                &Query::update()
+                    .table("user_sessions")
+                    .value("created_at", Expr::col("created_at").sub(11 * 60 * 1000))
+                    .and_where(Expr::col("user_id").eq(tech_id.as_str()))
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let refused = tech.post("/v1/api-tokens", token).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{name}");
+        assert_eq!(refused.code(), "recent_sign_in_required", "{name}");
         app.finish().await;
     }
 }
