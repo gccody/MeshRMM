@@ -596,17 +596,23 @@ async fn make(state: &AppState, id: &str) -> anyhow::Result<bool> {
     let Some(report) = by_id(&mut &state.database, id).await? else {
         return Ok(false);
     };
-    let outcome = build(state, &report).await;
+    let path = state.storage.report(id);
+    // A document that can't be stored fails the report like one that can't
+    // be made: only a restart would take it out of `running` again.
+    let outcome = async {
+        let contents = build(state, &report).await?;
+        let size = contents.len() as i64;
+        state
+            .storage
+            .write(path.clone(), contents, Durability::Durable)
+            .await
+            .context("could not store the report")?;
+        anyhow::Ok(size)
+    }
+    .await;
     let finished_at = now_ms();
     match outcome {
-        Ok(contents) => {
-            let size = contents.len() as i64;
-            let path = state.storage.report(id);
-            state
-                .storage
-                .write(path.clone(), contents, Durability::Durable)
-                .await
-                .context("could not store a report")?;
+        Ok(size) => {
             let finished = state
                 .database
                 .execute(
@@ -637,7 +643,7 @@ async fn make(state: &AppState, id: &str) -> anyhow::Result<bool> {
                     &Query::update()
                         .table(Reports::Table)
                         .value(Reports::Status, "failed")
-                        .value(Reports::Error, "The server couldn't read what the report needs. Try again later.")
+                        .value(Reports::Error, "The server couldn't read what the report needs or couldn't store it. Try again later.")
                         .value(Reports::FinishedAt, finished_at)
                         .value(
                             Reports::Delivery,

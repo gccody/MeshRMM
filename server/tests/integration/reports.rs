@@ -1839,3 +1839,32 @@ async fn reports_need_their_permissions_and_are_audited() {
         app.finish().await;
     }
 }
+
+#[tokio::test]
+async fn a_report_whose_document_cannot_be_stored_fails() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        // Nothing can be stored where the reports go.
+        let folder = app.state.storage.report("any").parent().unwrap().to_owned();
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        let body = request("alerts", &days_ago(1), &days_ago(0));
+        let queued = admin.post("/v1/reports", body.clone()).await;
+        assert_eq!(queued.status, StatusCode::ACCEPTED, "{:?}", queued.body);
+        reports::step(&app.state, now_ms()).await.unwrap();
+        let path = format!("/v1/reports/{}", queued.body["id"].as_str().unwrap());
+        let report = admin.get(&path).await.body;
+        assert_eq!(report["status"], "failed", "{name}: {report}");
+        assert!(
+            report["error"].as_str().unwrap().contains("store"),
+            "{name}: {report}"
+        );
+
+        // The next ones are made once it can store them.
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        run(&app, &mut admin, body).await;
+        app.finish().await;
+    }
+}
