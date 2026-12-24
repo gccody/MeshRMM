@@ -7,6 +7,8 @@
 //! notifications; beyond that new ones are dropped, and the channel's
 //! `last_delivery_error` says how many. The worker reads the channel as it
 //! goes, so a channel that is turned off or deleted loses what was waiting.
+//! A worker that panics loses only what it had taken: it starts again for
+//! the rest, so the channel is never left with a queue nothing delivers.
 //!
 //! An email worker waits [`SETTLE`] before its first batch, then takes
 //! everything waiting at once (see [`email::send`]). A webhook worker keeps
@@ -18,11 +20,12 @@
 //! services limit how fast they take messages and people read them.
 use std::{
     collections::{HashMap, VecDeque},
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use tokio::{sync::Notify, time::Instant};
 
 use super::{
@@ -113,6 +116,17 @@ impl Queues {
         }
     }
 
+    /// Forgets the taken notifications of a worker that panicked. Returns
+    /// how many there were.
+    fn lose_taken(&self, channel_id: &str) -> usize {
+        self.inner
+            .lock()
+            .unwrap()
+            .get_mut(channel_id)
+            .map(|waiting| std::mem::take(&mut waiting.taken))
+            .unwrap_or_default()
+    }
+
     /// Forgets what is waiting, for a channel that is off or gone.
     fn discard(&self, channel_id: &str) -> usize {
         self.inner
@@ -156,12 +170,51 @@ impl Queues {
     }
 }
 
-/// Delivers the channel's notifications until none are left.
+/// Delivers the channel's notifications until none are left, starting again
+/// if the worker panics.
 pub(super) async fn run(state: AppState, channel_id: String) {
+    while let Some(lost) =
+        lost_to_panic(&state.notifications, &channel_id, work(&state, &channel_id)).await
+    {
+        tracing::error!(
+            channel_id,
+            lost,
+            "a notification channel's worker panicked; starting it again"
+        );
+        record(
+            &state.database,
+            &channel_id,
+            Err("The server failed while it was delivering a notification.".to_owned()),
+        )
+        .await;
+        if state.notifications.stop_if_idle(&channel_id) {
+            return;
+        }
+        // One that panics each time must not spin.
+        tokio::time::sleep(SETTLE).await;
+    }
+}
+
+/// Runs the channel's `worker`. Returns `None` once it ends, or how many
+/// notifications it had taken if it panicked, which are then done with.
+async fn lost_to_panic(
+    queues: &Queues,
+    channel_id: &str,
+    worker: impl Future<Output = ()>,
+) -> Option<usize> {
+    AssertUnwindSafe(worker)
+        .catch_unwind()
+        .await
+        .is_err()
+        .then(|| queues.lose_taken(channel_id))
+}
+
+/// The channel's worker.
+async fn work(state: &AppState, channel_id: &str) {
     let mut recorder = Recorder::default();
     let mut settled = false;
     loop {
-        let channel = match by_id(&mut &state.database, &channel_id).await {
+        let channel = match by_id(&mut &state.database, channel_id).await {
             Ok(channel) => channel.filter(|channel| channel.enabled),
             Err(error) => {
                 tracing::warn!(channel_id, %error, "could not read a notification channel");
@@ -170,7 +223,7 @@ pub(super) async fn run(state: AppState, channel_id: String) {
         };
         match channel {
             None => {
-                let discarded = state.notifications.discard(&channel_id);
+                let discarded = state.notifications.discard(channel_id);
                 tracing::debug!(
                     channel_id,
                     discarded,
@@ -184,18 +237,18 @@ pub(super) async fn run(state: AppState, channel_id: String) {
                     // Read the channel again: it may have changed meanwhile.
                     continue;
                 }
-                Some(Kind::Email) => deliver_emails(&state, &channel, &mut recorder).await,
-                Some(Kind::Webhook) => deliver_webhooks(&state, channel, &mut recorder).await,
-                Some(_) => deliver_messages(&state, channel, &mut recorder).await,
+                Some(Kind::Email) => deliver_emails(state, &channel, &mut recorder).await,
+                Some(Kind::Webhook) => deliver_webhooks(state, channel, &mut recorder).await,
+                Some(_) => deliver_messages(state, channel, &mut recorder).await,
                 None => {
-                    let unknown = state.notifications.take(&channel_id, usize::MAX);
-                    state.notifications.finished(&channel_id, unknown.len());
+                    let unknown = state.notifications.take(channel_id, usize::MAX);
+                    state.notifications.finished(channel_id, unknown.len());
                     recorder.note(Err("the channel's kind is unknown".to_owned()));
                 }
             },
         }
-        recorder.flush(&state, &channel_id).await;
-        if state.notifications.stop_if_idle(&channel_id) {
+        recorder.flush(state, channel_id).await;
+        if state.notifications.stop_if_idle(channel_id) {
             if recorder.dropped > 0 {
                 tracing::warn!(
                     channel_id,
@@ -553,6 +606,29 @@ mod tests {
             "a new worker"
         );
         assert_eq!(queues.discard("b"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_panics_loses_only_what_it_took() {
+        let queues = Queues::default();
+        let channel = ["a".to_owned()];
+        for n in 0..3 {
+            queues.push(&channel, &notification(n));
+        }
+        let lost = lost_to_panic(&queues, "a", async {
+            queues.take("a", 2);
+            panic!("a bug");
+        })
+        .await;
+        assert_eq!(lost, Some(2));
+        assert!(!queues.stop_if_idle("a"), "one still waits");
+        let ended = lost_to_panic(&queues, "a", async {
+            assert_eq!(queues.take("a", usize::MAX)[0].summary, "Notification 2");
+            queues.finished("a", 1);
+        })
+        .await;
+        assert_eq!(ended, None);
+        assert!(queues.stop_if_idle("a"), "the next one starts a worker");
     }
 
     #[test]
