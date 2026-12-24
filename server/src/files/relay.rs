@@ -1,5 +1,5 @@
 //! Streams a transfer between the Agent's socket and the browser's
-//! request, holding one piece at a time.
+//! request, holding a piece or two at a time.
 //!
 //! A download's response starts once the Agent has opened the file, so an
 //! error before then (access denied, gone) is a normal error response. Its
@@ -8,7 +8,10 @@
 //! through TCP. The server works out the SHA-256 of what it relayed and
 //! checks it, and the byte count, against what the Agent says it sent; a
 //! mismatch, or the device going away, aborts the response, so the browser
-//! marks the download failed rather than saving a bad file. Files can be
+//! marks the download failed rather than saving a bad file. A browser that
+//! has every byte the response announced takes the file as whole, so the
+//! last piece is held back until the check passed, and an empty file's
+//! response waits for it. Files can be
 //! resumed with a `Range` request. The Agent's sizes are checked against
 //! what was asked for before any is used. A browser that takes nothing for
 //! [`Timeouts::stall`](super::Timeouts), as one that keeps its connection
@@ -354,7 +357,7 @@ pub async fn download(
         );
         response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
     }
-    let sending = Sending {
+    let mut sending = Sending {
         state: state.clone(),
         socket,
         claim,
@@ -364,8 +367,18 @@ pub async fn download(
         expected: size,
         hasher: Sha256::new(),
         bytes: 0,
+        held: None,
+        verified: None,
         finished: false,
     };
+    // There is no last piece to hold back.
+    if size == Some(0)
+        && let Some(Err(error)) = sending.next().await
+    {
+        return Err(
+            ApiError::new(StatusCode::BAD_GATEWAY, error.to_string()).with_code("bad_device_reply")
+        );
+    }
     // One piece waits for the browser at a time.
     let (pieces, taken) = mpsc::channel(1);
     let completed = Arc::new(AtomicBool::new(false));
@@ -416,27 +429,23 @@ fn checked_size(
 struct Attempt {
     files: Files,
     id: String,
+    /// Which attempt at the download it is.
+    number: u64,
     ended: bool,
 }
 
 impl Attempt {
     fn start(files: &Files, id: &str, offset: u64) -> Self {
-        files.set_progress(id, |progress| {
-            *progress = Progress {
-                state: ProgressState::Sending,
-                offset,
-                ..Progress::default()
-            }
-        });
         Self {
             files: files.clone(),
             id: id.to_owned(),
+            number: files.start_attempt(id, offset),
             ended: false,
         }
     }
 
     fn update(&self, change: impl FnOnce(&mut Progress)) {
-        self.files.set_progress(&self.id, change);
+        self.files.set_progress(&self.id, self.number, change);
     }
 
     /// Ends the attempt failed with `error`, and returns it.
@@ -483,6 +492,10 @@ struct Sending {
     expected: Option<u64>,
     hasher: Sha256,
     bytes: u64,
+    /// The latest piece, which may be the last.
+    held: Option<Bytes>,
+    /// The SHA-256 of what was relayed, once the device confirmed it.
+    verified: Option<String>,
     finished: bool,
 }
 
@@ -518,6 +531,7 @@ impl Sending {
                 () = body.closed() => return,
             };
             let Some(piece) = piece else {
+                self.complete();
                 completed.store(true, Ordering::Release);
                 return;
             };
@@ -527,8 +541,8 @@ impl Sending {
                 let _ = tokio::time::timeout(stall, body.send(piece)).await;
                 return;
             }
-            let sent = tokio::select! {
-                sent = tokio::time::timeout(stall, body.send(piece)) => sent,
+            let place = tokio::select! {
+                place = tokio::time::timeout(stall, body.reserve()) => place,
                 // The browser, which hasn't taken the last piece, sees the
                 // response break off.
                 lost = &mut lost => {
@@ -536,8 +550,20 @@ impl Sending {
                     return;
                 }
             };
-            match sent {
-                Ok(Ok(())) => {}
+            match place {
+                Ok(Ok(place)) => {
+                    // The browser may be done as soon as it has the last
+                    // piece, and then drops the body.
+                    let last = self.verified.is_some();
+                    if last {
+                        self.complete();
+                        completed.store(true, Ordering::Release);
+                    }
+                    place.send(piece);
+                    if last {
+                        return;
+                    }
+                }
                 Ok(Err(_)) => return,
                 Err(_) => {
                     // The browser isn't reading, so it can't hear why.
@@ -548,9 +574,11 @@ impl Sending {
         }
     }
 
-    /// The next piece for the browser; `None` once the download is done.
+    /// The next piece for the browser, the last once [`Self::verified`] is
+    /// set; `None` when there is none left. Cancelled only when the download
+    /// ends.
     async fn next(&mut self) -> Option<Piece> {
-        if self.finished {
+        if self.finished || self.verified.is_some() {
             return None;
         }
         loop {
@@ -562,6 +590,9 @@ impl Sending {
             };
             match frame {
                 Ok(Some(Ok(Message::Binary(bytes)))) => {
+                    if bytes.is_empty() {
+                        continue;
+                    }
                     let Some(total) = self.bytes.checked_add(bytes.len() as u64) else {
                         return Some(self.fail("the device sent too much"));
                     };
@@ -571,7 +602,9 @@ impl Sending {
                     self.hasher.update(&bytes);
                     self.bytes = total;
                     self.attempt.update(|progress| progress.bytes = total);
-                    return Some(Ok(bytes));
+                    if let Some(before) = self.held.replace(bytes) {
+                        return Some(Ok(before));
+                    }
                 }
                 Ok(Some(Ok(Message::Text(text)))) => {
                     return match serde_json::from_str::<FileStreamEvent>(&text) {
@@ -584,8 +617,8 @@ impl Sending {
                             } else if sha256.as_deref() != Some(relayed.as_str()) {
                                 Some(self.fail("what arrived didn't match the device's SHA-256"))
                             } else {
-                                self.complete(relayed);
-                                None
+                                self.verified = Some(relayed);
+                                self.held.take().map(Ok)
                             }
                         }
                         Ok(FileStreamEvent::Failed { error }) => {
@@ -608,7 +641,8 @@ impl Sending {
         Err(std::io::Error::other(error.to_owned()))
     }
 
-    fn complete(&mut self, sha256: String) {
+    fn complete(&mut self) {
+        let sha256 = self.verified.take().expect("completed only once verified");
         self.finished = true;
         self.attempt.done(self.bytes, sha256.clone());
         self.record("completed", Some(sha256), None);

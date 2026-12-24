@@ -44,6 +44,9 @@ pub const MAX_TRANSFERS_PER_DEVICE: usize = 4;
 pub const MAX_TRANSFERS_PER_USER: usize = 6;
 /// Downloads and uploads a user may have waiting at once.
 pub const MAX_WAITING_PER_USER: usize = 200;
+/// Downloads that ended a user keeps, to see how they went or start them
+/// again. Beyond these the longest unused go.
+const MAX_ENDED_PER_USER: usize = 200;
 /// A technician's file operations on a device show the company's
 /// connection notification once in this long.
 const NOTIFY_EVERY: Duration = Duration::from_secs(30 * 60);
@@ -190,10 +193,29 @@ struct State {
     pending: HashMap<String, Pending>,
     /// Transfers streaming or waiting for the Agent's socket.
     transfers: HashMap<String, Transfer>,
-    downloads: HashMap<String, (Download, Progress, Instant)>,
+    downloads: HashMap<String, WaitingDownload>,
     uploads: HashMap<String, (Upload, Instant)>,
     /// When each user's operations on each device last notified its user.
     notified: HashMap<(String, String, RunAs), Instant>,
+}
+
+struct WaitingDownload {
+    download: Download,
+    progress: Progress,
+    /// How many times it was started. A browser may start it again before
+    /// the server has seen the last attempt end, and only the latest one's
+    /// progress counts.
+    attempts: u64,
+    used: Instant,
+}
+
+impl WaitingDownload {
+    fn ended(&self) -> bool {
+        matches!(
+            self.progress.state,
+            ProgressState::Done | ProgressState::Failed
+        )
+    }
 }
 
 struct Pending {
@@ -395,7 +417,7 @@ impl Files {
         let timeouts = self.inner.timeouts;
         state
             .downloads
-            .retain(|_, (_, _, used)| used.elapsed() < timeouts.download);
+            .retain(|_, waiting| waiting.used.elapsed() < timeouts.download);
         state
             .uploads
             .retain(|_, (_, used)| used.elapsed() < timeouts.upload);
@@ -404,11 +426,12 @@ impl Files {
             .retain(|_, when| when.elapsed() < NOTIFY_EVERY);
     }
 
+    /// The user's downloads that didn't end, and uploads.
     fn waiting_for(state: &State, user_id: &str) -> usize {
         state
             .downloads
             .values()
-            .filter(|(download, ..)| download.user_id == user_id)
+            .filter(|waiting| waiting.download.user_id == user_id && !waiting.ended())
             .count()
             + state
                 .uploads
@@ -437,29 +460,72 @@ impl Files {
         if Self::waiting_for(&state, &download.user_id) >= MAX_WAITING_PER_USER {
             return Err(Self::too_many_waiting());
         }
+        Self::forget_ended(&mut state, &download.user_id);
         state.downloads.insert(
             download.id.clone(),
-            (download, Progress::default(), Instant::now()),
+            WaitingDownload {
+                download,
+                progress: Progress::default(),
+                attempts: 0,
+                used: Instant::now(),
+            },
         );
         Ok(())
+    }
+
+    /// Forgets the longest unused of the user's ended downloads past
+    /// [`MAX_ENDED_PER_USER`].
+    fn forget_ended(state: &mut State, user_id: &str) {
+        let mut ended: Vec<(Instant, String)> = state
+            .downloads
+            .iter()
+            .filter(|(_, waiting)| waiting.download.user_id == user_id && waiting.ended())
+            .map(|(id, waiting)| (waiting.used, id.clone()))
+            .collect();
+        ended.sort_unstable();
+        let extra = ended.len().saturating_sub(MAX_ENDED_PER_USER);
+        for (_, id) in ended.into_iter().take(extra) {
+            state.downloads.remove(&id);
+        }
     }
 
     /// `user_id`'s download `id`, marked used now.
     pub fn download(&self, id: &str, user_id: &str) -> Option<(Download, Progress)> {
         let mut state = self.lock();
         self.expire(&mut state);
-        let (download, progress, used) = state
+        let waiting = state
             .downloads
             .get_mut(id)
-            .filter(|(download, ..)| download.user_id == user_id)?;
-        *used = Instant::now();
-        Some((download.clone(), progress.clone()))
+            .filter(|waiting| waiting.download.user_id == user_id)?;
+        waiting.used = Instant::now();
+        Some((waiting.download.clone(), waiting.progress.clone()))
     }
 
-    pub fn set_progress(&self, id: &str, change: impl FnOnce(&mut Progress)) {
-        if let Some((_, progress, used)) = self.lock().downloads.get_mut(id) {
-            change(progress);
-            *used = Instant::now();
+    /// Records that the download was started from `offset`. Returns the
+    /// attempt's number, for [`Self::set_progress`].
+    fn start_attempt(&self, id: &str, offset: u64) -> u64 {
+        let mut state = self.lock();
+        let Some(waiting) = state.downloads.get_mut(id) else {
+            return 0;
+        };
+        waiting.attempts += 1;
+        waiting.progress = Progress {
+            state: ProgressState::Sending,
+            offset,
+            ..Progress::default()
+        };
+        waiting.used = Instant::now();
+        waiting.attempts
+    }
+
+    /// Changes the download's progress, unless it was started again since
+    /// `attempt`.
+    fn set_progress(&self, id: &str, attempt: u64, change: impl FnOnce(&mut Progress)) {
+        if let Some(waiting) = self.lock().downloads.get_mut(id)
+            && waiting.attempts == attempt
+        {
+            change(&mut waiting.progress);
+            waiting.used = Instant::now();
         }
     }
 
@@ -763,6 +829,73 @@ mod tests {
         assert!(!files.notify_now("ada", "device", RunAs::System));
         assert!(files.notify_now("ada", "device", RunAs::User));
         assert!(files.notify_now("bob", "device", RunAs::System));
+    }
+
+    fn download(id: &str) -> Download {
+        Download {
+            id: id.to_owned(),
+            device_id: "device".to_owned(),
+            user_id: "ada".to_owned(),
+            actor: Actor::user("ada", "ada@example.com", None),
+            run_as: RunAs::User,
+            paths: vec!["/tmp/a".to_owned()],
+            info: FileDownloadInfo {
+                name: "a".to_owned(),
+                kind: meshrmm_protocol_types::FileDownloadKind::File,
+                size: 1,
+                modified: None,
+                files: 1,
+            },
+        }
+    }
+
+    #[test]
+    fn downloads_that_ended_do_not_count_as_waiting() {
+        let files = Files::default();
+        for index in 0..MAX_ENDED_PER_USER + 5 {
+            let id = format!("done{index}");
+            files.add_download(download(&id)).unwrap();
+            let attempt = files.start_attempt(&id, 0);
+            let ended = if index % 2 == 0 {
+                ProgressState::Done
+            } else {
+                ProgressState::Failed
+            };
+            files.set_progress(&id, attempt, |progress| progress.state = ended);
+        }
+        for index in 0..MAX_WAITING_PER_USER {
+            files.add_download(download(&format!("w{index}"))).unwrap();
+        }
+        assert_eq!(
+            files.add_download(download("more")).unwrap_err().code(),
+            Some("too_many_waiting")
+        );
+        // Those that ended are kept, but not without end.
+        assert!(files.download("done0", "ada").is_none());
+        assert!(files.download("done5", "ada").is_some());
+        assert_eq!(
+            files.lock().downloads.len(),
+            MAX_ENDED_PER_USER + MAX_WAITING_PER_USER
+        );
+    }
+
+    #[test]
+    fn only_the_latest_attempt_changes_a_downloads_progress() {
+        let files = Files::default();
+        files.add_download(download("a")).unwrap();
+        let first = files.start_attempt("a", 0);
+        let second = files.start_attempt("a", 7);
+        files.set_progress("a", first, |progress| {
+            progress.state = ProgressState::Failed
+        });
+        let (_, progress) = files.download("a", "ada").unwrap();
+        assert_eq!(progress.state, ProgressState::Sending);
+        assert_eq!(progress.offset, 7);
+        files.set_progress("a", second, |progress| progress.state = ProgressState::Done);
+        files.set_progress("a", first, |progress| progress.bytes = 3);
+        let (_, progress) = files.download("a", "ada").unwrap();
+        assert_eq!(progress.state, ProgressState::Done);
+        assert_eq!(progress.bytes, 0);
     }
 
     #[test]

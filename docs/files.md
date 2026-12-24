@@ -128,8 +128,10 @@ file hasn't changed on the device since. An archive starts again instead.
 The Agent works out the SHA-256 of what it reads as it sends it, and the
 server the SHA-256 of what it relays; they and the byte counts must match
 at the end, or the server aborts the response, so the browser marks the
-download failed rather than keeping a damaged file. A download whose device
-goes offline, or whose file shrinks while it's read, fails the same way.
+download failed rather than keeping a damaged file. The server holds back the
+last piece until they do: a browser that got every byte would keep the file.
+A download whose device goes offline, or whose file shrinks while it's read,
+fails the same way.
 
 ## Uploads
 
@@ -195,7 +197,8 @@ reach is kept, and forgotten once out of reach for 30 days.
 - Paths up to 32 KB; 1,000 entries per move, delete or download.
 - 1,000 unfinished uploads per device; another doesn't start until one is
   finished, cancelled or deleted as abandoned.
-- 200 downloads and uploads waiting per user, counted before the device is
+- 200 downloads and uploads waiting per user, not counting downloads that
+  are complete or failed (the latest 200 of those are kept), counted before the device is
   asked to make anything, so one refused leaves no partial file:
   `429 too_many_waiting`. A transfer refused because as many are streaming
   as allowed is `429 too_many_transfers`, which ends as one of them does.
@@ -224,7 +227,7 @@ custom role for read-only or user-limited file access.
 A transfer under way ends when its user could no longer start it: they sign
 out or are disabled, their role or API token goes, or the device moves to a
 company they don't reach. The server checks after every such change and every
-30 seconds. A download breaks off, and an upload is refused with 401 or 403.
+15 seconds. A download breaks off, and an upload is refused with 401 or 403.
 Going on with one later is checked the same way, whatever was prepared before.
 
 API tokens may use every file route, within their permissions and their
