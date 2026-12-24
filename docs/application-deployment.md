@@ -30,7 +30,9 @@ itself; a device without one lists no packages.
 - **winget** comes with the App Installer package, which registers it only
   for signed-in users. The SYSTEM service runs the `winget.exe` in the newest
   `Microsoft.DesktopAppInstaller_*` folder under `WindowsApps`, from that
-  folder. Every command gets `--accept-source-agreements` and
+  folder. The folder's name must end in Microsoft's publisher ID,
+  `8wekyb3d8bbwe`, so another publisher's package of that name is never
+  run. Every command gets `--accept-source-agreements` and
   `--disable-interactivity`, and installs and upgrades get `--exact`,
   `--silent` and `--accept-package-agreements` too. Installs ask for machine
   scope (`--scope machine`). A package with no machine-scope installer falls

@@ -4,8 +4,8 @@
 //!
 //! winget comes with the App Installer package, which registers it for
 //! signed-in users only, so the SYSTEM service runs the `winget.exe` in the
-//! newest `Microsoft.DesktopAppInstaller_*` folder under `WindowsApps`, from
-//! that folder so its libraries load. Installs ask for machine scope, and
+//! newest `Microsoft.DesktopAppInstaller_*` folder under `WindowsApps` that
+//! Microsoft published, from that folder so its libraries load. Installs ask for machine scope, and
 //! fall back to the installer's default where a package has no machine
 //! installer.
 use std::os::windows::process::CommandExt;
@@ -78,17 +78,26 @@ impl Tool {
     }
 }
 
+/// The publisher ID of Microsoft's packages, which Windows works out from the
+/// certificate a package is signed with. A package's name is its publisher's
+/// choice, so only this tells Microsoft's App Installer from another's.
+const MICROSOFT_PUBLISHER: &str = "8wekyb3d8bbwe";
+
 /// The App Installer folder whose `winget.exe` to run, from the folders
-/// under `WindowsApps`: the newest version for this computer's
-/// architecture, else the newest of any.
+/// under `WindowsApps` (`name_version_architecture_resource_publisher`): the
+/// newest version for this computer's architecture, else the newest of any.
+/// SYSTEM runs it, so another publisher's package is never picked.
 fn pick_winget(names: &[String], architecture: &str) -> Option<String> {
     let mut candidates = names
         .iter()
         .filter_map(|name| {
-            let mut parts = name.split('_');
-            (parts.next()? == "Microsoft.DesktopAppInstaller").then_some(())?;
-            let version = parts.next()?;
-            let arch = parts.next()?;
+            let parts = name.split('_').collect::<Vec<_>>();
+            let ["Microsoft.DesktopAppInstaller", version, arch, _, publisher] = parts[..] else {
+                return None;
+            };
+            publisher
+                .eq_ignore_ascii_case(MICROSOFT_PUBLISHER)
+                .then_some(())?;
             Some((arch.eq_ignore_ascii_case(architecture), version, name))
         })
         .collect::<Vec<_>>();
@@ -643,6 +652,40 @@ mod tests {
             Some("Microsoft.DesktopAppInstaller_1.30.1.0_arm64__8wekyb3d8bbwe")
         );
         assert_eq!(pick_winget(&names[3..], "x64"), None);
+    }
+
+    #[test]
+    fn another_publishers_app_installer_is_never_run() {
+        let microsoft = "Microsoft.DesktopAppInstaller_1.21.10120.0_x64__8wekyb3d8bbwe";
+        let names = [
+            microsoft,
+            "Microsoft.DesktopAppInstaller_99.0.0.0_x64__0123456789abc",
+            "Microsoft.DesktopAppInstaller_99.0.0.0_x64_8wekyb3d8bbwe_0123456789abc",
+            "Microsoft.DesktopAppInstaller_99.0.0.0_x64__8wekyb3d8bbwe_0123456789abc",
+            "Microsoft.DesktopAppInstaller_99.0.0.0_x64",
+            "8wekyb3d8bbwe.DesktopAppInstaller_99.0.0.0_x64__0123456789abc",
+        ]
+        .map(str::to_owned);
+        assert_eq!(pick_winget(&names, "x64").as_deref(), Some(microsoft));
+        assert_eq!(pick_winget(&names[1..], "x64"), None);
+    }
+
+    /// Needs the winget Windows comes with, and SYSTEM or an administrator,
+    /// who may list `WindowsApps`.
+    #[test]
+    #[ignore = "needs App Installer and an administrator"]
+    fn live_the_winget_windows_comes_with_is_found() {
+        let program = winget().unwrap();
+        println!("{}", program.display());
+        assert!(program.starts_with(r"C:\Program Files\WindowsApps"));
+        let tool = Tool {
+            source: PackageSource::Winget,
+            program,
+        };
+        let ran = tool.run(&["--version"], Duration::from_secs(60)).unwrap();
+        println!("{}", ran.stdout);
+        assert_eq!(ran.code, Some(0));
+        assert!(ran.stdout.trim().starts_with('v'));
     }
 
     #[test]
