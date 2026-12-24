@@ -189,8 +189,8 @@ in 15 minutes, after which unknown tokens from that address (an IPv6 /64)
 get `429` until the oldest failure is 15 minutes old. Valid tokens from it
 keep working, so one misconfigured script doesn't stop the other
 integrations behind the same address. Behind a reverse
-proxy, set `http.trusted_proxies` so the server sees clients' addresses
-rather than the proxy's (`tls.trusted_proxies`, see
+proxy, set `tls.trusted_proxies` so the server sees clients' addresses
+rather than the proxy's (see
 [self-hosting](self-hosting.md#behind-a-reverse-proxy-proxy)). A revoked
 token counts, as the server no longer knows it; an expired one, a disabled
 user's, or any token while tokens are turned off doesn't. One-time tokens

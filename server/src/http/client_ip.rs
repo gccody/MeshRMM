@@ -42,7 +42,13 @@ impl FromRequestParts<AppState> for ClientIp {
 /// Walks `X-Forwarded-For` from the nearest hop outward while each hop is a
 /// trusted proxy, so a client cannot choose its address by sending the header
 /// itself: only addresses appended by trusted proxies are believed.
+///
+/// A server that listens on `[::]` sees IPv4 peers as IPv4-mapped IPv6
+/// addresses (`::ffff:192.0.2.1`). They count as the IPv4 addresses they are:
+/// otherwise an IPv4 proxy isn't recognised, and every client behind it, like
+/// every IPv4 client, shares one rate limit, as limits count by /64.
 pub fn resolve(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -> IpAddr {
+    let peer = peer.to_canonical();
     let is_trusted = |address: &IpAddr| trusted.iter().any(|network| network.contains(address));
     if !is_trusted(&peer) {
         return peer;
@@ -60,8 +66,8 @@ pub fn resolve(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -> IpAddr {
             // A malformed hop ends what can be believed.
             break;
         };
-        client = address;
-        if !is_trusted(&address) {
+        client = address.to_canonical();
+        if !is_trusted(&client) {
             break;
         }
     }
@@ -120,6 +126,32 @@ mod tests {
         assert_eq!(
             resolve(ip("127.0.0.1"), &header, &trusted),
             ip("203.0.113.9")
+        );
+    }
+
+    #[test]
+    fn ipv4_addresses_mapped_to_ipv6_are_ipv4() {
+        let trusted = [
+            "127.0.0.1/32".parse().unwrap(),
+            "10.0.0.0/8".parse().unwrap(),
+        ];
+        // On `[::]`, the proxy's own address is a mapped one.
+        assert_eq!(
+            resolve(
+                ip("::ffff:127.0.0.1"),
+                &headers(&["203.0.113.1, ::ffff:10.0.0.5"]),
+                &trusted
+            ),
+            ip("203.0.113.1")
+        );
+        assert_eq!(
+            resolve(ip("127.0.0.1"), &headers(&["::ffff:203.0.113.1"]), &trusted),
+            ip("203.0.113.1")
+        );
+        // Without a proxy, clients don't share the mapped addresses' /64.
+        assert_eq!(
+            resolve(ip("::ffff:198.51.100.7"), &HeaderMap::new(), &[]),
+            ip("198.51.100.7")
         );
     }
 
