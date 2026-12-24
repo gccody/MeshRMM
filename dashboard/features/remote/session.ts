@@ -1596,9 +1596,14 @@ export class RemoteSession {
 
   // Reads this computer's clipboard where the browser lets the site read it
   // without asking, and sends what changed.
+  //
+  // A copy from the device that isn't on this computer's clipboard yet, or
+  // that comes during the read, is newer than what was read: sending that
+  // would put it over the device's copy and lose it on both.
   async #readClipboard() {
     const attempt = this.#attempt;
-    if (!attempt || attempt.finished || !this.#sendsClipboard() || !document.hasFocus()) return;
+    if (!attempt || attempt.finished || !this.#sendsClipboard() || !document.hasFocus() || this.#clipboardPending) return;
+    const known = this.#clipboardKnown;
     if (!(await clipboardReadGranted())) return;
     let content: ClipboardContent | null;
     try {
@@ -1606,7 +1611,7 @@ export class RemoteSession {
     } catch {
       return;
     }
-    if (content && this.#attempt === attempt) await this.#sendClipboard(attempt, content);
+    if (content && this.#attempt === attempt && this.#clipboardKnown === known) await this.#sendClipboard(attempt, content);
   }
 
   // Sends a copy to the device, unless it has it, and waits until it is
