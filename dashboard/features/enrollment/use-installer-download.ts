@@ -1,5 +1,5 @@
 
-import { type FormEvent, useCallback, useState } from "react";
+import { type FormEvent, useCallback, useRef, useState } from "react";
 import { type AuthorizedFetch, errorMessage } from "../../lib/http";
 import {
   type AgentInstallerBootstrap,
@@ -25,32 +25,41 @@ export function useInstallerDownload(authorizedFetch: AuthorizedFetch) {
   // The company the device joins; "" for none.
   const [companyId, setCompanyIdState] = useState("");
 
+  // Counts what was chosen, so a download still on its way for an earlier
+  // choice is dropped.
+  const choice = useRef(0);
+
+  // Forgets the installer made for what was chosen before: one made for
+  // another company would enroll into that one.
+  const clear = useCallback(() => {
+    choice.current += 1;
+    setIsDownloading(false);
+    setDownloaded(false);
+    setError(null);
+    setCommand(null);
+  }, []);
+
   // Starts a fresh "Add device" flow, enrolling into `company` if given.
   const reset = useCallback((company = "") => {
     setPlatform("windows-x64");
     setCompanyIdState(company);
-    setDownloaded(false);
-    setError(null);
-    setCommand(null);
-  }, []);
+    clear();
+  }, [clear]);
 
   const changePlatform = useCallback((next: AgentPlatform) => {
     setPlatform(next);
-    setDownloaded(false);
-    setError(null);
-    setCommand(null);
-  }, []);
+    clear();
+  }, [clear]);
 
-  // A command made for another company would enroll into that one.
   const setCompanyId = useCallback((next: string) => {
     setCompanyIdState(next);
-    setDownloaded(false);
-    setError(null);
-    setCommand(null);
-  }, []);
+    clear();
+  }, [clear]);
 
   const download = async (event: FormEvent) => {
     event.preventDefault();
+    const chosen = choice.current;
+    const current = () => choice.current === chosen;
     setIsDownloading(true);
     setError(null);
     const authorize = async () => {
@@ -67,17 +76,21 @@ export function useInstallerDownload(authorizedFetch: AuthorizedFetch) {
     try {
       if (!isWindowsPlatform(platform)) {
         const bootstrap = await authorize();
+        if (!current()) return;
         setCommand((platform === "macos" ? macInstallCommand : linuxInstallCommand)(bootstrap.server, bootstrap));
         setDownloaded(true);
         return;
       }
       const build = await fetchInstallerBuild(platform);
-      saveEnrolledInstaller(platform, build, await authorize());
+      if (!current()) return;
+      const bootstrap = await authorize();
+      if (!current()) return;
+      saveEnrolledInstaller(platform, build, bootstrap);
       setDownloaded(true);
     } catch (downloadError) {
-      setError(downloadError instanceof Error ? downloadError.message : "The Agent installer could not be created.");
+      if (current()) setError(downloadError instanceof Error ? downloadError.message : "The Agent installer could not be created.");
     } finally {
-      setIsDownloading(false);
+      if (current()) setIsDownloading(false);
     }
   };
 
