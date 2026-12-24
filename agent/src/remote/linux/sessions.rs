@@ -641,6 +641,11 @@ pub(crate) fn supervise() -> anyhow::Result<()> {
             loop {
                 if let Err(error) = supervisor.poll() {
                     tracing::debug!(error = ?error, "could not check the graphical sessions");
+                    // A connection to a D-Bus that restarted never works again.
+                    match Logind::connect() {
+                        Ok(logind) => supervisor.logind = logind,
+                        Err(error) => tracing::debug!(error = ?error, "could not reach logind"),
+                    }
                 }
                 std::thread::sleep(POLL);
             }
@@ -658,6 +663,15 @@ struct Helper {
     environment: HashMap<String, String>,
     child: Child,
     connection: Arc<Mutex<Option<Arc<Connection>>>>,
+}
+
+impl Drop for Helper {
+    /// Ends the process and waits for it, or it would stay in the process
+    /// table.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 struct Supervisor {
@@ -743,8 +757,6 @@ impl Supervisor {
                 .as_ref()
                 .is_some_and(|connection| connection.closed());
             if ended || exited.is_some() || disconnected {
-                let _ = helper.child.kill();
-                let _ = helper.child.wait();
                 if !ended {
                     tracing::warn!(session = %id, user = %helper.session.user, status = ?exited, "a session helper stopped; starting it again shortly");
                     self.failed.insert(id.clone(), Instant::now());
@@ -812,8 +824,6 @@ impl Supervisor {
             return;
         }
         tracing::info!(session = %session.id, user = %session.user, ?gained, "the desktop has started since its session helper; starting the helper again");
-        let _ = helper.child.kill();
-        let _ = helper.child.wait();
         self.helpers.remove(&session.id);
     }
 
@@ -854,9 +864,16 @@ impl Supervisor {
             socket.as_raw_fd(),
             kms.as_ref().map(|(_, helper)| helper.as_raw_fd()),
         );
-        let child = command
-            .spawn()
-            .context("could not start the session helper")?;
+        let connection = Arc::new(Mutex::new(None));
+        let helper = Helper {
+            session: session.clone(),
+            offered: offered.clone(),
+            child: command
+                .spawn()
+                .context("could not start the session helper")?,
+            connection: Arc::clone(&connection),
+            environment,
+        };
         drop(socket);
         if let Some((coordinator, helper)) = kms {
             drop(helper);
@@ -869,17 +886,10 @@ impl Supervisor {
             kind = %session.kind,
             greeter = session.greeter,
             offered = offered.as_ref().map(DesktopSession::label),
-            pid = child.id(),
+            pid = helper.child.id(),
             "started a session helper"
         );
-        let connection = Arc::new(Mutex::new(None));
-        let (registry, slot, id, uid, attached_as) = (
-            Arc::clone(&self.registry),
-            Arc::clone(&connection),
-            session.id.clone(),
-            session.uid,
-            offered.clone(),
-        );
+        let (registry, id, uid) = (Arc::clone(&self.registry), session.id.clone(), session.uid);
         // An X server outside logind has no logind session for a screen
         // locker's environment to name.
         let login_session = session.logind.then(|| id.clone());
@@ -895,27 +905,21 @@ impl Supervisor {
                 .and_then(|server| server.process)
                 .and_then(|(pid, started)| sign_in::of_x_server(uid, pid, started))
         };
-        let server = session.server(&environment);
+        let server = session.server(&helper.environment);
         std::thread::Builder::new()
             .name("meshrmm-helper-attach".into())
-            .spawn(move || match registry.attach(coordinator, uid, role, login_session, attached_as, sign_in) {
+            .spawn(move || match registry.attach(coordinator, uid, role, login_session, offered, sign_in) {
                 Ok(attached) => {
                     if let Some(server) = server {
                         attached.set_server(server);
                     }
-                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(attached);
+                    *connection.lock().unwrap_or_else(|e| e.into_inner()) = Some(attached);
                 }
                 Err(error) => {
                     tracing::warn!(session = %id, error = ?error, "a session helper did not connect")
                 }
             })?;
-        Ok(Some(Helper {
-            session: session.clone(),
-            offered,
-            environment,
-            child,
-            connection,
-        }))
+        Ok(Some(helper))
     }
 }
 
@@ -1009,14 +1013,6 @@ fn helper_command(
         });
     }
     command
-}
-
-impl Drop for Supervisor {
-    fn drop(&mut self) {
-        for helper in self.helpers.values_mut() {
-            let _ = helper.child.kill();
-        }
-    }
 }
 
 fn runtime_directory(uid: u32) -> PathBuf {
@@ -1465,6 +1461,24 @@ mod tests {
         let account = Account::of(unsafe { libc::getuid() }).unwrap();
         assert!(account.home.is_absolute());
         assert!(!account.groups.is_empty());
+    }
+
+    #[test]
+    fn a_helper_that_is_given_up_is_ended_and_waited_for() {
+        let helper = Helper {
+            session: Session::of_x_server(
+                &x_server("Xvfb :99").expect("an X server"),
+                "sam".into(),
+            ),
+            offered: None,
+            environment: HashMap::new(),
+            child: Command::new("sleep").arg("600").spawn().unwrap(),
+            connection: Arc::default(),
+        };
+        let process = PathBuf::from(format!("/proc/{}", helper.child.id()));
+        assert!(process.exists());
+        drop(helper);
+        assert!(!process.exists());
     }
 
     #[test]

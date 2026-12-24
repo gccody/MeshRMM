@@ -389,12 +389,6 @@ fn spawn(launch: Launch, columns: u16, rows: u16) -> anyhow::Result<Shell> {
             Ok(())
         });
     }
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("could not run {}", launch.program.display()))?;
-    // The child has its own copies of the slave now.
-    drop(command);
-    let session = child.id() as libc::pid_t;
     let master = File::from(master);
     let stopped = Arc::new(AtomicBool::new(false));
     let (io, ends) = channels();
@@ -403,7 +397,27 @@ fn spawn(launch: Launch, columns: u16, rows: u16) -> anyhow::Result<Shell> {
         input,
         exited,
     } = ends;
-    let started = (|| -> std::io::Result<()> {
+    // Waits for the shell whatever else fails: one nobody waits for stays in
+    // the process table after it ended.
+    let (started, shell) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("meshrmm-terminal-wait".into())
+        .spawn(move || {
+            if let Ok(mut child) = shell.recv() {
+                wait(&mut child, exited);
+            }
+        })
+        .context("could not start the terminal's threads")?;
+    let child = command
+        .spawn()
+        .with_context(|| format!("could not run {}", launch.program.display()))?;
+    // The child has its own copies of the slave now.
+    drop(command);
+    let session = child.id() as libc::pid_t;
+    started
+        .send(child)
+        .expect("the thread waits for the shell to start");
+    let relayed = (|| -> std::io::Result<()> {
         let reader = master.try_clone()?;
         let writer = master.try_clone()?;
         let stop = Arc::clone(&stopped);
@@ -414,9 +428,6 @@ fn spawn(launch: Launch, columns: u16, rows: u16) -> anyhow::Result<Shell> {
         std::thread::Builder::new()
             .name("meshrmm-terminal-input".into())
             .spawn(move || write_input(writer, input, &stop))?;
-        std::thread::Builder::new()
-            .name("meshrmm-terminal-wait".into())
-            .spawn(move || wait(&mut child, exited))?;
         Ok(())
     })();
     let process = Process {
@@ -425,7 +436,7 @@ fn spawn(launch: Launch, columns: u16, rows: u16) -> anyhow::Result<Shell> {
         stopped,
     };
     // Dropping the process ends the shell.
-    started.context("could not start the terminal's threads")?;
+    relayed.context("could not start the terminal's threads")?;
     Ok(Shell {
         account: launch.account,
         program: launch.shell.display().to_string(),
