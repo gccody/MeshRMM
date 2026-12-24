@@ -224,10 +224,10 @@ pub async fn device_status(
 }
 
 /// `POST /v1/agents/{id}/local-admin-password/reveal`: the device's
-/// password, and the one sent to it but not confirmed while it may be in
-/// force. Recorded in the audit log; with its policy's after-reveal
-/// rotation, the password is rotated that long after. The website only:
-/// API tokens are refused.
+/// password, the one sent to it but not confirmed while it may be in force,
+/// and the last ones of accounts its policy managed before. Recorded in the
+/// audit log; with its policy's after-reveal rotation, the password is
+/// rotated that long after. The website only: API tokens are refused.
 pub async fn reveal(
     State(state): State<AppState>,
     actor: Authorized,
@@ -274,6 +274,41 @@ pub async fn reveal(
     .await?;
     transaction.commit().await?;
     Ok(Json(revealed))
+}
+
+/// `DELETE /v1/agents/{id}/local-admin-password/former/{rotation_id}`:
+/// forgets the last password of an account the device's policy managed
+/// before, such as once the account was deleted. The account is unchanged.
+pub async fn dismiss_former(
+    State(state): State<AppState>,
+    actor: Authorized,
+    Path((id, rotation_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let mut transaction = state.database.begin().await?;
+    let device = authorized_device(
+        &mut transaction,
+        &actor,
+        &id,
+        &[Permission::LocalAdminPasswordsManage],
+    )
+    .await?;
+    let rotation_id = parse_id(&rotation_id, "rotation")?;
+    if !local_admin::forget_former(&mut transaction, &device.id, &rotation_id).await? {
+        return Err(
+            ApiError::not_found("no former account of the device has this password")
+                .with_code("no_password"),
+        );
+    }
+    audit::record(
+        &mut transaction,
+        &actor.actor(),
+        "local_admin_password.dismiss",
+        Target::device(&device.id),
+        json!({ "device_name": device.name, "rotation_id": rotation_id }),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /v1/agents/{id}/local-admin-password/rotate`: rotates the

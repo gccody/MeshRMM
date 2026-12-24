@@ -152,6 +152,7 @@ const ACTION_LABELS: Record<string, string> = {
   "credential.fill": "Filled a stored credential into a Windows prompt",
   "local_admin_password.reveal": "Revealed a local admin password",
   "local_admin_password.rotate": "Asked for a new local admin password",
+  "local_admin_password.dismiss": "Dismissed the last password of an account no longer managed",
   "local_admin_policy.create": "Created a local admin password policy",
   "local_admin_policy.update": "Changed a local admin password policy",
   "local_admin_policy.delete": "Deleted a local admin password policy",

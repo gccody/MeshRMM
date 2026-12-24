@@ -3,6 +3,7 @@ import test from "node:test";
 import { eventLabel, targetLabel } from "../features/audit/model.ts";
 import {
   accountName,
+  REVEALED_LABELS,
   accounts,
   coverage,
   everyText,
@@ -29,7 +30,7 @@ const status = (changes = {}) => ({
   managed: true, unmanaged_reason: null, policy: { id: "p1", name: "Workstations" }, platform: "windows",
   policy_account: null, character_set: "complex", account: "Administrator", has_password: true, set_at: 0,
   next_rotation_at: 1, pending: null, requested_at: null, rotate_after_reveal_at: null, failures: 0, retry_at: null,
-  last_error: null, history: [], ...changes,
+  last_error: null, former_accounts: [], history: [], ...changes,
 });
 
 test("a new policy covers every device with a 20-character password rotated monthly", () => {
@@ -130,11 +131,18 @@ test("the policies page is for those who manage policies or reveal passwords, un
   assert.equal(navViewFor("local-admin-passwords"), "local-admin-passwords");
 });
 
+test("a revealed password of an account no longer managed isn't called a new one", () => {
+  assert.equal(REVEALED_LABELS.current, "Password");
+  assert.equal(REVEALED_LABELS.pending, "Unconfirmed new password");
+  assert.equal(REVEALED_LABELS.former, "Last password");
+});
+
 test("the audit log words reveals, rotations and policy changes", () => {
   const event = (action, metadata = {}, target = { target_type: "agent", target_id: "d1" }) => ({ action, metadata, actor_user_id: "u1", ...target });
   assert.equal(eventLabel(event("local_admin_password.reveal", { in_doubt: false })), "Revealed a local admin password");
   assert.equal(eventLabel(event("local_admin_password.reveal", { in_doubt: true })), "Revealed a local admin password, and its unconfirmed new one");
   assert.equal(eventLabel(event("local_admin_password.rotate")), "Asked for a new local admin password");
+  assert.equal(eventLabel(event("local_admin_password.dismiss")), "Dismissed the last password of an account no longer managed");
   assert.equal(targetLabel(event("local_admin_password.reveal", { device_name: "Desk" })), "Device: Desk");
   assert.equal(targetLabel(event("local_admin_password.reveal", { device_name: "Desk" }), new Map([["d1", "Desk 2"]])), "Device: Desk 2");
   const policyTarget = { target_type: "local_admin_policy", target_id: "p1" };

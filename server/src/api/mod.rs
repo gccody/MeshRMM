@@ -588,6 +588,10 @@ fn local_admin_routes() -> Router<AppState> {
             post(local_admin::rotate),
         )
         .route(
+            "/agents/{id}/local-admin-password/former/{rotation_id}",
+            delete(local_admin::dismiss_former),
+        )
+        .route(
             "/agents/{id}/local-admin-rotations/{rotation_id}/result",
             post(local_admin::report_result),
         )

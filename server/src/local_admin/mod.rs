@@ -22,7 +22,12 @@
 //!    discards it, since an earlier attempt may have set it.
 //!
 //! Only one rotation is in flight per device, so there are never more than
-//! two candidate passwords.
+//! two candidate passwords for the managed account.
+//!
+//! When a policy moves on to another account, the one it managed before
+//! keeps its last password, which nothing changes any more: it is kept as a
+//! *former* account's until the account is managed again or someone
+//! dismisses it.
 pub mod policies;
 
 use std::{collections::HashMap, time::Duration};
@@ -31,7 +36,7 @@ use meshrmm_protocol_types::{
     AgentCommand, DevicePlatform, LocalAdminAccount, LocalAdminPasswordRequest,
     LocalAdminPasswordResult, MAX_LOCAL_ADMIN_ERROR_CHARS, PasswordCharacterSet, generate_password,
 };
-use sea_query::{Expr, ExprTrait, OnConflict, Order, Query, SelectStatement};
+use sea_query::{Expr, ExprTrait, LockType, OnConflict, Order, Query, SelectStatement};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
@@ -39,7 +44,7 @@ use self::policies::{Management, Policy};
 use crate::{
     db::{
         self, Executor,
-        tables::{Agents, LocalAdminDevices, LocalAdminRotations, Users},
+        tables::{Agents, LocalAdminDevices, LocalAdminFormerAccounts, LocalAdminRotations, Users},
     },
     http::{ApiError, AppState},
     secrets::InstanceKey,
@@ -106,6 +111,8 @@ pub const UNKNOWN: &str = "unknown";
 pub struct StateRow {
     pub device_id: String,
     pub account: Option<String>,
+    /// Whether `account` is Windows's built-in Administrator.
+    pub builtin: Option<bool>,
     pub password_encrypted: Option<Vec<u8>>,
     pub password_rotation_id: Option<String>,
     pub password_set_at: Option<i64>,
@@ -134,6 +141,7 @@ fn state_select() -> SelectStatement {
         .columns([
             LocalAdminDevices::DeviceId,
             LocalAdminDevices::Account,
+            LocalAdminDevices::Builtin,
             LocalAdminDevices::PasswordEncrypted,
             LocalAdminDevices::PasswordRotationId,
             LocalAdminDevices::PasswordSetAt,
@@ -603,33 +611,54 @@ async fn start(
     }
     // The connection closed before it took the request: the Agent never
     // saw this password, so it can't be in force.
+    let asked_again = (reason == Reason::Manual).then_some(requested_by);
+    withdraw(state, device_id, &rotation_id, asked_again, now).await?;
+    Ok(false)
+}
+
+/// Undoes the rotation `rotation_id`, which the device never got, unless it
+/// was sent again meanwhile: a password that may be in force stays. With
+/// `asked_again`, a rotation someone (that user) asked for, it is asked for
+/// again. Returns whether it was undone.
+pub async fn withdraw(
+    state: &AppState,
+    device_id: &str,
+    rotation_id: &str,
+    asked_again: Option<Option<String>>,
+    now: i64,
+) -> db::Result<bool> {
     let mut transaction = state.database.begin().await?;
     let mut undo = Query::update();
     undo.table(LocalAdminDevices::Table);
     clear_pending(&mut undo);
-    if reason == Reason::Manual {
+    if let Some(requested_by) = asked_again {
         undo.value(LocalAdminDevices::RequestedAt, now)
             .value(LocalAdminDevices::RequestedByUserId, requested_by);
     }
-    transaction
+    let undone = transaction
         .execute(
             &undo
                 .value(LocalAdminDevices::RetryAt, Option::<i64>::None)
                 .and_where(Expr::col(LocalAdminDevices::DeviceId).eq(device_id))
-                .and_where(Expr::col(LocalAdminDevices::PendingRotationId).eq(rotation_id.as_str()))
+                .and_where(Expr::col(LocalAdminDevices::PendingRotationId).eq(rotation_id))
+                // Sent again, it is `unknown`.
+                .and_where(Expr::col(LocalAdminDevices::PendingState).eq(SENT))
                 .to_owned(),
         )
         .await?;
+    if undone == 0 {
+        return Ok(false);
+    }
     transaction
         .execute(
             &Query::delete()
                 .from_table(LocalAdminRotations::Table)
-                .and_where(Expr::col(LocalAdminRotations::Id).eq(rotation_id.as_str()))
+                .and_where(Expr::col(LocalAdminRotations::Id).eq(rotation_id))
                 .to_owned(),
         )
         .await?;
     transaction.commit().await?;
-    Ok(false)
+    Ok(true)
 }
 
 /// Clears the pending password's columns in `update`.
@@ -739,6 +768,130 @@ fn storable(text: &str, max: usize) -> String {
     text.replace('\0', "\u{fffd}").chars().take(max).collect()
 }
 
+/// An account of a device whose policy managed it before another, with its
+/// last password.
+#[derive(sqlx::FromRow)]
+struct FormerRow {
+    rotation_id: String,
+    account: String,
+    builtin: bool,
+    password_encrypted: Vec<u8>,
+    password_set_at: i64,
+    replaced_at: i64,
+}
+
+/// The device's former accounts, the latest first.
+async fn former_accounts(
+    executor: &mut impl Executor,
+    device_id: &str,
+) -> db::Result<Vec<FormerRow>> {
+    executor
+        .fetch_all(
+            &Query::select()
+                .columns([
+                    LocalAdminFormerAccounts::RotationId,
+                    LocalAdminFormerAccounts::Account,
+                    LocalAdminFormerAccounts::Builtin,
+                    LocalAdminFormerAccounts::PasswordEncrypted,
+                    LocalAdminFormerAccounts::PasswordSetAt,
+                    LocalAdminFormerAccounts::ReplacedAt,
+                ])
+                .from(LocalAdminFormerAccounts::Table)
+                .and_where(Expr::col(LocalAdminFormerAccounts::DeviceId).eq(device_id))
+                .order_by(LocalAdminFormerAccounts::ReplacedAt, Order::Desc)
+                .order_by(LocalAdminFormerAccounts::RotationId, Order::Asc)
+                .to_owned(),
+        )
+        .await
+}
+
+/// Whether two accounts of a device are the same one: both Windows's
+/// built-in Administrator, whatever it was renamed to, or of one name, whose
+/// case Windows ignores.
+fn same_account(a: (&str, bool), b: (&str, bool), windows: bool) -> bool {
+    (a.1 && b.1) || a.0 == b.0 || (windows && a.0.to_lowercase() == b.0.to_lowercase())
+}
+
+/// Before the password of `account` becomes `row`'s current one: keeps the
+/// one it replaces if that is another account's, and forgets the one kept
+/// for `account` from an earlier time, which it no longer has.
+async fn keep_former(
+    executor: &mut impl Executor,
+    row: &StateRow,
+    account: &str,
+    builtin: bool,
+    now: i64,
+) -> db::Result<()> {
+    let device_id = row.device_id.as_str();
+    let windows = platforms(executor, Some(device_id)).await?.get(device_id)
+        == Some(&DevicePlatform::Windows);
+    for former in former_accounts(executor, device_id).await? {
+        if same_account(
+            (&former.account, former.builtin),
+            (account, builtin),
+            windows,
+        ) {
+            forget_former(executor, device_id, &former.rotation_id).await?;
+        }
+    }
+    let (Some(rotation_id), Some(sealed), Some(before)) = (
+        &row.password_rotation_id,
+        &row.password_encrypted,
+        &row.account,
+    ) else {
+        return Ok(());
+    };
+    let before_builtin = row.builtin.unwrap_or(false);
+    if same_account((before, before_builtin), (account, builtin), windows) {
+        return Ok(());
+    }
+    executor
+        .execute(
+            &Query::insert()
+                .into_table(LocalAdminFormerAccounts::Table)
+                .columns([
+                    LocalAdminFormerAccounts::RotationId,
+                    LocalAdminFormerAccounts::DeviceId,
+                    LocalAdminFormerAccounts::Account,
+                    LocalAdminFormerAccounts::Builtin,
+                    LocalAdminFormerAccounts::PasswordEncrypted,
+                    LocalAdminFormerAccounts::PasswordSetAt,
+                    LocalAdminFormerAccounts::ReplacedAt,
+                ])
+                .values_panic([
+                    rotation_id.as_str().into(),
+                    device_id.into(),
+                    before.as_str().into(),
+                    before_builtin.into(),
+                    sealed.clone().into(),
+                    row.password_set_at.unwrap_or(now).into(),
+                    now.into(),
+                ])
+                .to_owned(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Forgets the password of the device's former account that `rotation_id`
+/// set. Returns whether there was one.
+pub async fn forget_former(
+    executor: &mut impl Executor,
+    device_id: &str,
+    rotation_id: &str,
+) -> db::Result<bool> {
+    let forgotten = executor
+        .execute(
+            &Query::delete()
+                .from_table(LocalAdminFormerAccounts::Table)
+                .and_where(Expr::col(LocalAdminFormerAccounts::RotationId).eq(rotation_id))
+                .and_where(Expr::col(LocalAdminFormerAccounts::DeviceId).eq(device_id))
+                .to_owned(),
+        )
+        .await?;
+    Ok(forgotten > 0)
+}
+
 /// Takes the Agent's result for the rotation `rotation_id` of `device_id`.
 /// Returns `false` for a rotation the device never had.
 pub async fn result_reported(
@@ -749,9 +902,17 @@ pub async fn result_reported(
     now: i64,
 ) -> Result<bool, ApiError> {
     let mut transaction = state.database.begin().await?;
-    let row = state_of(&mut transaction, device_id)
-        .await?
-        .filter(|row| row.pending_rotation_id.as_deref() == Some(rotation_id));
+    // Held until this is decided: sending the password again meanwhile would
+    // make a failure's pending password one that may be in force.
+    let row: Option<StateRow> = transaction
+        .fetch_optional(
+            &state_select()
+                .and_where(Expr::col(LocalAdminDevices::DeviceId).eq(device_id))
+                .lock(LockType::Update)
+                .to_owned(),
+        )
+        .await?;
+    let row = row.filter(|row| row.pending_rotation_id.as_deref() == Some(rotation_id));
     let Some(row) = row else {
         drop(transaction);
         // Answered before (the Agent sends again a result whose answer it
@@ -773,10 +934,13 @@ pub async fn result_reported(
     match result {
         LocalAdminPasswordResult::Set { account } => {
             let account = storable(&account, MAX_ACCOUNT_CHARS);
+            let builtin = row.pending_account.is_none();
+            keep_former(&mut transaction, &row, &account, builtin, now).await?;
             let mut promote = Query::update();
             promote
                 .table(LocalAdminDevices::Table)
                 .value(LocalAdminDevices::Account, account.as_str())
+                .value(LocalAdminDevices::Builtin, builtin)
                 .value(
                     LocalAdminDevices::PasswordEncrypted,
                     row.pending_password_encrypted.clone(),
@@ -908,7 +1072,8 @@ pub struct RevealedPassword {
     /// Windows's built-in Administrator before its Agent reported its name.
     pub account: Option<String>,
     pub password: String,
-    /// `current` (the Agent confirmed it) or `pending` (sent, not confirmed).
+    /// `current` (the Agent confirmed it), `pending` (sent, not confirmed)
+    /// or `former` (the last one of an account managed before).
     pub state: &'static str,
     /// When it was set, or for a pending one, last sent.
     pub since: Option<i64>,
@@ -920,8 +1085,9 @@ impl Drop for RevealedPassword {
     }
 }
 
-/// What a reveal shows: the confirmed password, and the pending one while
-/// it may be in force. With both, either may be the one the device has.
+/// What a reveal shows: the confirmed password, the pending one while it
+/// may be in force, and those of the accounts managed before. With a
+/// confirmed and a pending one, either may be the one the device has.
 #[derive(Serialize)]
 pub struct Revealed {
     pub passwords: Vec<RevealedPassword>,
@@ -967,6 +1133,24 @@ pub async fn reveal(
             password: open(key, device_id, rotation_id, sealed)?.to_string(),
             state: "pending",
             since: row.pending_sent_at,
+        });
+    }
+    for former in former_accounts(executor, device_id).await? {
+        // One that doesn't open is logged, and mustn't hide the others.
+        let Ok(password) = open(
+            key,
+            device_id,
+            &former.rotation_id,
+            &former.password_encrypted,
+        ) else {
+            continue;
+        };
+        passwords.push(RevealedPassword {
+            rotation_id: former.rotation_id,
+            account: Some(former.account),
+            password: password.to_string(),
+            state: "former",
+            since: Some(former.password_set_at),
         });
     }
     if passwords.is_empty() {
@@ -1183,6 +1367,17 @@ pub struct Pending {
     pub sent_at: Option<i64>,
 }
 
+/// An account the device's policy managed before another, which still has
+/// its last password.
+#[derive(Debug, Clone, Serialize)]
+pub struct FormerAccount {
+    pub rotation_id: String,
+    pub account: String,
+    pub set_at: i64,
+    /// When another account's password took its place.
+    pub replaced_at: i64,
+}
+
 /// A device's managed local administrator password, without the password.
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
@@ -1208,6 +1403,7 @@ pub struct Status {
     pub failures: i64,
     pub retry_at: Option<i64>,
     pub last_error: Option<String>,
+    pub former_accounts: Vec<FormerAccount>,
     pub history: Vec<Rotation>,
 }
 
@@ -1216,6 +1412,16 @@ pub async fn status(executor: &mut impl Executor, device_id: &str) -> db::Result
     let managed = management(executor, device_id).await?;
     let row = state_of(executor, device_id).await?.unwrap_or_default();
     let history = history(executor, device_id).await?;
+    let former_accounts = former_accounts(executor, device_id)
+        .await?
+        .into_iter()
+        .map(|former| FormerAccount {
+            rotation_id: former.rotation_id,
+            account: former.account,
+            set_at: former.password_set_at,
+            replaced_at: former.replaced_at,
+        })
+        .collect();
     let next_rotation_at = managed
         .policy
         .as_ref()
@@ -1254,6 +1460,7 @@ pub async fn status(executor: &mut impl Executor, device_id: &str) -> db::Result
         failures: row.failures,
         retry_at: row.retry_at,
         last_error: row.last_error,
+        former_accounts,
         history,
     })
 }
@@ -1363,6 +1570,23 @@ mod tests {
 
     use super::*;
     use crate::targets::Target;
+
+    #[test]
+    fn the_same_account_is_known_by_any_name_it_has() {
+        let named = |name| (name, false);
+        assert!(same_account(named("ann"), named("ann"), false));
+        assert!(same_account(named("Ann"), named("ann"), true));
+        assert!(!same_account(named("Ann"), named("ann"), false));
+        // The built-in Administrator, renamed.
+        assert!(same_account(("Administrator", true), ("root0", true), true));
+        // A policy that names it.
+        assert!(same_account(
+            ("Administrator", true),
+            named("administrator"),
+            true
+        ));
+        assert!(!same_account(("Administrator", true), named("ann"), true));
+    }
 
     fn policy() -> Policy {
         Policy {

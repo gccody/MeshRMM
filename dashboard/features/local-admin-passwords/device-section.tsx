@@ -6,8 +6,8 @@ import { AuthenticationRequired, RequestError, errorText } from "../../lib/http"
 import { useNow } from "../../lib/use-now";
 import { useResource } from "../../lib/use-resource";
 import { useWorkspace } from "../workspace/workspace-context";
-import { fetchDeviceStatus, revealPassword, rotatePassword } from "./local-admin-api";
-import { type DeviceStatus, OUTCOME_LABELS, REASON_LABELS, type Revealed, accountName, stateText } from "./model";
+import { dismissFormer, fetchDeviceStatus, revealPassword, rotatePassword } from "./local-admin-api";
+import { type DeviceStatus, type FormerAccount, OUTCOME_LABELS, REASON_LABELS, REVEALED_LABELS, type Revealed, accountName, stateText } from "./model";
 import "./local-admin-passwords.css";
 
 // How long a revealed password stays on screen.
@@ -31,13 +31,13 @@ function RevealedPasswords({ revealed, onHide }: { revealed: Revealed; onHide: (
     <div className="laps-revealed">
       {revealed.in_doubt && (
         <p className="field-help" role="status">
-          <CircleAlert size={14} aria-hidden="true" /> The device hasn’t confirmed its new password, so it has one of these. Try the current one first.
+          <CircleAlert size={14} aria-hidden="true" /> The device hasn’t confirmed its new password, so it has its password or the unconfirmed one. Try the current one first.
         </p>
       )}
       <dl className="detail-list">
         {revealed.passwords.map((password) => (
           <div key={password.rotation_id} className="detail-row">
-            <dt>{password.state === "current" ? "Password" : "Unconfirmed new password"}{password.account && <span className="meta-text"> for {password.account}</span>}</dt>
+            <dt>{REVEALED_LABELS[password.state]}{password.account && <span className="meta-text"> for {password.account}</span>}</dt>
             <dd>
               <div className="detail-value">
                 <code className="laps-password" translate="no" spellCheck={false}>{password.password}</code>
@@ -79,7 +79,7 @@ export function LocalAdminSection({ deviceId }: { deviceId: string }) {
     }
   }, [authorizedFetch, deviceId]);
   const { data, error, reload, setData } = useResource(visible ? load : skip, "The local admin password could not be loaded.");
-  const [busy, setBusy] = useState<"reveal" | "rotate" | null>(null);
+  const [busy, setBusy] = useState<"reveal" | "rotate" | "dismiss" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<Revealed | null>(null);
   const hide = useCallback(() => setRevealed(null), []);
@@ -101,6 +101,21 @@ export function LocalAdminSection({ deviceId }: { deviceId: string }) {
       }
     } catch (failure) {
       if (!(failure instanceof AuthenticationRequired)) setActionError(errorText(failure, kind === "reveal" ? "The password could not be revealed." : "The password could not be rotated."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const dismiss = async (former: FormerAccount) => {
+    if (!window.confirm(`Forget the last password of “${former.account}”? Nobody can reveal it afterwards. If the account still exists on the device, it keeps that password.`)) return;
+    setBusy("dismiss");
+    setActionError(null);
+    try {
+      await dismissFormer(authorizedFetch, deviceId, former.rotation_id);
+      setRevealed(null);
+      reload();
+    } catch (failure) {
+      if (!(failure instanceof AuthenticationRequired)) setActionError(errorText(failure, "The password could not be dismissed."));
     } finally {
       setBusy(null);
     }
@@ -149,6 +164,26 @@ export function LocalAdminSection({ deviceId }: { deviceId: string }) {
                 <div className="detail-row"><dt>Next rotation</dt><dd>{status.next_rotation_at <= now ? "When the device next connects" : <When at={status.next_rotation_at} now={now} />}</dd></div>
               )}
             </dl>
+          )}
+          {status.former_accounts.length > 0 && (
+            <>
+              <p className="field-help">The policy managed other accounts here before. MeshRMM no longer changes their passwords, so the last ones are kept: disable or delete the accounts if they aren’t needed.</p>
+              <dl className="detail-list">
+                {status.former_accounts.map((former) => (
+                  <div key={former.rotation_id} className="detail-row">
+                    <dt>No longer managed</dt>
+                    <dd>
+                      <div className="detail-value">
+                        <span>{former.account}, last rotated <When at={former.set_at} now={now} /></span>
+                        {can("local_admin_passwords.manage") && (
+                          <button type="button" className="link-button" disabled={busy !== null} onClick={() => void dismiss(former)}>Dismiss<span className="sr-only"> {former.account}</span></button>
+                        )}
+                      </div>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </>
           )}
           {revealed && <RevealedPasswords revealed={revealed} onHide={hide} />}
           {status.history.length > 0 && (

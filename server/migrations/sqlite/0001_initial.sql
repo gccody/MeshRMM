@@ -663,6 +663,9 @@ CREATE TABLE local_admin_devices (
   device_id TEXT NOT NULL PRIMARY KEY REFERENCES agents (id) ON DELETE CASCADE,
   -- The account's name on the device, as its Agent reported it.
   account TEXT,
+  -- Whether that is Windows's built-in Administrator, which is the same
+  -- account whatever it is renamed to.
+  builtin INTEGER CHECK (builtin IS NULL OR builtin IN (0, 1)),
   password_encrypted BLOB,
   password_rotation_id TEXT,
   password_set_at INTEGER,
@@ -717,6 +720,23 @@ CREATE TABLE local_admin_rotations (
 );
 
 CREATE INDEX idx_local_admin_rotations_device ON local_admin_rotations (device_id, started_at);
+
+-- The last password of each account a device's policy managed before another:
+-- it stays in force there, since nothing changes it any more. Kept until the
+-- account is managed again or someone dismisses it.
+CREATE TABLE local_admin_former_accounts (
+  -- The rotation that set it, which its encryption is bound to.
+  rotation_id TEXT NOT NULL PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+  account TEXT NOT NULL,
+  builtin INTEGER NOT NULL CHECK (builtin IN (0, 1)),
+  password_encrypted BLOB NOT NULL,
+  password_set_at INTEGER NOT NULL,
+  -- When another account's password took its place.
+  replaced_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_local_admin_former_accounts_device ON local_admin_former_accounts (device_id, replaced_at);
 
 -- Each device's resource usage, one row per minute its Agent reported in.
 -- Rates and loads are averages over the minute's samples; storage is the
