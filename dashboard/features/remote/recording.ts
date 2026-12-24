@@ -247,6 +247,7 @@ export class Recorder {
       await stage.discard();
       return { text: `${loss}${failure ? `Recording stopped: ${failure}. No video was saved.` : "Recording stopped before any video was received; no file saved."}`, problem: true };
     }
+    stage.downloading();
     let name: string;
     if (items.length === 1) {
       name = `${this.#name}.mkv`;

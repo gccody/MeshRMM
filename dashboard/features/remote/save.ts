@@ -3,6 +3,7 @@
 // technician chooses (Chrome and Edge), files go straight there. Elsewhere
 // they are held in the site's private storage, or in memory where there is
 // none, and downloaded once complete: one file as itself, several as a ZIP.
+import { STAGE_KEPT_MS, createStage } from "./staging.ts";
 import { mebibytes, type FileWriter, type ReceiveSink } from "./transfer.ts";
 import { Crc32, zipBlob, type ZipItem } from "./zip.ts";
 
@@ -12,10 +13,6 @@ const BUFFER_BYTES = 1024 * 1024;
 export const MEMORY_LIMIT_BYTES = 2 * 1024 ** 3;
 // Space left free in the site's storage.
 const STORAGE_RESERVE_BYTES = 256 * 1024 ** 2;
-// Folders in the site's storage that held earlier transfers and recordings
-// are removed once this old: their downloads have read them by then.
-const STAGE_KEPT_MS = 10 * 60_000;
-const STAGES = "meshrmm-staged";
 
 export function downloadBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
@@ -73,6 +70,8 @@ export interface Stage {
   file(name: string): Promise<StagedFile>;
   // Space left for files, when the browser says.
   free(): Promise<number | null>;
+  // Its files are being downloaded: it is removed once that has read them.
+  downloading(): void;
   discard(): Promise<void>;
 }
 
@@ -102,18 +101,20 @@ class MemoryStage implements Stage {
     return null;
   }
 
+  downloading() {}
+
   async discard() {}
 }
 
 class StorageStage implements Stage {
   readonly memory = false;
-  readonly #parent: FileSystemDirectoryHandle;
   readonly #folder: FileSystemDirectoryHandle;
+  readonly #remove: () => Promise<void>;
   #names = 0;
 
-  constructor(parent: FileSystemDirectoryHandle, folder: FileSystemDirectoryHandle) {
-    this.#parent = parent;
+  constructor(folder: FileSystemDirectoryHandle, remove: () => Promise<void>) {
     this.#folder = folder;
+    this.#remove = remove;
   }
 
   async file(): Promise<StagedFile> {
@@ -137,44 +138,18 @@ class StorageStage implements Stage {
     return quota === undefined ? null : Math.max(0, quota - (usage ?? 0));
   }
 
+  downloading() {
+    setTimeout(() => void this.#remove(), STAGE_KEPT_MS);
+  }
+
   async discard() {
-    await this.#parent.removeEntry(this.#folder.name, { recursive: true }).catch(() => undefined);
+    await this.#remove();
   }
-}
-
-// The site's storage has a folder for files it holds, when the browser lets
-// pages write files there.
-async function storageRoot(): Promise<FileSystemDirectoryHandle | null> {
-  if (typeof FileSystemFileHandle === "undefined" || !("createWritable" in FileSystemFileHandle.prototype)) return null;
-  try {
-    const root = await navigator.storage.getDirectory();
-    return await root.getDirectoryHandle(STAGES, { create: true });
-  } catch {
-    return null;
-  }
-}
-
-// Removes stages whose downloads are done.
-async function sweep(parent: FileSystemDirectoryHandle, now: number) {
-  const old: string[] = [];
-  for await (const name of parent.keys()) {
-    const started = Number(name.split("-")[0]);
-    if (!Number.isFinite(started) || now - started >= STAGE_KEPT_MS) old.push(name);
-  }
-  await Promise.all(old.map((name) => parent.removeEntry(name, { recursive: true }).catch(() => undefined)));
 }
 
 export async function openStage(): Promise<Stage> {
-  const parent = await storageRoot();
-  if (!parent) return new MemoryStage();
-  const now = Date.now();
-  await sweep(parent, now).catch(() => undefined);
-  try {
-    const folder = await parent.getDirectoryHandle(`${now}-${crypto.randomUUID()}`, { create: true });
-    return new StorageStage(parent, folder);
-  } catch {
-    return new MemoryStage();
-  }
+  const stage = await createStage();
+  return stage ? new StorageStage(stage.folder, stage.remove) : new MemoryStage();
 }
 
 const rootOf = (path: string) => path.split("/")[0];
@@ -220,6 +195,7 @@ export async function downloadSink(archive: string): Promise<ReceiveSink> {
       };
     },
     async finish() {
+      stage.downloading();
       const roots = new Set(items.map((item) => rootOf(item.path)));
       const only = items.length === 1 ? items[0] : null;
       if (only?.data) {
