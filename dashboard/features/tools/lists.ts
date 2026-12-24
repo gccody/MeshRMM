@@ -22,6 +22,10 @@ export type ProcessInfo = {
   session?: number;
 };
 
+// Names one process: a device gives an ended process's ID to a new one, so
+// the ID alone could come to name something else.
+export const processKey = ({ pid, started_at }: Pick<ProcessInfo, "pid" | "started_at">) => `${pid}@${started_at ?? ""}`;
+
 export type ProcessList = {
   processes: ProcessInfo[];
   read_at: number;

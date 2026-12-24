@@ -6,6 +6,7 @@ import {
   errorHelp,
   formatCpu,
   nextSort,
+  processKey,
   processMatches,
   processTree,
   processTreeOf,
@@ -134,4 +135,11 @@ test("the End process confirmation speaks of one process in the singular", () =>
   assert.equal(endingText(true, true), "This process ends, without saving its work. Windows stops it at once.");
   assert.equal(endingText(false, false), "These processes end, without saving their work. Each is asked to stop, and killed if it hasn’t after 5 seconds.");
   assert.equal(endingText(false, true), "These processes end, without saving their work. Windows stops each at once.");
+});
+
+test("a new process with an ended one's ID isn't the one that was chosen", () => {
+  const chosen = new Set([processKey({ pid: 42, started_at: 1000 })]);
+  assert.equal(chosen.has(processKey({ pid: 42, started_at: 1000 })), true);
+  assert.equal(chosen.has(processKey({ pid: 42, started_at: 2000 })), false);
+  assert.equal(chosen.has(processKey({ pid: 42 })), false);
 });

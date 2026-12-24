@@ -45,6 +45,7 @@ import {
   errorHelp,
   formatCpu,
   nextSort,
+  processKey,
   processMatches,
   processTree,
   processTreeOf,
@@ -130,7 +131,7 @@ function ProcessesPanel({ agent, canManage }: { agent: Agent; canManage: boolean
   const [sort, setSort] = useState(DEFAULT_PROCESS_SORT);
   const [tree, setTree] = useState(false);
   const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(new Set());
-  const [chosen, setChosen] = useState<ReadonlySet<number>>(new Set());
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
@@ -170,14 +171,13 @@ function ProcessesPanel({ agent, canManage }: { agent: Agent; canManage: boolean
   }, [polling, reload, read]);
 
   const processes = useMemo(() => list?.processes ?? [], [list]);
-  const byPid = useMemo(() => new Map(processes.map((process) => [process.pid, process])), [processes]);
   const rows = useMemo(
     () => tree
       ? processTree(processes, sort, query, collapsed)
       : sortProcesses(processes.filter((process) => processMatches(process, query)), sort).map((process) => ({ process, depth: 0, children: 0 })),
     [processes, sort, query, tree, collapsed],
   );
-  const chosenProcesses = [...chosen].map((pid) => byPid.get(pid)).filter((process): process is ProcessInfo => !!process);
+  const chosenProcesses = processes.filter((process) => chosen.has(processKey(process)));
 
   const ask = (processes: ProcessInfo[], tree: boolean) => {
     setNotice(null);
@@ -188,10 +188,10 @@ function ProcessesPanel({ agent, canManage }: { agent: Agent; canManage: boolean
     if (!next.delete(pid)) next.add(pid);
     return next;
   });
-  const toggleChosen = (pid: number, on: boolean) => setChosen((current) => {
+  const toggleChosen = (process: ProcessInfo, on: boolean) => setChosen((current) => {
     const next = new Set(current);
-    if (on) next.add(pid);
-    else next.delete(pid);
+    if (on) next.add(processKey(process));
+    else next.delete(processKey(process));
     return next;
   });
   const ended = (outcome: ProcessesEnded) => {
@@ -258,8 +258,8 @@ function ProcessesPanel({ agent, canManage }: { agent: Agent; canManage: boolean
           </thead>
           <tbody>
             {rows.slice(0, MAX_ROWS).map(({ process, depth, children }) => (
-              <tr key={process.pid} className={chosen.has(process.pid) ? "selected-row" : undefined}>
-                {canManage && <td className="select-cell"><input type="checkbox" aria-label={`Select ${process.name} (${process.pid})`} checked={chosen.has(process.pid)} onChange={(event) => toggleChosen(process.pid, event.target.checked)} /></td>}
+              <tr key={process.pid} className={chosen.has(processKey(process)) ? "selected-row" : undefined}>
+                {canManage && <td className="select-cell"><input type="checkbox" aria-label={`Select ${process.name} (${process.pid})`} checked={chosen.has(processKey(process))} onChange={(event) => toggleChosen(process, event.target.checked)} /></td>}
                 <td className={`process-name tree-depth-${Math.min(depth, 12)}`}>
                   <strong>
                     {tree && children > 0 && !query.trim() ? (
