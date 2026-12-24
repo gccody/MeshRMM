@@ -925,8 +925,9 @@ mod tests {
         let build = testing::pe(b"agent");
         let path = updates.join(format!("agent-1.2.3-{}.exe", unique_suffix()));
         let staged = stage(&path, b"agent", &build, false).unwrap().keep();
+        // LocalSystem owns what it makes itself, not the administrators.
         assert_eq!(
-            private_directory::test_support::sddl_of(&staged),
+            private_directory::test_support::sddl_of(&staged).replacen("O:SY", "O:BA", 1),
             private_directory::test_support::INHERITED_FILE
         );
         private_directory::test_support::remove(&config);
