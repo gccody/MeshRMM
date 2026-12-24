@@ -34,7 +34,14 @@ struct User {
 struct ScriptDirectory(PathBuf);
 
 impl ScriptDirectory {
-    fn create(run_id: &str, user: Option<&User>) -> anyhow::Result<Self> {
+    /// Makes the folder with the script in it. The folder is given to `user`
+    /// last, and nothing is written through its path afterwards: they could
+    /// have put anything there by then.
+    fn create(
+        run: &ScriptRunRequest,
+        variables: &[(String, String)],
+        user: Option<&User>,
+    ) -> anyhow::Result<(Self, PathBuf)> {
         // Only root can reach into root's own temporary folder. In the
         // shared one, the sticky bit keeps others from replacing the
         // root-created folder before it is given to the user.
@@ -42,27 +49,29 @@ impl ScriptDirectory {
             Some(_) => PathBuf::from("/private/tmp"),
             None => std::env::temp_dir(),
         };
-        let path = parent.join(format!("meshrmm-script-{run_id}"));
+        let path = parent.join(format!("meshrmm-script-{}", run.run_id));
         // A folder that already exists could be anyone's.
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)
             .with_context(|| format!("could not create {}", path.display()))?;
         let directory = Self(path);
+        let script = directory.write(run, variables, user)?;
         if let Some(user) = user {
             std::os::unix::fs::chown(&directory.0, Some(user.uid), Some(user.gid))?;
         }
-        Ok(directory)
+        Ok((directory, script))
     }
 
     /// Writes the script. The folder is new and private, so the file
-    /// cannot already exist; it is the user's own if the folder is.
-    /// It starts with lines that export `variables`, so they reach the
-    /// script however it is started (`sudo` drops a process's environment).
+    /// cannot already exist. It starts with lines that export `variables`,
+    /// so they reach the script however it is started (`sudo` drops a
+    /// process's environment).
     fn write(
         &self,
         run: &ScriptRunRequest,
         variables: &[(String, String)],
+        user: Option<&User>,
     ) -> anyhow::Result<PathBuf> {
         let (name, script) = script_file(run.language, &run.body);
         let folder = crate::script_fields::agent_folder();
@@ -80,8 +89,9 @@ impl ScriptDirectory {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&path)?;
         file.write_all(&contents)?;
-        let metadata = std::fs::metadata(&self.0)?;
-        std::os::unix::fs::fchown(&file, Some(metadata.uid()), Some(metadata.gid()))?;
+        if let Some(user) = user {
+            std::os::unix::fs::fchown(&file, Some(user.uid), Some(user.gid))?;
+        }
         Ok(path)
     }
 }
@@ -186,15 +196,12 @@ pub(super) fn execute_script(
     if !valid_id(&run.run_id) {
         return failed(ran_as, "The run has an invalid ID.");
     }
-    let directory = match ScriptDirectory::create(&run.run_id, user.as_ref()) {
-        Ok(directory) => directory,
+    // Removed once the script has run.
+    let (_directory, script) = match ScriptDirectory::create(run, variables, user.as_ref()) {
+        Ok(created) => created,
         Err(error) => {
             return failed(ran_as, format!("Could not prepare the script: {error:#}"));
         }
-    };
-    let script = match directory.write(run, variables) {
-        Ok(script) => script,
-        Err(error) => return failed(ran_as, format!("Could not write the script: {error:#}")),
     };
     let (mut command, working_directory) = match &user {
         Some(user) => (as_user(user, "/bin/zsh"), user.home.clone()),

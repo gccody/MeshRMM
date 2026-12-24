@@ -36,7 +36,14 @@ struct User {
 struct ScriptDirectory(PathBuf);
 
 impl ScriptDirectory {
-    fn create(run_id: &str, user: Option<&User>) -> anyhow::Result<Self> {
+    /// Makes the folder with the script in it. The folder is given to `user`
+    /// last, and nothing is written through its path afterwards: they could
+    /// have put anything there by then.
+    fn create(
+        run: &ScriptRunRequest,
+        variables: &[(String, String)],
+        user: Option<&User>,
+    ) -> anyhow::Result<(Self, PathBuf)> {
         // In the shared temporary folder, the sticky bit keeps others from
         // replacing the root-created folder before it is given to the user.
         // Root's own scripts use the Agent's private folder.
@@ -46,27 +53,29 @@ impl ScriptDirectory {
             None => std::env::temp_dir(),
         };
         std::fs::create_dir_all(&parent)?;
-        let path = parent.join(format!("meshrmm-script-{run_id}"));
+        let path = parent.join(format!("meshrmm-script-{}", run.run_id));
         // A folder that already exists could be anyone's.
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)
             .with_context(|| format!("could not create {}", path.display()))?;
         let directory = Self(path);
+        let script = directory.write(run, variables, user)?;
         if let Some(user) = user {
             std::os::unix::fs::chown(&directory.0, Some(user.uid), Some(user.gid))?;
         }
-        Ok(directory)
+        Ok((directory, script))
     }
 
     /// Writes the script. The folder is new and private, so the file
-    /// cannot already exist; it is the user's own if the folder is.
-    /// It starts with lines that export `variables`, so they reach the
-    /// script however it is started (`sudo` drops a process's environment).
+    /// cannot already exist. It starts with lines that export `variables`,
+    /// so they reach the script however it is started (`sudo` drops a
+    /// process's environment).
     fn write(
         &self,
         run: &ScriptRunRequest,
         variables: &[(String, String)],
+        user: Option<&User>,
     ) -> anyhow::Result<PathBuf> {
         let (name, script) = script_file(run.language, &run.body);
         let folder = crate::script_fields::agent_folder();
@@ -84,8 +93,9 @@ impl ScriptDirectory {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&path)?;
         file.write_all(&contents)?;
-        let metadata = std::fs::metadata(&self.0)?;
-        std::os::unix::fs::fchown(&file, Some(metadata.uid()), Some(metadata.gid()))?;
+        if let Some(user) = user {
+            std::os::unix::fs::fchown(&file, Some(user.uid), Some(user.gid))?;
+        }
         Ok(path)
     }
 }
@@ -236,15 +246,12 @@ pub(super) fn execute_script(
     if !valid_id(&run.run_id) {
         return failed(ran_as, "The run has an invalid ID.");
     }
-    let directory = match ScriptDirectory::create(&run.run_id, user.as_ref()) {
-        Ok(directory) => directory,
+    // Removed once the script has run.
+    let (_directory, script) = match ScriptDirectory::create(run, variables, user.as_ref()) {
+        Ok(created) => created,
         Err(error) => {
             return failed(ran_as, format!("Could not prepare the script: {error:#}"));
         }
-    };
-    let script = match directory.write(run, variables) {
-        Ok(script) => script,
-        Err(error) => return failed(ran_as, format!("Could not write the script: {error:#}")),
     };
     let (mut command, working_directory) = match &user {
         Some(user) => (as_user(user, shell()), user.home.clone()),
@@ -461,4 +468,55 @@ fn free_path(folder: &Path, name: &str) -> anyhow::Result<PathBuf> {
     })
     .context("the transfer folder already has too many files with this name")?;
     Ok(folder.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As root it is another user's: run the tests as root for that part.
+    #[test]
+    fn a_script_is_written_before_its_folder_is_given_away() {
+        // SAFETY: both have no preconditions.
+        let (own, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let (uid, gid) = if own == 0 {
+            (65534, 65534)
+        } else {
+            (own, group)
+        };
+        let user = User {
+            uid,
+            gid,
+            name: "someone".into(),
+            home: "/".into(),
+            groups: vec![gid],
+        };
+        let run = ScriptRunRequest {
+            run_id: uuid::Uuid::new_v4().simple().to_string(),
+            language: ScriptLanguage::Shell,
+            body: "echo hello".into(),
+            run_as: meshrmm_protocol::RunAs::User,
+            timeout_seconds: 30,
+            fields: Vec::new(),
+            parameters: Vec::new(),
+            device: None,
+            self_service: None,
+        };
+        let (directory, script) = ScriptDirectory::create(&run, &[], Some(&user)).unwrap();
+        let folder = directory.0.clone();
+        assert!(
+            std::fs::read_to_string(&script)
+                .unwrap()
+                .contains("echo hello")
+        );
+        for (path, mode) in [(&folder, 0o700), (&script, 0o600)] {
+            let metadata = std::fs::symlink_metadata(path).unwrap();
+            assert_eq!((metadata.uid(), metadata.gid()), (uid, gid));
+            assert_eq!(metadata.mode() & 0o777, mode);
+        }
+        // Nor does it take over a folder that is there already.
+        assert!(ScriptDirectory::create(&run, &[], Some(&user)).is_err());
+        drop(directory);
+        assert!(!folder.exists());
+    }
 }
