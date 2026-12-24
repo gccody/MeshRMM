@@ -3,7 +3,7 @@
 use crate::common;
 
 use axum::http::{Method, StatusCode};
-use common::{ADMIN_EMAIL, App, Browser, ORIGIN, Response};
+use common::{ADMIN_EMAIL, ADMIN_PASSWORD, App, Browser, ORIGIN, Response};
 use serde_json::{Value, json};
 
 struct Scim<'a> {
@@ -398,9 +398,12 @@ async fn scim_keeps_an_administrator_who_holds_the_role_through_a_group() {
             .unwrap()
             .to_owned();
         let scim = token(&app, &mut admin).await;
-        let (mut second, second_id) =
+        let (_, second_id) =
             common::add_user(&app, &mut admin, "second@example.com", &["technician"]).await;
         let admins = administrators_group(&scim, &mut admin, "Admins", &[&second_id]).await;
+        // SCIM took the account over, and removed its password.
+        let mut second =
+            common::give_password(&app, "second@example.com", common::USER_PASSWORD).await;
         let backup = administrators_group(&scim, &mut admin, "Backup admins", &[]).await;
 
         // An administrator through a group counts for the direct paths: the
@@ -502,6 +505,7 @@ async fn scim_keeps_an_administrator_who_holds_the_role_through_a_group() {
             )
             .await;
         assert_eq!(added.status, StatusCode::OK, "{name}: {:?}", added.body);
+        let mut admin = common::give_password(&app, ADMIN_EMAIL, ADMIN_PASSWORD).await;
         let removed = scim
             .patch(
                 &format!("/Groups/{admins}"),
@@ -781,7 +785,7 @@ async fn member_watching(
     group_id: &str,
 ) -> (common::Ws, std::time::Instant, String) {
     let email = format!("{}@example.com", common::random_hex(4));
-    let (tech, tech_id) = common::add_user(app, admin, &email, &[]).await;
+    let (_, tech_id) = common::add_user(app, admin, &email, &[]).await;
     let added = scim
         .patch(
             &format!("/Groups/{group_id}"),
@@ -789,6 +793,8 @@ async fn member_watching(
         )
         .await;
     assert_eq!(added.status, StatusCode::OK, "{:?}", added.body);
+    // Joining the group ended the sign-in from before.
+    let tech = common::give_password(app, &email, common::USER_PASSWORD).await;
     let mut socket = tech.events(server).await.unwrap();
     let opened = std::time::Instant::now();
     common::receive_json(&mut socket).await;
@@ -869,7 +875,7 @@ async fn scim_changes_apply_to_the_members_next_request() {
         let name = app.name;
         let mut admin = common::set_up(&app).await;
         let scim = token(&app, &mut admin).await;
-        let (mut tech, tech_id) = common::add_user(&app, &mut admin, "tech@example.com", &[]).await;
+        let (_, tech_id) = common::add_user(&app, &mut admin, "tech@example.com", &[]).await;
         let group = scim
             .post(
                 "/Groups",
@@ -894,6 +900,8 @@ async fn scim_changes_apply_to_the_members_next_request() {
             )
             .await;
         assert_eq!(mapped.status, StatusCode::OK, "{name}: {:?}", mapped.body);
+        // Joining the group ended the sign-in from before.
+        let mut tech = common::give_password(&app, "tech@example.com", common::USER_PASSWORD).await;
         assert_eq!(
             tech.get("/v1/agents").await.status,
             StatusCode::OK,
@@ -1552,3 +1560,101 @@ async fn pages_walk_the_whole_list_once() {
         app.finish().await;
     }
 }
+
+/// SCIM finds an existing account by its email address, which nobody may
+/// have shown to be theirs, and then puts it in groups.
+#[tokio::test]
+async fn taking_over_an_account_revokes_what_signed_in_to_it_before() {
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = common::set_up(&app).await;
+        let scim = token(&app, &mut admin).await;
+        let signs_in = async |email: &str, password: &str| {
+            app.browser()
+                .post(
+                    "/v1/auth/sign-in",
+                    json!({ "email": email, "password": password }),
+                )
+                .await
+                .status
+                == StatusCode::OK
+        };
+
+        // By changing it, and by adding it to a group.
+        let (mut changed, changed_id) =
+            common::add_user(&app, &mut admin, "changed@example.com", &[]).await;
+        let (mut member, member_id) =
+            common::add_user(&app, &mut admin, "member@example.com", &[]).await;
+        for browser in [&mut changed, &mut member] {
+            let made =
+                common::new_token(browser, json!({ "name": "Old", "expires_in_days": 7 })).await;
+            assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+        }
+        let updated = scim
+            .put(&format!("/Users/{changed_id}"), user("changed@example.com"))
+            .await;
+        assert_eq!(updated.status, StatusCode::OK, "{:?}", updated.body);
+        let group = json!({ "displayName": "Staff", "members": [{ "value": member_id }] });
+        let created = scim.post("/Groups", group).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+        for (browser, email) in [
+            (&mut changed, "changed@example.com"),
+            (&mut member, "member@example.com"),
+        ] {
+            let session = browser.get("/v1/account").await;
+            assert_eq!(session.status, StatusCode::UNAUTHORIZED, "{name}: {email}");
+            assert!(
+                !signs_in(email, common::USER_PASSWORD).await,
+                "{name}: {email}"
+            );
+        }
+        let tokens = admin.get("/v1/api-tokens?all=true").await;
+        assert_eq!(tokens.body["tokens"], json!([]), "{name}");
+        let adopted = common::audit_events(&app, "scim.user_adopt").await;
+        assert_eq!(adopted.len(), 2, "{name}");
+        assert!(
+            adopted
+                .iter()
+                .all(|event| event.metadata["api_tokens_revoked"] == 1),
+            "{name}"
+        );
+
+        // A password they set afterwards is theirs: later changes keep it.
+        let reset = admin
+            .post(&format!("/v1/users/{member_id}/password-reset"), json!({}))
+            .await;
+        let done = app
+            .browser()
+            .post(
+                "/v1/auth/password-reset/complete",
+                json!({
+                    "token": common::link_token(reset.body["link"].as_str().unwrap()),
+                    "password": "another long password",
+                }),
+            )
+            .await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{:?}", done.body);
+        let again = scim
+            .put(&format!("/Users/{member_id}"), user("member@example.com"))
+            .await;
+        assert_eq!(again.status, StatusCode::OK, "{:?}", again.body);
+        assert!(
+            signs_in("member@example.com", "another long password").await,
+            "{name}"
+        );
+
+        // An administrator gains nothing from a group, and may be the only
+        // one who can sign in.
+        let admin_id = admin.get("/v1/account").await.body["user"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let kept = scim
+            .put(&format!("/Users/{admin_id}"), user(ADMIN_EMAIL))
+            .await;
+        assert_eq!(kept.status, StatusCode::OK, "{:?}", kept.body);
+        assert_eq!(admin.get("/v1/account").await.status, StatusCode::OK);
+        app.finish().await;
+    }
+}
+

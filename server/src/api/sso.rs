@@ -304,18 +304,19 @@ async fn finish(
         Failure::Failed
     })?;
     let mut transaction = state.database.begin().await?;
-    let user = match account_for(&mut transaction, &provider, &identity, ip).await {
-        Ok(user) => user,
-        Err(failure) => {
-            tracing::info!(
-                subject = identity.subject,
-                email = identity.email.as_deref().unwrap_or_default(),
-                reason = failure.code(),
-                "an SSO sign-in matched no usable account"
-            );
-            return Err(failure);
-        }
-    };
+    let Found { user, taken_over } =
+        match account_for(&mut transaction, &provider, &identity, ip).await {
+            Ok(found) => found,
+            Err(failure) => {
+                tracing::info!(
+                    subject = identity.subject,
+                    email = identity.email.as_deref().unwrap_or_default(),
+                    reason = failure.code(),
+                    "an SSO sign-in matched no usable account"
+                );
+                return Err(failure);
+            }
+        };
     if user.disabled {
         transaction.rollback().await?;
         audit::record(
@@ -354,6 +355,16 @@ async fn finish(
     transaction.commit().await?;
     // The user's groups may have changed their roles.
     state.presence.recheck_access();
+    if taken_over {
+        state
+            .sessions
+            .end_for_user(
+                state,
+                &user.id,
+                "the technician's account was linked to single sign-on",
+            )
+            .await;
+    }
     // Its prompt is gone and someone signed in: not a start to hold
     // against the address it came from.
     state.auth.ceremony_starts.refund(&ip_key);
@@ -364,15 +375,37 @@ async fn finish(
     })
 }
 
+/// The account an SSO sign-in is for.
+struct Found {
+    user: User,
+    /// It was linked by its email address just now, which revoked what
+    /// signed in to it before.
+    taken_over: bool,
+}
+
+impl Found {
+    fn known(user: User) -> Self {
+        Self {
+            user,
+            taken_over: false,
+        }
+    }
+}
+
 /// The account `identity` signs in to: the one linked to its subject, or
 /// the one with its email address (which then gets linked), or a new one if
 /// the provider may create accounts.
+///
+/// Linking revokes the account's password, second factors, sessions and API
+/// tokens. Whoever invited the user, or got hold of the invitation, may have
+/// set them up, and would otherwise share the account with its owner and the
+/// roles the owner's groups bring.
 async fn account_for(
     transaction: &mut Transaction,
     provider: &Provider,
     identity: &Identity,
     ip: std::net::IpAddr,
-) -> Result<User, Failure> {
+) -> Result<Found, Failure> {
     let linked: Option<User> = transaction
         .fetch_optional(
             &users::select()
@@ -381,7 +414,7 @@ async fn account_for(
         )
         .await?;
     if let Some(user) = linked {
-        return Ok(user);
+        return Ok(Found::known(user));
     }
     let email = identity
         .email
@@ -401,6 +434,7 @@ async fn account_for(
         if user.oidc_subject.is_some() {
             return Err(Failure::Conflict);
         }
+        let revoked = users::revoke_credentials(transaction, &user.id, now_ms()).await?;
         transaction
             .execute(
                 &Sql::update()
@@ -410,15 +444,19 @@ async fn account_for(
                     .to_owned(),
             )
             .await?;
+        super::ensure_administrator_remains(transaction).await?;
         audit::record(
             transaction,
             &actor,
             "user.sso_link",
             Target::user(&user.id),
-            json!({ "email": user.email }),
+            json!({ "email": user.email, "api_tokens_revoked": revoked }),
         )
         .await?;
-        return Ok(user);
+        return Ok(Found {
+            user,
+            taken_over: true,
+        });
     }
     if !provider.auto_provision {
         return Err(Failure::NoAccount);
@@ -462,7 +500,10 @@ async fn account_for(
         json!({ "source": "sso", "email": email, "role_ids": role_ids }),
     )
     .await?;
-    users::by_id(transaction, &id).await?.ok_or(Failure::Failed)
+    users::by_id(transaction, &id)
+        .await?
+        .map(Found::known)
+        .ok_or(Failure::Failed)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]

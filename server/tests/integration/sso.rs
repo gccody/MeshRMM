@@ -319,6 +319,8 @@ async fn refuse_unmatched_sign_ins(name: &str, app: &App, provider: &MockProvide
 }
 
 async fn end_group_roles_on_password_sign_in(name: &str, app: &App, provider: &MockProvider) {
+    // Linking removed the password; a reset link gives the account another.
+    common::give_password(app, "tech@example.com", common::USER_PASSWORD).await;
     let (mut sso_browser, _) = sign_in(
         app,
         provider,
@@ -331,7 +333,7 @@ async fn end_group_roles_on_password_sign_in(name: &str, app: &App, provider: &M
     let signed_in = password_browser
         .post(
             "/v1/auth/sign-in",
-            json!({ "email": "tech@example.com", "password": "a long enough password" }),
+            json!({ "email": "tech@example.com", "password": common::USER_PASSWORD }),
         )
         .await;
     assert_eq!(
@@ -363,8 +365,11 @@ async fn sign_ins_keep_the_last_administrators_sso_group() {
         let ada = json!({ "sub": "ada", "email": ADMIN_EMAIL, "email_verified": true });
         let mut claims = ada.clone();
         claims["groups"] = json!(["rmm-admins"]);
-        let (_, location) = sign_in(&app, &provider, claims).await;
+        let (_, location) = sign_in(&app, &provider, claims.clone()).await;
         assert_eq!(location, format!("{ORIGIN}/toolbox"), "{name}");
+        // Linking removed the password, which the end of this test needs.
+        common::give_password(&app, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+        let (mut admin, _) = sign_in(&app, &provider, claims).await;
         let stepped_down = admin
             .patch(
                 &format!("/v1/users/{admin_id}"),
@@ -799,11 +804,12 @@ async fn an_sso_sign_in_gives_the_browser_a_device_cookie() {
     admin
         .put("/v1/settings/sso", settings(&provider, json!({})))
         .await;
+    let claims = json!({ "sub": "ada", "email": ADMIN_EMAIL, "email_verified": true });
+    // The first sign-in links the account and removes its password.
+    sign_in(&app, &provider, claims.clone()).await;
+    common::give_password(&app, ADMIN_EMAIL, ADMIN_PASSWORD).await;
     let (mut browser, authorization) = start(&app, "/").await;
-    let code = provider.approve(
-        &authorization,
-        json!({ "sub": "ada", "email": ADMIN_EMAIL, "email_verified": true }),
-    );
+    let code = provider.approve(&authorization, claims);
     let request = browser
         .request(
             Method::GET,
@@ -1174,6 +1180,93 @@ async fn rotated_keys_are_fetched_once_and_unknown_keys_refused() {
             },
             "{name}"
         );
+        app.finish().await;
+    }
+}
+
+/// Whoever set up an account may not be the person whose email address it
+/// has, and from the link on it gets that person's groups.
+#[tokio::test]
+async fn linking_an_account_revokes_what_signed_in_to_it_before() {
+    let provider = MockProvider::start().await;
+    for app in common::apps().await {
+        let name = app.name;
+        let mut admin = common::set_up(&app).await;
+        admin
+            .put("/v1/settings/sso", settings(&provider, json!({})))
+            .await;
+        let (mut before, id) =
+            common::add_user(&app, &mut admin, "cto@example.com", &["technician"]).await;
+        let token =
+            common::new_token(&mut before, json!({ "name": "Old", "expires_in_days": 7 })).await;
+        let secret = token.body["secret"].as_str().unwrap().to_owned();
+        let totp = before
+            .post(
+                "/v1/account/two-factor/totp",
+                json!({ "password": common::USER_PASSWORD }),
+            )
+            .await;
+        let code = common::totp_code(totp.body["secret"].as_str().unwrap(), 0);
+        let confirmed = before
+            .post(
+                "/v1/account/two-factor/totp/confirm",
+                json!({ "code": code }),
+            )
+            .await;
+        assert_eq!(confirmed.status, StatusCode::OK, "{:?}", confirmed.body);
+        let reset = admin
+            .post(&format!("/v1/users/{id}/password-reset"), json!({}))
+            .await;
+        let reset = common::link_token(reset.body["link"].as_str().unwrap());
+
+        let (mut owner, _) = sign_in(
+            &app,
+            &provider,
+            json!({ "sub": "cto", "email": "cto@example.com", "email_verified": true, "groups": ["rmm-admins"] }),
+        )
+        .await;
+        let account = owner.get("/v1/account").await;
+        assert_eq!(account.body["user"]["id"], id.as_str(), "{name}");
+        assert_eq!(account.body["is_administrator"], true, "{name}");
+        assert_eq!(account.body["two_factor"]["enabled"], false, "{name}");
+
+        let session = before.get("/v1/account").await;
+        assert_eq!(session.status, StatusCode::UNAUTHORIZED, "{name}");
+        let request = axum::http::Request::builder()
+            .uri("/v1/agents")
+            .header("authorization", format!("Bearer {secret}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let by_token = app.browser().raw(request).await;
+        assert_eq!(by_token.code(), "invalid_token", "{name}");
+        let password = app
+            .browser()
+            .post(
+                "/v1/auth/sign-in",
+                json!({ "email": "cto@example.com", "password": common::USER_PASSWORD }),
+            )
+            .await;
+        assert_eq!(password.code(), "invalid_credentials", "{name}");
+        let by_link = app
+            .browser()
+            .post(
+                "/v1/auth/password-reset/complete",
+                json!({ "token": reset, "password": "another long password" }),
+            )
+            .await;
+        assert_eq!(by_link.code(), "invalid_token", "{name}");
+        let linked = &common::audit_events(&app, "user.sso_link").await[0];
+        assert_eq!(linked.metadata["api_tokens_revoked"], 1, "{name}");
+
+        // The next sign-in finds the link, and leaves the first one alone.
+        sign_in(
+            &app,
+            &provider,
+            json!({ "sub": "cto", "groups": ["rmm-admins"] }),
+        )
+        .await;
+        let still = owner.get("/v1/account").await;
+        assert_eq!(still.status, StatusCode::OK, "{name}");
         app.finish().await;
     }
 }

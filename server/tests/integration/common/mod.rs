@@ -755,6 +755,31 @@ pub async fn new_token(browser: &mut Browser, mut token: serde_json::Value) -> R
     browser.post("/v1/api-tokens", token).await
 }
 
+/// Gives a user a password with a reset link, as after single sign-on or
+/// SCIM took the account over, and signs them in with it.
+pub async fn give_password(app: &App, email: &str, password: &str) -> Browser {
+    let link = meshrmm_server::admin::reset_password(&app.state, email)
+        .await
+        .unwrap();
+    let token = link_token(&link);
+    let mut browser = app.browser();
+    let done = browser
+        .post(
+            "/v1/auth/password-reset/complete",
+            serde_json::json!({ "token": token, "password": password }),
+        )
+        .await;
+    assert_eq!(done.status, 204, "{:?}", done.body);
+    let signed_in = browser
+        .post(
+            "/v1/auth/sign-in",
+            serde_json::json!({ "email": email, "password": password }),
+        )
+        .await;
+    assert_eq!(signed_in.status, 200, "{:?}", signed_in.body);
+    browser
+}
+
 /// Creates a role with `permissions` and returns its ID.
 pub async fn add_role(admin: &mut Browser, name: &str, permissions: &[&str]) -> String {
     let created = admin

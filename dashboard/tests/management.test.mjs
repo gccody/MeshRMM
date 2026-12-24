@@ -117,7 +117,7 @@ test("new audit events read as sentences, with how sign-ins happened", () => {
     "user.sso_link", "user.sso_unlink", "user.provision",
     "settings.sso_update", "settings.sso_delete",
     "scim.token_create", "scim.token_revoke", "scim.group_role_update",
-    "scim.user_create", "scim.user_update", "scim.user_delete",
+    "scim.user_adopt", "scim.user_create", "scim.user_update", "scim.user_delete",
     "scim.group_create", "scim.group_update", "scim.group_delete",
   ]) assert.notEqual(actionLabel(action), action, action);
   assert.equal(eventLabel({ action: "auth.sign_in", metadata: { method: "passkey" } }), "Signed in with a passkey");

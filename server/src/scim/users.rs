@@ -26,6 +26,7 @@ use crate::{
         tables::{ScimGroupMembers, ScimGroups, Users},
     },
     http::AppState,
+    rbac,
     time::now_ms,
     users::{self, MAX_DISPLAY_NAME_LENGTH, NewUser, User, new_id},
 };
@@ -460,6 +461,65 @@ enum Change {
     Patch(Vec<Operation>),
 }
 
+/// Takes over an account SCIM didn't create, the first time the identity
+/// provider changes it or puts it in a group, and marks it as managed by
+/// SCIM. Returns whether it revoked what signed in to it, in which case the
+/// caller ends the user's remote sessions with [`end_remote_sessions`] once
+/// it has committed.
+///
+/// The provider found the account by its email address, and nothing showed
+/// that whoever set its password owns that address, yet from now on it gets
+/// its owner's groups and their roles. An account the owner has signed in to
+/// through SSO is theirs already, and an administrator's gains nothing, and
+/// may be the only one that can still sign in.
+pub(super) async fn adopt(
+    executor: &mut impl Executor,
+    client: &ScimClient,
+    user: &User,
+) -> Result<bool, ScimError> {
+    if user.scim_managed {
+        return Ok(false);
+    }
+    executor
+        .execute(
+            &Sql::update()
+                .table(Users::Table)
+                .value(Users::ScimManaged, true)
+                .and_where(Expr::col(Users::Id).eq(user.id.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    let administrator = rbac::user_roles(executor, &user.id)
+        .await?
+        .iter()
+        .any(rbac::Role::is_administrator);
+    if administrator || user.oidc_subject.is_some() {
+        return Ok(false);
+    }
+    let revoked = users::revoke_credentials(executor, &user.id, now_ms()).await?;
+    audit::record(
+        executor,
+        &client.actor,
+        "scim.user_adopt",
+        Target::user(&user.id),
+        json!({ "email": user.email, "api_tokens_revoked": revoked }),
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Ends the remote sessions of a user [`adopt`] took over.
+pub(super) async fn end_remote_sessions(state: &AppState, user_id: &str) {
+    state
+        .sessions
+        .end_for_user(
+            state,
+            user_id,
+            "the technician's account was taken over by the identity provider",
+        )
+        .await;
+}
+
 /// Applies `change` to the user `id` and returns the new resource. A patch
 /// is applied to the user as read in the same transaction, with its row
 /// locked, so concurrent changes can't undo each other.
@@ -494,8 +554,9 @@ async fn update(
         .await?
         .ok_or_else(|| ScimError::not_found("no such user"))?;
     ensure_unique(&mut transaction, &input, Some(id)).await?;
+    let adopted = adopt(&mut transaction, client, &user).await?;
     let mut changes = Map::new();
-    let mut values = vec![(Users::ScimManaged, true.into())];
+    let mut values = Vec::new();
     if input.email != user.email {
         changes.insert("email".into(), json!(input.email));
         values.push((Users::Email, input.email.as_str().into()));
@@ -514,19 +575,19 @@ async fn update(
         changes.insert("disabled".into(), json!(disabled));
         values.push((Users::Disabled, disabled.into()));
     }
+    let changed = !changes.is_empty() || !user.scim_managed;
     if !changes.is_empty() {
         values.push((Users::UpdatedAt, now_ms().into()));
+        transaction
+            .execute(
+                &Sql::update()
+                    .table(Users::Table)
+                    .values(values)
+                    .and_where(Expr::col(Users::Id).eq(id))
+                    .to_owned(),
+            )
+            .await?;
     }
-    let changed = !changes.is_empty() || !user.scim_managed;
-    transaction
-        .execute(
-            &Sql::update()
-                .table(Users::Table)
-                .values(values)
-                .and_where(Expr::col(Users::Id).eq(id))
-                .to_owned(),
-        )
-        .await?;
     if disabling {
         users::end_sessions(&mut transaction, id, None).await?;
         ensure_administrator_remains(&mut transaction).await?;
@@ -549,6 +610,9 @@ async fn update(
     // access changes, so any change to it signals.
     if changed {
         state.presence.recheck_access();
+    }
+    if adopted {
+        end_remote_sessions(state, id).await;
     }
     Ok(resource)
 }

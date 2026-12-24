@@ -166,6 +166,38 @@ token limited to some permissions keeps each permission's companies. SCIM
 and single sign-on map groups to roles as before; the role decides the
 companies.
 
+### When the identity provider takes over an account
+
+An invited user may set a password before single sign-on or SCIM knows them.
+The provider finds that account by its email address, but nothing showed that
+whoever set its password owns the address, and from then on the account gets
+its owner's groups and their roles. So when a first sign-in through SSO links
+an account, or SCIM first changes one it didn't create or puts it in a group,
+what signed in to it before stops working: its password, authenticator app,
+passkeys, recovery codes, sessions, reset links and API tokens. Its remote
+sessions end.
+
+The user signs in through the provider from then on. To have a password as
+well, they need a reset link: from an administrator, or with **Forgot
+your password?** when the server sends email.
+
+SCIM leaves an administrator's account alone, since it gains nothing from a
+group and may be the only one that can still sign in, and one already linked
+to SSO, which its owner has shown to be theirs. Linking an administrator's
+account does remove their password; if the provider is then out of reach,
+[`meshrmm-server admin reset-password`](self-hosting.md#locked-out) gives a
+way in.
+
+The audit log records `user.sso_link` and `scim.user_adopt`, with the number
+of API tokens revoked.
+
+### Password resets
+
+A completed reset ends the user's sessions and any sign-in that was still
+waiting for its second factor, and revokes their API tokens. **Forgot
+your password?** sends one user at most 3 emails an hour, whoever asks; an
+administrator can still make a link.
+
 ## API
 
 | Route | Notes |

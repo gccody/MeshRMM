@@ -28,7 +28,7 @@ use crate::{
     http::AppState,
     rbac::ADMINISTRATOR_ROLE_ID,
     time::now_ms,
-    users::new_id,
+    users::{self, User, new_id},
 };
 
 const MAX_DISPLAY_NAME_LENGTH: usize = 256;
@@ -465,13 +465,31 @@ async fn check(
     Ok(())
 }
 
+/// Adds users to a group. Returns the ones whose accounts it took over
+/// ([`super::users::adopt`]), before they got the group's role.
 async fn add_members(
     executor: &mut impl Executor,
+    client: &ScimClient,
     group_id: &str,
     user_ids: &[&String],
-) -> crate::db::Result<()> {
+) -> Result<Vec<String>, ScimError> {
     if user_ids.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
+    }
+    let unmanaged: Vec<User> = executor
+        .fetch_all(
+            &users::select()
+                .and_where(Expr::col(Users::Id).is_in(user_ids.iter().map(|id| (*id).clone())))
+                .and_where(Expr::col(Users::ScimManaged).eq(false))
+                .order_by(Users::Id, Order::Asc)
+                .to_owned(),
+        )
+        .await?;
+    let mut adopted = Vec::new();
+    for user in unmanaged {
+        if super::users::adopt(executor, client, &user).await? {
+            adopted.push(user.id);
+        }
     }
     let mut insert = Sql::insert();
     insert
@@ -481,7 +499,19 @@ async fn add_members(
         insert.values_panic([group_id.into(), user_id.as_str().into()]);
     }
     executor.execute(&insert).await?;
-    Ok(())
+    Ok(adopted)
+}
+
+/// Ends the open sockets and remote sessions of the accounts [`add_members`]
+/// took over, once that is committed.
+async fn end_adopted(state: &AppState, adopted: &[String]) {
+    if adopted.is_empty() {
+        return;
+    }
+    state.presence.recheck_access();
+    for user_id in adopted {
+        super::users::end_remote_sessions(state, user_id).await;
+    }
 }
 
 fn with_location(state: &AppState, status: StatusCode, resource: Value) -> Response {
@@ -531,8 +561,9 @@ pub async fn create(
                 .to_owned(),
         )
         .await?;
-    add_members(
+    let adopted = add_members(
         &mut transaction,
+        &client,
         &id,
         &input.members.iter().collect::<Vec<_>>(),
     )
@@ -551,6 +582,7 @@ pub async fn create(
     .await?;
     let resource = load(&mut transaction, &state, &id).await?;
     transaction.commit().await?;
+    end_adopted(&state, &adopted).await;
     Ok(with_location(&state, StatusCode::CREATED, resource))
 }
 
@@ -650,7 +682,7 @@ async fn update(
             )
             .await?;
     }
-    add_members(&mut transaction, id, &added).await?;
+    let adopted = add_members(&mut transaction, client, id, &added).await?;
     if !removed.is_empty() && group.grants_administrator() {
         ensure_administrator_remains(&mut transaction).await?;
     }
@@ -667,6 +699,7 @@ async fn update(
     if group.role_id.is_some() && (!added.is_empty() || !removed.is_empty()) {
         state.presence.recheck_access();
     }
+    end_adopted(state, &adopted).await;
     Ok(resource)
 }
 

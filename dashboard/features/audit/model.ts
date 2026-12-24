@@ -122,6 +122,7 @@ const ACTION_LABELS: Record<string, string> = {
   "scim.token_create": "Made a SCIM token",
   "scim.token_revoke": "Revoked a SCIM token",
   "scim.group_role_update": "Changed the role a SCIM group grants",
+  "scim.user_adopt": "Took over an account through SCIM",
   "scim.user_create": "Created a user through SCIM",
   "scim.user_update": "Changed a user through SCIM",
   "scim.user_delete": "Deleted a user through SCIM",
