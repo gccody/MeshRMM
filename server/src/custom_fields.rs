@@ -974,6 +974,39 @@ impl DeviceValues {
     }
 }
 
+/// Why the fields a script gets couldn't be read.
+#[derive(Debug, thiserror::Error)]
+pub enum FieldsError {
+    /// The value of the secret field with this label doesn't open with the
+    /// instance key, however often it is tried.
+    #[error("the secret custom field \u{201c}{0}\u{201d} can't be decrypted")]
+    Unreadable(String),
+    /// They couldn't be read now.
+    #[error("could not read the device's custom fields")]
+    Failed(ApiError),
+}
+
+impl From<ApiError> for FieldsError {
+    fn from(error: ApiError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<sqlx::Error> for FieldsError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+impl From<FieldsError> for ApiError {
+    fn from(error: FieldsError) -> Self {
+        match error {
+            FieldsError::Unreadable(_) => Self::internal(),
+            FieldsError::Failed(error) => error,
+        }
+    }
+}
+
 /// The fields a run's script gets on `device_id`: each the script may read,
 /// with the device's value (or its company's), and whether it may write it.
 /// A device that no longer exists gets none.
@@ -981,7 +1014,7 @@ pub async fn script_fields(
     executor: &mut impl Executor,
     key: &InstanceKey,
     device_id: &str,
-) -> Result<Vec<ScriptField>, ApiError> {
+) -> Result<Vec<ScriptField>, FieldsError> {
     let fields = definitions(executor)
         .await?
         .into_iter()
@@ -994,15 +1027,20 @@ pub async fn script_fields(
         return Ok(Vec::new());
     };
     let values = DeviceValues::load(executor, &device).await?;
+    let open = |stored: &Stored, field: &Definition, owner: Owner<'_>| {
+        stored
+            .open(key, field, owner)
+            .map_err(|_| FieldsError::Unreadable(field.label.clone()))
+    };
     let mut granted = Vec::with_capacity(fields.len());
     for field in &fields {
         let effective = values.effective(field);
         let value = match (effective.stored, effective.source) {
             (Some(stored), Some(Source::Device)) => {
-                Some(stored.open(key, field, Owner::Device(&device.id))?)
+                Some(open(stored, field, Owner::Device(&device.id))?)
             }
-            (Some(stored), Some(Source::Company)) => Some(stored.open(
-                key,
+            (Some(stored), Some(Source::Company)) => Some(open(
+                stored,
                 field,
                 Owner::Company(device.company_id.as_deref().unwrap_or_default()),
             )?),

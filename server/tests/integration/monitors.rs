@@ -14,7 +14,9 @@ use meshrmm_protocol_types::{
     RunAs, Severity,
 };
 use meshrmm_server::{
-    alerts, monitors,
+    alerts,
+    db::tables::FieldValues,
+    monitors,
     realtime::AgentConnection,
     time::{MINUTE_MS, now_ms},
 };
@@ -2845,6 +2847,83 @@ async fn only_exit_codes_set_a_severity_and_quiet_rules_stay_quiet() {
         assert_eq!(
             failed["summary"],
             "Critical: Disk on Web (self-healing failed)"
+        );
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn self_healing_that_cannot_read_a_devices_secrets_holds_up_no_other() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let broken = app.enroll_on(&mut admin, "Broken", "linux").await;
+        let fine = app.enroll_on(&mut admin, "Fine", "linux").await;
+        let field = admin
+            .post(
+                "/v1/custom-fields",
+                json!({ "key": "token", "label": "Token", "type": "secret",
+                        "applies_to": "devices", "script_access": "read" }),
+            )
+            .await;
+        assert_eq!(field.status, StatusCode::CREATED, "{:?}", field.body);
+        let set = admin
+            .put(
+                &format!("/v1/agents/{}/custom-fields/token", broken.device_id),
+                json!({ "value": "s3cret" }),
+            )
+            .await;
+        assert!(set.status.is_success(), "{:?}", set.body);
+        app.db()
+            .execute(
+                &sea_query::Query::update()
+                    .table(FieldValues::DeviceTable)
+                    .value(FieldValues::ValueEncrypted, vec![0u8; 40])
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let script = create_script(&mut admin, "Restart web", true).await;
+        let rule = create_rule(
+            &mut admin,
+            service_rule(
+                "Web",
+                json!({ "remediation": { "action": "script", "script_id": script, "attempts": 3, "retry_minutes": 1 } }),
+            ),
+        )
+        .await;
+        let rule_id = rule["id"].as_str().unwrap();
+        // Both alerts open while the devices are away, so one pass makes
+        // both attempts.
+        for agent in [&broken, &fine] {
+            monitors::reported(
+                &app.state,
+                &agent.device_id,
+                vec![result(rule_id, false, 1, "down")],
+            )
+            .await;
+        }
+        let open = alerts_until(&mut admin, "?state=open", 2).await;
+        let mut broken_connection = app.state.agents.connect(&broken.device_id);
+        let mut fine_connection = app.state.agents.connect(&fine.device_id);
+        monitors::remediation::tick(&app.state, now_ms() + 2 * MINUTE_MS)
+            .await
+            .unwrap();
+        assert!(matches!(
+            next_action(&mut fine_connection).await,
+            AgentCommand::RunScript { .. }
+        ));
+        no_action(&mut broken_connection).await;
+        let alert = open
+            .iter()
+            .find(|alert| alert["device_id"] == broken.device_id.as_str())
+            .unwrap();
+        let attempts = remediations(&mut admin, alert["id"].as_str().unwrap()).await;
+        assert_eq!(attempts.len(), 1, "{name}: {attempts:?}");
+        assert_eq!(attempts[0]["status"], "skipped", "{name}");
+        assert_eq!(
+            attempts[0]["detail"],
+            "The device's secret custom field \u{201c}Token\u{201d} can't be decrypted"
         );
         app.finish().await;
     }

@@ -13,6 +13,7 @@ use common::{
 use meshrmm_protocol_types::{AgentCommand, MetricsReport, SystemMetrics, VolumeUsage};
 use meshrmm_server::{
     alerts, automation, maintenance_windows, monitors,
+    realtime::ToAgent,
     time::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS, now_ms},
 };
 use serde_json::{Value, json};
@@ -849,6 +850,62 @@ async fn monitors_and_self_healing_wait_for_maintenance_to_end() {
             "{name}: no attempt starts in maintenance"
         );
         drop(connection);
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_rule_that_no_longer_covers_a_device_leaves_it_alone_after_maintenance() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let mut companies = Vec::new();
+        for company in ["Acme", "Globex"] {
+            let created = admin
+                .post("/v1/companies", json!({ "name": company }))
+                .await;
+            assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+            companies.push(created.body["id"].as_str().unwrap().to_owned());
+        }
+        let web = app.enroll_on(&mut admin, "Web", "linux").await;
+        let device = web.device_id.as_str();
+        let company = format!("/v1/agents/{device}/company");
+        let moved = admin
+            .put(&company, json!({ "company_id": companies[0] }))
+            .await;
+        assert!(moved.status.is_success(), "{:?}", moved.body);
+        let mut rule = service_rule();
+        rule["target"] = "companies".into();
+        rule["company_ids"] = json!([companies[0]]);
+        let rule = create_rule(&mut admin, rule).await;
+
+        // It fails in maintenance, then moves out of the rule's company.
+        let started = start(&mut admin, on_devices(&[device], "Moving", 60)).await;
+        let window_id = started["windows"][0]["id"].as_str().unwrap().to_owned();
+        monitors::reported(&app.state, device, vec![monitor_result(&rule, false)]).await;
+        let moved = admin
+            .put(&company, json!({ "company_id": companies[1] }))
+            .await;
+        assert!(moved.status.is_success(), "{:?}", moved.body);
+        let mut connection = app.state.agents.connect(device);
+        let ended = admin
+            .post(
+                &format!("/v1/maintenance-windows/{window_id}/end"),
+                json!({}),
+            )
+            .await;
+        assert!(ended.status.is_success(), "{:?}", ended.body);
+        tick(&app, now_ms()).await;
+        assert!(alerts_of(&mut admin, "").await.is_empty(), "{name}");
+        while let Ok(command) = connection.commands.try_recv() {
+            assert!(
+                !matches!(
+                    command,
+                    ToAgent::Command(AgentCommand::RunMonitorAction { .. })
+                ),
+                "{name}: no self-healing on another company's device"
+            );
+        }
         app.finish().await;
     }
 }
