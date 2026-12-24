@@ -34,6 +34,8 @@ const MAX_PICKS = 4;
 const MAX_QUEUED = 8;
 // Transfers that ended here, whose remaining messages are ignored.
 const ENDED_KEPT = 8;
+// Drops remembered after the device took them.
+const DROPS_KEPT = 32;
 // How much of a file is read at a time.
 const READ_BYTES = 1024 * 1024;
 // How often progress through a file's chunks is shown.
@@ -463,6 +465,12 @@ export class FileTransfers {
   // The technician's requests for files, oldest first.
   readonly #picks: { at: number; open: OpenSink }[] = [];
   readonly #ended: bigint[] = [];
+  // Drops the device took. It may still be putting their files in place, and
+  // say later that it couldn't.
+  readonly #drops: bigint[] = [];
+  // Such a failure, said again with the outcome of each transfer that was
+  // already under way or queued, which would replace it.
+  #lateFailure = "";
   // When the received progress was last shown.
   #shown = 0;
   #closed = false;
@@ -505,6 +513,7 @@ export class FileTransfers {
       this.#update({ status: "Transfer queue is full; try again after completion" });
       return false;
     }
+    this.#starting();
     this.#queue.push({ entries, destination });
     this.#update({ queued: this.#queue.length });
     this.#next();
@@ -571,7 +580,24 @@ export class FileTransfers {
       this.#end(id);
       void incoming.abort();
       this.#update({ receiving: null, status: `Transfer failed: ${reason}` });
+      return;
     }
+    const drop = this.#drops.indexOf(id);
+    if (drop < 0) return;
+    this.#drops.splice(drop, 1);
+    this.#lateFailure = `Files dropped earlier were not saved: ${reason}`;
+    this.#update({ status: this.#lateFailure });
+  }
+
+  // How a transfer ended, with the failure of an earlier drop that arrived
+  // since transfers last began.
+  #outcome(status: string): string {
+    return this.#lateFailure ? `${status}. ${this.#lateFailure}` : status;
+  }
+
+  // A transfer begins. After a quiet time, what was said before has been seen.
+  #starting() {
+    if (!this.#sender && !this.#incoming && this.#queue.length === 0) this.#lateFailure = "";
   }
 
   async #apply(id: bigint, message: TransferMessage) {
@@ -583,7 +609,7 @@ export class FileTransfers {
         const placed = await this.#active(id).finish();
         this.#incoming = null;
         this.#end(id);
-        this.#update({ receiving: null, status: placed });
+        this.#update({ receiving: null, status: this.#outcome(placed) });
       } else {
         const incoming = this.#active(id);
         await incoming.accept(message);
@@ -639,6 +665,7 @@ export class FileTransfers {
     const pick = this.#picks.shift();
     if (!pick) throw new Refusal("Files are accepted only after you choose Receive files");
     this.#update({ awaitingPick: this.#picks.length > 0 });
+    this.#starting();
     this.#incoming = new IncomingTransfer(id, await pick.open());
     this.#update({ receiving: { ...START }, status: "Receiving files…" });
   }
@@ -659,7 +686,13 @@ export class FileTransfers {
       status: `Sending ${what}…`,
     });
     sender.run().then(
-      () => this.#sent(sender, `Sent ${what}`),
+      () => {
+        if (typeof job.destination === "object" && "Drop" in job.destination) {
+          if (this.#drops.length === DROPS_KEPT) this.#drops.shift();
+          this.#drops.push(sender.id);
+        }
+        this.#sent(sender, `Sent ${what}`);
+      },
       (error: unknown) => {
         const reason = reasonOf(error);
         // Tells the device why the transfer ended, unless it ended it.
@@ -673,7 +706,7 @@ export class FileTransfers {
     if (this.#sender !== sender) return;
     this.#sender = null;
     this.#end(sender.id);
-    this.#update({ sending: null, status });
+    this.#update({ sending: null, status: this.#outcome(status) });
     this.#next();
   }
 

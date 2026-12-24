@@ -456,8 +456,12 @@ files, as it does each helper that replaces one.
 - Received files are tagged as downloads: the quarantine attribute on macOS,
   the Internet zone's Mark of the Web on Windows. Opening a received app or
   installer gets the Gatekeeper or SmartScreen check.
-- Interrupted transfers are removed after 24 hours, and cached clipboard and
-  drop copies an hour after they leave the clipboard.
+- Interrupted transfers, kept in `.partial` in the transfer folder until they
+  are complete, are removed after 24 hours. Cached clipboard and drop copies
+  are removed once they are an hour old and off the clipboard; while the
+  clipboard can't be read, they stay.
+- When a drop no app took can't be saved to Documents after it arrived, the
+  technician is told, also when other transfers have started since.
 
 On Windows the file helper runs as the signed-in user, separately from the
 privileged capture and input helpers. A drop is a real OLE drag: the helper

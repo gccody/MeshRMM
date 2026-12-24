@@ -131,6 +131,9 @@ const CACHE_BATCH_AGE: Duration = Duration::from_secs(60 * 60);
 /// before it, which a paste that started just before the newest copy arrived
 /// may still be reading. Older ones are removed once a new copy is delivered.
 const KEPT_CLIPBOARD_BATCHES: usize = 2;
+/// Drops a sender remembers after they were acknowledged, for the peer's word
+/// that it could not save one after all.
+const REMEMBERED_DROPS: usize = 32;
 /// Receipts sweep the cache at most this often, since walking it can take a while and batches
 /// only expire after [`CACHE_BATCH_AGE`].
 const CACHE_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);

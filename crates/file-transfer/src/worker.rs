@@ -10,8 +10,9 @@ use std::{
 
 use crate::{
     AckWindow, Admission, CACHE_SWEEP_INTERVAL, ClipboardSwitch, Command, DropFiles, Incoming,
-    KEPT_CLIPBOARD_BATCHES, OutgoingFiles, PEER_PICK_ID, PasteShortcut, Placement, Refusal, Role,
-    SEND_WINDOW, answers_peer_pick, commit_documents, end_transfer, id, message_id, native,
+    KEPT_CLIPBOARD_BATCHES, OutgoingFiles, PEER_PICK_ID, PasteShortcut, Placement,
+    REMEMBERED_DROPS, Refusal, Role, SEND_WINDOW, answers_peer_pick, commit_documents,
+    end_transfer, id, message_id, native,
     pick::{OpenPick, PickFor, Picker},
     receive::{CreateFile, move_to_documents},
     remove_batch, remove_batch_folder,
@@ -133,6 +134,13 @@ pub(super) struct Worker {
     sender: Option<(u64, mpsc::SyncSender<Answer>)>,
     progress_updated: Instant,
     progress: Option<native::Progress>,
+    /// The newest drops sent from here. The peer may still be putting a
+    /// dropped file in place after it acknowledged the drop, and say later
+    /// that it couldn't.
+    drops: VecDeque<u64>,
+    /// Such a failure, shown again with the outcome of each transfer that was
+    /// already under way or queued, which would replace it.
+    late_failure: Arc<Mutex<Option<String>>>,
     /// Transfers rejected or failed here, whose in-flight messages are dropped.
     ended: VecDeque<u64>,
     pub(super) incoming: Option<Incoming>,
@@ -162,6 +170,8 @@ impl Worker {
             paste,
             admission: Admission::new(role),
             incoming: None,
+            drops: VecDeque::new(),
+            late_failure: Arc::default(),
             ended: VecDeque::new(),
             progress: None,
             progress_updated: Instant::now(),
@@ -387,6 +397,11 @@ impl Worker {
         // Errors for transfers rejected before they began here are not ours to report.
         if sending || receiving {
             self.set_status(format!("Transfer failed: {reason}"));
+        } else if self.drops.contains(&id) {
+            self.drops.retain(|drop| *drop != id);
+            let failure = format!("Files dropped earlier were not saved: {reason}");
+            self.set_status(failure.clone());
+            *self.late_failure.lock().unwrap() = Some(failure);
         }
         self.settle_sender(id, Err(reason.into()));
         if receiving {
@@ -443,6 +458,7 @@ impl Worker {
             Placement::Documents => (self.desktop.documents)()?,
             Placement::Batch => (self.desktop.cache)()?,
         };
+        self.starting();
         let mut incoming = Incoming::new(id, destination, storage, placement)?;
         if let Some(create) = self.desktop.create_file {
             incoming = incoming.creating_files_with(create);
@@ -525,7 +541,7 @@ impl Worker {
             std::thread::spawn(move || sweep_cache(&base, keep.as_deref()));
         }
         tracing::info!(id = packet_id, "file transfer received and verified");
-        self.set_status("Transfer complete");
+        self.set_status(outcome("Transfer complete".into(), &self.late_failure));
         Ok(())
     }
 
@@ -663,6 +679,7 @@ impl Worker {
     }
 
     fn queue(&mut self, job: Job) -> Result<(), Closed> {
+        self.starting();
         if self.pending.len() < 8 {
             self.pending.push_back(job);
             return Ok(());
@@ -679,19 +696,36 @@ impl Worker {
         Ok(())
     }
 
+    /// A transfer begins. After a quiet time, what was said before has been seen.
+    fn starting(&self) {
+        if !self.is_sending() && self.pending.is_empty() && self.incoming.is_none() {
+            *self.late_failure.lock().unwrap() = None;
+        }
+    }
+
+    fn is_sending(&self) -> bool {
+        self.sender_thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+
     /// Starts sending the next queued job once the previous one is done.
     fn start_next_send(&mut self) {
-        if self
-            .sender_thread
-            .as_ref()
-            .is_none_or(|thread| thread.is_finished())
+        if !self.is_sending()
             && let Some((paths, destination)) = self.pending.pop_front()
         {
             let transfer_id = id();
             let (ack, acknowledgements) = mpsc::sync_channel(SEND_WINDOW + 1);
             self.sender = Some((transfer_id, ack));
+            if matches!(destination, FileDestination::Drop { .. }) {
+                if self.drops.len() == REMEMBERED_DROPS {
+                    self.drops.pop_front();
+                }
+                self.drops.push_back(transfer_id);
+            }
             let out = self.out.clone();
             let status = self.status.clone();
+            let late_failure = self.late_failure.clone();
             let answers_pick = answers_peer_pick(self.role, &destination);
             self.sender_thread = Some(std::thread::spawn(move || {
                 let _native = native::initialize();
@@ -704,10 +738,11 @@ impl Worker {
                     out.send(message).context("session closed")?;
                     window.sent(settle)
                 });
-                *status.lock().unwrap() = match &result {
+                let ended = match &result {
                     Ok(()) => "Transfer complete".into(),
                     Err(e) => format!("Transfer failed: {e:#}"),
                 };
+                *status.lock().unwrap() = outcome(ended, &late_failure);
                 if let Err(e) = result {
                     tracing::warn!(error = %format!("{e:#}"), "file transfer not sent");
                     // A pick that failed before its transfer began still has to answer the request.
@@ -723,6 +758,15 @@ impl Worker {
                 }
             }));
         }
+    }
+}
+
+/// How a transfer ended, with the failure of an earlier drop that arrived
+/// since transfers last began.
+fn outcome(ended: String, late_failure: &Mutex<Option<String>>) -> String {
+    match &*late_failure.lock().unwrap() {
+        Some(failure) => format!("{ended}. {failure}"),
+        None => ended,
     }
 }
 

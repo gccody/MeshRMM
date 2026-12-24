@@ -293,6 +293,85 @@ fn a_drop_copied_across_volumes_is_acknowledged_before_the_copy() {
     assert!(outgoing.try_recv().is_err(), "no error follows");
 }
 
+/// Answers what the worker sends until it finished a transfer, and returns
+/// the transfer's ID.
+fn accept_next(worker: &mut Worker, outgoing: &mpsc::Receiver<FileMessage>) -> u64 {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        assert!(Instant::now() < deadline, "the transfer goes on");
+        let Ok(message) = outgoing.recv_timeout(Duration::from_millis(5)) else {
+            worker.step(None).unwrap();
+            continue;
+        };
+        let id = message_id(&message);
+        let finished = matches!(message, FileMessage::Finish { .. });
+        worker
+            .step(Some(Command::Peer(FileMessage::Ack { id })))
+            .unwrap();
+        if finished {
+            return id;
+        }
+    }
+}
+
+fn wait_for_status(status: &Mutex<String>, expected: impl Fn(&str) -> bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while !expected(&status.lock().unwrap()) {
+        assert!(Instant::now() < deadline, "{}", status.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The peer may acknowledge a drop and find later that it can't save it. The
+/// technician is told, whether the drop was the last transfer, an earlier
+/// one, or another transfer is still running and ends well after it.
+#[test]
+fn a_drop_that_fails_after_its_acknowledgement_is_reported() {
+    let source = Sandbox::new();
+    let file = source.0.join("video.bin");
+    fs::write(&file, "video").unwrap();
+    let documents = Sandbox::new();
+    let (mut worker, outgoing, status) = worker_as(
+        Role::Viewer,
+        desktop(&documents.0, &documents.0, None, no_picker()),
+    );
+    let send = |worker: &mut Worker, destination| {
+        let job = Command::Send(vec![file.clone()], destination);
+        worker.step(Some(job)).unwrap();
+    };
+    let failed = |id| {
+        let reason = "the disk is full".to_owned();
+        Some(Command::Peer(FileMessage::Error { id, reason }))
+    };
+    let mut drops = Vec::new();
+    for _ in 0..3 {
+        send(&mut worker, drop_destination());
+        drops.push(accept_next(&mut worker, &outgoing));
+        wait_for_status(&status, |status| status == "Transfer complete");
+    }
+    worker.step(failed(drops[2])).unwrap();
+    wait_for_status(&status, |status| status.contains("the disk is full"));
+
+    send(&mut worker, FileDestination::Documents);
+    accept_next(&mut worker, &outgoing);
+    wait_for_status(&status, |status| status == "Transfer complete");
+    worker.step(failed(drops[0])).unwrap();
+    wait_for_status(&status, |status| {
+        status == "Files dropped earlier were not saved: the disk is full"
+    });
+
+    // One under way and one queued don't hide it.
+    send(&mut worker, FileDestination::Documents);
+    wait_for_status(&status, |status| status == "Transferring files…");
+    send(&mut worker, FileDestination::Documents);
+    worker.step(failed(drops[1])).unwrap();
+    accept_next(&mut worker, &outgoing);
+    accept_next(&mut worker, &outgoing);
+    wait_for_status(&status, |status| {
+        status == "Transfer complete. Files dropped earlier were not saved: the disk is full"
+    });
+}
+
 /// A fake picker that stays open until the test chooses for it or the pick
 /// is cancelled.
 struct FakePicker {
