@@ -115,7 +115,8 @@ together, arrive as one ZIP archive the Agent writes while it sends it
 (Deflate, fast setting), named after the folder. Links inside a folder are
 left out, never followed; files that can't be read (in use, denied) are left
 out too, and listed in `MeshRMM - files left out.txt` at the end of the
-archive.
+archive. So are files that are in it but got shorter, changed or stopped
+being readable while they were read, whose copies aren't to be relied on.
 
 The browser saves downloads with its own download manager, so a large file
 never sits in the page's memory, and the browser shows its progress. The
@@ -133,11 +134,11 @@ download failed rather than keeping a damaged file. The server holds back the
 last piece until they do: a browser that got every byte would keep the file.
 A download whose device goes offline, or whose file shrinks while it's read,
 fails the same way.
-
 So does a single file that is rewritten while it's read, rather than
 arriving as a mix of two versions: when its size or modification time
 changed, the Agent reads what it sent once more and compares. One that only
 grew, such as a log, arrives as long as it was when the download began.
+
 ## Uploads
 
 **Upload files** and **Upload folder** pick from your computer, and files

@@ -2,7 +2,7 @@
 //! is sent: each file's sizes and checksum follow its data, so nothing is
 //! read twice or held whole. Links inside a folder are left out, never
 //! followed. Files that can't be read are left out too, and listed in a
-//! note at the end of the archive.
+//! note at the end of the archive, with those that couldn't be read whole.
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 use super::operations::format_bytes;
 use super::{io_error, paths, platform};
 
-/// The note listing what was left out.
+/// The note listing what was left out or cut short.
 pub(super) const SKIPPED_NOTE: &str = "MeshRMM - files left out.txt";
 /// Files from this size get ZIP64 headers; a stream can't go back to add
 /// them once a file turns out larger.
@@ -48,14 +48,14 @@ pub(super) fn write<W: Write>(
         // A link chosen itself is followed; links inside are not.
         match fs::metadata(path) {
             Ok(metadata) if metadata.is_dir() => archive.folder(path, &name)?,
-            Ok(metadata) if metadata.is_file() => archive.file(path, &name, &metadata)?,
+            Ok(metadata) if metadata.is_file() => archive.file(path, &name)?,
             Ok(_) => archive.skip(&name, "it isn't a file or a folder"),
             Err(error) => return Err(io_error(&error, path)),
         }
     }
     if !archive.summary.skipped.is_empty() {
         let note = format!(
-            "These entries couldn't be added to the archive:\r\n\r\n{}\r\n",
+            "These entries couldn't be added to the archive, or only in part:\r\n\r\n{}\r\n",
             archive.summary.skipped.join("\r\n")
         );
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -121,7 +121,7 @@ impl<W: Write> Archive<W> {
                     self.skip(&child, "it's a link")
                 }
                 Ok(metadata) if metadata.is_dir() => self.folder(&path, &child)?,
-                Ok(metadata) if metadata.is_file() => self.file(&path, &child, &metadata)?,
+                Ok(metadata) if metadata.is_file() => self.file(&path, &child)?,
                 Ok(_) => self.skip(&child, "it isn't a file or a folder"),
                 Err(error) => self.skip(&child, &reason(&error, &path)),
             }
@@ -129,9 +129,13 @@ impl<W: Write> Archive<W> {
         Ok(())
     }
 
-    fn file(&mut self, path: &Path, name: &str, metadata: &fs::Metadata) -> Result<(), FileError> {
-        let mut file = match fs::File::open(path) {
-            Ok(file) => file,
+    fn file(&mut self, path: &Path, name: &str) -> Result<(), FileError> {
+        let opened = fs::File::open(path).and_then(|file| {
+            let metadata = file.metadata()?;
+            Ok((file, metadata))
+        });
+        let (file, metadata) = match opened {
+            Ok(opened) => opened,
             Err(error) => {
                 self.skip(name, &reason(&error, path));
                 return Ok(());
@@ -150,17 +154,32 @@ impl<W: Write> Archive<W> {
             options = options.unix_permissions(metadata.permissions().mode() & 0o7777);
         }
         self.zip.start_file(name, options).map_err(failed)?;
+        self.content(name, file, &metadata)?;
+        self.summary.files += 1;
+        Ok(())
+    }
+
+    /// Copies `file`'s content, which was `before` when it was opened, into
+    /// the entry `name`. An entry can't be taken back once it has begun, so
+    /// one that isn't a whole copy is named in the note.
+    fn content(
+        &mut self,
+        name: &str,
+        mut file: fs::File,
+        before: &fs::Metadata,
+    ) -> Result<(), FileError> {
+        let mut copied = 0;
         loop {
             let read = match file.read(&mut self.buffer) {
                 Ok(0) => break,
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                // The file is cut short in the archive; the note says so.
                 Err(error) => {
                     self.skip(name, &format!("reading it failed partway: {error}"));
-                    break;
+                    return Ok(());
                 }
             };
+            copied += read as u64;
             self.summary.bytes += read as u64;
             if self.summary.bytes > self.max_bytes {
                 return Err(FileError::new(
@@ -175,7 +194,18 @@ impl<W: Write> Archive<W> {
                 .write_all(&self.buffer[..read])
                 .map_err(io_failed)?;
         }
-        self.summary.files += 1;
+        let modified = file.metadata().and_then(|after| after.modified());
+        if copied < before.len() {
+            self.skip(
+                name,
+                "it got shorter while it was read, so its copy is incomplete",
+            );
+        } else if modified.ok() != before.modified().ok() {
+            self.skip(
+                name,
+                "it changed while it was read, so its copy may mix old and new content",
+            );
+        }
         Ok(())
     }
 }
@@ -251,5 +281,44 @@ mod tests {
             FileErrorCode::TooLarge
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_that_changes_while_it_is_read_is_named_in_the_note() {
+        let path = std::env::temp_dir().join(format!("meshrmm-zip-{}", uuid::Uuid::new_v4()));
+        fs::write(&path, vec![1; 100_000]).unwrap();
+        let open = || fs::File::options().write(true).open(&path).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        // Windows keeps a time set through a handle whatever is written
+        // through it after.
+        open().set_modified(old).unwrap();
+        let writer = open();
+        let mut archive = Archive {
+            zip: ZipWriter::new_stream(Vec::new()),
+            summary: Summary::default(),
+            max_bytes: u64::MAX,
+            buffer: vec![0; 1024],
+        };
+        let mut copy = |name: &str, meanwhile: &dyn Fn()| {
+            let file = fs::File::open(&path).unwrap();
+            let before = file.metadata().unwrap();
+            archive
+                .zip
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            meanwhile();
+            archive.content(name, file, &before).unwrap();
+            archive.summary.skipped.clone()
+        };
+        assert!(copy("whole", &|| {}).is_empty());
+        let noted = copy("rewritten", &|| {
+            (&writer).write_all(&vec![2; 100_000]).unwrap();
+        });
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert!(noted[0].starts_with("rewritten: it changed"), "{noted:?}");
+        let noted = copy("shorter", &|| writer.set_len(10).unwrap());
+        assert_eq!(noted.len(), 2, "{noted:?}");
+        assert!(noted[1].starts_with("shorter: it got shorter"), "{noted:?}");
+        let _ = fs::remove_file(&path);
     }
 }
