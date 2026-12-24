@@ -6,12 +6,11 @@ use std::ffi::OsString;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use anyhow::{Context, bail};
 use meshrmm_self_update::{CLIENT_LINUX_ARM64, CLIENT_LINUX_X64, CURRENT_VERSION, UpdateManifest};
 
-use super::download;
+use super::{download, http_client};
 use crate::config::Config;
 use crate::launch_status::{self, LaunchStatus};
 
@@ -35,11 +34,51 @@ fn previous_path(executable: &Path) -> PathBuf {
     executable.with_file_name(name)
 }
 
+/// Where the viewer with that process ID writes an update before it takes the
+/// place of the one at `executable`.
+fn staged_name(executable: &Path, process_id: &str) -> OsString {
+    let mut name = executable.file_name().unwrap_or_default().to_owned();
+    name.push(".update-");
+    name.push(process_id);
+    name
+}
+
+/// Removes the updates that viewers which are gone had not finished writing.
+fn remove_unfinished(executable: &Path) {
+    let prefix = staged_name(executable, "");
+    let directory = executable.parent().map(std::fs::read_dir);
+    for entry in directory.into_iter().flatten().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(process_id) = name
+            .as_encoded_bytes()
+            .strip_prefix(prefix.as_encoded_bytes())
+            .and_then(|id| std::str::from_utf8(id).ok()?.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        // This viewer has not written one yet, so one under its ID is from an
+        // earlier process that had the same.
+        if process_id != std::process::id()
+            && Path::new("/proc").join(process_id.to_string()).exists()
+        {
+            continue;
+        }
+        let path = entry.path();
+        match std::fs::remove_file(&path) {
+            Ok(()) => tracing::info!(path = %path.display(), "removed an unfinished update"),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "could not remove an unfinished update");
+            }
+        }
+    }
+}
+
 /// Removes what an update that was interrupted left beside the viewer.
 pub fn remove_stale_files() {
     let Ok(current) = std::env::current_exe() else {
         return;
     };
+    remove_unfinished(&current);
     let previous = previous_path(&current);
     // While an update starts this viewer, the one it replaces is still
     // running from that file and may have to be put back.
@@ -75,10 +114,7 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
         return Ok(false);
     }
     launch_status::report(LaunchStatus::CheckingForUpdate);
-    let http = crate::http::client_builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .context("failed to create client update HTTP client")?;
+    let http = http_client()?;
     let manifest_bytes = download(
         &http,
         &config.update_manifest_url,
@@ -138,9 +174,7 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
 /// Puts `update` in the place of the viewer at `current`, which moves
 /// aside. Returns where it moved to.
 fn replace(current: &Path, update: &[u8]) -> anyhow::Result<PathBuf> {
-    let mut staged = current.file_name().unwrap_or_default().to_owned();
-    staged.push(format!(".update-{}", std::process::id()));
-    let staged = current.with_file_name(staged);
+    let staged = current.with_file_name(staged_name(current, &std::process::id().to_string()));
     let written = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -174,6 +208,40 @@ fn replace(current: &Path, update: &[u8]) -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unfinished_update_is_removed_once_its_viewer_is_gone() {
+        let directory =
+            std::env::temp_dir().join(format!("meshrmm-unfinished-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let current = directory.join("meshrmm-remote");
+        let mut gone = Command::new("/bin/true").spawn().unwrap();
+        gone.wait().unwrap();
+        // The parent of this process is another one that runs.
+        let running = std::os::unix::process::parent_id();
+        let kept = [
+            "meshrmm-remote".to_owned(),
+            format!("meshrmm-remote.update-{running}"),
+            "meshrmm-remote.update-notes".to_owned(),
+        ];
+        let removed = [
+            format!("meshrmm-remote.update-{}", gone.id()),
+            format!("meshrmm-remote.update-{}", std::process::id()),
+        ];
+        for name in kept.iter().chain(&removed) {
+            std::fs::write(directory.join(name), b"").unwrap();
+        }
+
+        remove_unfinished(&current);
+        for name in &kept {
+            assert!(directory.join(name).exists(), "{name}");
+        }
+        for name in &removed {
+            assert!(!directory.join(name).exists(), "{name}");
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn an_update_takes_the_viewers_place_and_the_viewer_moves_aside() {

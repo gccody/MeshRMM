@@ -8,7 +8,7 @@ use anyhow::{Context, bail};
 use meshrmm_self_update::windows::{PreviousProcess, current_process_created};
 use meshrmm_self_update::{CLIENT_WINDOWS_X64, CURRENT_VERSION, UpdateManifest, WindowsApp};
 
-use super::download;
+use super::{download, http_client};
 use crate::config::Config;
 use crate::launch_status::{self, LaunchStatus};
 
@@ -36,10 +36,7 @@ pub async fn check_and_schedule(config: &Config) -> anyhow::Result<bool> {
         return Ok(false);
     }
     launch_status::report(LaunchStatus::CheckingForUpdate);
-    let http = crate::http::client_builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .context("failed to create client update HTTP client")?;
+    let http = http_client()?;
     let manifest_bytes = download(
         &http,
         &config.update_manifest_url,
