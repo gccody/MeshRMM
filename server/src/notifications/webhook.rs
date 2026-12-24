@@ -147,12 +147,66 @@ pub fn request(
     }
 }
 
+/// The hosts of the services channels are for. They are public, whatever
+/// path or token a URL on them has.
+const SERVICE_HOSTS: [&str; 6] = [
+    "hooks.slack.com",
+    "discord.com",
+    "discordapp.com",
+    "ntfy.sh",
+    "api.pushover.net",
+    "api.telegram.org",
+];
+/// The domains whose hosts take Microsoft Teams webhook requests.
+const SERVICE_DOMAINS: [&str; 3] = [
+    ".logic.azure.com",
+    ".powerplatform.com",
+    ".webhook.office.com",
+];
+
+/// Whether a failed request to `url` may be explained to the people who
+/// manage channels. A URL can name anything the server can reach, such as a
+/// port on its own network, and saying whether it refused the connection,
+/// timed out or answered, and what, would let them map that network. So only
+/// the services' own addresses qualify; the server's log has the rest.
+fn explains(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.port().is_none()
+            && url.host_str().is_some_and(|host| {
+                SERVICE_HOSTS.contains(&host)
+                    || SERVICE_DOMAINS.iter().any(|domain| host.ends_with(domain))
+            })
+    })
+}
+
 /// Sends `request` once; `receiver` names who it goes to in errors, such as
 /// "the webhook" or "Discord". A 2xx answer is success; a network error, a
 /// 5xx, 408 or 429 may succeed later, after the receiver's `Retry-After` if
-/// it gives one. An error quotes what the receiver said was wrong, if it
-/// said.
+/// it gives one. An error quotes what one of the services said was wrong, if
+/// it said; for any other address it is always the same, and the details go
+/// to the server's log (see [`explains`]).
 pub async fn post(receiver: &str, request: Request) -> Result<(), Failure> {
+    let url = request.url.clone();
+    send(receiver, request).await.map_err(|failure| {
+        if explains(&url) {
+            return failure;
+        }
+        tracing::warn!(
+            host = url_host(&url),
+            error = failure.message,
+            "a notification wasn't delivered"
+        );
+        Failure {
+            message: format!(
+                "{receiver} couldn't be reached or didn't accept the notification; the server's log says why"
+            ),
+            ..failure
+        }
+    })
+}
+
+async fn send(receiver: &str, request: Request) -> Result<(), Failure> {
     let mut builder = client()
         .post(&request.url)
         .header(reqwest::header::CONTENT_TYPE, request.content_type);
@@ -393,6 +447,32 @@ mod tests {
         let long = quote(&"x".repeat(500)).unwrap();
         assert_eq!(long.chars().count(), MAX_EXPLANATION_CHARS + 1);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn only_the_services_own_addresses_explain_failures() {
+        for url in [
+            "https://hooks.slack.com/services/T/B/x",
+            "https://discord.com/api/webhooks/1/x",
+            "https://ntfy.sh/",
+            "https://prod-1.westeurope.logic.azure.com:443/workflows/x",
+            super::super::services::PUSHOVER_API,
+            super::super::services::TELEGRAM_API,
+        ] {
+            assert!(explains(url), "{url}");
+        }
+        for url in [
+            "http://127.0.0.1:5432/",
+            "https://10.0.0.5/hook",
+            "http://hooks.slack.com/services/T/B/x",
+            "https://hooks.slack.com:8443/",
+            "https://hooks.slack.com.example.com/",
+            "https://logic.azure.com.internal/",
+            "https://ntfy.example.com/",
+            "https://user@internal/hooks.slack.com",
+        ] {
+            assert!(!explains(url), "{url}");
+        }
     }
 
     #[test]

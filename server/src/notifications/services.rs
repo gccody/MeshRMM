@@ -332,34 +332,38 @@ pub fn discord(notification: &Notification, sent_at: i64) -> Value {
     json!({ "embeds": [embed], "allowed_mentions": { "parse": [] } })
 }
 
+/// A line of a Teams card. Device names, script output and event messages
+/// are in it, so it is a text run, which is shown as it is: Teams reads a
+/// `TextBlock` as Markdown, where whoever controls a device could put a link
+/// that says one address and opens another.
+fn teams_line(text: &str, spacing: &str) -> Value {
+    json!({
+        "type": "RichTextBlock",
+        "inlines": [{ "type": "TextRun", "text": text }],
+        "spacing": spacing,
+    })
+}
+
 pub fn teams(notification: &Notification) -> Value {
-    let mut body = vec![json!({
-        "type": "TextBlock",
-        "text": shorten(&notification.summary, 300),
-        "weight": "Bolder",
-        "size": "Medium",
-        "wrap": true,
-        "color": match notification.tone {
-            Tone::Critical => "Attention",
-            Tone::Warning => "Warning",
-            Tone::Info => "Accent",
-            Tone::Resolved => "Good",
-        },
-    })];
-    // A text block keeps no line breaks, so each line is a block, and a
-    // blank line spaces out the next.
+    let mut title = teams_line(&shorten(&notification.summary, 300), "Default");
+    title["inlines"][0]["weight"] = json!("Bolder");
+    title["inlines"][0]["size"] = json!("Medium");
+    title["inlines"][0]["color"] = json!(match notification.tone {
+        Tone::Critical => "Attention",
+        Tone::Warning => "Warning",
+        Tone::Info => "Accent",
+        Tone::Resolved => "Good",
+    });
+    let mut body = vec![title];
+    // A text run keeps no line breaks, so each line is a block, and a blank
+    // line spaces out the next.
     let mut spaced = true;
     for line in shorten(&notification.body, 4000).lines() {
         if line.trim().is_empty() {
             spaced = true;
             continue;
         }
-        body.push(json!({
-            "type": "TextBlock",
-            "text": line,
-            "wrap": true,
-            "spacing": if spaced { "Medium" } else { "None" },
-        }));
+        body.push(teams_line(line, if spaced { "Medium" } else { "None" }));
         spaced = false;
     }
     let mut card = json!({
@@ -551,22 +555,26 @@ mod tests {
             .unwrap()
             .iter()
             .map(|block| {
+                // Text runs, unlike text blocks, aren't read as Markdown, so
+                // nothing a device says can become a link.
+                assert_eq!(block["type"], "RichTextBlock");
+                assert_eq!(block["inlines"][0]["type"], "TextRun");
                 (
-                    block["text"].as_str().unwrap(),
-                    block["spacing"].as_str().unwrap_or(""),
+                    block["inlines"][0]["text"].as_str().unwrap(),
+                    block["spacing"].as_str().unwrap(),
                 )
             })
             .collect();
         assert_eq!(
             blocks,
             [
-                ("Critical: Servers <offline> on FILE_SRV & co", ""),
+                ("Critical: Servers <offline> on FILE_SRV & co", "Default"),
                 ("Acme IT raised a critical alert on FILE_SRV.", "Medium"),
                 ("Offline for 16 minutes", "Medium"),
                 ("Rule: Servers offline", "None"),
             ]
         );
-        assert_eq!(card["body"][0]["color"], "Warning");
+        assert_eq!(card["body"][0]["inlines"][0]["color"], "Warning");
         assert_eq!(
             card["speak"],
             "Critical: Servers <offline> on FILE_SRV & co"

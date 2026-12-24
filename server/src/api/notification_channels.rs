@@ -245,6 +245,12 @@ struct Checked {
     role_ids: Vec<String>,
 }
 
+/// The server an ntfy topic's URL names: its scheme, host, port and path
+/// prefix.
+fn ntfy_server(url: Option<&str>) -> Option<String> {
+    services::ntfy_topic(url?).ok().map(|(server, _)| server)
+}
+
 /// Checks `input`, for a new channel or a change to `existing`.
 async fn check(
     executor: &mut impl Executor,
@@ -312,6 +318,20 @@ async fn check(
                     Some(secret) => secret.is_some(),
                     None => existing.is_some_and(|channel| channel.secret_encrypted.is_some()),
                 };
+                // The token goes to whatever server the URL names, so whoever
+                // points the channel at another one must know it: it is never
+                // shown to them otherwise.
+                if kind == Kind::Ntfy
+                    && has_secret
+                    && checked.secret.is_none()
+                    && ntfy_server(existing.and_then(|channel| channel.url.as_deref()))
+                        != ntfy_server(checked.url.as_deref())
+                {
+                    return Err(ApiError::bad_request(
+                        "enter the access token again to use another ntfy server, or remove it",
+                    )
+                    .with_code("secret_required"));
+                }
                 if services::secret_required(kind) && !has_secret {
                     return Err(invalid(&format!(
                         "a {} channel needs its {name}",

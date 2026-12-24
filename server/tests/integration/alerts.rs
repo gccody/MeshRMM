@@ -917,7 +917,10 @@ async fn channels_email_users_and_roles_and_test_webhooks() {
             )
             .await;
         assert_eq!(tested.body["delivered"], false);
-        assert_eq!(tested.body["error"], "the webhook answered 400 Bad Request");
+        assert_eq!(
+            tested.body["error"],
+            "the webhook couldn't be reached or didn't accept the notification; the server's log says why"
+        );
         let created = audit_events(&app, "notification_channel.create").await;
         assert_eq!(created[0].metadata["url_host"], "127.0.0.1");
         assert!(!created[0].metadata.to_string().contains("token=secret"));
