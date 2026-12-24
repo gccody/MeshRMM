@@ -416,9 +416,10 @@ async fn check(
 ) -> Result<(), ScimError> {
     let mut clash = select();
     // Filters match display names without case, so names must differ by
-    // more than case for a lookup to find one group.
-    let mut same = Expr::expr(Func::lower(Expr::col(ScimGroups::DisplayName)))
-        .eq(input.display_name.to_lowercase());
+    // more than case for a lookup to find one group. Both are compared as the
+    // server lowercases them: SQLite's `lower` changes only ASCII letters.
+    let name = name_key(&input.display_name);
+    let mut same = Expr::col(ScimGroups::DisplayNameKey).eq(name.as_str());
     if let Some(external_id) = &input.external_id {
         same = same.or(Expr::col(ScimGroups::ExternalId).eq(external_id.as_str()));
     }
@@ -428,7 +429,7 @@ async fn check(
     }
     if let Some(existing) = executor.fetch_optional::<GroupRow, _>(&clash).await? {
         return Err(ScimError::uniqueness(
-            if existing.display_name.to_lowercase() == input.display_name.to_lowercase() {
+            if name_key(&existing.display_name) == name {
                 "a group with this displayName already exists"
             } else {
                 "a group with this externalId already exists"
