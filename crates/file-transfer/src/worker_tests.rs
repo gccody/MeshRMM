@@ -103,9 +103,9 @@ fn receive(
     }
 }
 
-/// The one file under `folder`'s `.partial-*` staging folders named `name`.
+/// The one file named `name` in a transfer `folder` is receiving.
 fn staged(folder: &Path, name: &str) -> PathBuf {
-    let mut found = fs::read_dir(folder.join(TRANSFER_FOLDER))
+    let mut found = fs::read_dir(folder.join(TRANSFER_FOLDER).join(PARTIAL_FOLDER))
         .unwrap()
         .flatten()
         .map(|entry| entry.path().join(name))
@@ -617,7 +617,7 @@ fn repeated_clipboard_copies_keep_only_the_newest_batches() {
         let batches = cache_folders(&cache.0, "transfer-");
         assert_eq!(batches.len(), 2, "{role:?}: {batches:?}");
         assert!(!batches.contains(first.as_ref().unwrap()));
-        assert!(cache_folders(&cache.0, ".partial-").is_empty());
+        assert!(cache_folders(&cache.0, PARTIAL_FOLDER).is_empty());
     }
 }
 
@@ -665,7 +665,7 @@ fn clipboard_copies_past_the_count_budget_are_refused_when_they_begin() {
     assert_eq!(clipboard.files(), on_clipboard);
     assert_eq!(clipboard.set.load(Ordering::SeqCst), 2);
     assert_eq!(cache_folders(&cache.0, "transfer-").len(), 2);
-    assert!(cache_folders(&cache.0, ".partial-").is_empty());
+    assert!(cache_folders(&cache.0, PARTIAL_FOLDER).is_empty());
 }
 
 /// A copy that would take the viewer past its byte budget, or below its
@@ -730,7 +730,7 @@ fn clipboard_copies_past_the_byte_budget_or_free_space_are_refused_at_their_tota
         );
         assert_eq!(clipboard.set.load(Ordering::SeqCst), accepted);
         assert_eq!(cache_folders(&cache.0, "transfer-").len(), accepted);
-        assert!(cache_folders(&cache.0, ".partial-").is_empty());
+        assert!(cache_folders(&cache.0, PARTIAL_FOLDER).is_empty());
     }
 }
 

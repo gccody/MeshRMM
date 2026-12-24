@@ -1,15 +1,14 @@
 use sha2::{Digest, Sha256};
-#[cfg(any(windows, target_os = "macos"))]
-use std::path::Path;
 use std::{
     fs::{self, File},
     io,
+    path::Path,
 };
 
 use super::receive::move_unique;
 use super::rename::{macos_errno, macos_exclusive_rename_error};
 use super::send::send_file;
-use super::sweep::{sweep_batches, sweep_partials};
+use super::sweep::{sweep_batches, sweep_cache, sweep_partials};
 use super::*;
 
 pub(super) struct Sandbox(pub(super) PathBuf);
@@ -386,14 +385,15 @@ fn macos_volumes_without_an_exclusive_rename_take_the_fallback() {
 fn sweeps_only_stale_partials_and_unused_cache_batches() {
     let sandbox = Sandbox::new();
     let base = &sandbox.0;
+    // A folder the user received may have any name, `.partial-` included.
     for name in [
-        ".partial-1",
+        ".partial/1",
+        ".partial-2024",
         "transfer-1",
         "transfer-2",
-        "kept.txt",
         "other",
     ] {
-        fs::create_dir(base.join(name)).unwrap();
+        fs::create_dir_all(base.join(name)).unwrap();
         fs::write(base.join(name).join("file"), "x").unwrap();
     }
     let now = SystemTime::now();
@@ -408,10 +408,86 @@ fn sweeps_only_stale_partials_and_unused_cache_batches() {
     let clipboard = [base.join("transfer-2").join("file")];
     sweep_partials(base, now + STALE_PARTIAL_AGE);
     sweep_batches(base, &clipboard, now + CACHE_BATCH_AGE);
-    assert!(!base.join(".partial-1").exists());
+    assert!(!base.join(".partial").exists());
     assert!(!base.join("transfer-1").exists());
     assert!(base.join("transfer-2").exists(), "still on the clipboard");
-    assert!(base.join("kept.txt").exists() && base.join("other").exists());
+    assert!(
+        base.join(".partial-2024/file").exists(),
+        "received, not partial"
+    );
+    assert!(base.join("other").exists());
+}
+/// Another app holding the clipboard open is not an empty clipboard: the old
+/// batch may be the one on it.
+#[test]
+fn an_unreadable_clipboard_keeps_every_batch() {
+    let sandbox = Sandbox::new();
+    let base = &sandbox.0;
+    let file = base.join("transfer-1").join("file");
+    fs::create_dir(base.join("transfer-1")).unwrap();
+    fs::write(&file, "x").unwrap();
+    let old = SystemTime::now() - 2 * CACHE_BATCH_AGE;
+    let age = |path: &Path| {
+        #[cfg(windows)]
+        let options = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_BACKUP_SEMANTICS, which opens folders.
+            let mut options = File::options();
+            options.write(true).custom_flags(0x0200_0000);
+            options
+        };
+        #[cfg(not(windows))]
+        let options = {
+            let mut options = File::options();
+            options.read(true);
+            options
+        };
+        options.open(path).unwrap().set_modified(old).unwrap();
+    };
+    age(&file);
+    age(&base.join("transfer-1"));
+    sweep_cache(base, None);
+    assert!(file.exists());
+    sweep_cache(base, Some(std::slice::from_ref(&file)));
+    assert!(file.exists());
+    sweep_cache(base, Some(&[]));
+    assert!(!file.exists());
+}
+/// Received files are never put where unfinished transfers are kept, which
+/// the sweep empties.
+#[test]
+fn a_received_folder_never_takes_the_partial_folders_name() {
+    for name in [".partial", ".PARTIAL"] {
+        let source = Sandbox::new();
+        let target = Sandbox::new();
+        let folder = source.0.join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("file.txt"), "kept").unwrap();
+        let mut receiver = Incoming::new(
+            4,
+            FileDestination::Documents,
+            target.0.clone(),
+            Placement::Documents,
+        )
+        .unwrap();
+        let mut saved = Vec::new();
+        send_paths(4, vec![folder], FileDestination::Documents, |message| {
+            match message {
+                FileMessage::Begin { .. } => {}
+                FileMessage::Finish { .. } => saved = receiver.finish()?,
+                message => receiver.accept(message)?,
+            }
+            Ok(())
+        })
+        .unwrap();
+        drop(receiver);
+        let base = target.0.join(TRANSFER_FOLDER);
+        sweep_partials(&base, SystemTime::now() + STALE_PARTIAL_AGE);
+        assert_eq!(
+            fs::read_to_string(saved[0].join("file.txt")).unwrap(),
+            "kept"
+        );
+    }
 }
 #[test]
 fn copied_drop_batch_is_removed() {

@@ -518,9 +518,11 @@ impl Worker {
         {
             self.last_cache_sweep = Instant::now();
             // Off this thread, which acknowledges the peer's transfers.
-            let mut keep = (self.desktop.clipboard_files)().unwrap_or_default();
-            keep.extend(self.copying.lock().unwrap().iter().cloned());
-            std::thread::spawn(move || sweep_cache(&base, &keep));
+            let keep = (self.desktop.clipboard_files)().ok().map(|mut keep| {
+                keep.extend(self.copying.lock().unwrap().iter().cloned());
+                keep
+            });
+            std::thread::spawn(move || sweep_cache(&base, keep.as_deref()));
         }
         tracing::info!(id = packet_id, "file transfer received and verified");
         self.set_status("Transfer complete");

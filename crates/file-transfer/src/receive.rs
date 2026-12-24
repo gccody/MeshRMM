@@ -8,8 +8,8 @@ use std::{
 };
 
 use crate::{
-    FREE_SPACE_RESERVE_BYTES, TRANSFER_FOLDER, check_limit, mebibytes, native, rename_no_replace,
-    valid_path,
+    FREE_SPACE_RESERVE_BYTES, PARTIAL_FOLDER, TRANSFER_FOLDER, check_limit, mebibytes, native,
+    rename_no_replace, valid_path,
 };
 
 /// Tags a received file or folder the way browsers tag downloads (the
@@ -46,6 +46,16 @@ pub(super) fn move_unique(
     bail!("could not find a free name for {name:?}")
 }
 
+/// Moves `from`, received as `name`, into the transfer folder `base` under a
+/// free name, which is never the folder unfinished transfers are kept in.
+fn publish(from: &Path, base: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    let fallback = || format!("{}-{name}", crate::id());
+    if name.eq_ignore_ascii_case(PARTIAL_FOLDER) {
+        return move_unique(from, base, &fallback(), fallback);
+    }
+    move_unique(from, base, name, fallback)
+}
+
 /// The transfer folder under `storage` (Documents or the cache), created if needed.
 fn transfer_folder(storage: &Path) -> anyhow::Result<PathBuf> {
     let base = storage.join(TRANSFER_FOLDER);
@@ -75,7 +85,7 @@ pub(super) fn move_to_documents(
             .file_name()
             .and_then(|name| name.to_str())
             .context("received file has no name")?;
-        match move_unique(path, &base, name, || format!("{}-{name}", crate::id())) {
+        match publish(path, &base, name) {
             Ok(_) => {}
             Err(error)
                 if error
@@ -109,10 +119,10 @@ fn create_file(path: &Path) -> io::Result<Box<dyn Write + Send>> {
     Ok(Box::new(file))
 }
 
-/// A transfer being received into a `.partial-*` folder beside its
-/// destination. Each file is written once as its chunks arrive and hashed as
+/// A transfer being received into a folder of its own in [`PARTIAL_FOLDER`],
+/// beside its destination. Each file is written once as its chunks arrive and hashed as
 /// it is written; when every file matched its checksum, the files are moved
-/// into place by renaming them within the same folder, never copied.
+/// into place by renaming them on the same volume, never copied.
 ///
 /// Files are handed to the operating system, not flushed to the disk: a
 /// session transfer is an interactive copy, like a file manager's, and the
@@ -145,8 +155,13 @@ impl Incoming {
         placement: Placement,
     ) -> anyhow::Result<Self> {
         let base = transfer_folder(&storage)?;
-        let stage = base.join(format!(".partial-{}-{}", id, crate::id()));
-        fs::create_dir(&stage)?;
+        let partial = base.join(PARTIAL_FOLDER);
+        ensure!(
+            !fs::symlink_metadata(&partial).is_ok_and(|found| found.file_type().is_symlink()),
+            "transfer directory cannot be a link"
+        );
+        let stage = partial.join(format!("{}-{}", id, crate::id()));
+        fs::create_dir_all(&stage)?;
         Ok(Self {
             id,
             destination,
@@ -271,11 +286,7 @@ impl Incoming {
         }
         self.roots
             .iter()
-            .map(|root| {
-                move_unique(&self.stage.join(root), &self.base, root, || {
-                    format!("{}-{root}", crate::id())
-                })
-            })
+            .map(|root| publish(&self.stage.join(root), &self.base, root))
             .collect()
     }
 }
@@ -283,5 +294,7 @@ impl Drop for Incoming {
     fn drop(&mut self) {
         self.file = None;
         let _ = fs::remove_dir_all(&self.stage);
+        // Fails while another transfer is being received.
+        let _ = fs::remove_dir(self.base.join(PARTIAL_FOLDER));
     }
 }
