@@ -3,7 +3,7 @@
 # shows the command that runs it:
 #
 #   { echo AUTHORIZATION=<authorization>
-#     curl -fsSL https://rmm.example.com/install-agent-macos.sh; } |
+#     curl -fsSL https://rmm.example.com/install-agent-macos.sh || echo exit 1; } |
 #     sudo /bin/sh -s -- https://rmm.example.com
 #
 # It downloads the server's Agent, which the server signs with the company's

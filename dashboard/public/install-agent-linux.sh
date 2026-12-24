@@ -3,7 +3,7 @@
 # website's "Add a device" dialog shows the command that runs it:
 #
 #   { echo AUTHORIZATION=<authorization>
-#     curl -fsSL https://rmm.example.com/install-agent-linux.sh; } |
+#     curl -fsSL https://rmm.example.com/install-agent-linux.sh || echo exit 1; } |
 #     sudo sh -s -- https://rmm.example.com
 #
 # It downloads the server's Agent for this computer's architecture and enrolls

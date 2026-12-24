@@ -255,7 +255,7 @@ come back blank, and KDE's own screenshot tool shows the same.
 The website's **Add device** dialog creates a one-time command for Linux:
 
 ```sh
-{ echo AUTHORIZATION=<authorization>; curl -fsSL https://rmm.example.com/install-agent-linux.sh; } | sudo sh -s -- https://rmm.example.com
+{ echo AUTHORIZATION=<authorization>; curl -fsSL https://rmm.example.com/install-agent-linux.sh || echo exit 1; } | sudo sh -s -- https://rmm.example.com
 ```
 
 The authorization goes in front of the script rather than after it, because
@@ -286,7 +286,7 @@ carrying the token instead of a one-time authorization, and runs as root
 without `sudo`, for configuration management or a script run as root:
 
 ```sh
-{ echo AUTHORIZATION=<authorization>; curl -fsSL https://rmm.example.com/install-agent-linux.sh; } | sh -s -- https://rmm.example.com
+{ echo AUTHORIZATION=<authorization>; curl -fsSL https://rmm.example.com/install-agent-linux.sh || echo exit 1; } | sh -s -- https://rmm.example.com
 ```
 
 Every computer that runs it joins the token's company until the token
