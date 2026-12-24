@@ -31,7 +31,9 @@ policy says:
   `wheel`), and whether to **enable it** if it's disabled. Off, a disabled
   account gets its new password and stays disabled: Windows ships its
   built-in Administrator disabled, and a password kept ready for when
-  someone enables it is still worth having.
+  someone enables it is still worth having. On Windows, a policy that
+  creates the account also adds an existing one to Administrators if it
+  isn't in it, so an account whose creation was cut short is completed.
 - the **password**: 14 to 64 characters (20 by default) of letters, digits
   and symbols, letters and digits, or letters and digits that are easy to
   read aloud (without `I l 1 O o 0`). Every password has at least one of

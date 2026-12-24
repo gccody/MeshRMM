@@ -6,7 +6,9 @@
 //! - A missing named account is made with `NetUserAdd` (its password never
 //!   expires, since MeshRMM rotates it) and joins the Administrators group,
 //!   found by its well-known SID (S-1-5-32-544), never by its name, which
-//!   Windows translates.
+//!   Windows translates. When the request creates accounts, an existing one
+//!   joins it too: an earlier request may have made the account and failed,
+//!   or been cut off, before it joined.
 //! - The password is set with `NetUserSetInfo` level 1003, an
 //!   administrator's reset.
 //! - A disabled account is enabled only when the request says so.
@@ -49,7 +51,14 @@ pub(super) fn set(request: &LocalAdminPasswordRequest) -> Result<String, String>
     let wide_name = wide(&name);
     let mut password = Zeroizing::new(wide(&request.password));
     let flags = match flags(&wide_name)? {
-        Some(flags) => flags,
+        Some(flags) => {
+            // Before the password changes, so a failure leaves the account
+            // with the password the server knows.
+            if request.create {
+                add_to_administrators(&wide_name)?;
+            }
+            flags
+        }
         None if request.create => {
             create(&wide_name, &mut password)?;
             add_to_administrators(&wide_name)?;
@@ -254,7 +263,7 @@ fn add_to_administrators(name: &[u16]) -> Result<(), String> {
             &mut kind,
         )
     }
-    .map_err(|error| format!("could not find the new account's SID: {error}"))?;
+    .map_err(|error| format!("could not find the account's SID: {error}"))?;
     let member = LOCALGROUP_MEMBERS_INFO_0 {
         lgrmi0_sid: PSID(sid.as_mut_ptr().cast()),
     };
@@ -270,7 +279,7 @@ fn add_to_administrators(name: &[u16]) -> Result<(), String> {
     };
     if status != NERR_Success && status != ERROR_MEMBER_IN_ALIAS.0 {
         return Err(format!(
-            "the account was created, but couldn't join the Administrators group: {}",
+            "the account exists, but couldn't join the Administrators group: {}",
             net_error("NetLocalGroupAddMembers", status)
         ));
     }
@@ -392,6 +401,9 @@ mod tests {
             )
         };
         assert_eq!(status, NERR_Success);
+        if buffer.is_null() {
+            return Vec::new();
+        }
         // SAFETY: NetUserGetLocalGroups wrote `read` entries of level 0.
         let groups = unsafe {
             std::slice::from_raw_parts(buffer as *const LOCALGROUP_USERS_INFO_0, read as usize)
@@ -455,5 +467,35 @@ mod tests {
         // SAFETY: as above.
         let status = unsafe { NetUserDel(PCWSTR::null(), PCWSTR(wide(name).as_ptr())) };
         assert_eq!(status, NERR_Success);
+    }
+
+    /// An account whose first request ended between making it and adding it
+    /// to the group becomes an administrator with the next one.
+    #[test]
+    #[ignore = "creates and deletes a local account; needs an administrator"]
+    fn live_an_account_left_without_its_group_joins_it_later() {
+        use windows::Win32::NetworkManagement::NetManagement::NetUserDel;
+        let name = "meshrmm-laps-half";
+        // SAFETY: the name is NUL-terminated.
+        let delete = || unsafe { NetUserDel(PCWSTR::null(), PCWSTR(wide(name).as_ptr())) };
+        delete();
+        create(&wide(name), &mut wide("Abcdefgh1234!#xyz")).unwrap();
+        let administrators = String::from_utf16_lossy(&administrators_group().unwrap());
+        let administrators = administrators.trim_end_matches('\0').to_owned();
+        assert!(!groups_of(name).contains(&administrators));
+        let mut request = LocalAdminPasswordRequest {
+            rotation_id: "r".into(),
+            account: LocalAdminAccount::Named { name: name.into() },
+            password: "Zyxwvuts9876!#abc".into(),
+            create: false,
+            enable: false,
+        };
+        // A policy that creates no account changes no account's groups.
+        let kept = set(&request).map(|_| groups_of(name));
+        request.create = true;
+        let joined = set(&request).map(|_| groups_of(name));
+        assert_eq!(delete(), NERR_Success);
+        assert!(!kept.unwrap().contains(&administrators));
+        assert!(joined.unwrap().contains(&administrators));
     }
 }
