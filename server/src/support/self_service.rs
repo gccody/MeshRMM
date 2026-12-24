@@ -83,6 +83,19 @@ pub struct Item {
     pub updated_at: i64,
 }
 
+impl Item {
+    /// Whether this is `previous` turned off, and otherwise the same.
+    pub fn same_but_off(&self, previous: &Item) -> bool {
+        let compared = Item {
+            enabled: previous.enabled,
+            problem: previous.problem.clone(),
+            updated_at: previous.updated_at,
+            ..self.clone()
+        };
+        !self.enabled && compared == *previous
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct Row {
     id: String,
@@ -471,7 +484,7 @@ pub struct Input {
 pub struct Valid {
     name: String,
     description: String,
-    enabled: bool,
+    pub enabled: bool,
     pub action: Action,
     target: Target,
 }
@@ -530,13 +543,18 @@ impl Input {
 }
 
 impl Valid {
+    /// Whether the item could run with `access` on every device.
+    pub fn allowed(&self, access: &Access) -> bool {
+        access.everywhere(Permission::TrayManage) && access.everywhere(self.action.permission())
+    }
+
     /// Checks that whoever saves the item could run it on every device: it
     /// runs with their access.
     pub fn require(&self, actor: &crate::auth::Authorized) -> Result<(), ApiError> {
         actor.require(Permission::TrayManage)?;
         let needed = self.action.permission();
         actor.require(needed)?;
-        if !actor.access.everywhere(needed) || !actor.access.everywhere(Permission::TrayManage) {
+        if !self.allowed(&actor.access) {
             return Err(ApiError::forbidden(format!(
                 "an item runs with your access, so you need the {needed} permission in every company"
             ))

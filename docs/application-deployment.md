@@ -163,7 +163,7 @@ name.
 A device installs an application with the first way listed for its platform
 that it can use: a custom installer, or a package whose manager the device
 has. The library also shows how many devices have each application installed
-and how many have it outdated. A device's package belongs to a library
+and how many have it outdated, of the devices in reach. A device's package belongs to a library
 application when it matches one of the application's package sources.
 
 Package IDs match as their manager reads them. winget, Chocolatey and

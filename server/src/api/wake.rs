@@ -92,24 +92,24 @@ async fn in_reach(
     permission: Permission,
     mut wakes: Vec<Wake>,
 ) -> Result<Vec<Wake>, ApiError> {
-    if actor.everywhere(permission) {
-        return Ok(wakes);
+    if !actor.everywhere(permission) {
+        let mut ids = wakes
+            .iter()
+            .flat_map(|wake| {
+                std::iter::once(wake.device_id.clone())
+                    .chain(wake.relays.iter().map(|relay| relay.device_id.clone()))
+            })
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
+        let visible = reached(state, actor, permission, &ids).await?;
+        wakes.retain(|wake| visible.contains(&wake.device_id));
+        for wake in &mut wakes {
+            wake.relays
+                .retain(|relay| visible.contains(&relay.device_id));
+        }
     }
-    let mut ids = wakes
-        .iter()
-        .flat_map(|wake| {
-            std::iter::once(wake.device_id.clone())
-                .chain(wake.relays.iter().map(|relay| relay.device_id.clone()))
-        })
-        .collect::<Vec<_>>();
-    ids.sort();
-    ids.dedup();
-    let visible = reached(state, actor, permission, &ids).await?;
-    wakes.retain(|wake| visible.contains(&wake.device_id));
-    for wake in &mut wakes {
-        wake.relays
-            .retain(|relay| visible.contains(&relay.device_id));
-    }
+    wakes.iter_mut().for_each(Wake::explain_failure);
     Ok(wakes)
 }
 

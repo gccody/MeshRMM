@@ -1346,6 +1346,31 @@ async fn fleet_views_count_only_devices_in_reach() {
             .body;
         assert_eq!(on["devices"], json!([]), "{name}: {on}");
 
+        // The library's counts, too.
+        let library = admin
+            .post(
+                "/v1/applications",
+                json!({ "name": "Firefox", "sources": [{ "source": "winget", "package_id": "Mozilla.Firefox" }] }),
+            )
+            .await;
+        assert_eq!(
+            library.status,
+            StatusCode::CREATED,
+            "{name}: {:?}",
+            library.body
+        );
+        assert_eq!(library.body["installed"], 2, "{name}");
+        let id = library.body["id"].as_str().unwrap();
+        let one = tech.get(&format!("/v1/applications/{id}")).await.body;
+        let all = tech.get("/v1/applications").await.body["applications"][0].clone();
+        for seen in [one, all] {
+            assert_eq!(
+                (&seen["installed"], &seen["outdated"]),
+                (&json!(1), &json!(1)),
+                "{name}"
+            );
+        }
+
         let updates = tech.get("/v1/updates/devices").await;
         assert_eq!(updates.status, StatusCode::OK, "{name}: {:?}", updates.body);
         assert_eq!(

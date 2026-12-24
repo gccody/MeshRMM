@@ -338,6 +338,35 @@ async fn devices_no_relay_can_wake_say_why() {
             Value::Null,
             "{name}: not an address"
         );
+        // Someone who may see the woken device but not the relay isn't told
+        // which computer it was.
+        let branch = admin
+            .post("/v1/companies", json!({ "name": "Branch" }))
+            .await;
+        let branch = branch.body["id"].as_str().unwrap();
+        let moved = admin
+            .put(
+                &format!("/v1/agents/{}/company", remote.device_id),
+                json!({ "company_id": branch }),
+            )
+            .await;
+        assert!(moved.status.is_success(), "{name}: {:?}", moved.body);
+        let role = admin
+            .post(
+                "/v1/roles",
+                json!({ "name": "Branch", "permissions": ["devices.view"], "all_companies": false, "company_ids": [branch] }),
+            )
+            .await;
+        let role = role.body["id"].as_str().unwrap();
+        let (mut local, _) =
+            common::add_user(&app, &mut admin, "branch@example.com", &[role]).await;
+        let seen = local
+            .get(&format!("/v1/agents/{}/wakes", remote.device_id))
+            .await;
+        let seen = &seen.body["wakes"][0];
+        assert_eq!(seen["id"], failed.body["id"], "{name}");
+        assert_eq!(seen["detail"], "No relay could send the packets.", "{name}");
+        assert_eq!(seen["relays"], json!([]), "{name}");
 
         // Only users who may wake devices can.
         let (mut viewer, _) =
