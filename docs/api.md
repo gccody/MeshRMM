@@ -128,7 +128,14 @@ without a limit can users make tokens that never expire.
 A user revokes their own tokens on their account page, and a token can
 always revoke itself (`DELETE /v1/api-tokens/{id}`). Holders of `api_tokens.manage`
 see every user's tokens under **Authentication → API tokens** and revoke any
-of them. A revoked token stops working at once. Expired tokens stay listed
+of them. A revoked token stops working at once. A remote session started with
+a token is held to what the token may do, and ends when the token is revoked.
+
+A completed password reset revokes all of the user's tokens, as whoever asked
+for it may have lost the account to someone else. So does single sign-on or
+SCIM [taking the account
+over](users-and-roles.md#when-the-identity-provider-takes-over-an-account).
+Changing your own password on the account page keeps them. Expired tokens stay listed
 for 30 days so their users see why a script stopped, then disappear.
 
 The list shows when each token was made and last used, from which address,

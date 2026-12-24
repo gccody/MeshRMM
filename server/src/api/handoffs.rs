@@ -100,7 +100,7 @@ pub async fn create(
         &state,
         &mut transaction,
         &remote,
-        &actor.user.id,
+        &actor,
         request.start_in_background,
         reason,
         help_request_id.as_deref(),
@@ -122,13 +122,13 @@ pub async fn create(
     Ok(Json(handoff))
 }
 
-/// Makes the token that starts a session with `remote` for a user the caller
-/// checked.
+/// Makes the token that starts a session with `remote` for `actor`, whom the
+/// caller checked. If they use an API token, the session stays within it.
 pub(super) async fn issue(
     state: &AppState,
     executor: &mut impl Executor,
     remote: &Remote,
-    user_id: &str,
+    actor: &Authorized,
     start_in_background: bool,
     reason: &str,
     help_request_id: Option<&str>,
@@ -151,16 +151,22 @@ pub(super) async fn issue(
                     RemoteHandoffs::StartInBackground,
                     RemoteHandoffs::Reason,
                     RemoteHandoffs::HelpRequestId,
+                    RemoteHandoffs::ApiTokenId,
                     RemoteHandoffs::CreatedAt,
                     RemoteHandoffs::ExpiresAt,
                 ])
                 .values_panic([
                     token_hash(&token).into(),
                     id.as_str().into(),
-                    user_id.into(),
+                    actor.user.id.as_str().into(),
                     start_in_background.into(),
                     reason.into(),
                     help_request_id.into(),
+                    actor
+                        .api_token
+                        .as_ref()
+                        .map(|token| token.id.as_str())
+                        .into(),
                     now.into(),
                     expires_at.into(),
                 ])

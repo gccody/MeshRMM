@@ -23,6 +23,7 @@ use super::require_any;
 use crate::{
     access,
     agents::{self, bearer_token, parse_id},
+    api_tokens,
     audit::{self, Actor, Target},
     auth::Authorized,
     credentials::{self, Credential},
@@ -65,6 +66,7 @@ struct HandoffRow {
     start_in_background: bool,
     reason: String,
     help_request_id: Option<String>,
+    api_token_id: Option<String>,
 }
 
 /// `POST /v1/remote/handoffs/redeem`: the viewer trades the website's
@@ -87,6 +89,7 @@ pub async fn redeem(
                     RemoteHandoffs::StartInBackground,
                     RemoteHandoffs::Reason,
                     RemoteHandoffs::HelpRequestId,
+                    RemoteHandoffs::ApiTokenId,
                 ])
                 .from(RemoteHandoffs::Table)
                 .and_where(Expr::col(RemoteHandoffs::TokenHash).eq(hash.as_str()))
@@ -129,7 +132,10 @@ pub async fn redeem(
         })?;
     // The website checked when it made the handoff; roles may have changed
     // since.
-    let access = user_access(&mut database, &user.id).await?;
+    let mut access = user_access(&mut database, &user.id).await?;
+    if let Some(id) = &handoff.api_token_id {
+        access = api_tokens::access(&state, id, &access).await?;
+    }
     let for_help = handoff.help_request_id.is_some();
     let required = remote.required_permissions(handoff.start_in_background, for_help);
     if let Some(missing) = required
@@ -163,6 +169,7 @@ pub async fn redeem(
                 start_in_background: handoff.start_in_background,
                 reason: &handoff.reason,
                 help_request_id: handoff.help_request_id.as_deref(),
+                api_token_id: handoff.api_token_id.as_deref(),
                 actor: Actor::user(&user.id, &user.email, Some(ip)),
             },
         )

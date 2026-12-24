@@ -521,6 +521,7 @@ pub enum RemoteHandoffs {
     StartInBackground,
     Reason,
     HelpRequestId,
+    ApiTokenId,
     CreatedAt,
     ExpiresAt,
     UsedAt,

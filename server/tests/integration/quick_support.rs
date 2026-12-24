@@ -878,6 +878,73 @@ async fn a_session_nobody_views_does_not_keep_a_guest() {
     }
 }
 
+/// A session a limited API token asked for does no more than the token may,
+/// and ends with it.
+#[tokio::test]
+async fn an_api_tokens_session_stays_within_the_token() {
+    for app in apps().await {
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        turn_on(&mut admin).await;
+        let mut guest = guest(&app, &server, &mut admin).await;
+        let token = common::new_token(
+            &mut admin,
+            json!({ "name": "Help desk", "expires_in_days": 7, "permissions": ["sessions.quick_support"] }),
+        )
+        .await;
+        let secret = token.body["secret"].as_str().unwrap();
+        let handoff = bearer(
+            &app,
+            Method::POST,
+            &format!("/v1/quick-support/{}/handoff", guest.id),
+            secret,
+            "198.51.100.1",
+            Some(json!({ "reason": "Printer" })),
+        )
+        .await;
+        assert_eq!(handoff.status, 200, "{}: {:?}", app.name, handoff.body);
+        let viewer = bearer(
+            &app,
+            Method::POST,
+            "/v1/remote/handoffs/redeem",
+            handoff.body["handoff_token"].as_str().unwrap(),
+            "198.51.100.1",
+            None,
+        )
+        .await;
+        assert_eq!(viewer.status, 200, "{}: {:?}", app.name, viewer.body);
+        let command = receive_json(&mut guest.socket).await;
+        for grant in [&viewer.body["grant"], &command["request"]["grant"]] {
+            let grant = grant.as_object().unwrap();
+            assert!(!grant.is_empty());
+            assert!(
+                grant.values().all(|allowed| *allowed == false),
+                "{}: {grant:?}",
+                app.name
+            );
+        }
+
+        let revoked = admin
+            .delete(&format!(
+                "/v1/api-tokens/{}",
+                token.body["id"].as_str().unwrap()
+            ))
+            .await;
+        assert_eq!(revoked.status, 204);
+        assert_eq!(
+            receive_json(&mut guest.socket).await["type"],
+            "end_session",
+            "{}",
+            app.name
+        );
+
+        // The technician's own session does what their roles let it.
+        let (viewer, _) = start(&app, &mut admin, &mut guest).await;
+        assert_eq!(viewer["grant"]["control"], true, "{}", app.name);
+        app.finish().await;
+    }
+}
+
 /// A frame is refused by the size it says it has, before any of it is
 /// buffered.
 #[tokio::test]

@@ -13,6 +13,7 @@ use sea_query::{Expr, ExprTrait, Order, Query};
 use serde::Serialize;
 
 use crate::{
+    access::Access,
     audit::TokenRef,
     auth::{Authorized, limits::ip_key},
     db::{
@@ -83,6 +84,15 @@ pub struct TokenUser {
 impl Token {
     pub fn expired(&self, now: i64) -> bool {
         self.expires_at.is_some_and(|expires_at| now >= expires_at)
+    }
+
+    /// What the token may do, given what its user may: the token reaches the
+    /// companies its user's roles do.
+    fn limit(&self, user: &Access) -> Access {
+        match &self.permissions {
+            Some(scope) => user.limited_to(scope),
+            None => user.clone(),
+        }
     }
 
     pub fn reference(&self) -> TokenRef {
@@ -293,11 +303,7 @@ pub async fn authenticate(
             )
             .await?;
     }
-    // The token reaches the companies its user's roles do.
-    let access = match &token.permissions {
-        Some(scope) => account.access.limited_to(scope),
-        None => account.access.clone(),
-    };
+    let access = token.limit(&account.access);
     // A scoped token isn't the Administrator role, which also stands for
     // permissions no list names.
     let administrator =
@@ -310,6 +316,20 @@ pub async fn authenticate(
         ip,
         token.reference(),
     ))
+}
+
+/// What the token `id` lets something it started do now, given what its user
+/// may do: nothing once it is revoked or expired, or tokens are turned off.
+pub async fn access(state: &AppState, id: &str, user: &Access) -> db::Result<Access> {
+    let mut database = &state.database;
+    if !state.settings.get(database).await?.api_tokens_enabled {
+        return Ok(Access::default());
+    }
+    Ok(by_id(&mut database, id)
+        .await?
+        .filter(|token| !token.expired(now_ms()))
+        .map(|token| token.limit(user))
+        .unwrap_or_default())
 }
 
 /// What a token may be limited to: the permissions its user holds now.
