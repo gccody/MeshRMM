@@ -1,6 +1,7 @@
 import { ArrowDownToLine, ArrowUpFromLine, CircleAlert, CircleCheck, Copy, LoaderCircle, Pause, RotateCw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuthorizedFetch } from "../../lib/http";
+import { useLeaveWarning } from "../../lib/use-leave-warning";
 import { sha256OfBlob } from "../../lib/sha256";
 import type { DevicePlatform } from "../agents/types";
 import { formatBytes } from "../metrics/model";
@@ -207,14 +208,9 @@ export function useTransfers({ authorizedFetch, deviceId, platform, connected, o
     );
   }, []);
 
-  // Leaving the page stops uploads, so the browser asks first.
+  // Leaving the page stops uploads, so it asks first.
   const busy = items.some((item) => item.kind === "upload" && ["queued", "waiting", "uploading", "verifying", "finishing"].includes(item.state));
-  useEffect(() => {
-    if (!busy) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [busy]);
+  useLeaveWarning(busy, "Leave this page? The files that haven’t finished uploading won’t be uploaded.");
 
   return { items, enqueue, addDownload, cancel, resume, replace, skip: cancel, clearFinished };
 }

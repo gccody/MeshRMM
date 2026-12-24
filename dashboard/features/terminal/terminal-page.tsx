@@ -2,6 +2,7 @@ import { ArrowLeft, ClipboardCopy, ClipboardPaste, LoaderCircle, MonitorOff, Plu
 import { type FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { AuthenticationRequired, expectJson, jsonBody } from "../../lib/http";
+import { useLeaveWarning } from "../../lib/use-leave-warning";
 import { usePopover } from "../../lib/use-popover";
 import type { Agent } from "../agents/types";
 import { HeaderActions } from "../workspace/header-actions";
@@ -76,13 +77,8 @@ export function TerminalPage() {
   }, [platform]);
   const choice = shells ? initialChoice(shells, accounts, picked ?? remembered) : null;
 
-  // Leaving the page ends its shells, so the browser asks first.
-  useEffect(() => {
-    if (!live) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [live]);
+  // Leaving the page ends its shells, so it asks first.
+  useLeaveWarning(live, "Leave this page? Its open terminals will close, and what runs in them ends.");
 
   const open = (picked: TerminalChoice) => {
     if (!agent) return;

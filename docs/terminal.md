@@ -69,9 +69,10 @@ sign-out doesn't end a terminal in use.
 A terminal lasts as long as its browser socket. It ends, and the Agent stops
 the shell and everything it started, when:
 
-- the user closes its tab, the page, or the browser, or the browser loses its
-  connection or sends nothing, not even an answer to a ping, for 75 seconds
-  (a laptop closed or a network gone without the connection closing);
+- the user closes its tab, leaves the page (which asks first) or closes the
+  browser, or the browser loses its connection or sends nothing, not even an
+  answer to a ping, for 75 seconds (a laptop closed or a network gone without
+  the connection closing);
 - the shell exits;
 - nobody has typed in it for the company's idle time: **Settings →
   Terminals → Close idle terminals after** (5 minutes to 8 hours, 30 minutes

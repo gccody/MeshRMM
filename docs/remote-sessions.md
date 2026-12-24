@@ -226,7 +226,7 @@ enforces **Disconnect when idle**. If the device is busy with another
 session, the page says so and offers **Close that session and connect**;
 closing another technician's session needs `sessions.close_any`.
 **Disconnect** asks first unless **Ask before disconnecting** is off.
-Leaving or reloading the page ends the session, and the browser asks first.
+Leaving or reloading the page ends the session, and it asks first.
 
 Where a browser differs from the installed viewer:
 
