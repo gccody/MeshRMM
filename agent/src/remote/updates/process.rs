@@ -42,17 +42,11 @@ impl Output {
     }
 }
 
-/// The first of `names` in the usual system folders.
+/// The first of `names` in the system's own folders, never `/usr/local`,
+/// which on some distributions more than root may write to.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn find(names: &[&str]) -> Option<PathBuf> {
-    const FOLDERS: [&str; 6] = [
-        "/usr/sbin",
-        "/usr/bin",
-        "/sbin",
-        "/bin",
-        "/usr/local/sbin",
-        "/usr/local/bin",
-    ];
+    const FOLDERS: [&str; 4] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
     names.iter().find_map(|name| {
         FOLDERS
             .iter()

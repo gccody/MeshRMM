@@ -19,13 +19,9 @@ use crate::remote::process::{self, Ran};
 mod inventory;
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(APPLICATION_SCAN_TIMEOUT_SECONDS);
-const FOLDERS: [&str; 5] = [
-    "/usr/bin",
-    "/usr/sbin",
-    "/bin",
-    "/usr/local/bin",
-    "/snap/bin",
-];
+/// The system's own, never `/usr/local`, which on some distributions more
+/// than root may write to.
+const FOLDERS: [&str; 4] = ["/usr/bin", "/usr/sbin", "/bin", "/snap/bin"];
 
 fn find(name: &str) -> Option<PathBuf> {
     FOLDERS

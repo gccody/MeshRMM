@@ -16,6 +16,7 @@
 //!   runs without a password); on an Intel Mac the T2's
 //!   `AppleSecureBootPolicy` NVRAM variable, and off without a T2.
 use std::collections::BTreeSet;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -41,8 +42,11 @@ const XPROTECT_BUNDLES: &[&str] = &[
 /// XProtect Remediator, which scans for and removes known malware on a
 /// schedule.
 const XPROTECT_REMEDIATOR: &str = "/Library/Apple/System/Library/CoreServices/XProtect.app";
-/// Microsoft Defender for Endpoint's command line tool.
+/// The link to Microsoft Defender for Endpoint's command line tool, which is
+/// inside its app.
 const MDATP: &str = "/usr/local/bin/mdatp";
+/// The `admin` group, whose members may become root anyway.
+const ADMIN_GROUP: u32 = 80;
 const DEFENDER: &str = "Microsoft Defender for Endpoint";
 /// The T2's Secure Boot policy on an Intel Mac.
 const T2_POLICY: &str = "94b73556-2197-4702-82a8-3e1337dafbfb:AppleSecureBootPolicy";
@@ -133,8 +137,11 @@ fn modified(path: &Path) -> Option<i64> {
 /// Microsoft Defender's real-time protection and definitions, from its own
 /// tool, which any user may ask. A field it doesn't answer stays unknown.
 fn defender(product: &mut AntivirusProduct) {
+    let Some(tool) = defender_tool() else {
+        return;
+    };
     let field = |name: &str| {
-        command::run(MDATP, &["health", "--field", name], TOOL_TIMEOUT)
+        command::run(&tool, &["health", "--field", name], TOOL_TIMEOUT)
             .ok()
             .filter(|finished| finished.code == Some(0))
             .map(|finished| finished.stdout)
@@ -145,6 +152,38 @@ fn defender(product: &mut AntivirusProduct) {
     product.definitions_version = field("definitions_version")
         .as_deref()
         .and_then(parse_mdatp_text);
+}
+
+/// The tool Defender's link names, if it is in Defender's app and only an
+/// administrator could have put it there. The link's own folder says
+/// nothing: Homebrew gives `/usr/local/bin` to a user on Intel Macs.
+fn defender_tool() -> Option<String> {
+    let tool = std::fs::canonicalize(MDATP).ok()?;
+    let app = tool.strip_prefix("/Applications").ok()?.iter().next()?;
+    if !app.to_str()?.starts_with("Microsoft Defender") {
+        return None;
+    }
+    if !administrators_alone_change(&tool) {
+        tracing::warn!(
+            tool = %tool.display(),
+            "not asking Microsoft Defender, since a user could have changed its tool"
+        );
+        return None;
+    }
+    tool.into_os_string().into_string().ok()
+}
+
+/// Whether root owns `path` and every folder above it, and only root and
+/// administrators may write to them. `path` has no links in it.
+fn administrators_alone_change(path: &Path) -> bool {
+    path.ancestors().all(|part| {
+        std::fs::symlink_metadata(part).is_ok_and(|metadata| {
+            let mode = metadata.mode();
+            metadata.uid() == 0
+                && mode & 0o002 == 0
+                && (mode & 0o020 == 0 || [0, ADMIN_GROUP].contains(&metadata.gid()))
+        })
+    })
 }
 
 /// The startup security policy.
@@ -248,6 +287,23 @@ fn administrators() -> anyhow::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_a_user_could_change_is_not_trusted() {
+        assert!(administrators_alone_change(Path::new("/bin/ls")));
+        assert!(administrators_alone_change(Path::new(
+            "/System/Applications"
+        )));
+        // Anyone may write to this folder.
+        assert!(!administrators_alone_change(Path::new("/private/tmp")));
+        // The test's own program, in a folder a user made.
+        let own = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!administrators_alone_change(&own));
+        }
+        assert!(!administrators_alone_change(Path::new("/no/such/file")));
+    }
 
     #[test]
     fn the_tools_output_is_read() {
