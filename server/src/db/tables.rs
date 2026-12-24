@@ -847,6 +847,15 @@ pub enum AutomationPolicyChannels {
     ChannelId,
 }
 
+/// The enrollment policies a new device has yet to run.
+#[derive(Iden, Clone, Copy)]
+pub enum AutomationEnrollments {
+    Table,
+    DeviceId,
+    PolicyId,
+    EnrolledAt,
+}
+
 #[derive(Iden)]
 pub enum DeviceUpdateStatus {
     Table,

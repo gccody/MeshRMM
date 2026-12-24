@@ -347,9 +347,9 @@ pub async fn redeem(
     state.auth.token_attempts.refund(&ip_key(ip));
     tracing::info!(device_id = claim.device_id, recovered, "Agent enrolled");
     state.presence.refresh(&claim.device_id).await;
-    if !recovered {
-        crate::automation::device_enrolled(&state, &claim.device_id).await;
-    }
+    // Also for a computer that asks again because the server stopped before
+    // it got here.
+    crate::automation::device_enrolled(&state, &claim.device_id).await;
     Ok(Json(AgentConfig {
         server: state.config.public_origin(),
         device_id: claim.device_id,
@@ -453,6 +453,7 @@ async fn enroll_device(
                         .to_owned(),
                 )
                 .await?;
+            crate::automation::policies::device_enrolling(executor, &claim.device_id, now).await?;
             false
         }
         // The credential was rotated or the device deleted since, so the

@@ -1428,6 +1428,18 @@ CREATE TABLE automation_policy_channels (
   PRIMARY KEY (policy_id, channel_id)
 );
 
+-- The enrollment policies a new device has yet to run, written with the
+-- device. Each is removed in the transaction that starts the policy's job on
+-- it, so each runs once whenever the server stops.
+CREATE TABLE automation_enrollments (
+  device_id TEXT NOT NULL REFERENCES agents (id) ON DELETE CASCADE,
+  policy_id TEXT NOT NULL REFERENCES automation_policies (id) ON DELETE CASCADE,
+  enrolled_at BIGINT NOT NULL,
+  PRIMARY KEY (device_id, policy_id)
+);
+
+CREATE INDEX idx_automation_enrollments_policy ON automation_enrollments (policy_id);
+
 -- Each device's latest update scan. See docs/patch-management.md.
 CREATE TABLE device_update_status (
   device_id TEXT NOT NULL PRIMARY KEY,

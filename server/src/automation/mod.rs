@@ -10,8 +10,9 @@
 //! misses the waiting devices of jobs that expired since it last looked and
 //! recounts the jobs whose devices changed, marking those with nothing left
 //! to do as finished. Every [`RECONCILE_INTERVAL_MS`], after a restart and
-//! when a policy fires, it makes a full pass instead, which looks at every
-//! waiting device and recounts every unfinished job, and first removes the
+//! when a policy fires, it makes a full pass instead, which starts the
+//! enrollment policies new devices still wait for, looks at every waiting
+//! device and recounts every unfinished job, and first removes the
 //! jobs whose creation stopped part-way: those still marked as being created
 //! that this server isn't creating, which after a restart is all of them.
 //! The website's event socket gets each job whose counts changed.
@@ -487,6 +488,7 @@ async fn full_pass(state: &AppState, now: i64) -> anyhow::Result<bool> {
         // First, so a policy whose firing stopped part-way fires again now.
         jobs::discard_abandoned(state).await?;
         policies::fire_due(state, now).await?;
+        policies::start_enrollments(state, None, now).await?;
         dispatch::expire(state, None, now).await?;
         dispatch::miss_deleted(state, now).await?;
         dispatch::queue_connected(state, now).await?;
@@ -771,10 +773,12 @@ fn failure_notification(
     }
 }
 
-/// A device enrolled: starts the policies for new devices that cover it.
+/// A device enrolled: starts the policies for new devices that cover it, as
+/// noted with it ([`policies::device_enrolling`]). Those that don't start
+/// now do on a full pass.
 pub async fn device_enrolled(state: &AppState, device_id: &str) {
-    match policies::device_enrolled(state, device_id, now_ms()).await {
-        Ok(0) => {}
+    match policies::start_enrollments(state, Some(device_id), now_ms()).await {
+        Ok(started) if started.is_empty() => {}
         Ok(_) => state.automation.device_changed(device_id),
         Err(error) => tracing::warn!(
             device_id,

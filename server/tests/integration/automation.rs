@@ -2870,6 +2870,91 @@ async fn a_part_that_cannot_start_does_not_hold_up_the_others() {
 }
 
 #[tokio::test]
+async fn enrollment_policies_survive_a_server_that_stops() {
+    for app in apps().await {
+        let name = app.name;
+        let mut admin = set_up(&app).await;
+        let script = create_script(&mut admin, "Onboard", "powershell", true).await;
+        let mut policies = Vec::new();
+        for policy in ["First", "Second"] {
+            let created = create_policy(
+                &mut admin,
+                json!({
+                    "name": policy, "script_id": script, "run_as": "system", "target": "all",
+                    "trigger": "enroll", "offline": "wait", "catch_up_hours": 2,
+                }),
+            )
+            .await;
+            policies.push(created["id"].as_str().unwrap().to_owned());
+        }
+        // The device is added, but no job is started for it.
+        common::refuse_writes(&app, "INSERT", "jobs", true).await;
+        let agent = app.enroll(&mut admin, "NEW-PC").await;
+        for policy in &policies {
+            assert!(policy_jobs(&mut admin, policy).await.is_empty(), "{name}");
+        }
+        common::refuse_writes(&app, "INSERT", "jobs", false).await;
+
+        // The server that starts next starts each policy, once.
+        let restarted = app.restarted().await;
+        let mut connection = restarted.state.agents.connect(&agent.device_id);
+        for _ in 0..2 {
+            automation::pass(&restarted.state, now_ms()).await.unwrap();
+        }
+        for policy in &policies {
+            assert_eq!(policy_jobs(&mut admin, policy).await.len(), 1, "{name}");
+        }
+        assert_eq!(runs(&mut connection).len(), 2, "{name}");
+
+        // One policy whose job can't be stored doesn't stop the other, nor
+        // is it forgotten.
+        let refuse = |refuse: bool| {
+            match (name, refuse) {
+            ("sqlite", true) => vec![
+                "CREATE TRIGGER refuse_first BEFORE INSERT ON jobs WHEN (NEW.policy_name = 'First') \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END"
+                    .to_owned(),
+            ],
+            ("sqlite", false) => vec!["DROP TRIGGER refuse_first".to_owned()],
+            (_, true) => vec![
+                "CREATE FUNCTION refuse_first() RETURNS trigger LANGUAGE plpgsql \
+                 AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$"
+                    .to_owned(),
+                "CREATE TRIGGER refuse_first BEFORE INSERT ON jobs FOR EACH ROW \
+                 WHEN (NEW.policy_name = 'First') EXECUTE FUNCTION refuse_first()"
+                    .to_owned(),
+            ],
+            (_, false) => vec![
+                "DROP TRIGGER refuse_first ON jobs".to_owned(),
+                "DROP FUNCTION refuse_first()".to_owned(),
+            ],
+        }
+        };
+        common::run_sql(&app, refuse(true)).await;
+        app.enroll(&mut admin, "NEWER-PC").await;
+        assert_eq!(policy_jobs(&mut admin, &policies[0]).await.len(), 1);
+        assert_eq!(
+            policy_jobs(&mut admin, &policies[1]).await.len(),
+            2,
+            "{name}"
+        );
+        common::run_sql(&app, refuse(false)).await;
+        pass(&app, now_ms()).await;
+        assert_eq!(
+            policy_jobs(&mut admin, &policies[0]).await.len(),
+            2,
+            "{name}"
+        );
+        assert_eq!(
+            policy_jobs(&mut admin, &policies[1]).await.len(),
+            2,
+            "{name}"
+        );
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn a_page_past_every_device_is_empty() {
     for app in apps().await {
         let mut admin = set_up(&app).await;
