@@ -33,7 +33,8 @@ prompt. Setup:
    which only LocalSystem and administrators can read;
 5. registers the automatic `MeshRMMAgent` LocalSystem service with recovery
    actions, and under `SafeBoot\Network` so it starts in Safe Mode with
-   Networking, and starts it.
+   Networking, and starts it. If the service doesn't start on a computer
+   that had no Agent, setup removes it again.
 
 No device record exists until setup redeems its authorization. The Agent
 reports its operating system when it does, and the server keeps it with the
@@ -534,7 +535,10 @@ the computer itself:
   folder in `C:\Program Files`, where only administrators can make folders,
   so that the copy can delete the install folder. It reports how it went, and
   the copy's folder is deleted a few seconds later. A prompt whose current
-  folder is the install folder keeps it from being deleted.
+  folder is the install folder keeps it from being deleted. The service gets
+  a minute to end its remote sessions and stop. If it takes longer, it is
+  unregistered all the same, so it doesn't start again, and the uninstall
+  says to run it again to remove the files.
 
 Uninstalling on the computer doesn't tell the server, so delete the device's
 entry on the website too.
