@@ -3,7 +3,8 @@
 //! `~/.local/share/meshrmm-remote` and hands its launch to that copy, so
 //! links never start a downloaded file. The installed viewer keeps a
 //! launcher in `~/.local/share/applications`, which makes it the desktop's
-//! handler for `meshrmm:` links; `--uninstall` removes all of it.
+//! handler for `meshrmm:` links; `--uninstall` removes all of it. The
+//! website's `install-viewer.sh` installs a download with `--install`.
 //!
 //! The launcher is written only when it differs, and the link is passed
 //! after `--`, so text in a link cannot become a command-line option.
@@ -28,6 +29,12 @@ pub fn is_uninstall_invocation() -> bool {
     std::env::args_os()
         .nth(1)
         .is_some_and(|argument| argument == "--uninstall")
+}
+
+pub fn is_install_invocation() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "--install")
 }
 
 /// Where the desktop keeps a user's programs and launchers.
@@ -78,6 +85,17 @@ fn owned_by_user(path: &Path) -> bool {
     // Safety: geteuid has no preconditions.
     let user = unsafe { libc::geteuid() };
     std::fs::metadata(path).is_ok_and(|metadata| metadata.uid() == user)
+}
+
+/// Installs this viewer for `--install`, as `install-viewer.sh` runs it. It
+/// shows nothing, so it needs no desktop to be running.
+pub fn install() -> anyhow::Result<()> {
+    let current = std::env::current_exe().context("could not locate the viewer executable")?;
+    let places = Places::under(&data_home()?);
+    if !is_same_file(&current, &places.executable) {
+        install_files(&current, &places)?;
+    }
+    register_in(&places.executable, &places)
 }
 
 /// Installs this viewer unless it is the installed one. Returns whether it

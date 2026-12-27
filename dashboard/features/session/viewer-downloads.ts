@@ -3,38 +3,30 @@
 // development, answers these links with 404s.
 export type ViewerPlatform = "windows-x64" | "macos-arm64" | "linux-x64" | "linux-arm64";
 
-export const VIEWER_PLATFORMS: readonly ViewerPlatform[] = ["windows-x64", "macos-arm64", "linux-x64", "linux-arm64"];
+// How the viewer is installed: by opening the download on Windows, and with a
+// command on the others. Linux browsers save a program without the right to
+// run, and macOS blocks a downloaded app that isn't notarized. The command
+// picks the build for the computer's CPU itself.
+export type ViewerSystem = "windows" | "macos" | "linux";
 
-// A browser saves the Linux build without the right to run it.
-const LINUX_SETUP = "Allow the downloaded file to run (chmod +x, or Properties → Executable in your file manager) and open it once to install it. You can then delete the download.";
-
-export const VIEWER_DOWNLOADS: Record<ViewerPlatform, { os: string; label: string; href: string; setup: string }> = {
-  "windows-x64": {
-    os: "Windows",
-    label: "Windows 10/11 (x64)",
-    href: "/downloads/meshrmm-remote-windows-x64.exe",
-    setup: "Open the downloaded MeshRMM Remote once to install it. You can then delete the download.",
-  },
-  "macos-arm64": {
-    // Safari cannot report the CPU, so the name says which build this is.
-    os: "macOS (Apple silicon)",
-    label: "macOS (Apple silicon)",
-    href: "/downloads/meshrmm-remote-macos-arm64.zip",
-    setup: "Unzip it and open MeshRMM Remote once to install it in your Applications folder.",
-  },
-  "linux-x64": {
-    os: "Linux (x64)",
-    label: "Linux (x64)",
-    href: "/downloads/meshrmm-remote-linux-x64",
-    setup: LINUX_SETUP,
-  },
-  "linux-arm64": {
-    os: "Linux (arm64)",
-    label: "Linux (arm64)",
-    href: "/downloads/meshrmm-remote-linux-arm64",
-    setup: LINUX_SETUP,
-  },
+export const VIEWER_SYSTEMS: Record<ViewerSystem, string> = {
+  windows: "Windows 10/11 (x64)",
+  // Safari cannot report the CPU, so the name says which Macs run it.
+  macos: "macOS (Apple silicon)",
+  linux: "Linux (x64 and arm64)",
 };
+
+export const viewerSystem = (platform: ViewerPlatform): ViewerSystem => platform.split("-")[0] as ViewerSystem;
+
+export const WINDOWS_VIEWER = "/downloads/meshrmm-remote-windows-x64.exe";
+
+// The command that installs the viewer for the user who runs it.
+export function viewerInstallCommand(system: "macos" | "linux", origin: string): string {
+  const script = `${origin}/install-viewer.sh`;
+  // Ubuntu's desktop comes with wget but not curl, Fedora's with curl.
+  const fetched = system === "macos" ? `curl -fsSL ${script}` : `(curl -fsSL ${script} 2>/dev/null || wget -nv -O- ${script})`;
+  return `${fetched} | sh -s -- ${origin}`;
+}
 
 // Why the server can't serve the viewer build at `href` now, or null when it
 // can. While the server signs its Windows builds with its company's

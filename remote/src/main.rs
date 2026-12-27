@@ -456,6 +456,18 @@ fn third_party_notices_requested() -> bool {
         .is_some_and(|argument| argument == "--third-party-notices")
 }
 
+/// `--install` installs the viewer from a terminal. Windows needs no such
+/// command: its download can be opened as it is.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn install_from_command() -> anyhow::Result<()> {
+    platform::install().context("MeshRMM Remote could not be installed")?;
+    println!(
+        "MeshRMM Remote is installed. Choose Connect on a device in the MeshRMM website to start \
+         a session."
+    );
+    Ok(())
+}
+
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
@@ -604,6 +616,9 @@ fn main() -> anyhow::Result<()> {
     )? {
         return Ok(());
     }
+    if platform::is_install_invocation() {
+        return install_from_command();
+    }
     if updater::is_helper_invocation() {
         initialize_update_helper_tracing();
         tracing::info!(
@@ -730,6 +745,9 @@ fn main() -> anyhow::Result<()> {
         meshrmm_session_transport::identity::viewer_directory,
     )? {
         return Ok(());
+    }
+    if platform::is_install_invocation() {
+        return install_from_command();
     }
     if platform::is_uninstall_invocation() {
         platform::uninstall().context("MeshRMM Remote could not be uninstalled")?;

@@ -12,7 +12,24 @@ itself, see [video](video.md).
 
 ## Installing the viewer
 
-Technicians download the viewer from the website's **Remote app** menu.
+Technicians get the viewer from the website's **Remote app** menu, in one
+step and without administrator rights: a download to open on Windows, and one
+line to paste into a terminal on macOS and Linux:
+
+```sh
+curl -fsSL https://rmm.example.com/install-viewer.sh | sh -s -- https://rmm.example.com
+```
+
+`install-viewer.sh` downloads the server's viewer for the computer's
+architecture and runs it with `--install`, which installs it as described
+below without opening a window. Running the line again reinstalls the viewer.
+The website doesn't offer the builds themselves on these systems, because
+opening them takes more steps: Linux browsers save a program without the right
+to run, and macOS blocks a downloaded app that isn't
+[notarized](self-hosting.md#sign-the-macos-builds). They are at
+`/downloads/meshrmm-remote-macos-arm64.zip` and
+`/downloads/meshrmm-remote-linux-x64` (or `-arm64`), and install themselves
+when opened too.
 
 On Windows, the downloaded file installs the viewer for the current user the
 first time it's opened, without administrator rights: it copies itself to
@@ -50,16 +67,14 @@ Privacy & Security → Local Network (`crates/signaling-client/src/local_network
 
 On Linux, the download is one executable for x64 or arm64, which runs on X11
 and Wayland desktops with glibc 2.28 or newer and a Vulkan or OpenGL ES 3
-driver (Mesa's software drivers will do). A browser saves it without the
-right to run, so allow that first: `chmod +x`, or the file's properties in
-the file manager. Opened from anywhere but its install folder, it copies
-itself to `~/.local/share/meshrmm-remote`, which needs no administrator
-rights, adds a launcher in `~/.local/share/applications` that makes it the
-desktop's handler for `meshrmm` links, and passes its link to the installed
-copy; opened without one, it says the viewer is installed. The download can
-then be deleted. Both folders follow `$XDG_DATA_HOME`. A viewer the user
-does not own, such as one a system package installed, stays where it is,
-registers the link and leaves updates to its package.
+driver (Mesa's software drivers will do). Opened from anywhere but its install
+folder, it copies itself to `~/.local/share/meshrmm-remote`, which needs no
+administrator rights, adds a launcher in `~/.local/share/applications` that
+makes it the desktop's handler for `meshrmm` links, and passes its link to the
+installed copy; opened without one, it says the viewer is installed. The
+download can then be deleted. Both folders follow `$XDG_DATA_HOME`. A viewer
+the user does not own, such as one a system package installed, stays where it
+is, registers the link and leaves updates to its package.
 `meshrmm-remote --uninstall` removes the program, the launcher and its icon,
 and keeps the viewer's settings and logs.
 

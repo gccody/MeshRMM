@@ -496,10 +496,10 @@ from one backend to the other.
 Releases sign the macOS Agent and viewer only ad hoc, so no certificate vouches
 for them. They work, with two drawbacks:
 
-- macOS blocks the viewer the first time it's opened after downloading it from
-  the website. The technician allows it in **System Settings → Privacy &
-  Security → Open Anyway**. The Agent installs from Terminal, which macOS
-  doesn't block.
+- macOS blocks a viewer downloaded with a browser the first time it's opened,
+  until the technician allows it in **System Settings → Privacy & Security →
+  Open Anyway**. The website's commands install the viewer and the Agent from
+  Terminal, which macOS doesn't block.
 - macOS ties the Agent's Screen Recording and Accessibility permissions to
   its signature, so the Mac's user has to grant them again after every Agent
   update.
@@ -838,7 +838,7 @@ Then, in the website:
   runs out. A leaked one enrolls computers the attacker controls into that
   company until then; see [deployment tokens](devices.md#deployment-tokens).
 
-Technicians download the viewer from the website's Remote app menu, in the top bar.
+Technicians install the viewer from the website's Remote app menu, in the top bar.
 Agents and viewers update themselves from the server.
 
 ### Locked out
