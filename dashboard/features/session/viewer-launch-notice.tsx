@@ -47,7 +47,7 @@ export function ViewerLaunchNotice({ launch, offline = false, onRetry, onDismiss
             {" · "}
             <button type="button" className="link-button" onClick={() => setShowDownloads((shown) => !shown)} aria-expanded={showDownloads}>Get MeshRMM Remote</button>
           </p>
-          {showDownloads && <ViewerDownloadLinks platform={platform} withSetup />}
+          {showDownloads && <ViewerDownloadLinks platform={platform} />}
         </div>
         <button type="button" className="viewer-launch-dismiss" onClick={onDismiss} aria-label="Dismiss"><X size={16} /></button>
       </div>
@@ -62,7 +62,7 @@ export function ViewerLaunchNotice({ launch, offline = false, onRetry, onDismiss
           If your browser asks to open MeshRMM Remote, choose <strong>Open</strong>. If nothing appears, it may not be
           installed on this computer.
         </p>
-        <ViewerDownloadLinks platform={platform} withSetup />
+        <ViewerDownloadLinks platform={platform} />
         <div className="viewer-launch-actions">
           <button type="button" className="secondary-button" onClick={onRetry} disabled={offline} title={offline ? "You’re offline" : undefined}>Try again</button>
           <button type="button" className="link-button" onClick={onDismiss}>Dismiss</button>

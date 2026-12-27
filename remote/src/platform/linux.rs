@@ -23,7 +23,9 @@ use std::time::Instant;
 use meshrmm_protocol::{ChromaMode, Codec, VideoFormat, VideoProfile};
 
 pub use app::{confirm, run_application, show_launch_status, show_notice};
-pub use install::{install_if_needed, is_uninstall_invocation, register, uninstall};
+pub use install::{
+    install, install_if_needed, is_install_invocation, is_uninstall_invocation, register, uninstall,
+};
 pub use instance::claim as claim_instance;
 pub use presenter::{Presenter, refresh_open_controls};
 

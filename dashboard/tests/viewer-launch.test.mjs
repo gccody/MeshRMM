@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
-  VIEWER_DOWNLOADS,
-  VIEWER_PLATFORMS,
+  WINDOWS_VIEWER,
   detectViewerPlatform,
   viewerDownloadProblem,
+  viewerInstallCommand,
+  viewerSystem,
 } from "../features/session/viewer-downloads.ts";
 import {
   LAUNCH_DETECT_MS,
@@ -42,13 +43,27 @@ test("the viewer build follows the browser's platform", () => {
   }
 });
 
-test("viewer downloads are the builds the release publishes", async () => {
+test("the website installs the builds the release publishes", async () => {
   const releaseAssets = await readFile(new URL("../../scripts/release-artifacts.mjs", import.meta.url), "utf8");
-  for (const platform of VIEWER_PLATFORMS) {
-    const { href } = VIEWER_DOWNLOADS[platform];
-    assert.match(href, /^\/downloads\/[^/]+$/);
-    assert.ok(releaseAssets.includes(`"client-${platform}": "${href.slice("/downloads/".length)}"`), href);
+  const script = await readFile(new URL("../public/install-viewer.sh", import.meta.url), "utf8");
+  assert.ok(releaseAssets.includes(`"client-windows-x64": "${WINDOWS_VIEWER.slice("/downloads/".length)}"`));
+  assert.ok(releaseAssets.includes('"client-macos-arm64": "meshrmm-remote-macos-arm64.zip"'));
+  assert.ok(script.includes("download meshrmm-remote-macos-arm64.zip "));
+  assert.ok(script.includes('download "meshrmm-remote-linux-$ARCH" '));
+  for (const arch of ["x64", "arm64"]) {
+    assert.ok(releaseAssets.includes(`"client-linux-${arch}": "meshrmm-remote-linux-${arch}"`));
+    assert.ok(script.includes(`ARCH=${arch} ;;`));
+    assert.equal(viewerSystem(`linux-${arch}`), "linux");
   }
+});
+
+test("one command installs the viewer on a Mac or a Linux computer", () => {
+  const origin = "https://rmm.example.com";
+  assert.equal(viewerInstallCommand("macos", origin), `curl -fsSL ${origin}/install-viewer.sh | sh -s -- ${origin}`);
+  assert.equal(
+    viewerInstallCommand("linux", origin),
+    `(curl -fsSL ${origin}/install-viewer.sh 2>/dev/null || wget -nv -O- ${origin}/install-viewer.sh) | sh -s -- ${origin}`,
+  );
 });
 
 function fakeEnv({ visibilityState = "visible", focused = true } = {}) {
@@ -159,7 +174,7 @@ test("leave-page guards can tell an external link from leaving", () => {
 });
 
 test("a viewer download the server can't serve yet shows the server's reason", async () => {
-  const href = VIEWER_DOWNLOADS["windows-x64"].href;
+  const href = WINDOWS_VIEWER;
   const signing = "The server is still signing the Windows builds with your code signing certificate. Try again in a few minutes.";
   // The server's answers, in turn, and the requests it got.
   const server = (...answers) => {

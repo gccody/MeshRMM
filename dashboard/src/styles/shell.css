@@ -92,7 +92,7 @@
 .menu-theme { margin: 4px 4px 6px; padding: 2px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; border-radius: var(--radius); background: var(--sunken); }
 .menu .menu-theme button { min-height: 28px; padding: 0 6px; justify-content: center; gap: 5px; color: var(--text-muted); font-size: 12px; }
 .menu .menu-theme button[aria-pressed=true] { color: var(--text); background: var(--surface); box-shadow: var(--shadow-sm); }
-.remote-app-panel { width: 300px; padding: 14px; }
+.remote-app-panel { width: min(400px, calc(100vw - 64px)); max-height: calc(100dvh - 72px); padding: 14px; overflow-y: auto; }
 .remote-app-panel h2 { font-size: 14px; }
 .remote-app-panel p { margin: 4px 0 12px; color: var(--text-muted); font-size: 12.5px; }
 

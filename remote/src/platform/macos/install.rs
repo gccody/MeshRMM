@@ -4,7 +4,8 @@
 //! bundle to `~/Applications`, registers that copy for `meshrmm:` links, hands
 //! its launch to the installed copy and moves a downloaded original to the
 //! Trash. `~/Applications` needs no administrator rights, so the installed
-//! viewer can update itself in place.
+//! viewer can update itself in place. The website's `install-viewer.sh`
+//! installs a download with `--install`.
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,6 +29,28 @@ pub struct Installed {
     /// starts. Until then it is the running app's bundle, whose icon the
     /// installed notice shows.
     download: Option<PathBuf>,
+}
+
+pub fn is_install_invocation() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "--install")
+}
+
+/// Installs this viewer for `--install`, as `install-viewer.sh` runs it,
+/// without showing anything. The caller removes its download.
+pub fn install() -> anyhow::Result<()> {
+    let executable = std::env::current_exe().context("could not locate the viewer executable")?;
+    let bundle = app_bundle(&executable).context("the viewer is not in its app bundle")?;
+    let home = PathBuf::from(objc2_foundation::NSHomeDirectory().to_string());
+    if is_installed_location(&bundle, &home) {
+        register(&bundle);
+        return Ok(());
+    }
+    let target = home.join("Applications").join(BUNDLE_NAME);
+    install_bundle(&bundle, &target)?;
+    register(&target);
+    Ok(())
 }
 
 /// Installs this viewer unless it already runs from an Applications folder,

@@ -119,8 +119,12 @@ td.row-actions > * + * { margin-left: 4px; }
 .viewer-download-primary { display: inline-flex; align-items: center; gap: 7px; }
 .viewer-downloads .viewer-download-primary { min-height: var(--control-h); padding: 0 12px; border-radius: var(--radius); color: var(--on-accent); background: var(--accent); text-decoration: none; }
 .viewer-downloads .viewer-download-primary:hover { background: var(--accent-hover); }
-.viewer-download-setup, .viewer-download-list span { display: block; color: var(--text-muted); font-size: 12.5px; }
-.viewer-download-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.viewer-download-setup { display: block; color: var(--text-muted); font-size: 12.5px; }
+.viewer-install-command { width: 100%; display: grid; gap: 8px; }
+.viewer-download-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+.viewer-download-list li { display: grid; justify-items: start; gap: 6px; }
+.viewer-download-list strong { font-size: 12.5px; }
+.viewer-download-other { width: 100%; }
 .viewer-download-other summary { width: fit-content; color: var(--text-muted); font-size: 12.5px; }
 .viewer-download-other[open] summary { margin-bottom: 8px; }
 
@@ -269,6 +273,8 @@ td.row-actions > * + * { margin-left: 4px; }
 .copy-field { display: grid; gap: 6px; color: var(--text-muted); font-size: 12.5px; font-weight: 560; }
 .copy-field .installer-command { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .copy-field .installer-command button { justify-self: stretch; }
+.viewer-install-command .installer-command { grid-template-columns: minmax(0, 1fr); }
+.viewer-install-command .installer-command button { justify-self: start; }
 
 /* Output a script or check printed. */
 .run-output { display: grid; gap: 6px; }
