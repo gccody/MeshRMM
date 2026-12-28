@@ -3,6 +3,15 @@
 //! its screen-sharing indicator while a capture runs. Mutter sends the frames
 //! as a PipeWire stream, only when the screen changes.
 //!
+//! While the viewer shows the pointer itself, it needs the pointer's shape,
+//! which Mutter sends beside the frames (as metadata). With several monitors
+//! that starves the frames: Mutter sends the pointer again whenever any
+//! monitor is about to repaint, counts that as a frame, and then skips the
+//! real one as too early for the stream's rate (seen in Mutter 50.1, where a
+//! stream of 240 Hz monitors got no frame at all while someone typed). So
+//! with several monitors the frames come without the pointer, and a second
+//! recording of the same area is read only for its shape.
+//!
 //! A GNOME session offered as one of its own, such as a remote login or
 //! headless session, reads no uinput device, and the support program can open
 //! none, so there the capture runs inside a Mutter remote desktop session,
@@ -26,6 +35,36 @@ const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a running capture checks whether the session locked.
 const LOCK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Mutter's `cursor-mode`: what a stream does with the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+enum CursorMode {
+    /// Leaves it out.
+    Hidden = 0,
+    /// Draws it into the frames.
+    Embedded = 1,
+    /// Sends its position and shape beside the frames.
+    Metadata = 2,
+}
+
+impl CursorMode {
+    /// How to record frames on a desktop of `monitors`, and whether the
+    /// pointer's shape needs a recording of its own; see the module's
+    /// documentation.
+    fn for_frames(capture_cursor: bool, monitors: usize) -> (Self, bool) {
+        match (capture_cursor, monitors) {
+            (true, _) => (Self::Embedded, false),
+            (false, 0 | 1) => (Self::Metadata, false),
+            (false, _) => (Self::Hidden, true),
+        }
+    }
+
+    /// The properties of a recording in this mode.
+    fn properties(self) -> HashMap<&'static str, Value<'static>> {
+        HashMap::from([("cursor-mode", Value::from(self as u32))])
+    }
+}
 
 /// Whether Mutter's screencast service runs on the session bus.
 pub(crate) fn available() -> bool {
@@ -196,6 +235,12 @@ impl Mutter {
             .deserialize()?)
     }
 
+    /// How many monitors the desktop spans, virtual ones too. Mirrored
+    /// monitors count as one.
+    fn monitors(&self) -> anyhow::Result<usize> {
+        Ok(self.state()?.2.len())
+    }
+
     /// Each monitor's transform, by connector.
     pub(super) fn transforms(&self) -> anyhow::Result<HashMap<String, u32>> {
         Ok(transforms_from(self.state()?))
@@ -333,6 +378,13 @@ impl Mutter {
         settings: CaptureSettings,
         sinks: Vec<FrameSink>,
     ) -> anyhow::Result<Box<dyn Stream>> {
+        // A virtual monitor this adds joins those there are.
+        let added = sources
+            .iter()
+            .filter(|source| matches!(source, Source::Virtual(_)))
+            .count();
+        let (cursor_mode, separate_cursor) =
+            CursorMode::for_frames(settings.capture_cursor, self.monitors()? + added);
         // Without uinput, Mutter takes input through a remote desktop
         // session, which the screencast joins.
         let remote_desktop = if crate::remote::linux::display::takes_input() {
@@ -379,8 +431,11 @@ impl Mutter {
             None => session_proxy.clone(),
         };
         // A session that fails to start goes, its other streams with it.
-        let started = record_streams(&self.bus, &session_proxy, sources, settings.capture_cursor)
-            .and_then(|(streams, nodes)| {
+        let started = record_streams(&self.bus, &session_proxy, sources, cursor_mode).and_then(
+            |(streams, mut nodes)| {
+                if separate_cursor {
+                    nodes.extend(record_cursors(&self.bus, &session_proxy, sources)?);
+                }
                 control
                     .call_method("Start", &())
                     .context("Mutter could not start the screencast")?;
@@ -401,8 +456,9 @@ impl Mutter {
                     })
                     .collect::<anyhow::Result<Vec<u32>>>()?;
                 Ok((streams, nodes))
-            });
-        let (streams, nodes) = match started {
+            },
+        );
+        let (streams, mut nodes) = match started {
             Ok(started) => started,
             Err(error) => {
                 let _ = control.call_method("Stop", &());
@@ -416,7 +472,15 @@ impl Mutter {
                 streams,
             });
         }
-        tracing::info!(?nodes, ?sources, "Mutter started a screencast");
+        // Those after the sources' own are the cursor's.
+        let cursor_nodes = nodes.split_off(sources.len());
+        tracing::info!(
+            ?nodes,
+            ?cursor_nodes,
+            ?sources,
+            ?cursor_mode,
+            "Mutter started a screencast"
+        );
         // Every stream of the session reports the pointer's shape, the one
         // under it last.
         let cursor = Arc::default();
@@ -424,7 +488,9 @@ impl Mutter {
             session: control,
             takes_input,
             streams: Vec::with_capacity(nodes.len()),
+            cursor_streams: Vec::with_capacity(cursor_nodes.len()),
             cursor: Arc::clone(&cursor),
+            one_monitor: (cursor_mode == CursorMode::Metadata).then(|| self.clone()),
             lock: crate::remote::linux::approval::LockedHint::connect(),
             lock_checked: std::time::Instant::now(),
         };
@@ -443,6 +509,13 @@ impl Mutter {
                 Arc::clone(&cursor),
             )?);
         }
+        for node in cursor_nodes {
+            stream.cursor_streams.push(pipewire::Stream::connect_cursor(
+                node,
+                settings.gpu.clone(),
+                Arc::clone(&cursor),
+            )?);
+        }
         Ok(Box::new(stream))
     }
 }
@@ -456,18 +529,12 @@ fn record_streams(
     bus: &zbus::blocking::Connection,
     session: &zbus::blocking::Proxy<'static>,
     sources: &[Source<'_>],
-    capture_cursor: bool,
+    cursor_mode: CursorMode,
 ) -> anyhow::Result<(Vec<InputStream>, Vec<NodeReceiver>)> {
     let mut streams = Vec::with_capacity(sources.len());
     let mut nodes = Vec::with_capacity(sources.len());
     for source in sources {
-        let mut properties = HashMap::new();
-        // 1 draws the pointer into the frames; 2 sends it beside them,
-        // which names its shape for the viewer.
-        properties.insert(
-            "cursor-mode",
-            Value::from(if capture_cursor { 1_u32 } else { 2 }),
-        );
+        let properties = cursor_mode.properties();
         let stream_path: OwnedObjectPath = match source {
             Source::Monitor(output) => session
                 .call("RecordMonitor", &(output.name.as_str(), properties))
@@ -476,21 +543,7 @@ fn record_streams(
                 .call("RecordVirtual", &(properties,))
                 .context("Mutter could not add a virtual monitor")?,
         };
-        let stream_proxy = zbus::blocking::Proxy::new(
-            bus,
-            SCREEN_CAST,
-            stream_path.clone(),
-            "org.gnome.Mutter.ScreenCast.Stream",
-        )?;
-        let mut added = stream_proxy.receive_signal("PipeWireStreamAdded")?;
-        let (node_sender, node) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("meshrmm-mutter-stream".into())
-            .spawn(move || {
-                if let Some(message) = added.next() {
-                    let _ = node_sender.send(message.body().deserialize::<u32>());
-                }
-            })?;
+        nodes.push(node_of(bus, &stream_path)?);
         streams.push(InputStream {
             path: stream_path,
             area: match source {
@@ -498,9 +551,67 @@ fn record_streams(
                 Source::Virtual(_) => None,
             },
         });
-        nodes.push(node);
     }
     Ok((streams, nodes))
+}
+
+/// Records the area of the desktop each of `sources` shows, in screencast
+/// session `session`, to learn the pointer's shape: where each recording's
+/// PipeWire node will come once the session starts. A virtual monitor has no
+/// area until it is there, which leaves the pointer over it an arrow.
+fn record_cursors(
+    bus: &zbus::blocking::Connection,
+    session: &zbus::blocking::Proxy<'static>,
+    sources: &[Source<'_>],
+) -> anyhow::Result<Vec<NodeReceiver>> {
+    sources
+        .iter()
+        .filter_map(|source| match source {
+            Source::Monitor(output) => Some(output),
+            Source::Virtual(_) => None,
+        })
+        .map(|output| {
+            let stream: OwnedObjectPath = session
+                .call(
+                    "RecordArea",
+                    &(
+                        output.x,
+                        output.y,
+                        output.width as i32,
+                        output.height as i32,
+                        CursorMode::Metadata.properties(),
+                    ),
+                )
+                .with_context(|| {
+                    format!("Mutter could not follow the pointer on {}", output.name)
+                })?;
+            node_of(bus, &stream)
+        })
+        .collect()
+}
+
+/// Where the PipeWire node of the screencast stream at `path` comes, once
+/// its session starts.
+fn node_of(
+    bus: &zbus::blocking::Connection,
+    path: &OwnedObjectPath,
+) -> anyhow::Result<NodeReceiver> {
+    let stream = zbus::blocking::Proxy::new(
+        bus,
+        SCREEN_CAST,
+        path.clone(),
+        "org.gnome.Mutter.ScreenCast.Stream",
+    )?;
+    let mut added = stream.receive_signal("PipeWireStreamAdded")?;
+    let (sender, node) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("meshrmm-mutter-stream".into())
+        .spawn(move || {
+            if let Some(message) = added.next() {
+                let _ = sender.send(message.body().deserialize::<u32>());
+            }
+        })?;
+    Ok(node)
 }
 
 const REMOTE_DESKTOP_SESSION: &str = "org.gnome.Mutter.RemoteDesktop.Session";
@@ -647,7 +758,12 @@ struct MutterStream {
     /// Whether the viewer's input goes through `session`.
     takes_input: bool,
     streams: Vec<pipewire::Stream>,
+    /// Read only for the pointer's shape, when the frames come without it.
+    cursor_streams: Vec<pipewire::Stream>,
     cursor: Arc<Mutex<CursorShape>>,
+    /// Mutter, when the frames carry the pointer's shape, which works only
+    /// while the desktop has one monitor.
+    one_monitor: Option<Mutter>,
     /// GNOME Shell inhibits the screencast while the session is locked: it
     /// sends no frames, and the viewer would keep the last picture.
     lock: crate::remote::linux::approval::LockedHint,
@@ -669,6 +785,17 @@ impl Stream for MutterStream {
                     "{} while the screen is locked: the session locked",
                     crate::remote::linux::GNOME_CAPTURE_REFUSED
                 ));
+            }
+            if let Some(mutter) = &self.one_monitor
+                && mutter.monitors().is_ok_and(|monitors| monitors > 1)
+            {
+                return Some(anyhow::anyhow!("a monitor was connected"));
+            }
+        }
+        // The frames don't need the pointer's shape.
+        for stream in &self.cursor_streams {
+            if let Some(reason) = stream.ended() {
+                tracing::warn!(reason, "Mutter stopped sending the pointer's shape");
             }
         }
         None
@@ -693,6 +820,7 @@ impl Drop for MutterStream {
                 .take();
         }
         self.streams.clear();
+        self.cursor_streams.clear();
         let _ = self.session.call_method("Stop", &());
     }
 }
@@ -727,6 +855,28 @@ mod tests {
             String::new(),
             String::new(),
         )
+    }
+
+    #[test]
+    fn frames_carry_the_pointers_shape_only_on_one_monitor() {
+        for monitors in 0..4 {
+            assert_eq!(
+                CursorMode::for_frames(true, monitors),
+                (CursorMode::Embedded, false)
+            );
+        }
+        for monitors in [0, 1] {
+            assert_eq!(
+                CursorMode::for_frames(false, monitors),
+                (CursorMode::Metadata, false)
+            );
+        }
+        for monitors in [2, 3] {
+            assert_eq!(
+                CursorMode::for_frames(false, monitors),
+                (CursorMode::Hidden, true)
+            );
+        }
     }
 
     #[test]

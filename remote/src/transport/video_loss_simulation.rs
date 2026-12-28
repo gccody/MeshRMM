@@ -4,7 +4,7 @@
 //! chunk, and the viewer's own reassembly, frame acceptance and keyframe
 //! requests.
 //!
-//! The SCTP model: a fragment of `n` bytes is `n / 1180` DATA packets, paced
+//! The SCTP model: a fragment of `n` bytes is `n / 1108` DATA packets, paced
 //! one after another. A lost fragment lost one of them. Its retransmission
 //! is a fast retransmission, sent when the SACKs of 3 later packets have come
 //! back (the receiver acknowledges at once while a gap is open), so it arrives
@@ -26,8 +26,9 @@ use super::super::keyframe::KeyframeRequests;
 use super::{RECOVERY_POLL_INTERVAL, VideoReceiveState};
 
 const STREAM: VideoStreamId = VideoStreamId(1);
-/// DATA chunk payload in one SCTP packet at webrtc-sctp's 1228-byte MTU.
-const SCTP_PAYLOAD: usize = 1180;
+/// DATA chunk payload in one SCTP packet at the 1136-byte MTU
+/// `vendor/sctp` sets.
+const SCTP_PAYLOAD: usize = 1108;
 /// webrtc-sctp's minimum retransmission timeout.
 const RTO_US: u64 = 1_000_000;
 const SECONDS: u64 = 60;

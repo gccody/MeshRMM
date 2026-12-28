@@ -261,4 +261,97 @@ mod tests {
             drop(stream);
         }
     }
+
+    /// Run inside a GNOME session with several monitors, such as
+    /// `dbus-run-session gnome-shell --headless --no-x11 --virtual-monitor
+    /// 2560x1440@240 --virtual-monitor 1920x1080@240`, with a window that
+    /// repaints at least ten times a second on the first. Before frames came
+    /// without the pointer there, Mutter sent none of them.
+    #[test]
+    #[ignore = "records the two monitors of the session in WAYLAND_DISPLAY"]
+    fn two_monitors_send_the_frames_of_a_repainting_window() {
+        const WATCHED: Duration = Duration::from_secs(5);
+        let mut backend = detect().unwrap();
+        let mut outputs = backend.outputs().unwrap();
+        println!("{outputs:?}");
+        assert!(outputs.len() >= 2);
+        outputs.truncate(2);
+        for capture_cursor in [false, true] {
+            for each in [false, true] {
+                let frames = Arc::new(Mutex::new([0_u32; 2]));
+                let sink = |index: usize| -> FrameSink {
+                    let frames = Arc::clone(&frames);
+                    Arc::new(move |_| frames.lock().unwrap()[index] += 1)
+                };
+                let settings = CaptureSettings {
+                    frames_per_second: 60,
+                    capture_cursor,
+                    gpu: None,
+                };
+                let mut stream = if each {
+                    backend.start_each(&outputs, settings, vec![sink(0), sink(1)])
+                } else {
+                    backend.start(&outputs[0], settings, sink(0))
+                }
+                .unwrap();
+                // The first frames show the desktop as it is.
+                std::thread::sleep(Duration::from_secs(1));
+                *frames.lock().unwrap() = [0; 2];
+                let deadline = Instant::now() + WATCHED;
+                while Instant::now() < deadline {
+                    assert!(stream.poll_ended().is_none());
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let [first, second] = *frames.lock().unwrap();
+                println!(
+                    "pointer in frames: {capture_cursor}, both: {each}: {first} and {second} \
+                     frames in {WATCHED:?}, pointer {:?}",
+                    stream.cursor_shape()
+                );
+                assert!(first >= 10 * WATCHED.as_secs() as u32, "{first} frames");
+            }
+        }
+    }
+
+    /// Run inside a GNOME session with one monitor. Its capture ends, to
+    /// start again, once there are two.
+    #[test]
+    #[ignore = "adds a virtual monitor to the session in WAYLAND_DISPLAY"]
+    fn a_monitor_joining_the_only_one_ends_its_capture() {
+        let ends = |stream: &mut Box<dyn super::Stream>, wait: Duration| {
+            let deadline = Instant::now() + wait;
+            loop {
+                if let Some(error) = stream.poll_ended() {
+                    return Some(error.to_string());
+                }
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let settings = CaptureSettings {
+            frames_per_second: 60,
+            capture_cursor: false,
+            gpu: None,
+        };
+        let sink: FrameSink = Arc::new(|_| {});
+        let (mut backend, mut other) = (detect().unwrap(), detect().unwrap());
+        let output = backend.outputs().unwrap().remove(0);
+        let mut stream = backend
+            .start(&output, settings.clone(), Arc::clone(&sink))
+            .unwrap();
+        assert_eq!(ends(&mut stream, Duration::from_secs(3)), None);
+        let size = HeadlessResolution::new(1366, 768);
+        let _monitor = other
+            .start_virtual(size, settings.clone(), Arc::clone(&sink))
+            .unwrap();
+        assert_eq!(
+            ends(&mut stream, Duration::from_secs(5)).as_deref(),
+            Some("a monitor was connected")
+        );
+        drop(stream);
+        let mut stream = backend.start(&output, settings, sink).unwrap();
+        assert_eq!(ends(&mut stream, Duration::from_secs(3)), None);
+    }
 }

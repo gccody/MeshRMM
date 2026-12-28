@@ -20,11 +20,14 @@ members = [
     "server",
 ]
 default-members = ["agent", "remote"]
-exclude = ["vendor/dtls", "vendor/turn"]
+exclude = ["vendor/dtls", "vendor/sctp", "vendor/turn"]
 
 [patch.crates-io]
 # webrtc 0.14 has no cipher-policy setting; see vendor/dtls/MESHRMM.md.
 dtls = { path = "vendor/dtls" }
+# webrtc 0.14 has no packet-size setting, and its packets don't fit a VPN's
+# link; see vendor/sctp/MESHRMM.md.
+webrtc-sctp = { path = "vendor/sctp" }
 # turn 0.11 lets a client use any amount of memory and relay ports; see
 # vendor/turn/MESHRMM.md.
 turn = { path = "vendor/turn" }

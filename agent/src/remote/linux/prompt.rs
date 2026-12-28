@@ -38,6 +38,7 @@ use crate::remote::credential_prompts::{self, Field, PromptKind};
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const COLLECTION: &str = "org.a11y.atspi.Collection";
 const EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
 
 // AtspiRole values.
@@ -58,6 +59,12 @@ const STATE_SENSITIVE: u32 = 24;
 const STATE_SHOWING: u32 = 25;
 const STATE_VISIBLE: u32 = 30;
 const STATE_READ_ONLY: u32 = 43;
+
+// AtspiCollectionMatchType values.
+const MATCH_ALL: i32 = 1;
+const MATCH_ANY: i32 = 2;
+/// AtspiCollectionSortOrder's canonical order.
+const SORT_CANONICAL: u32 = 1;
 
 /// How much of an application's tree is read, so a huge one can't hold
 /// the helper up.
@@ -115,11 +122,13 @@ impl Prompts {
         }
     }
 
-    /// Whether a prompt the credential could fill shows.
+    /// Whether a prompt the credential could fill shows. This is asked
+    /// every second of a session, so an application is read only once it
+    /// has a password field, which it says itself in one call.
     pub(crate) fn showing(&mut self) -> bool {
         self.locker().is_some()
             || self
-                .with_bus(|prompts, bus| prompts.find(bus).map(|_| ()))
+                .with_bus(|prompts, bus| prompts.find(bus, may_have_password).map(|_| ()))
                 .is_ok()
             || self.qt_greeter()
     }
@@ -170,7 +179,7 @@ impl Prompts {
 
     fn fill_shown(&mut self, username: &str, password: &str) -> anyhow::Result<()> {
         self.with_bus(|prompts, bus| {
-            let prompt = prompts.find(bus)?;
+            let prompt = prompts.find(bus, |_, _| true)?;
             tracing::info!(
                 kind = ?prompt.app.kind,
                 executable = %prompt.app.executable.display(),
@@ -208,7 +217,13 @@ impl Prompts {
     }
 
     /// The one prompt that shows, with the fields that take the credential.
-    fn find(&mut self, bus: &zbus::blocking::Connection) -> anyhow::Result<Prompt> {
+    /// Of the programs that may show one, given by their roots, only those
+    /// `worth_reading` are read.
+    fn find(
+        &mut self,
+        bus: &zbus::blocking::Connection,
+        worth_reading: impl Fn(&zbus::blocking::Connection, &Object) -> bool,
+    ) -> anyhow::Result<Prompt> {
         let applications: Vec<Object> =
             call(bus, REGISTRY, ROOT, ACCESSIBLE, "GetChildren", &())
                 .context("Could not read the session's accessibility bus")?;
@@ -226,7 +241,11 @@ impl Prompts {
                 }
             };
             let Some(app) = app else { continue };
-            let (objects, fields) = match fields(bus, &(bus_name.clone(), root)) {
+            let root = (bus_name.clone(), root);
+            if !worth_reading(bus, &root) {
+                continue;
+            }
+            let (objects, fields) = match fields(bus, &root) {
                 Ok(read) => read,
                 Err(error) => {
                     tracing::debug!(error = ?error, bus_name, "could not read a prompt's fields");
@@ -494,6 +513,56 @@ fn usable(states: u64) -> bool {
         && !has(states, STATE_DEFUNCT)
 }
 
+/// An `AtspiMatchRule`: states, attributes, roles and interfaces, each with
+/// how it matches, and whether to invert the rule.
+type MatchRule = (
+    Vec<i32>,
+    i32,
+    HashMap<String, String>,
+    i32,
+    Vec<i32>,
+    i32,
+    Vec<String>,
+    i32,
+    bool,
+);
+
+/// Matches objects of the password-text role, whatever their state.
+fn password_rule() -> MatchRule {
+    // Roles are a set of 128 bits.
+    let mut roles = vec![0; 4];
+    roles[(ROLE_PASSWORD_TEXT / 32) as usize] = 1 << (ROLE_PASSWORD_TEXT % 32);
+    (
+        vec![0, 0],
+        MATCH_ALL,
+        HashMap::new(),
+        MATCH_ALL,
+        roles,
+        MATCH_ANY,
+        Vec::new(),
+        MATCH_ALL,
+        false,
+    )
+}
+
+/// Whether the application whose root is `root` may have a password field.
+/// GNOME Shell and GTK 3 look for one themselves; an application that
+/// can't, such as a GTK 4 one, has to be read to know.
+fn may_have_password(bus: &zbus::blocking::Connection, (bus_name, root): &Object) -> bool {
+    let limit = 1_i32;
+    let traverse = true;
+    let has_none = call::<Vec<Object>>(
+        bus,
+        bus_name,
+        root,
+        COLLECTION,
+        "GetMatches",
+        &(password_rule(), SORT_CANONICAL, limit, traverse),
+    )
+    .is_ok_and(|found| found.is_empty());
+    !has_none
+}
+
 /// The text fields of the application whose root is `root`, in the parts
 /// of its tree that show, each with the window it is in, whether that
 /// window is active and whether it is in a dialog.
@@ -564,6 +633,7 @@ fn fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zbus::zvariant::Type;
 
     #[test]
     fn only_shown_enabled_editable_fields_are_usable() {
@@ -602,12 +672,49 @@ mod tests {
     }
 
     #[test]
+    fn the_password_rule_is_an_atspi_match_rule() {
+        let rule = password_rule();
+        assert_eq!(
+            <(MatchRule, u32, i32, bool)>::SIGNATURE.to_string(),
+            "((aiia{ss}iaiiasib)uib)"
+        );
+        assert_eq!(rule.4, [0, 1 << 8, 0, 0]);
+    }
+
+    #[test]
     fn password_text_entries_and_text_are_fields() {
         for role in [ROLE_PASSWORD_TEXT, ROLE_TEXT, ROLE_ENTRY] {
             assert!(is_text_field(role));
         }
         for role in [ROLE_DIALOG, ROLE_WINDOW, ROLE_FRAME, ROLE_ALERT, 29, 43] {
             assert!(!is_text_field(role));
+        }
+    }
+
+    /// Reads every application on the session's accessibility bus and
+    /// changes none. Run it with and without a password field showing.
+    #[test]
+    #[ignore = "reads the accessibility bus of the logged-in desktop"]
+    fn an_application_without_password_fields_says_so() {
+        let bus = connect().unwrap();
+        let applications: Vec<Object> =
+            call(&bus, REGISTRY, ROOT, ACCESSIBLE, "GetChildren", &()).unwrap();
+        for root in applications {
+            let (pid, _) = connection_process(&bus, &root.0).unwrap();
+            let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            let asked = Instant::now();
+            let may_have = may_have_password(&bus, &root);
+            let asked = asked.elapsed();
+            let read = Instant::now();
+            let secure = fields(&bus, &root)
+                .map(|(_, fields)| fields.iter().filter(|field| field.secure).count());
+            println!(
+                "{}: may have a password field: {may_have} ({asked:?}); read: {secure:?} ({:?})",
+                name.trim_end(),
+                read.elapsed()
+            );
+            // One that can't be read is no prompt either way.
+            assert!(may_have || secure.unwrap_or(0) == 0);
         }
     }
 }

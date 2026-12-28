@@ -27,6 +27,8 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 const CLIPBOARD_INTERVAL: Duration = Duration::from_millis(250);
 /// How often a session looks for a password prompt a credential can fill.
 const PROMPT_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the thread that looks sees whether a session started or ended.
+const PROMPT_WATCH_INTERVAL: Duration = Duration::from_millis(200);
 /// Frames waiting to be written; more are dropped, and the coordinator asks
 /// for a keyframe.
 const QUEUED_EVENTS: usize = 64;
@@ -161,7 +163,7 @@ fn serve(
     let approval = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
     let restart_prompt = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
     let credential_dialog = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
-    let active = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(ActiveSession::default());
     let stopped = Arc::new(AtomicBool::new(false));
     let pump = spawn_pump(
         Arc::clone(input),
@@ -246,12 +248,35 @@ fn serve(
     result
 }
 
+/// The remote session using this helper. Each has a number of its own, so a
+/// thread that tells it what changed starts afresh with the next one, however
+/// soon that follows. Odd while a session runs.
+#[derive(Default)]
+struct ActiveSession(AtomicU64);
+
+impl ActiveSession {
+    fn begin(&self) {
+        let number = self.0.load(Ordering::SeqCst);
+        self.0.store((number + 1) | 1, Ordering::SeqCst);
+    }
+
+    fn end(&self) {
+        let number = self.0.load(Ordering::SeqCst);
+        self.0.store(number + number % 2, Ordering::SeqCst);
+    }
+
+    fn number(&self) -> Option<u64> {
+        let number = self.0.load(Ordering::SeqCst);
+        (number % 2 == 1).then_some(number)
+    }
+}
+
 /// What a coordinator connection's requests act on.
 struct Served {
     input: Arc<LocalInput>,
     screen: Arc<Mutex<LocalScreen>>,
     audio: Arc<Mutex<Option<meshrmm_audio::Capture>>>,
-    active: Arc<AtomicBool>,
+    active: Arc<ActiveSession>,
     /// Set to cancel the approval prompt that is showing.
     approval: Arc<Mutex<Arc<AtomicBool>>>,
     /// Set to cancel the prompt about a restart that is showing.
@@ -312,7 +337,7 @@ impl Served {
     /// to the coordinator, which checks it.
     fn prompt_credentials(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.active.load(Ordering::SeqCst),
+            self.active.number().is_some(),
             "The remote session isn't using this session"
         );
         anyhow::ensure!(
@@ -387,7 +412,7 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
     } = served;
     match request {
         Request::BeginSession(session) => {
-            active.store(true, Ordering::SeqCst);
+            active.begin();
             // On Linux the coordinator holds the uinput descriptors, so a file
             // paste's Ctrl+V is sent to it rather than injected here. A
             // session offered as one of its own has a display server that
@@ -431,7 +456,7 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
             .unwrap_or_else(|e| e.into_inner())
             .store(true, Ordering::SeqCst),
         Request::EndSession => {
-            active.store(false, Ordering::SeqCst);
+            active.end();
             served
                 .credential_dialog
                 .lock()
@@ -517,7 +542,7 @@ fn handle(request: Request, served: &Served) -> anyhow::Result<Reply> {
         }
         Request::FillCredential(credential) => {
             anyhow::ensure!(
-                active.load(Ordering::SeqCst),
+                active.number().is_some(),
                 "The remote session isn't using this session"
             );
             #[cfg(target_os = "linux")]
@@ -597,19 +622,24 @@ fn spawn_pump(
     input: Arc<LocalInput>,
     screen: Arc<Mutex<LocalScreen>>,
     audio: Arc<Mutex<Option<meshrmm_audio::Capture>>>,
-    active: Arc<AtomicBool>,
+    active: Arc<ActiveSession>,
     stopped: Arc<AtomicBool>,
     events: mpsc::SyncSender<Event>,
 ) -> anyhow::Result<std::thread::JoinHandle<()>> {
     Ok(std::thread::Builder::new()
         .name("meshrmm-helper-pump".into())
         .spawn(move || {
+            let mut session = None;
             let mut state = None;
             let mut clipboard_checked = Instant::now();
             while !stopped.load(Ordering::SeqCst) {
                 std::thread::sleep(PUMP_INTERVAL);
-                if !active.load(Ordering::SeqCst) {
+                let current = active.number();
+                if session != current {
+                    session = current;
                     state = None;
+                }
+                if session.is_none() {
                     continue;
                 }
                 let mut outgoing = Vec::new();
@@ -654,20 +684,25 @@ fn spawn_pump(
 /// credential can fill shows, each time that changes.
 fn spawn_prompt_watch(
     prompts: Arc<Mutex<super::platform::prompt::Prompts>>,
-    active: Arc<AtomicBool>,
+    active: Arc<ActiveSession>,
     stopped: Arc<AtomicBool>,
     events: mpsc::SyncSender<Event>,
 ) -> anyhow::Result<std::thread::JoinHandle<()>> {
     Ok(std::thread::Builder::new()
         .name("meshrmm-prompt-watch".into())
         .spawn(move || {
+            let mut session = None;
             let mut showing = None;
             let mut checked: Option<Instant> = None;
             while !stopped.load(Ordering::SeqCst) {
-                std::thread::sleep(PUMP_INTERVAL);
-                if !active.load(Ordering::SeqCst) {
+                std::thread::sleep(PROMPT_WATCH_INTERVAL);
+                let current = active.number();
+                if session != current {
+                    session = current;
                     showing = None;
                     checked = None;
+                }
+                if session.is_none() {
                     continue;
                 }
                 if checked.is_some_and(|checked| checked.elapsed() < PROMPT_INTERVAL) {
@@ -683,4 +718,28 @@ fn spawn_prompt_watch(
                 }
             }
         })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_session_has_a_number_of_its_own() {
+        let active = ActiveSession::default();
+        assert_eq!(active.number(), None);
+        active.begin();
+        let first = active.number();
+        assert!(first.is_some());
+        active.end();
+        assert_eq!(active.number(), None);
+        active.end();
+        assert_eq!(active.number(), None);
+        active.begin();
+        let second = active.number();
+        assert!(second.is_some() && second != first);
+        // One that replaces another without an end between them.
+        active.begin();
+        assert!(active.number().is_some() && active.number() != second);
+    }
 }

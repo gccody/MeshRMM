@@ -37,7 +37,11 @@ With a graphical session on the computer's screen, remote sessions too:
   larger than 3840 × 2160 down to fit. **All displays** shows every monitor
   in one view: X11 captures the root window's area around them, and Wayland
   captures each output in a stream of its own and draws them together on
-  the CPU, scaled to fit 3840 × 2160. GNOME on Wayland refuses screen capture at its
+  the CPU, scaled to fit 3840 × 2160. While the viewer draws the pointer,
+  GNOME sends its shape beside the frames; with several monitors that keeps
+  the frames themselves from coming, so the Agent then records each area a
+  second time, only for the pointer's shape, and starts the capture again
+  when a second monitor is connected. GNOME on Wayland refuses screen capture at its
   login screen and while its screen is locked. When the console's session
   is locked, the Agent unlocks it through logind, so the technician sees the
   desktop, and locks it again when the remote session ends; the session
