@@ -102,6 +102,7 @@ fn drm_format_of(spa_format: u32) -> Option<u32> {
         .map(|&(_, drm)| drm)
 }
 // spa/param/buffers.h
+const SPA_PARAM_BUFFERS_BUFFERS: u32 = 1;
 const SPA_PARAM_BUFFERS_DATA_TYPE: u32 = 6;
 const SPA_PARAM_META_TYPE: u32 = 1;
 const SPA_PARAM_META_SIZE: u32 = 2;
@@ -319,6 +320,13 @@ impl PodWriter {
     }
 
     /// A choice of `kind` among `values`, each `child_size` bytes of `child_type`.
+    fn int(&mut self, value: u32) {
+        self.u32(4);
+        self.u32(SPA_TYPE_INT);
+        self.u32(value);
+        self.pad();
+    }
+
     fn choice(&mut self, kind: u32, child_type: u32, child_size: u32, values: &[&[u32]]) {
         self.u32(16 + child_size * values.len() as u32);
         self.u32(SPA_TYPE_CHOICE);
@@ -504,8 +512,9 @@ fn enum_formats(
 }
 
 /// The buffers to ask for once the format is set: DMA-BUFs for a format
-/// with a modifier, otherwise shared memory.
-fn buffers(dmabuf: bool) -> Vec<u8> {
+/// with a modifier, otherwise shared memory; and how many, or as many as the
+/// compositor likes.
+fn buffers(dmabuf: bool, count: Option<u32>) -> Vec<u8> {
     let types = if dmabuf {
         1 << SPA_DATA_DMABUF
     } else {
@@ -513,11 +522,24 @@ fn buffers(dmabuf: bool) -> Vec<u8> {
     };
     let mut pod = PodWriter::default();
     pod.object(SPA_TYPE_OBJECT_PARAM_BUFFERS, SPA_PARAM_BUFFERS, |pod| {
+        if let Some(count) = count {
+            pod.property(SPA_PARAM_BUFFERS_BUFFERS);
+            pod.int(count);
+        }
         pod.property(SPA_PARAM_BUFFERS_DATA_TYPE);
         pod.choice(SPA_CHOICE_FLAGS, SPA_TYPE_INT, 4, &[&[types]]);
     });
     pod.0
 }
+
+/// How many buffers a stream read only for its cursor asks for: each is as
+/// large as a frame, and goes back as soon as its cursor is read.
+const CURSOR_BUFFERS: u32 = 3;
+
+/// How often a stream read only for its cursor may update it: as often as
+/// Mutter's area recordings go. At a lower rate Mutter redraws the screen
+/// again and again until the next update is due.
+const CURSOR_UPDATES_PER_SECOND: u32 = 60;
 
 /// The largest cursor image the metadata may carry, in pixels a side.
 const LARGEST_CURSOR: u32 = 512;
@@ -675,7 +697,8 @@ struct Callbacks {
     api: &'static Api,
     thread_loop: *mut Opaque,
     stream: *mut Opaque,
-    sink: FrameSink,
+    /// Takes the frames; none for a stream read only for its cursor.
+    sink: Option<FrameSink>,
     format: Mutex<Option<Format>>,
     /// The pointer's shape, from the cursor metadata.
     cursor: Arc<Mutex<CursorShape>>,
@@ -825,7 +848,8 @@ unsafe extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const 
     tracing::info!(?format, ?max_framerate, "the screencast's format is set");
     *callbacks.format.lock().unwrap_or_else(|e| e.into_inner()) = format;
     let dmabuf = format.is_some_and(|format| format.modifier.is_some());
-    let (buffers, meta) = (buffers(dmabuf), cursor_meta());
+    let count = callbacks.sink.is_none().then_some(CURSOR_BUFFERS);
+    let (buffers, meta) = (buffers(dmabuf, count), cursor_meta());
     let mut params = [
         buffers.as_ptr().cast::<c_void>(),
         meta.as_ptr().cast::<c_void>(),
@@ -857,7 +881,7 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
         // SAFETY: a dequeued buffer stays valid until it is queued again.
         unsafe { read_cursor(callbacks, &*buffer) };
         // SAFETY: as above.
-        if unsafe { frame_data(&*buffer) }.is_none() {
+        if callbacks.sink.is_none() || unsafe { frame_data(&*buffer) }.is_none() {
             // Only the cursor's metadata, which must not replace a frame.
             // SAFETY: the buffer was dequeued from this stream.
             unsafe { (api.stream_queue_buffer)(callbacks.stream, buffer) };
@@ -1120,7 +1144,10 @@ unsafe fn deliver(callbacks: &Callbacks, buffer: &PwBuffer) {
     let length = (data.max_size as usize).saturating_sub(offset);
     // SAFETY: MAP_BUFFERS mapped `max_size` bytes at `data`.
     let bytes = unsafe { std::slice::from_raw_parts(data.data.cast::<u8>().add(offset), length) };
-    (callbacks.sink)(&RawFrame {
+    let Some(sink) = &callbacks.sink else {
+        return;
+    };
+    sink(&RawFrame {
         data: bytes,
         width,
         height,
@@ -1214,6 +1241,37 @@ impl Stream {
         size: Option<(u32, u32)>,
         frames_per_second: u32,
         sink: FrameSink,
+        gpu: Option<GpuFrames>,
+        cursor: Arc<Mutex<CursorShape>>,
+    ) -> anyhow::Result<Self> {
+        Self::open(fd, node, size, frames_per_second, Some(sink), gpu, cursor)
+    }
+
+    /// Connects to screencast node `node` of the session's PipeWire daemon
+    /// only for the pointer's shape, which `cursor` follows. With `gpu`, the
+    /// frames that come with it stay in GPU memory; nothing reads them.
+    pub(crate) fn connect_cursor(
+        node: u32,
+        gpu: Option<GpuFrames>,
+        cursor: Arc<Mutex<CursorShape>>,
+    ) -> anyhow::Result<Self> {
+        Self::open(
+            None,
+            node,
+            None,
+            CURSOR_UPDATES_PER_SECOND,
+            None,
+            gpu,
+            cursor,
+        )
+    }
+
+    fn open(
+        fd: Option<c_int>,
+        node: u32,
+        size: Option<(u32, u32)>,
+        frames_per_second: u32,
+        sink: Option<FrameSink>,
         gpu: Option<GpuFrames>,
         cursor: Arc<Mutex<CursorShape>>,
     ) -> anyhow::Result<Self> {
@@ -1520,7 +1578,7 @@ mod tests {
                 modifier: None,
             })
         );
-        assert_eq!(parse_format(&buffers(false)), None);
+        assert_eq!(parse_format(&buffers(false, None)), None);
     }
 
     #[test]

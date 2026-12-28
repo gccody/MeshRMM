@@ -357,6 +357,16 @@ briefly block input, cover the monitors and change desktop settings:
 cargo test -p meshrmm-agent live_ -- --ignored --nocapture --test-threads=1
 ```
 
+GNOME's screen capture and the password prompt check on Linux. Each capture
+test says which session it needs; a `gnome-shell --headless` under
+`dbus-run-session`, with PipeWire and WirePlumber running, is enough:
+
+```sh
+cargo test -p meshrmm-agent two_monitors_send -- --ignored --nocapture
+cargo test -p meshrmm-agent a_monitor_joining -- --ignored --nocapture
+cargo test -p meshrmm-agent an_application_without_password_fields -- --ignored --nocapture
+```
+
 Recording, checked against FFmpeg (the fixtures are described in
 `remote/tests/fixtures/README.md`):
 

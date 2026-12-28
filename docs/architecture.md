@@ -46,7 +46,7 @@ One Cargo workspace. `cargo build` builds the Agent and the viewer
 | `crates/log-file/` | The rotating log file writer. |
 | `crates/windows-resources/` | Build-time only: the version information and manifest in the Windows programs, which Windows shows as their name, and the linker setting that has them load Windows' own libraries only from its folder. |
 | `crates/turn-stream/` | How the server's TURN over TLS frames TURN's messages on the stream; a crate of its own so that it is fuzzed without building the server. |
-| `vendor/dtls/`, `vendor/turn/` | Patched copies of two webrtc-rs crates. Each has a `MESHRMM.md` that says what changed and when to drop the patch. |
+| `vendor/dtls/`, `vendor/sctp/`, `vendor/turn/` | Patched copies of three webrtc-rs crates. Each has a `MESHRMM.md` that says what changed and when to drop the patch. |
 | `packaging/` | The Dockerfile, the systemd unit and the tarball's `install.sh`. |
 | `scripts/` | Build, packaging and local install scripts. |
 | `fuzz/` | The fuzz targets, a workspace of their own. See [fuzzing](fuzzing.md). |
