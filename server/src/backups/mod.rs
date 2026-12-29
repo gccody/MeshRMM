@@ -3,10 +3,10 @@
 //! directory, a bucket or both ([`destination`]). See docs/self-hosting.md,
 //! "Backups".
 //!
-//! server.toml's `[backups]` says where they go and names the file with the
-//! passphrase, so a website user can neither read the passphrase nor send
-//! backups elsewhere; the database holds when they run, how long they are
-//! kept and who hears of a failure.
+//! The server's settings say where they go and name the file with the
+//! passphrase, which the website never shows; only `server.manage` can change
+//! them there. The database holds when they run, how long they are kept and
+//! who hears of a failure, for `backups.manage`.
 //!
 //! One backup is made at a time per data directory, by the server or the
 //! command line, under [`lock_backups`]. It is put together in a folder of
@@ -221,10 +221,7 @@ async fn make(
             None
         }
         Backend::Postgres => {
-            let bin_dir = config
-                .backups
-                .as_ref()
-                .and_then(|backups| backups.postgres_bin_dir.clone());
+            let bin_dir = config.database.postgres_bin_dir.clone();
             let postgres = database::Postgres::connect(&url, bin_dir).await?;
             let version = postgres.version;
             let into = snapshot.clone();
@@ -842,7 +839,7 @@ pub fn begin(state: &AppState, trigger: Trigger, actor: Actor) -> anyhow::Result
         .config
         .backups
         .clone()
-        .context("backups aren't set up in server.toml")?;
+        .context("backups have no destination")?;
     let Some(lock) = lock_backups(&state.config.data_dir)? else {
         return Ok(None);
     };
@@ -1250,7 +1247,7 @@ async fn email_administrators(state: &AppState, notification: &Notification) -> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Standing {
-    /// server.toml has no `[backups]`.
+    /// Nobody has set a destination.
     NotConfigured,
     /// None was made yet, and none is late.
     Waiting,

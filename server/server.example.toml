@@ -1,4 +1,9 @@
-# MeshRMM server configuration. Copy to /etc/meshrmm/server.toml and edit.
+# MeshRMM server configuration. The server doesn't need this file: it is set
+# up at its website, and the Server page there changes nearly everything
+# below. Use the file to manage a server with other tools, or to keep a
+# setting out of the website's reach: what it sets, the website shows and
+# can't change. Copy it to /etc/meshrmm/server.toml and uncomment only what
+# you want to fix there.
 #
 # Every key can also be set with an environment variable: MESHRMM_ followed by
 # the key path in capitals with __ between levels, for example
@@ -7,15 +12,18 @@
 
 # The address users, Agents and viewers reach this server at. Agents and
 # viewers require HTTPS with TLS 1.3, so this must be an https:// URL.
-public_url = "https://rmm.example.com"
+# public_url = "https://rmm.example.com"
 
-# Holds the instance key, ACME certificates, uploaded files and (by default)
-# the SQLite database. Back it up; the database's encrypted secrets cannot be
-# read without the instance key stored here.
-data_dir = "/var/lib/meshrmm"
+# Holds the instance key, the website's settings, certificates, uploaded files
+# and (by default) the SQLite database. Back it up; the database's encrypted
+# secrets cannot be read without the instance key stored here. Only this file
+# or the environment sets it.
+# data_dir = "/var/lib/meshrmm"
 
-[database]
-# SQLite (the default, a file in data_dir) or PostgreSQL:
+# [database]
+# SQLite (the default, a file in data_dir) or PostgreSQL, which first-run setup
+# also offers. After it, only this file or the environment changes the
+# database.
 # url = "sqlite:///var/lib/meshrmm/meshrmm.db"
 # url = "postgres://meshrmm:password@db.internal/meshrmm"
 # SQLite's read-only connections (besides its one writer), by default twice
@@ -26,18 +34,23 @@ data_dir = "/var/lib/meshrmm"
 # before the request is answered 503 with Retry-After.
 # acquire_timeout_seconds = 5
 # write_timeout_seconds = 10
+# Where pg_dump, pg_restore and psql are, if the right ones aren't on PATH.
+# Backing up a PostgreSQL database needs them, at least as new as its server.
+# Only this file or the environment sets it.
+# postgres_bin_dir = "/usr/lib/postgresql/17/bin"
 
-[http]
+# [http]
 # Defaults to 0.0.0.0:443, or 127.0.0.1:8080 when tls.mode = "proxy".
 # listen = "0.0.0.0:443"
 
-# Choose one TLS mode.
-[tls]
+# Choose one TLS mode. Without any, the server uses a certificate it made
+# itself, which browsers warn about and Agents refuse.
+# [tls]
 # Let's Encrypt: the server obtains and renews its certificate itself, using
 # the TLS-ALPN-01 challenge on port 443. public_url's host must resolve to this
 # server and port 443 must be reachable from the internet.
-mode = "acme"
-contact_email = "admin@example.com"
+# mode = "acme"
+# contact_email = "admin@example.com"
 # domains = ["rmm.example.com"]                 # defaults to public_url's host
 # directory_url = "https://acme-staging-v02.api.letsencrypt.org/directory"
 
@@ -50,15 +63,17 @@ contact_email = "admin@example.com"
 
 # Behind a reverse proxy that terminates TLS (Caddy, nginx, Traefik). The
 # proxy must offer TLS 1.3, forward WebSocket upgrades, and set
-# X-Forwarded-For. Only these peers' forwarding headers are believed.
+# X-Forwarded-For and X-Forwarded-Proto. Only these peers' forwarding headers are believed.
 # mode = "proxy"
 # trusted_proxies = ["127.0.0.1/32", "::1/128"]
 
-[downloads]
+# [downloads]
 # The Agent and viewer builds shipped with this server release, and the
 # artifacts.json that lists them. The server serves them and their update
 # manifest at /downloads/; Agents and viewers update from it.
-dir = "/usr/share/meshrmm/downloads"
+# Only this file or the environment sets it, and rcodesign's path.
+# dir = "/usr/share/meshrmm/downloads"
+# rcodesign = "/usr/libexec/meshrmm/rcodesign"
 
 # Releases sign the macOS Agent and viewer only ad hoc. To sign them with your
 # company's Developer ID, which keeps the Agent's privacy permissions across
@@ -72,7 +87,6 @@ dir = "/usr/share/meshrmm/downloads"
 # An App Store Connect API key from `rcodesign encode-app-store-connect-api-key`,
 # to notarize the builds.
 # notary_api_key = "/etc/meshrmm/notary-api-key.json"
-# rcodesign = "/usr/libexec/meshrmm/rcodesign"
 
 # Releases ship the Windows Agent and viewer unsigned. To sign them with your
 # company's code signing certificate, so Windows names your company when they
@@ -106,26 +120,26 @@ dir = "/usr/share/meshrmm/downloads"
 # client_id = "00000000-0000-0000-0000-000000000000"
 # client_secret_file = "/etc/meshrmm/trusted-signing.secret"
 
-[toolbox]
+# [toolbox]
 # The largest file users may upload to the toolbox library, in bytes. Keep it
 # under any request body limit of a proxy in front of the server (Cloudflare's
 # proxy allows 100 MB on its free plan).
-max_file_bytes = 99614720
+# max_file_bytes = 99614720
 
-[remote]
+# [remote]
 # A remote session ends this many seconds after its viewer was last heard
 # from (60 to 3600). An open viewer checks in every 30 seconds, so this is how
 # long a viewer that crashed or lost its network can take to resume.
-idle_timeout_seconds = 900
+# idle_timeout_seconds = 900
 
-[turn]
+# [turn]
 # The built-in STUN/TURN server. Remote sessions use it to get through NAT:
 # when the viewer and the Agent can't reach each other directly, it relays
 # their traffic. Agents and viewers use it over UDP and IPv4 only, so open
 # turn.listen's port and the relay ports to UDP from the internet. TURN can't
 # go through an HTTP reverse proxy or Cloudflare's proxy; with either in front
 # of public_url, set host to a DNS-only name for this server.
-enabled = true
+# enabled = true
 # The name or IPv4 address peers reach the TURN server at. Defaults to
 # public_url's host, which must then have an A record.
 # host = "turn.example.com"
@@ -133,13 +147,13 @@ enabled = true
 # host resolves to at startup. Set it if the server is behind NAT and host
 # resolves to a private address.
 # public_ip = "203.0.113.5"
-listen = "0.0.0.0:3478"
+# listen = "0.0.0.0:3478"
 # The UDP ports relays are opened on. Both peers of every remote session hold
 # one while the session lasts, relayed or not, so the range serves half as
 # many sessions as it has ports: these 1,024 serve 512 at once. Open the same
 # range in your firewall.
-relay_port_min = 23000
-relay_port_max = 24023
+# relay_port_min = 23000
+# relay_port_max = 24023
 # Addresses relays may not send to or receive from, for example your internal
 # network if no Agent runs there. Loopback, link-local, multicast and broadcast
 # addresses, and listen's port on any address, are always refused.
@@ -157,9 +171,6 @@ relay_port_max = 24023
 # A directory to keep backups in, which must exist and be writable to the
 # server. It should be on another disk.
 # directory = "/mnt/backup/meshrmm"
-# Where pg_dump, pg_restore and psql are, if the right ones aren't on PATH. A
-# PostgreSQL database needs them, at least as new as its server.
-# postgres_bin_dir = "/usr/lib/postgresql/17/bin"
 #
 # An S3-compatible bucket, besides the directory or instead of it.
 # [backups.s3]
@@ -173,15 +184,15 @@ relay_port_max = 24023
 # A file holding only the access key's secret.
 # secret_access_key_file = "/etc/meshrmm/s3-secret"
 
-[log]
+# [log]
 # A tracing filter, e.g. "info" or "meshrmm_server=debug,info".
-level = "info"
+# level = "info"
 # "text" or "json".
-format = "text"
+# format = "text"
 
 # Sends every audit event to more places than the database: files with a line
-# of JSON for each event, and syslog collectors. The website can't change
-# this. Any number of outputs, each with a name of your choosing; see
+# of JSON for each event, and syslog collectors. The website can't change an
+# output set here. Any number of outputs, each with a name of your choosing; see
 # docs/audit-log-export.md.
 # [audit_export.archive]
 # file = "/var/log/meshrmm/audit.jsonl"

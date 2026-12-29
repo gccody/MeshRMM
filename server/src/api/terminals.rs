@@ -3,7 +3,7 @@
 use axum::{
     Json,
     extract::{Path, State, WebSocketUpgrade},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::Response,
 };
 use meshrmm_protocol_types::{
@@ -18,7 +18,7 @@ use crate::{
         Authorized, SignedIn,
         session::{self, Credential},
     },
-    http::{ApiError, AppState, JsonBody, client_ip::ClientIp},
+    http::{ApiError, AppState, JsonBody, client_ip::ClientIp, csrf::FromWebsite},
     settings,
     terminals::{
         MAX_TERMINALS_PER_DEVICE, MAX_TERMINALS_PER_USER, Refusal, Requested, permission, relay,
@@ -130,6 +130,7 @@ pub async fn open(
 pub async fn connect(
     State(state): State<AppState>,
     signed_in: SignedIn,
+    _: FromWebsite,
     ClientIp(ip): ClientIp,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -138,18 +139,6 @@ pub async fn connect(
     // A website session only: the session cookie keeps the socket's
     // access checked while it stays open.
     let actor = Authorized::new(signed_in)?;
-    // Browsers send any site's cookies with a WebSocket handshake, so only
-    // the website's own pages may open one.
-    let origin = state.config.public_origin();
-    if headers
-        .get(header::ORIGIN)
-        .is_none_or(|value| value.as_bytes() != origin.as_bytes())
-    {
-        return Err(
-            ApiError::forbidden("this socket must be opened by the MeshRMM website")
-                .with_code("cross_site_request"),
-        );
-    }
     let id = parse_id(&id, "terminal")?;
     let token = session::token(&headers).expect("an authorized request has a session cookie");
     let credential = Credential::session(token, ip);

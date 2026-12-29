@@ -40,6 +40,7 @@ mod request_help;
 mod schema_parity;
 mod scim;
 mod security;
+mod server_settings;
 mod settings_and_audit;
 mod sign_in;
 mod sso;

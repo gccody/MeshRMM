@@ -124,6 +124,7 @@ pub(crate) async fn issue(
     company_id: Option<&str>,
     quick_support_id: Option<&str>,
 ) -> Result<InstallerBootstrap, ApiError> {
+    super::server_settings::require_address(state)?;
     let id = new_id();
     let token = new_token();
     let now = now_ms();

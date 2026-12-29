@@ -2,6 +2,7 @@
 use axum::{Json, extract::State};
 use serde::Serialize;
 
+use super::server_settings::SetupOptions;
 use crate::{
     auth::{oidc, passkeys},
     http::{ApiError, AppState},
@@ -13,6 +14,10 @@ pub struct Instance {
     name: String,
     /// No account exists yet; the website shows first-run setup.
     setup_required: bool,
+    /// What first-run setup can choose, while it's required.
+    setup: Option<SetupOptions>,
+    /// Someone set the server's address. Until then nothing can enroll.
+    address_set: bool,
     sign_in: SignInMethods,
     password_min_length: i64,
     /// The public Quick Support page offers its program.
@@ -39,8 +44,11 @@ struct SsoMethod {
 pub async fn get(State(state): State<AppState>) -> Result<Json<Instance>, ApiError> {
     let mut database = &state.database;
     let settings = settings::load(&mut database).await?;
+    let setup_required = users::count(&mut database).await? == 0;
     Ok(Json(Instance {
-        setup_required: users::count(&mut database).await? == 0,
+        setup_required,
+        setup: setup_required.then(|| SetupOptions::new(&state)),
+        address_set: state.config.public_url_set,
         sign_in: SignInMethods {
             password: true,
             password_reset_email: settings.smtp_configured(),

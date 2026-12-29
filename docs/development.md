@@ -71,7 +71,11 @@ hasn't been used in two weeks, and `cargo clean` everything.
 
 ## Run a server locally
 
-Build the website, then run the server in proxy mode with a throwaway data
+`MESHRMM_DATA_DIR=/tmp/meshrmm cargo run -p meshrmm-server` runs a server as a
+new install starts, with its own certificate, on port 8443 or the next free one
+(see [first run](self-hosting.md#first-run)).
+
+To work on the website, build it, then run the server in proxy mode with a throwaway data
 directory. [The website's README](../dashboard/README.md#local-development)
 has the `server.toml`, and the Vite dev server that proxies to it and
 presents the server's origin so the same-origin checks pass.

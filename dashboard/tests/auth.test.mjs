@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { endSession } from "../features/auth/sign-out.ts";
-import { loginPath, safeNextPath, tokenFromHash } from "../features/auth/next-path.ts";
+import { loginPath, safeNextPath, setupCode, tokenFromHash } from "../features/auth/next-path.ts";
 import { newPasswordProblem } from "../features/auth/passwords.ts";
 import { firstSecondFactor, signInMethodLabel, ssoErrorMessage, ssoStartPath } from "../features/auth/sign-in.ts";
 import { asSentence } from "../lib/http.ts";
@@ -87,4 +87,13 @@ test("a sign-out counts only when the server confirms it", async () => {
   assert.equal(await endSession(async () => new Response(null, { status: 204 })), true);
   assert.equal(await endSession(async () => new Response("unavailable", { status: 503 })), false);
   assert.equal(await endSession(async () => { throw new TypeError("Failed to fetch"); }), false);
+});
+
+test("first-run setup takes the setup link or only its code", () => {
+  const code = "0f".repeat(32);
+  assert.equal(setupCode(` ${code}\n`), code);
+  assert.equal(setupCode(`https://<this server's address>/setup#token=${code}`), code);
+  for (const other of ["", "abc", `https://rmm.example.com/setup#token=${code.slice(1)}`, "https://rmm.example.com/setup"]) {
+    assert.equal(setupCode(other), null, other);
+  }
 });

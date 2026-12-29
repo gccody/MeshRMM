@@ -38,6 +38,7 @@ pub mod script_parameters;
 pub mod secrets;
 pub mod security;
 pub mod serve;
+pub mod server_settings;
 pub mod settings;
 pub mod storage;
 pub mod support;
@@ -54,7 +55,12 @@ pub mod users;
 pub mod wake;
 pub mod website;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::Context;
 use axum_server::Handle;
@@ -72,8 +78,21 @@ use crate::{
     website::Website,
 };
 
-/// How long in-flight requests get to finish after a shutdown signal.
+/// How long in-flight requests get to finish after a shutdown signal, and
+/// before a restart that someone at the website waits for.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+const RESTART_GRACE: Duration = Duration::from_secs(3);
+/// The setup link's token, in the data directory until setup is complete.
+const SETUP_TOKEN_FILE: &str = "setup-token";
+
+/// Why the server stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    /// It was told to.
+    Shutdown,
+    /// To start again with new settings.
+    Restart,
+}
 
 /// The provider for every TLS connection, `ring`. rustls deprecated it for
 /// having no post-quantum key exchange, which MeshRMM's TLS doesn't use yet.
@@ -122,6 +141,7 @@ pub async fn prepare(config: Config) -> anyhow::Result<AppState> {
     );
     Ok(AppState {
         config: Arc::new(config),
+        server: Arc::new(server_settings::Running::new()),
         accounts: Arc::new(Accounts::new(presence.access_changes())),
         presence,
         metrics: Metrics::new(database.clone()),
@@ -156,35 +176,61 @@ pub async fn prepare(config: Config) -> anyhow::Result<AppState> {
 }
 
 /// While no account exists, issues a setup token and logs the link that
-/// creates the first administrator. Returns the link.
+/// creates the first administrator, the same after each restart. Returns the
+/// link.
 pub async fn announce_setup(state: &AppState) -> anyhow::Result<Option<String>> {
     if users::count(&mut &state.database).await? > 0 {
         return Ok(None);
     }
-    let token = state.auth.setup.issue();
-    let link = format!("{}/setup#token={token}", state.config.public_origin());
-    tracing::warn!(
-        %link,
-        "no accounts exist yet; open this link to create the first administrator (it changes on every restart)"
-    );
+    let file = setup_token_file(&state.config.data_dir);
+    let token = match std::fs::read_to_string(&file) {
+        Ok(token) if token.len() == 64 => {
+            state.auth.setup.reissue(&token);
+            token
+        }
+        _ => {
+            let token = state.auth.setup.issue();
+            let _ = std::fs::remove_file(&file);
+            storage::create_private(&file)
+                .and_then(|mut file| file.write_all(token.as_bytes()))
+                .with_context(|| format!("could not write {}", file.display()))?;
+            token
+        }
+    };
+    let mut origin = state.config.link_origin();
+    let advice = if state.config.public_url_set {
+        "open this link"
+    } else {
+        if let Some(address) = state.server.listening()
+            && address.port() != 443
+        {
+            origin.push_str(&format!(":{}", address.port()));
+        }
+        "open this link, with the server's IP address or name in it and past the browser's warning about the certificate,"
+    };
+    let link = format!("{origin}/setup#token={token}");
+    tracing::warn!("no accounts exist yet; {advice} to create the first administrator: {link}");
     Ok(Some(link))
 }
 
-/// Runs the server until SIGINT or SIGTERM, then drains connections.
-pub async fn run(config: Config) -> anyhow::Result<()> {
+/// Where the setup link's token is while nobody has used it.
+pub fn setup_token_file(data_dir: &Path) -> PathBuf {
+    data_dir.join(SETUP_TOKEN_FILE)
+}
+
+/// Runs the server until SIGINT or SIGTERM, or until someone changes its
+/// settings, then drains connections. Whoever calls it holds the lock of the
+/// data directory ([`backups::lock_data_dir`]).
+pub async fn run(config: Config) -> anyhow::Result<Stopped> {
     tracing::info!(
         version = meshrmm_self_update::CURRENT_VERSION,
         "starting the MeshRMM server"
     );
-    serve::warn_about_open_file_limit();
-    secrets::ensure_data_dir(&config.data_dir)?;
-    let _lock = backups::lock_data_dir(&config.data_dir)?.with_context(|| {
-        format!(
-            "another server is running on {}, or a backup is being restored into it",
-            config.data_dir.display()
-        )
-    })?;
+    serve::raise_open_file_limit();
+    // First, as this is what new settings are most likely to break.
+    let listener = serve::bind(&config).await?;
     let state = prepare(config).await?;
+    state.server.now_listening(listener.local_addr()?);
     state.downloads.warn_about_problems();
     state.downloads.start_signing();
     if state.website.is_empty() {
@@ -200,7 +246,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             "resumed remote sessions that were live at shutdown"
         );
     }
-    state.turn.start(&state.config).await?;
+    // Everything that could stop the server from starting is behind it.
+    server_settings::Store::new(&state.config.data_dir).accept()?;
+    let turning = state.turn.spawn(state.config.clone());
     let maintenance = maintenance::spawn(state.database.clone(), state.storage.clone());
     let alerting = alerts::spawn(state.clone());
     let monitoring = monitors::spawn(state.clone());
@@ -218,18 +266,29 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let storing_metrics = state.metrics.spawn_writer();
     let handle = Handle::<serve::Endpoint>::new();
     tokio::spawn({
-        let handle = handle.clone();
+        let (handle, server) = (handle.clone(), state.server.clone());
         async move {
-            shutdown_signal().await;
-            tracing::info!("shutting down");
-            handle.graceful_shutdown(Some(SHUTDOWN_GRACE));
+            tokio::select! {
+                () = shutdown_signal() => {
+                    tracing::info!("shutting down");
+                    handle.graceful_shutdown(Some(SHUTDOWN_GRACE));
+                }
+                () = server.restart_requested() => {
+                    tracing::info!("restarting to use the new settings");
+                    handle.graceful_shutdown(Some(RESTART_GRACE));
+                    // Whoever stops the server while it restarts means it.
+                    shutdown_signal().await;
+                    server.cancel_restart();
+                }
+            }
         }
     });
     let served = serve::serve(
-        &state.config,
+        &state,
+        listener,
         http::router(state.clone()),
-        state.turn.clone(),
         handle,
+        serve::Timeouts::default(),
     )
     .await;
     maintenance.abort();
@@ -248,9 +307,15 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     supporting.abort();
     // Before the database closes, so the finished minutes waiting are kept.
     storing_metrics.stop().await;
+    turning.abort();
     state.turn.stop().await;
     state.database.close().await;
-    served
+    served?;
+    Ok(if state.server.restarting() {
+        Stopped::Restart
+    } else {
+        Stopped::Shutdown
+    })
 }
 
 async fn shutdown_signal() {
@@ -288,7 +353,7 @@ pub async fn check(config: Config) -> anyhow::Result<()> {
         key_path,
     } = &config.tls
     {
-        serve::CertificateFiles::new(cert_path.clone(), key_path.clone())?
+        serve::CertificateFiles::new(cert_path.clone(), key_path.clone())
             .load()
             .await?;
     }

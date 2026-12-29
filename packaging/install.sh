@@ -5,9 +5,10 @@
 #
 # It installs /usr/bin/meshrmm-server and /usr/libexec/meshrmm/rcodesign,
 # replaces the Agent and viewer builds in /usr/share/meshrmm/downloads,
-# installs the systemd unit, and creates the meshrmm user. An existing
-# /etc/meshrmm/server.toml is left as it is; a new install gets a copy of the
-# example to edit. It doesn't start or restart the server.
+# installs the systemd unit, and creates the meshrmm user. The server is set
+# up at its website and needs no configuration file; an existing
+# /etc/meshrmm/server.toml is left as it is. It doesn't start or restart the
+# server.
 set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -32,6 +33,10 @@ if ! getent passwd meshrmm >/dev/null; then
 fi
 # systemd would make it when the server first starts, but a backup can be
 # restored before that.
+first_install=false
+if [ ! -e /var/lib/meshrmm/instance.key ]; then
+    first_install=true
+fi
 install -d -m 0700 -o meshrmm -g meshrmm /var/lib/meshrmm
 
 install -D -m 0755 "$HERE/bin/meshrmm-server" /usr/bin/meshrmm-server.new
@@ -54,11 +59,6 @@ rm -rf /usr/share/meshrmm/downloads.old
 
 install -d -m 0750 -g meshrmm /etc/meshrmm
 install -m 0644 "$HERE/etc/meshrmm/server.example.toml" /etc/meshrmm/server.example.toml
-first_install=false
-if [ ! -e /etc/meshrmm/server.toml ]; then
-    install -m 0640 -g meshrmm "$HERE/etc/meshrmm/server.example.toml" /etc/meshrmm/server.toml
-    first_install=true
-fi
 
 if [ -d /run/systemd/system ]; then
     install -D -m 0644 "$HERE/lib/systemd/system/meshrmm-server.service" \
@@ -68,8 +68,8 @@ fi
 
 echo "Installed MeshRMM server $(/usr/bin/meshrmm-server --version | cut -d' ' -f2)."
 if [ "$first_install" = true ]; then
-    echo "Edit /etc/meshrmm/server.toml, check it with 'meshrmm-server check-config',"
-    echo "then start the server with 'systemctl enable --now meshrmm-server'."
+    echo "Start the server with 'systemctl enable --now meshrmm-server', then open the"
+    echo "setup link in its log: journalctl -u meshrmm-server | grep setup"
 else
     echo "Restart the server to finish upgrading: systemctl restart meshrmm-server"
 fi

@@ -395,8 +395,13 @@ impl SetupGate {
     /// Issues a new token, replacing any earlier one.
     pub fn issue(&self) -> String {
         let token = new_token();
-        *self.lock() = Some(token_hash(&token));
+        self.reissue(&token);
         token
+    }
+
+    /// Makes `token`, issued before the server restarted, the current one.
+    pub fn reissue(&self, token: &str) {
+        *self.lock() = Some(token_hash(token));
     }
 
     /// Whether `token` is the current token, without using it up.

@@ -1,5 +1,6 @@
 import { CircleAlert, DatabaseBackup, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { useResource } from "../../lib/use-resource";
@@ -7,6 +8,7 @@ import { timeZones } from "../automation/model";
 import { FREQUENCY_LABELS, type Frequency, MAX_DAY_OF_MONTH, WEEKDAY_NAMES, describeFrequency, formatSize } from "../reports/model";
 import { ZoneSelect } from "../reports/scope-fields";
 import { HeaderActions } from "../workspace/header-actions";
+import { VIEW_PATHS } from "../workspace/views";
 import { useWorkspace } from "../workspace/workspace-context";
 import { backUpNow, fetchBackups, saveBackupSettings } from "./backups-api";
 import { type BackupRun, type Backups, RUN_LABELS, backupDraft, backupDraftProblem, backupInput, describeTrigger } from "./model";
@@ -86,18 +88,21 @@ export function BackupsPage() {
 }
 
 function NotConfigured() {
+  const { can } = useWorkspace();
   return (
     <section className="panel">
       <div className="empty-state">
         <DatabaseBackup size={22} aria-hidden="true" />
         <strong>This server isn&apos;t backed up</strong>
-        <span>Whoever runs the server turns backups on in its server.toml, which says where they go and which passphrase encrypts them. Then their schedule is set here. The self-hosting guide has the steps, under &ldquo;Backups&rdquo;.</span>
+        <span>{can("server.manage") ? "Choose where backups go and which passphrase encrypts them. Then set when they're made here." : "Someone who may change the server's settings turns backups on, on the Server page. Then their schedule is set here."}</span>
+        {can("server.manage") && <Link className="primary-button" to={`${VIEW_PATHS.server}#backups`}>Turn on backups</Link>}
       </div>
     </section>
   );
 }
 
 function Status({ backups }: { backups: Backups }) {
+  const { can } = useWorkspace();
   const { last_success: last, runs, settings, standing } = backups;
   const problem = standing === "failed" ? `The last backup failed: ${runs[0]?.error ?? "unknown error"}`
     : standing === "overdue" ? "Backups are overdue: none has succeeded since the last one was due."
@@ -121,7 +126,7 @@ function Status({ backups }: { backups: Backups }) {
           </div>
           <div>
             <dt>Kept in</dt>
-            <dd>{backups.destinations.map((destination) => <strong key={destination}>{destination}</strong>)}<span>Encrypted; set in server.toml</span></dd>
+            <dd>{backups.destinations.map((destination) => <strong key={destination}>{destination}</strong>)}<span>Encrypted{can("server.manage") && <> · <Link to={`${VIEW_PATHS.server}#backups`}>Change</Link></>}</span></dd>
           </div>
         </dl>
       </section>

@@ -7,9 +7,10 @@
 # is slow and memory-hungry with Docker's userland proxy. The server runs as an
 # unprivileged user, so it can bind 443 only with Docker's default network,
 # which lets containers bind any port; with --network host, run it with
-# --user 0:0 or set http.listen to a port above 1023. Configure it with
-# MESHRMM_* environment variables or a file mounted at
-# /etc/meshrmm/server.toml; keep /var/lib/meshrmm on a volume.
+# --user 0:0. It needs no configuration: it is set up at its website, whose
+# settings are in /var/lib/meshrmm with the rest of its data, so keep that on a
+# volume. MESHRMM_* environment variables or a file mounted at
+# /etc/meshrmm/server.toml can fix settings the website then can't change.
 
 # PostgreSQL's client programs, which backing up and restoring a PostgreSQL
 # database needs, with the musl libraries they are linked to. Unpacked for

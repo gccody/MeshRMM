@@ -31,6 +31,7 @@ use crate::{
     db::{self, Backend, Database},
     reports::document::format_bytes,
     secrets::{self, InstanceKey},
+    server_settings,
     time::now_ms,
 };
 
@@ -317,10 +318,7 @@ pub async fn verify(
     } = check(config, source, passphrase, &staging).await?;
     let mut notes = String::new();
     if manifest.backend == Backend::Postgres {
-        let bin_dir = config
-            .backups
-            .as_ref()
-            .and_then(|backups| backups.postgres_bin_dir.clone());
+        let bin_dir = config.database.postgres_bin_dir.clone();
         let dump = unpacked.join(archive::DATABASE);
         let version = manifest.postgres_version.unwrap_or_default();
         tokio::task::spawn_blocking(move || Postgres::offline(bin_dir, version).check_dump(&dump))
@@ -414,10 +412,7 @@ pub async fn restore(
     let postgres = match &sqlite {
         Some(_) => None,
         None => {
-            let bin_dir = config
-                .backups
-                .as_ref()
-                .and_then(|backups| backups.postgres_bin_dir.clone());
+            let bin_dir = config.database.postgres_bin_dir.clone();
             Some(Postgres::connect(&url, bin_dir).await?)
         }
     };
@@ -521,6 +516,14 @@ pub async fn restore(
         }
         text.push_str("Delete it once the server works; it holds the old instance key.\n");
     }
+    // The backup's settings may say another address than those it replaced.
+    let reloaded = config.reloaded();
+    let config = reloaded.as_ref().unwrap_or(config);
+    if let Err(error) = &reloaded {
+        text.push_str(&format!(
+            "The backup's server settings can't be used here: {error:#}. `meshrmm-server admin reset-server-settings` forgets them.\n"
+        ));
+    }
     if manifest.public_url != config.public_origin() {
         text.push_str(&format!(
             "Agents, passkeys and links know the server as {}, but public_url is {}: they won't find it there.\n",
@@ -560,9 +563,10 @@ fn put_in_place(
         .chain(archive::FOLDERS)
         .map(|name| (data_dir.join(name), unpacked.join(name)));
     for (target, new) in items {
-        // Files the backup doesn't know go, too, but a certificate is worth
-        // keeping if the backup has none.
-        if new.exists() || !target.ends_with("acme") {
+        // Files the backup doesn't know go, too, but a certificate and this
+        // server's settings are worth keeping if the backup has none.
+        let kept = ["acme", server_settings::FOLDER];
+        if new.exists() || !kept.iter().any(|name| target.ends_with(name)) {
             set_aside(&target)?;
         }
         if new.exists() {
@@ -582,6 +586,7 @@ fn put_in_place(
             sync_directory(parent)?;
         }
     }
+    server_settings::Store::new(data_dir).forget_trial()?;
     sync_directory(data_dir)?;
     Ok(aside)
 }
@@ -674,17 +679,32 @@ async fn note_restore(config: &Config, manifest: &Manifest, name: &str, size_byt
 /// programs, and that each destination can be reached and read.
 pub async fn check_config(config: &Config) -> anyhow::Result<()> {
     let Some(backups) = &config.backups else {
-        println!("backups are off: the configuration has no [backups] section");
+        println!("backups are off: no destination is set");
         return Ok(());
     };
+    for (label, stored) in check_destinations(backups).await? {
+        println!("backups will go to {label}, which has {stored}");
+    }
+    check_programs(config).await
+}
+
+/// Checks the passphrase and that each destination can be read, and returns
+/// how many backups each has.
+pub async fn check_destinations(backups: &BackupsConfig) -> anyhow::Result<Vec<(String, usize)>> {
     read_passphrase(&backups.passphrase_file)?;
+    let mut destinations = Vec::new();
     for (label, destination) in destination::all(backups) {
         let stored = destination?.list().await?;
-        println!("backups will go to {label}, which has {}", stored.len());
+        destinations.push((label, stored.len()));
     }
+    Ok(destinations)
+}
+
+/// Checks the programs that back up PostgreSQL, if the server uses it.
+pub async fn check_programs(config: &Config) -> anyhow::Result<()> {
     let url = config.database_url();
     if db::sqlite_path(&url)?.is_none() {
-        let postgres = Postgres::connect(&url, backups.postgres_bin_dir.clone()).await?;
+        let postgres = Postgres::connect(&url, config.database.postgres_bin_dir.clone()).await?;
         for program in ["pg_dump", "pg_restore", "psql"] {
             postgres.check_program(program)?;
         }

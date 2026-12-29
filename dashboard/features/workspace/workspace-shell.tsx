@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, LoaderCircle, LogIn, LogOut, Menu, Monitor, MonitorDown, Moon, PanelLeftClose, PanelLeftOpen, RefreshCw, Sun, UserRound, X } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, LoaderCircle, LogIn, LogOut, Menu, Monitor, MonitorDown, Moon, PanelLeftClose, PanelLeftOpen, RefreshCw, Sun, UserRound, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { Link, Navigate, Outlet, useLocation } from "react-router";
 import { AuthenticationRequired, apiFetch, errorMessage } from "../../lib/http";
@@ -246,11 +246,22 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
         </>}
       >
         {canView(account, "backups") && !enrolling && view !== "backups" && <BackupWarning authorizedFetch={authorizedFetch} to={VIEW_PATHS.backups} />}
+        {instance?.address_set === false && !enrolling && view !== "server" && <AddressNotice mayChange={canView(account, "server")} />}
         <PageHeading title={title} view={view} slot={setHeaderSlot} />
         {canView(account, view) && <SectionTabs account={account} view={view} />}
         {canView(account, view) ? <Outlet /> : <NoAccessPanel />}
       </Frame>
     </WorkspaceContext.Provider>
+  );
+}
+
+// Until the server has an address, links and Agents can't use it.
+function AddressNotice({ mayChange }: { mayChange: boolean }) {
+  return (
+    <div className="notice-banner" role="status">
+      <CircleAlert size={17} aria-hidden="true" />
+      <span>This server has no address yet, so devices can&apos;t be enrolled. {mayChange ? <Link to={VIEW_PATHS.server}>Set its address</Link> : "Someone who may change the server's settings can set it, on the Server page."}</span>
+    </div>
   );
 }
 

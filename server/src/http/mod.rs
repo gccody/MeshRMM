@@ -2,6 +2,7 @@
 pub mod client_ip;
 pub mod csrf;
 mod headers;
+mod transport;
 
 use std::{borrow::Cow, sync::Arc};
 
@@ -48,6 +49,8 @@ const API_COMPRESSION_FLOOR: u64 = 1024;
 pub struct AppState {
     pub config: Arc<Config>,
     pub database: Database,
+    /// The process: where it listens, its certificate, and restarting it.
+    pub server: Arc<crate::server_settings::Running>,
     /// The settings row, for readers that needn't read it in a transaction.
     pub settings: Arc<crate::settings::Cache>,
     /// What authentication knows about recently active users.
@@ -85,8 +88,12 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState) -> Router {
-    let hsts = !matches!(state.config.tls, TlsConfig::Proxy { .. })
-        && state.config.public_url.scheme() == "https";
+    // Browsers let nobody past a certificate problem once a host has HSTS, so
+    // not while the certificate is the server's own.
+    let hsts = matches!(
+        state.config.tls,
+        TlsConfig::Acme { .. } | TlsConfig::Files { .. }
+    ) && state.config.public_url.scheme() == "https";
     // Fonts are compressed already.
     let compress = DefaultPredicate::new().and(NotForContentType::const_new("font/"));
     let website = Router::new()
@@ -110,7 +117,11 @@ pub fn router(state: AppState) -> Router {
         .nest("/scim/v2", scim::router().layer(api_compression))
         .route("/downloads/{*file}", get(downloads::serve))
         .fallback_service(website)
-        .with_state(state);
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            transport::check,
+        ));
     headers::apply(router, hsts).layer(TraceLayer::new_for_http())
 }
 

@@ -140,7 +140,7 @@ impl Postgres {
         })?;
         if version < self.version {
             bail!(
-                "{program} is version {version}, too old for this PostgreSQL {server} server; install PostgreSQL {server}'s client programs, and set backups.postgres_bin_dir if they aren't first on PATH",
+                "{program} is version {version}, too old for this PostgreSQL {server} server; install PostgreSQL {server}'s client programs, and set database.postgres_bin_dir if they aren't first on PATH",
                 server = self.version
             );
         }
@@ -150,11 +150,11 @@ impl Postgres {
     fn not_run(&self, program: &str, error: &io::Error) -> anyhow::Error {
         if error.kind() == io::ErrorKind::NotFound {
             let place = match &self.bin_dir {
-                Some(dir) => format!("in backups.postgres_bin_dir ({})", dir.display()),
+                Some(dir) => format!("in database.postgres_bin_dir ({})", dir.display()),
                 None => "on PATH".to_owned(),
             };
             anyhow::anyhow!(
-                "{program} isn't {place}; install PostgreSQL's client programs, version {} or newer, or set backups.postgres_bin_dir to where they are",
+                "{program} isn't {place}; install PostgreSQL's client programs, version {} or newer, or set database.postgres_bin_dir to where they are",
                 self.version
             )
         } else {
@@ -550,7 +550,7 @@ mod tests {
         let into = dir.path().join("dump");
         let error = postgres.dump(&into).unwrap_err().to_string();
         assert!(
-            error.starts_with("pg_dump isn't in backups.postgres_bin_dir")
+            error.starts_with("pg_dump isn't in database.postgres_bin_dir")
                 && error.contains("version 17 or newer"),
             "{error}"
         );

@@ -186,7 +186,19 @@ input.
 `meshrmm-server` is a tokio and axum program. Its modules, under
 `server/src/`:
 
-- `config`: the TOML file with environment overrides.
+- `config`: what the server runs with, and where each setting comes from. The
+  environment overrides `/etc/meshrmm/server.toml`, which overrides the
+  website's settings; all three may be missing. `Sources` keeps the layers
+  apart, so the website can tell what it can't change.
+- `server_settings`: the settings the website saved, in
+  `data_dir/settings/server.toml` with uploads under `settings/files`, and
+  `data_dir/database.toml` for a database chosen during setup. They are files
+  so that the server can read them before it has a database. A change is saved
+  with the settings before it in `settings-trial.json`; the server then
+  finishes its requests and runs itself again (`exec`, so the process and the
+  container stay). Once it listens and the database is ready, the trial is
+  over. If it can't start, it puts the old settings back, starts with them and
+  keeps the reason in `settings-refused.json` for the Server page.
 - `db`: the connection pool, migrations and data access for both database
   backends. Queries are written once with `sea-query` and run through `sqlx`,
   because the backend is chosen at run time. Each backend has its own
@@ -499,7 +511,7 @@ Roles are built from these permissions (`server/src/rbac.rs`):
 `files.browse`, `files.manage`, `files.system`,
 `jobs.run_wide`, `automation.manage`, `updates.view`, `updates.install`, `updates.block`,
 `applications.view`, `applications.deploy`, `applications.manage`,
-`alerts.view`, `alerts.respond`, `alerts.manage`, `help_requests.view`, `help_requests.respond`, `help_requests.screenshots`, `tray.manage`, `reports.view`, `reports.manage`, `users.manage`, `roles.manage`, `settings.manage`, `backups.manage`, `authentication.manage`,
+`alerts.view`, `alerts.respond`, `alerts.manage`, `help_requests.view`, `help_requests.respond`, `help_requests.screenshots`, `tray.manage`, `reports.view`, `reports.manage`, `users.manage`, `roles.manage`, `settings.manage`, `server.manage`, `backups.manage`, `authentication.manage`,
 `api_tokens.manage`, `audit.view`.
 
 Each role covers every company or only chosen ones. `server/src/access.rs`
@@ -527,8 +539,9 @@ sign-in through SSO keeps the groups that hold the last such administrator's
 role. The `meshrmm-server admin` commands are not limited by this; they are
 the way back in.
 
-When no account exists, the server logs a one-time setup link. Without it
-nobody can create the first administrator.
+When no account exists, the server logs a setup link, whose token stays in
+`data_dir/setup-token` until it is used. Without it nobody can create the first
+administrator, or choose the database first.
 
 #### Access changes
 

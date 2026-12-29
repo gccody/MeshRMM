@@ -19,7 +19,7 @@ use crate::{
 const LINK_TTL_MS: i64 = 24 * HOUR_MS;
 
 fn reset_link(state: &AppState, token: &str) -> String {
-    format!("{}/reset#token={token}", state.config.public_origin())
+    format!("{}/reset#token={token}", state.config.link_origin())
 }
 
 async fn find_user(state: &AppState, email: &str) -> anyhow::Result<User> {

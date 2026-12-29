@@ -17,19 +17,22 @@ use anyhow::{Context, bail};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 
-use crate::{db::Backend, storage::create_private};
+use crate::{db::Backend, server_settings, storage::create_private};
 
 const MANIFEST: &str = "manifest.json";
 pub const INSTANCE_KEY: &str = "instance.key";
 /// A SQLite database file, or a `pg_dump` archive in its custom format.
 pub const DATABASE: &str = "database";
 /// The data directory's folders a restored server needs: the toolbox
-/// library, generated reports and the Let's Encrypt account and certificate.
+/// library, generated reports, the Let's Encrypt account and certificate, and
+/// what the website's Server page saved.
 /// Thumbnails, which Agents send again within the hour, and the signed
 /// Agent and viewer builds, which the server signs again, stay out.
-pub const FOLDERS: [&str; 3] = ["toolbox", "reports", "acme"];
+pub const FOLDERS: [&str; 4] = ["toolbox", "reports", "acme", server_settings::FOLDER];
 /// Raised when an older server could no longer read what this one writes.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
+/// The format before, without the settings, which this server reads, too.
+const FORMAT_WITHOUT_SETTINGS: u32 = 2;
 /// scrypt's cost, as a power of two: 128 MiB of memory and about half a
 /// second for each guess of the passphrase, OWASP's recommendation.
 const WORK_FACTOR: u8 = 17;
@@ -383,7 +386,7 @@ fn read_manifest(entry: &mut impl Read) -> anyhow::Result<Manifest> {
         .context(DAMAGED)?;
     let Format { format } =
         serde_json::from_slice(&text).context("the backup's description can't be read")?;
-    if format != FORMAT {
+    if !(FORMAT_WITHOUT_SETTINGS..=FORMAT).contains(&format) {
         bail!("the backup was made by a newer release; restore it with that release");
     }
     serde_json::from_slice(&text).context("the backup's description can't be read")
@@ -594,13 +597,21 @@ mod tests {
 
     #[test]
     fn only_known_names_are_unpacked() {
-        for name in ["instance.key", "database", "toolbox/a", "acme/a/b"] {
+        for name in [
+            "instance.key",
+            "database",
+            "toolbox/a",
+            "acme/a/b",
+            "settings/server.toml",
+            "settings/files/a",
+        ] {
             assert!(expected(Path::new(name)), "{name}");
         }
         for name in [
             "",
             "toolbox",
             "server.toml",
+            "database.toml",
             "/etc/passwd",
             "../instance.key",
             "toolbox/../../x",

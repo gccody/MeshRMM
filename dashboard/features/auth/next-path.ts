@@ -27,3 +27,11 @@ export function tokenFromHash(hash: string): string | null {
 export function hashParameter(hash: string, name: string): string | null {
   return new URLSearchParams(hash.replace(/^#/, "")).get(name) || null;
 }
+
+// The code in what someone pasted as the setup link: the whole link, or only
+// its code.
+export function setupCode(value: string): string | null {
+  const text = value.trim();
+  const code = text.includes("#") ? tokenFromHash(text.slice(text.indexOf("#"))) : text;
+  return code && /^[0-9a-f]{64}$/iu.test(code) ? code : null;
+}

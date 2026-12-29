@@ -3,9 +3,12 @@ import { type FormEvent, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { RequestError, apiFetch, errorText, expectJson, jsonBody } from "../../lib/http";
 import { useHashToken } from "../../lib/use-hash-token";
+import { VIEW_PATHS } from "../workspace/views";
+import { setupCode } from "./next-path";
 import { NewPasswordFields, newPasswordProblem } from "./password-fields";
 import { AuthCard, FormError, Pending } from "./public-layout";
 import { useDocumentTitle, useSession } from "./session";
+import { SetupDatabase } from "./setup-database";
 import type { SignInResult } from "./types";
 
 // The server's limit on the instance name.
@@ -15,8 +18,10 @@ export const MAX_INSTANCE_NAME_LENGTH = 120;
 // creates the first administrator.
 export function SetupPage() {
   useDocumentTitle("First-run setup");
-  const { instance, state, signedIn } = useSession();
-  const token = useHashToken();
+  const { instance, state, refresh, signedIn } = useSession();
+  const linked = useHashToken();
+  const [pasted, setPasted] = useState<string | null>(null);
+  const token = linked ?? pasted;
   const navigate = useNavigate();
   const [instanceName, setInstanceName] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -27,7 +32,7 @@ export function SetupPage() {
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
 
-  if (token === undefined || (!instance && state.status === "loading")) {
+  if (linked === undefined || (!instance && state.status === "loading")) {
     return <AuthCard title="Set up MeshRMM"><Pending label="Checking this server…" /></AuthCard>;
   }
 
@@ -40,18 +45,7 @@ export function SetupPage() {
     );
   }
 
-  if (!token) {
-    return (
-      <AuthCard title="Open the setup link">
-        <p>
-          When it has no accounts yet, the server writes a one-time setup link to its log. Open that link to create the
-          first administrator. It changes every time the server restarts, so use the newest one.
-        </p>
-        <pre className="auth-command">journalctl -u meshrmm-server | grep setup</pre>
-        <p className="field-help">With Docker, run <code>docker logs</code> on the container instead.</p>
-      </AuthCard>
-    );
-  }
+  if (!token) return <SetupCode onCode={setPasted} />;
 
   const minLength = instance?.password_min_length ?? 12;
   const problem = newPasswordProblem(password, confirmation, minLength);
@@ -72,7 +66,8 @@ export function SetupPage() {
       }));
       const result = await expectJson<SignInResult>(response, "Setup failed. Try again.");
       await signedIn();
-      navigate(result.status === "signed_in" && result.two_factor_enrollment_required ? "/account" : "/", { replace: true });
+      const home = instance?.address_set === false ? VIEW_PATHS.server : "/";
+      navigate(result.status === "signed_in" && result.two_factor_enrollment_required ? VIEW_PATHS.account : home, { replace: true });
     } catch (failure) {
       setError(failure instanceof RequestError && failure.code === "setup_complete"
         ? "Someone already finished setup. Sign in instead."
@@ -99,6 +94,31 @@ export function SetupPage() {
         <FormError message={error ?? (touched ? problem : null)} />
         <button className="primary-button" disabled={busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <Rocket size={16} />} Create administrator</button>
       </form>
+      {instance?.setup && !instance.setup.database_locked && <SetupDatabase key={instance.setup.database} token={token} current={instance.setup.database} onChanged={refresh} />}
+    </AuthCard>
+  );
+}
+
+// For who found the server's address before its setup link.
+function SetupCode({ onCode }: { onCode: (code: string) => void }) {
+  const [value, setValue] = useState("");
+  const code = setupCode(value);
+  const onSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (code) onCode(code);
+  };
+  return (
+    <AuthCard title="Set up MeshRMM">
+      <p>The server wrote a setup link to its log, so that only whoever runs it can create the first administrator. Open that link, or paste it here.</p>
+      <form className="form-stack" onSubmit={onSubmit}>
+        <label htmlFor="setup-code">Setup link
+          <input id="setup-code" autoComplete="off" required value={value} onChange={(event) => setValue(event.target.value)} />
+        </label>
+        <FormError message={value.trim() && !code ? "Copy the whole link, up to the end of its long code." : null} />
+        <button className="primary-button" disabled={!code}>Continue</button>
+      </form>
+      <p className="field-help">To find it, run one of these on the server, the first with Docker:</p>
+      <pre className="auth-command">{"docker logs meshrmm 2>&1 | grep setup\njournalctl -u meshrmm-server | grep setup"}</pre>
     </AuthCard>
   );
 }

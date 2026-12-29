@@ -65,14 +65,16 @@ test("the build carries no hosted-service code and stays small", async () => {
   assert.ok(bundle.length < 1_300_000, `the bundle is ${bundle.length} bytes`);
 });
 
-// xterm.js is loaded only when a terminal opens, the remote tools' panels
-// only when their page does, and the browser viewer only when it connects.
-test("the terminal, the remote tools and the browser viewer are lazy chunks no page loads up front", async () => {
+// xterm.js is loaded only when a terminal opens, the remote tools' panels and
+// the server's settings only when their page does, and the browser viewer
+// only when it connects.
+test("the terminal, the remote tools, the server's settings and the browser viewer are lazy chunks no page loads up front", async () => {
   const assets = await readdir(new URL("assets/", dist));
   const scripts = assets.filter((name) => name.endsWith(".js"));
   const lazy = scripts.filter((name) => !name.startsWith("index-")).sort();
-  assert.equal(lazy.length, 3, `only the viewer, the terminal and the tools are split off: ${lazy}`);
-  const [viewer, terminal, tools] = lazy;
+  assert.equal(lazy.length, 4, `only the viewer, the settings, the terminal and the tools are split off: ${lazy}`);
+  const [viewer, settings, terminal, tools] = lazy;
+  assert.ok(settings.startsWith("server-settings-"), settings);
   assert.ok(viewer.startsWith("remote-view-"), viewer);
   assert.ok(terminal.startsWith("terminal-view-"), terminal);
   assert.ok(tools.startsWith("tools-panels-"), tools);

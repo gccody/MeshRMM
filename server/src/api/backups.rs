@@ -1,5 +1,5 @@
 //! Backups of the server: how they stand, their schedule, and backing up
-//! now. Where they go and their passphrase are only in server.toml. See
+//! now. Where they go and their passphrase are on the Server page. See
 //! docs/self-hosting.md, "Backups".
 use axum::{Json, extract::State, http::StatusCode};
 use sea_query::{Order, Query};
@@ -111,10 +111,10 @@ pub async fn put_settings(
 pub async fn run(State(state): State<AppState>, actor: Authorized) -> Result<StatusCode, ApiError> {
     actor.require(Permission::BackupsManage)?;
     if state.config.backups.is_none() {
-        return Err(
-            ApiError::conflict("backups aren't set up in server.toml on this server")
-                .with_code("backups_not_configured"),
-        );
+        return Err(ApiError::conflict(
+            "backups have no destination yet; set one on the website's Server page",
+        )
+        .with_code("backups_not_configured"));
     }
     let ready = backups::begin(&state, Trigger::Manual, actor.actor())
         .map_err(internal)?

@@ -226,23 +226,21 @@ server](docs/self-hosting.md#sizing-the-relay-ports) says how to size them.
 Without the UDP ports, sessions that need the relay go through port 443,
 which is slower.
 
-1. Start the server. It gets its certificate from Let's Encrypt. It uses the
-   host's network, so Docker needn't publish the relay ports one by one, and
-   runs as root to bind port 443 there:
+1. Start the server. It needs no settings. It uses the host's network, so Docker
+   needn't publish the relay ports one by one, and runs as root to bind port
+   443 there:
 
    ```sh
-   docker volume create meshrmm-data
    docker run -d --name meshrmm --restart unless-stopped \
      --network host --user 0:0 \
      -v meshrmm-data:/var/lib/meshrmm \
-     -e MESHRMM_PUBLIC_URL=https://rmm.example.com \
-     -e MESHRMM_TLS__MODE=acme \
-     -e MESHRMM_TLS__CONTACT_EMAIL=admin@example.com \
      ghcr.io/gccody/meshrmm-server:latest
    ```
 
-2. Open the one-time setup link from `docker logs meshrmm` and create the
-   first administrator.
+2. Open the setup link from `docker logs meshrmm`, with the server's address in
+   it, and go on past the browser's warning about the certificate. Create the
+   first administrator, then set the server's address on the **Server** page. It
+   gets a certificate from Let's Encrypt for it.
 3. Invite technicians under **Users**.
 4. On each computer to manage, sign in to the website, choose **Add device**,
    and run the Windows installer or the macOS or Linux command it gives you
@@ -255,7 +253,8 @@ which is slower.
 
 [Running a MeshRMM server](docs/self-hosting.md) covers the rest: installing
 from the tarball with systemd, the other TLS modes, PostgreSQL, TURN, signing
-the macOS builds, backups, upgrades and troubleshooting.
+the Agent and viewer with your company's certificates, backups, upgrades and
+troubleshooting.
 
 ## Build from source
 

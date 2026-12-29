@@ -13,12 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum_server::{Handle, tls_rustls::RustlsConfig};
+use axum_server::Handle;
 use common::relay::{relays_between, turn_client};
 use meshrmm_server::{
     config::Config,
     http::AppState,
-    serve::{CertificateFiles, Endpoint, Timeouts},
+    serve::{Endpoint, Timeouts},
 };
 use rustls::{
     ClientConfig, HandshakeKind, RootCertStore,
@@ -87,10 +87,11 @@ impl Server {
         let task = tokio::spawn({
             let (state, handle) = (state.clone(), handle.clone());
             async move {
-                meshrmm_server::serve::serve_with(
-                    &state.config,
+                let listener = meshrmm_server::serve::bind(&state.config).await?;
+                meshrmm_server::serve::serve(
+                    &state,
+                    listener,
                     meshrmm_server::http::router(state.clone()),
-                    state.turn.clone(),
                     handle,
                     timeouts,
                 )
@@ -317,34 +318,106 @@ async fn acme_mode_closes_a_connection_that_never_starts_tls() {
     server.stop().await;
 }
 
+/// The certificate the server at `address` answers with, whoever issued it.
+async fn served_certificate(address: SocketAddr) -> CertificateDer<'static> {
+    let client = reqwest::Client::builder()
+        .tls_danger_accept_invalid_certs(true)
+        .tls_info(true)
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("https://{address}/healthz"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let info = response.extensions().get::<reqwest::tls::TlsInfo>();
+    CertificateDer::from(info.unwrap().peer_certificate().unwrap().to_vec())
+}
+
+fn certificate(pem: &str) -> CertificateDer<'static> {
+    CertificateDer::from_pem_slice(pem.as_bytes()).unwrap()
+}
+
 #[tokio::test]
-async fn replaced_certificate_files_are_reloaded_with_the_same_ticket_keys() {
+async fn certificate_files_are_picked_up_when_they_come_and_change() {
     meshrmm_server::install_crypto_provider();
     let dir = tempfile::tempdir().unwrap();
-    write_certificate(dir.path());
-    let files =
-        CertificateFiles::new(dir.path().join("cert.pem"), dir.path().join("key.pem")).unwrap();
-    let original = files.load().await.unwrap();
-    let tls = RustlsConfig::from_config(original.clone());
-    let reloader = tokio::spawn(meshrmm_server::serve::reload_on_change(
-        tls.clone(),
-        files,
-        Duration::from_millis(20),
-    ));
+    // Without the files, the server still answers, with its own certificate.
+    let server = Server::start(
+        files_config(dir.path()),
+        Timeouts {
+            certificate_poll: Duration::from_millis(20),
+            ..Timeouts::default()
+        },
+    )
+    .await;
+    served_certificate(server.address).await;
+    let status = server.state.server.certificate();
+    assert!(status.self_signed && status.error.is_some(), "{status:?}");
+
+    let serves = async |expected: &str| {
+        let expected = certificate(expected);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while served_certificate(server.address).await != expected {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the new certificate was not loaded");
+    };
+    let first = write_certificate(dir.path());
+    serves(&first).await;
+    let status = server.state.server.certificate();
+    assert!(!status.self_signed && status.error.is_none(), "{status:?}");
+    assert_eq!(status.names, ["localhost"]);
+    assert!(status.expires_at.is_some());
+    let connector = connector(&first);
+    health(&connector, server.address).await;
 
     // Filesystems with coarse timestamps need the rewrite to land in a later tick.
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    write_certificate(dir.path());
-    let reloaded = tokio::time::timeout(Duration::from_secs(5), async {
-        while Arc::ptr_eq(&tls.get_inner(), &original) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    reloader.abort();
-    assert!(reloaded.is_ok(), "the new certificate was not loaded");
+    let second = write_certificate(dir.path());
+    serves(&second).await;
     // Tickets issued before the reload still resume.
-    assert!(Arc::ptr_eq(&tls.get_inner().ticketer, &original.ticketer));
+    assert_eq!(
+        health(&connector, server.address).await,
+        HandshakeKind::Resumed
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_server_takes_https_and_a_proxys_http_on_one_port() {
+    meshrmm_server::install_crypto_provider();
+    let dir = tempfile::tempdir().unwrap();
+    let config = common::config(dir.path(), "http.listen = \"127.0.0.1:0\"");
+    let server = Server::start(config, Timeouts::default()).await;
+    served_certificate(server.address).await;
+
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let url = format!("http://{}/v1/instance?a=b", server.address);
+    let direct = http.get(&url).send().await.unwrap();
+    assert_eq!(direct.status(), reqwest::StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(
+        direct.headers()["location"],
+        format!("https://{}/v1/instance?a=b", server.address)
+    );
+    let proxied = http
+        .get(&url)
+        .header("x-forwarded-proto", "https")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(proxied.status(), reqwest::StatusCode::OK);
+    // Not while a browser would then refuse the server's own certificate.
+    assert!(!proxied.headers().contains_key("strict-transport-security"));
+
+    server.stop().await;
 }
 
 const MAGIC_COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];

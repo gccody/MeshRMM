@@ -20,7 +20,7 @@ export type AuditEvent = {
 
 export type AuditPage = { events: AuditEvent[]; next?: string };
 
-// A file or syslog collector server.toml sends the audit log to.
+// A file or syslog collector the server sends the audit log to.
 export type AuditOutput = {
   name: string;
   destination: string;
@@ -49,6 +49,7 @@ export const AUDIT_CATEGORIES: readonly { prefix: string; label: string }[] = [
   { prefix: "invitation.", label: "Invitations" },
   { prefix: "role.", label: "Roles" },
   { prefix: "settings.", label: "Settings" },
+  { prefix: "server.", label: "Server" },
   { prefix: "backup.", label: "Backups" },
   { prefix: "backup_settings.", label: "Backup settings" },
   { prefix: "scim.", label: "Directory sync" },
@@ -227,6 +228,7 @@ const ACTION_LABELS: Record<string, string> = {
   "report_schedule.create": "Created a report schedule",
   "report_schedule.update": "Changed a report schedule",
   "report_schedule.delete": "Deleted a report schedule",
+  "server.update": "Changed how the server runs",
   "backup.create": "Backed up the server",
   "backup.fail": "Failed to back up the server",
   "backup.restore": "Restored the server from a backup",
