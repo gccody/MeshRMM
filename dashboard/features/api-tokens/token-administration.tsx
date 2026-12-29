@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { type FormEvent, useCallback, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
@@ -21,6 +22,7 @@ export function TokenAdministration() {
 }
 
 function TokenPolicy() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const load = useCallback(
     async () => {
@@ -61,8 +63,8 @@ function TokenPolicy() {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!saved || !daysValid) return;
-    if (!enabled && saved.enabled && !window.confirm("Turn off API tokens? Every script and integration using one stops working until they're turned on again.")) return;
-    if (shortens && !window.confirm(`Limit tokens to ${maxDays} days? Existing tokens that would last longer expire ${maxDays} days after they were made.`)) return;
+    if (!enabled && saved.enabled && !(await confirmAction("Turn off API tokens", "Turn off API tokens? Every script and integration using one stops working until they're turned on again."))) return;
+    if (shortens && !(await confirmAction("Limit token lifetime", `Limit tokens to ${maxDays} days? Existing tokens that would last longer expire ${maxDays} days after they were made.`))) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -115,6 +117,7 @@ function TokenPolicy() {
 }
 
 function EveryonesTokens() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const load = useCallback(
     async () => expectJson<ApiTokenList>(await authorizedFetch("/v1/api-tokens?all=true"), "API tokens could not be loaded."),
@@ -127,7 +130,7 @@ function EveryonesTokens() {
   const error = actionError ?? loadError;
 
   const revoke = async (token: ApiToken) => {
-    if (!window.confirm(`Revoke “${token.name}”, ${token.user.email}'s token? Anything using it stops working at once.`)) return;
+    if (!(await confirmAction("Revoke token", `Revoke “${token.name}”, ${token.user.email}'s token? Anything using it stops working at once.`))) return;
     setBusyId(token.id);
     setError(null);
     try {

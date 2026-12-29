@@ -20,6 +20,7 @@ import {
 import { parseNames } from "../../lib/preferences";
 import { usePopover } from "../../lib/use-popover";
 import { usePreference } from "../../lib/use-preference";
+import { ReviewSelection } from "../device-picker/scope-review";
 import { HeaderActions } from "../workspace/header-actions";
 import { FieldFilterMenu } from "../custom-fields/field-filter";
 import { type FieldDefinition, type FieldFilter, appliesToDevices } from "../custom-fields/model";
@@ -96,6 +97,7 @@ export type DeviceSelection = {
   onChange: (agent: Agent, selected: boolean) => void;
   onSelectAll: (agents: readonly Agent[]) => void;
   onClear: () => void;
+  onRemoveHidden: (hidden: ReadonlySet<string>) => void;
   onStartJob: (kind: "script" | "file", opener: HTMLElement) => void;
 };
 
@@ -265,7 +267,12 @@ export function AgentOverview({
         <div className="empty-state">
           {!hasData ? <LoaderCircle size={22} className="spin" aria-hidden="true" /> : <Monitor size={22} aria-hidden="true" />}
           <strong>{!hasData ? "Connecting to your devices…" : hasFilters ? "No matching devices" : "No devices yet"}</strong>
-          {hasData && !hasFilters && <span>{allowed.enroll ? "Add a computer to manage it from here." : "Ask an administrator to add one."}</span>}
+          {hasData && !hasFilters && (allowed.enroll ? (
+            <>
+              <span>Install the MeshRMM Agent on a Windows, macOS or Linux computer to manage it here.</span>
+              <button type="button" className="primary-button" onClick={(event) => onAddDevice(event.currentTarget)} aria-haspopup="dialog"><Plus size={16} /> Add your first device</button>
+            </>
+          ) : <span>Ask an administrator to add a computer.</span>)}
           {hasFilters && <button className="secondary-button" onClick={onClearFilters}>Clear filters</button>}
         </div>
       )}
@@ -314,12 +321,12 @@ function SelectionBar({ allowed, selection, shown, chosen, onWake, onMaintenance
   // Null without device fields to set.
   onSetField: ((agents: Agent[], opener: HTMLElement) => void) | null;
 }) {
-  const count = chosen.length;
+  const shownIds = useMemo(() => new Set(shown.map((agent) => agent.id)), [shown]);
   const allShown = shown.every((agent) => selection.ids.has(agent.id));
   const offline = chosen.filter((agent) => !agent.connected);
   return (
     <div className="selection-bar" role="region" aria-label="Selected devices">
-      <strong role="status">{count} {count === 1 ? "device" : "devices"} selected</strong>
+      <ReviewSelection devices={chosen} shown={shownIds} onRemoveHidden={selection.onRemoveHidden} />
       {!allShown && <button type="button" className="link-button" onClick={() => selection.onSelectAll(shown)}>Select all {shown.length} shown</button>}
       <button type="button" className="link-button" onClick={selection.onClear}>Clear</button>
       <span className="selection-actions">

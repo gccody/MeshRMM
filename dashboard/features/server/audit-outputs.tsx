@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
 import { FileField, LockedNote, TextField } from "./fields";
@@ -14,6 +15,7 @@ const PROTOCOLS: Record<OutputDraft["protocol"], string> = {
 const describe = (output: AuditOutput) => output.file ?? output.syslog ?? "";
 
 export function AuditOutputs({ page, save }: FormProps) {
+  const confirmAction = useConfirmation();
   const [draft, setDraft] = useState<OutputDraft | null>(null);
   const { busy, error, submit } = useSaving(save);
   const outputs = auditOutputs(page.settings);
@@ -35,8 +37,8 @@ export function AuditOutputs({ page, save }: FormProps) {
             <li key={name}>
               <div><strong>{name}</strong><span>{describe(output)}</span></div>
               {!page.locked[setting] && (
-                <button type="button" className="secondary-button" disabled={busy} aria-label={`Remove ${name}`} onClick={() => {
-                  if (window.confirm(`Stop sending the audit log to ${name}?`)) void submit({ [setting]: null });
+                <button type="button" className="secondary-button" disabled={busy} aria-label={`Remove ${name}`} onClick={async () => {
+                  if (await confirmAction("Stop sending", `Stop sending the audit log to ${name}?`)) void submit({ [setting]: null });
                 }}><Trash2 size={15} /> Remove</button>
               )}
             </li>

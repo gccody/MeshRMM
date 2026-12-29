@@ -1,9 +1,11 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { AppWindow, ArrowUpCircle, ChevronDown, ChevronRight, CircleAlert, Library, LoaderCircle, PackageCheck, Pencil, Pin, Plus, RefreshCw, Rocket, Search, Trash2, X } from "lucide-react";
 import { Fragment, useCallback, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ShowMore } from "../../lib/show-more";
+import { useListField, useListPages } from "../../lib/use-list-history";
 import { usePagedList } from "../../lib/use-paged-list";
 import { useResource } from "../../lib/use-resource";
 import { useSettled } from "../../lib/use-settled";
@@ -57,10 +59,11 @@ export function ApplicationsPage() {
 }
 
 function LibraryTab() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can } = useWorkspace();
   const load = useCallback(() => fetchLibrary(authorizedFetch), [authorizedFetch]);
   const { data, error, reload, setData } = useResource(load, "The application library could not be loaded.");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useListField<string>("query", "");
   const [editing, setEditing] = useState<{ application: Application | null } | null>(null);
   const [files, setFiles] = useState<ToolboxFile[] | null>(null);
   const [deploy, setDeploy] = useState<Deploy | null>(null);
@@ -84,7 +87,7 @@ function LibraryTab() {
     }
   };
   const remove = async (application: Application) => {
-    if (!window.confirm(`Remove ${application.name} from the library? Devices keep it installed.`)) return;
+    if (!(await confirmAction("Remove application", `Remove ${application.name} from the library? Devices keep it installed.`))) return;
     setActionError(null);
     try {
       await deleteApplication(authorizedFetch, application.id);
@@ -201,7 +204,7 @@ const OUTDATED_MESSAGES = { first: "The outdated applications could not be loade
 
 function OutdatedTab() {
   const { authorizedFetch, can } = useWorkspace();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useListField<string>("query", "");
   // Typing reaches the server after a pause.
   const settled = useSettled(query);
   const [totals, setTotals] = useState<OutdatedTotals | null>(null);
@@ -213,15 +216,18 @@ function OutdatedTab() {
   const { list, error, reload, showMore, loadingMore, remaining, current } = usePagedList(settled.trim(), fetchPage, packageKey, OUTDATED_MESSAGES);
   // Kept across searches, by key.
   const [chosen, setChosen] = useState<ReadonlyMap<string, OutdatedPackage>>(() => new Map());
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useListField<string | null>("package", null);
   const [deploy, setDeploy] = useState<Deploy | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const canDeploy = can("applications.deploy");
   const packages = list?.items ?? [];
   const choosable = packages.filter((pkg) => !pkg.held);
   const chosenPackages = [...chosen.values()];
+  const shownKeys = new Set(packages.map(packageKey));
+  const hidden = chosenPackages.filter((pkg) => !shownKeys.has(packageKey(pkg))).length;
   const allShownChosen = choosable.length > 0 && choosable.every((pkg) => chosen.has(packageKey(pkg)));
   const searching = Boolean(settled.trim());
+  const changing = !current || query !== settled;
 
   const toggle = (pkg: OutdatedPackage, checked: boolean) => setChosen((current) => {
     const next = new Map(current);
@@ -249,7 +255,7 @@ function OutdatedTab() {
       intro: "Each device updates the chosen applications it has outdated, then lists its applications again.",
       request: { action: "update", mode: "only", packages: keys },
       platforms: platformsOfPackages(chosenPackages),
-      outdated: { packages: keys, label: outdatedLabel(names), updates: chosenUpdates(chosenPackages) },
+      outdated: { packages: chosenPackages, label: outdatedLabel(names), updates: chosenUpdates(chosenPackages) },
     });
   };
   const updateAll = (button: HTMLElement) => {
@@ -277,9 +283,13 @@ function OutdatedTab() {
       )}
       {canDeploy && chosenPackages.length > 0 && (
         <div className="selection-bar" role="region" aria-label="Chosen applications">
-          <strong>{chosenPackages.length} chosen</strong>
+          <strong role="status">{chosenPackages.length} chosen</strong>
+          {hidden > 0 && <>
+            <span className="badge badge-warn">{hidden} hidden</span>
+            <button type="button" className="link-button" disabled={changing} onClick={() => setChosen(new Map([...chosen].filter(([key]) => shownKeys.has(key))))}>Remove hidden</button>
+          </>}
           <div className="selection-actions">
-            <button type="button" className="primary-button" disabled={chosenPackages.length > MAX_RUN_ITEMS} title={chosenPackages.length > MAX_RUN_ITEMS ? `Choose at most ${MAX_RUN_ITEMS}` : undefined} onClick={(event) => updateChosen(event.currentTarget)} aria-haspopup="dialog"><ArrowUpCircle size={15} /> Update on their devices…</button>
+            <button type="button" className="primary-button" disabled={changing || chosenPackages.length > MAX_RUN_ITEMS} title={chosenPackages.length > MAX_RUN_ITEMS ? `Choose at most ${MAX_RUN_ITEMS}` : undefined} onClick={(event) => updateChosen(event.currentTarget)} aria-haspopup="dialog"><ArrowUpCircle size={15} /> Update on their devices…</button>
             <button type="button" className="secondary-button" onClick={() => setChosen(new Map())}>Clear</button>
           </div>
         </div>
@@ -312,7 +322,7 @@ function OutdatedTab() {
               <table className="data-table" aria-label="Outdated applications" aria-busy={!current}>
                 <thead>
                   <tr>
-                    {canDeploy && <th scope="col" className="select-cell"><input type="checkbox" aria-label={`Choose all ${choosable.length} applications shown`} checked={allShownChosen} disabled={!choosable.length} onChange={(event) => toggleShown(event.target.checked)} /></th>}
+                    {canDeploy && <th scope="col" className="select-cell"><input type="checkbox" aria-label={`Choose all ${choosable.length} applications shown`} checked={allShownChosen} disabled={changing || !choosable.length} onChange={(event) => toggleShown(event.target.checked)} /></th>}
                     <th scope="col">Application</th>
                     <th scope="col">Source</th>
                     <th scope="col">Newest version</th>
@@ -325,7 +335,7 @@ function OutdatedTab() {
                     return (
                       <Fragment key={key}>
                         <tr className={chosen.has(key) ? "selected-row" : undefined}>
-                          {canDeploy && <td className="select-cell"><input type="checkbox" aria-label={`Choose ${pkg.name}`} checked={chosen.has(key)} disabled={pkg.held} onChange={(event) => toggle(pkg, event.target.checked)} /></td>}
+                          {canDeploy && <td className="select-cell"><input type="checkbox" aria-label={`Choose ${pkg.name}`} checked={chosen.has(key)} disabled={changing || pkg.held} onChange={(event) => toggle(pkg, event.target.checked)} /></td>}
                           <td>
                             <button type="button" className="link-button" aria-expanded={open === key} onClick={() => setOpen(open === key ? null : key)}>
                               {open === key ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}<strong>{pkg.name}</strong>
@@ -383,6 +393,10 @@ function OutdatedDevices({ pkg }: { pkg: OutdatedPackage }) {
     }
     setLoading(false);
   };
+
+  useListPages(`devices:${packageKey(pkg)}`, data?.devices.length ?? 0, !moreError && !loading && !!data?.next, () => {
+    if (data?.next) void showMore(data.next);
+  });
 
   if (!data) {
     return error

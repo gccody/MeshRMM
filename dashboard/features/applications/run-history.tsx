@@ -73,13 +73,21 @@ export function RunDetail({ run }: { run: ApplicationRun }) {
   const { authorizedFetch } = useWorkspace();
   const load = useCallback(() => fetchApplicationRun(authorizedFetch, run.id), [authorizedFetch, run.id]);
   const { data: detail, error } = useResource(load, "The run could not be loaded.");
-  const items = detail?.items ?? run.items ?? [];
+  return (
+    <>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {!detail && !error && <p className="field-help"><LoaderCircle size={14} className="spin" aria-hidden="true" /> Loading…</p>}
+      <ApplicationResults run={detail ?? run} />
+    </>
+  );
+}
+
+export function ApplicationResults({ run }: { run: ApplicationRun }) {
+  const items = run.items ?? [];
   return (
     <div className="run-detail">
       {run.error && <p className="error-text">{run.error}</p>}
       {run.progress && run.status === "pending" && <p className="field-help">{run.progress}</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
-      {!detail && !error && <p className="field-help"><LoaderCircle size={14} className="spin" aria-hidden="true" /> Loading…</p>}
       {items.length > 0 && (
         <ul className="run-items">
           {items.map((item) => (

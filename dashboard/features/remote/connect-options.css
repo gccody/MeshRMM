@@ -1,0 +1,6 @@
+.connect-menu { display: inline-flex; align-items: stretch; flex: none; }
+.connect-menu > :first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; text-decoration: none; }
+.connect-menu > .connect-options { padding: 0 6px; min-width: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; }
+.connect-menu > .primary-button.connect-options { border-left: 1px solid rgb(255 255 255 / 35%); }
+.connect-menu > :focus-visible { position: relative; z-index: 1; }
+.connect-menu .menu-empty { max-width: 240px; white-space: normal; }

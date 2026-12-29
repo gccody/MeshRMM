@@ -245,11 +245,11 @@ which is slower.
 4. On each computer to manage, sign in to the website, choose **Add device**,
    and run the Windows installer or the macOS or Linux command it gives you
    within 30 minutes.
-5. On each technician's computer, install the viewer from the website's
-   **Remote app** menu: open its download on Windows, or paste its command
-   into a terminal on macOS or Linux. **Connect** on a device then opens the
-   session. **This browser** under **Connect** opens it in the browser
-   instead, with nothing to install.
+5. For a session with nothing to install, choose **This browser** from
+   the arrow beside **Connect**. To use the native viewer, install it from
+   **Remote app** by opening its download on Windows or pasting its command
+   into a terminal on macOS or Linux. **Connect** remembers your choice
+   of viewer for this account in this browser.
 
 [Running a MeshRMM server](docs/self-hosting.md) covers the rest: installing
 from the tarball with systemd, the other TLS modes, PostgreSQL, TURN, signing

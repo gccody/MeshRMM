@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { ArrowDown, ArrowUp, CircleAlert, KeySquare, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
 import { AuthenticationRequired, RequestError, errorText } from "../../lib/http";
@@ -144,6 +145,7 @@ function PolicyDialog({ policy, returnFocus, onClose, onSaved }: {
 // `/local-admin-passwords`: the policies that manage devices' local
 // administrator passwords, in order. A device takes the first that covers it.
 export function LocalAdminPoliciesPage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can } = useWorkspace();
   const canManage = can("local_admin_passwords.manage");
   const load = useCallback(() => fetchPolicies(authorizedFetch), [authorizedFetch]);
@@ -162,7 +164,7 @@ export function LocalAdminPoliciesPage() {
     setData((current) => (current.some((entry) => entry.id === policy.id) ? current.map((entry) => (entry.id === policy.id ? policy : entry)) : [...current, policy]));
 
   const remove = async (policy: LocalAdminPolicy) => {
-    if (!window.confirm(`Delete the policy “${policy.name}”? Its devices keep the passwords they have, which stay here to reveal, but nothing rotates them unless another policy covers them.`)) return;
+    if (!(await confirmAction("Delete policy", `Delete the policy “${policy.name}”? Its devices keep the passwords they have, which stay here to reveal, but nothing rotates them unless another policy covers them.`))) return;
     setBusyId(policy.id);
     setActionError(null);
     try {

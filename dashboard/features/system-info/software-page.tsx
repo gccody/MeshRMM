@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, CircleAlert, LoaderCircle, PackageSearch, Re
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ShowMore } from "../../lib/show-more";
+import { useListField } from "../../lib/use-list-history";
 import { usePagedList } from "../../lib/use-paged-list";
 import { SEARCH_DELAY_MS } from "../../lib/use-settled";
 import { NO_COMPANY } from "../agents/device-filters";
@@ -42,7 +43,7 @@ export function SoftwarePage() {
   const [queryInput, setQueryInput] = useState(filters.query);
   const [querySource, setQuerySource] = useState(filters.query);
   // The application whose devices are shown.
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useListField<string | null>("software", null);
   const choose = (change: Partial<SoftwareFilters>) =>
     setSearchParams(softwareParams({ ...filters, ...change }), { replace: true });
 

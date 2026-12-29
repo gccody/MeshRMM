@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthenticationRequired, type AuthorizedFetch, errorMessage, expectJson, jsonBody } from "../../lib/http";
 import type { Agent } from "../agents/types";
-import { remoteViewerLink } from "./remote-link";
+import { remoteViewerLink, videoPreferenceKey } from "./remote-link";
 import { type ViewerLaunchOutcome, browserLaunchEnv, openExternalLink, watchViewerLaunch } from "./viewer-launch";
 
 type Options = {
@@ -27,7 +27,7 @@ export type ViewerLaunch = {
   reason: string;
   // The claimed help request it answers, whose user isn't asked again.
   helpRequestId?: string;
-  phase: "opening" | ViewerLaunchOutcome;
+  phase: "opening" | "blocked" | ViewerLaunchOutcome | { error: string };
 };
 
 type Handoff = { handoff_token: string; api_url: string };
@@ -71,7 +71,7 @@ function useSessionClose({ authorizedFetch, reportError }: Options) {
 
 // Starts remote sessions through a one-time handoff to the native viewer, and
 // closes a device's active session.
-export function useRemoteHandoff({ authorizedFetch, reportError }: Options) {
+export function useRemoteHandoff({ authorizedFetch, reportError, userId }: Options & { userId: string }) {
   const [launch, setLaunch] = useState<ViewerLaunch | null>(null);
   const { closingId, sessionNotice, setSessionNotice, closeSession } = useSessionClose({ authorizedFetch, reportError });
   // Each Connect supersedes the previous one, including its launch watcher.
@@ -100,18 +100,32 @@ export function useRemoteHandoff({ authorizedFetch, reportError }: Options) {
       cancelWatch.current = watchViewerLaunch(browserLaunchEnv(), (phase) => {
         setLaunch((current) => (current?.attempt === attempt ? { ...current, phase } : current));
       });
-      openExternalLink(remoteViewerLink(handoff.handoff_token, handoff.api_url, agent.id));
+      try {
+        const videoKey = videoPreferenceKey(window.location.origin, userId, agent, startInBackground);
+        openExternalLink(remoteViewerLink(handoff.handoff_token, handoff.api_url, agent.id, videoKey));
+      } catch {
+        // A browser or policy can block an app link outright. Never show a
+        // browser exception which may include the single-use handoff URL.
+        cancelWatch.current();
+        cancelWatch.current = null;
+        setLaunch((current) => (current?.attempt === attempt ? { ...current, phase: "blocked" } : current));
+      }
     } catch (requestError) {
       if (attempt !== attempts.current) return;
-      setLaunch(null);
-      if (!(requestError instanceof AuthenticationRequired)) {
-        reportError(requestError instanceof Error ? requestError.message : "The remote session could not be started.");
+      if (requestError instanceof AuthenticationRequired) {
+        setLaunch(null);
+        return;
       }
+      const error = requestError instanceof TypeError
+        ? "Couldn’t reach the server. Check your connection and try again."
+        : requestError instanceof Error ? requestError.message : "The remote session could not be started.";
+      setLaunch((current) => current?.attempt === attempt ? { ...current, phase: { error } } : current);
     }
-  }, [authorizedFetch, reportError, setSessionNotice]);
+  }, [authorizedFetch, reportError, setSessionNotice, userId]);
 
   // Hides the launch notice and stops watching for the viewer.
   const dismissLaunch = useCallback(() => {
+    attempts.current += 1;
     cancelWatch.current?.();
     cancelWatch.current = null;
     setLaunch(null);

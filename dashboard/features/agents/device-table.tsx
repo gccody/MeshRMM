@@ -27,7 +27,7 @@ const ROW_ESTIMATE = 41;
 // at its narrowest, and the actions.
 const SELECT_WIDTH = 36;
 const NAME_WIDTH = 220;
-const ACTIONS_WIDTH = 140;
+const ACTIONS_WIDTH = 160;
 
 // The chosen devices, and choosing them; null when the user can do nothing
 // with several at once.
@@ -70,7 +70,12 @@ export function DeviceTable({ agents, chosenColumns, sort, onSort, companyNames,
   const body = useRef<HTMLDivElement>(null);
   const width = useWidth(table);
   const selectable = selection !== null;
-  const fixed = (selectable ? SELECT_WIDTH : 0) + NAME_WIDTH + ACTIONS_WIDTH;
+  const selectWidth = selectable ? SELECT_WIDTH : 0;
+  const compact = width < selectWidth + NAME_WIDTH + ACTIONS_WIDTH;
+  // The menu alone needs 48 px. Leave room for the split Connect button
+  // only for accounts that can use it, with just its icons on small screens.
+  const actionsWidth = allowed.connect || allowed.connectBackground ? (compact ? 112 : ACTIONS_WIDTH) : 48;
+  const fixed = selectWidth + NAME_WIDTH + actionsWidth;
   const visibleKey = fittingColumns(chosenColumns, width - fixed).map((column) => column.id).join(",");
   // The same arrays while the same columns show, so the rows don't redraw.
   const visible = useMemo(() => {
@@ -83,14 +88,14 @@ export function DeviceTable({ agents, chosenColumns, sort, onSort, companyNames,
 
   // The columns' widths, set directly: the site's content security policy
   // keeps style attributes out of the markup.
-  const template = [selectable ? `${SELECT_WIDTH}px` : null, `minmax(${NAME_WIDTH - 20}px, 2fr)`, ...visible.map((column) => column.track), `${ACTIONS_WIDTH}px`].filter(Boolean).join(" ");
+  const template = [selectable ? `${SELECT_WIDTH}px` : null, `minmax(${visible.length ? NAME_WIDTH - 20 : 0}px, 2fr)`, ...visible.map((column) => column.track), `${actionsWidth}px`].filter(Boolean).join(" ");
   useLayoutEffect(() => {
     table.current?.style.setProperty("--device-columns", template);
   }, [template]);
 
   const shownSelected = selection ? agents.filter((agent) => selection.ids.has(agent.id)).length : 0;
   return (
-    <div ref={table} className={`device-table${moved.length ? " two-line" : ""}${underway.stale ? " stale" : ""}`} role="table" aria-label="Devices" aria-rowcount={agents.length + 1}>
+    <div ref={table} className={`device-table${compact ? " compact-actions" : ""}${moved.length ? " two-line" : ""}${underway.stale ? " stale" : ""}`} role="table" aria-label="Devices" aria-rowcount={agents.length + 1}>
       <div className="device-table-head" role="rowgroup">
         <div className="device-row" role="row" aria-rowindex={1}>
           {selection && (

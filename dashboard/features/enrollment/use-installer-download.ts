@@ -1,8 +1,6 @@
-
-import { type FormEvent, useCallback, useRef, useState } from "react";
-import { type AuthorizedFetch, errorMessage } from "../../lib/http";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type AuthorizedFetch, expectJson, jsonBody } from "../../lib/http";
 import {
-  type AgentInstallerBootstrap,
   type AgentPlatform,
   fetchInstallerBuild,
   isWindowsPlatform,
@@ -10,83 +8,51 @@ import {
   macInstallCommand,
   saveEnrolledInstaller,
 } from "./installer";
+import { type IssuedInstaller, initialPlatform, unpackInstaller } from "./progress";
 
-// Authorizes a one-time enrollment. For Windows it verifies the published
-// installer first, so one the server can't serve yet, or that can't carry an
-// enrollment, costs no authorization, and downloads it with the enrollment
-// written in; for macOS and Linux it shows the terminal command that installs
-// the Agent.
-export function useInstallerDownload(authorizedFetch: AuthorizedFetch) {
-  const [platform, setPlatform] = useState<AgentPlatform>("windows-x64");
+type Pending = { deviceId: string; expiresAt: number; command: string | null };
+
+// Mounted with the dialog, so closing it forgets its one-time command.
+export function useInstallerDownload(authorizedFetch: AuthorizedFetch, initialCompany: string) {
+  const [platform, setPlatform] = useState(() => initialPlatform(navigator));
+  const [companyId, setCompanyId] = useState(initialCompany);
   const [isDownloading, setIsDownloading] = useState(false);
-  const [downloaded, setDownloaded] = useState(false);
+  const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [command, setCommand] = useState<string | null>(null);
-  // The company the device joins; "" for none.
-  const [companyId, setCompanyIdState] = useState("");
 
-  // Counts what was chosen, so a download still on its way for an earlier
-  // choice is dropped.
+  // Discard an unfinished download on close or after a change of company
+  // or platform. Saving it would enroll the device under the wrong choice.
   const choice = useRef(0);
-
-  // Forgets the installer made for what was chosen before: one made for
-  // another company would enroll into that one.
-  const clear = useCallback(() => {
+  useEffect(() => () => { choice.current += 1; }, []);
+  const clear = () => {
     choice.current += 1;
     setIsDownloading(false);
-    setDownloaded(false);
+    setPending(null);
     setError(null);
-    setCommand(null);
-  }, []);
-
-  // Starts a fresh "Add device" flow, enrolling into `company` if given.
-  const reset = useCallback((company = "") => {
-    setPlatform("windows-x64");
-    setCompanyIdState(company);
-    clear();
-  }, [clear]);
-
-  const changePlatform = useCallback((next: AgentPlatform) => {
-    setPlatform(next);
-    clear();
-  }, [clear]);
-
-  const setCompanyId = useCallback((next: string) => {
-    setCompanyIdState(next);
-    clear();
-  }, [clear]);
+  };
 
   const download = async (event: FormEvent) => {
     event.preventDefault();
-    const chosen = choice.current;
+    const chosen = ++choice.current;
     const current = () => choice.current === chosen;
     setIsDownloading(true);
     setError(null);
-    const authorize = async () => {
-      const bootstrapResponse = await authorizedFetch("/v1/agent-installers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform, company_id: companyId || null }),
-      });
-      if (!bootstrapResponse.ok) {
-        throw new Error(await errorMessage(bootstrapResponse, "The Agent installer could not be authorized."));
-      }
-      return (await bootstrapResponse.json()) as AgentInstallerBootstrap;
-    };
     try {
-      if (!isWindowsPlatform(platform)) {
-        const bootstrap = await authorize();
-        if (!current()) return;
-        setCommand((platform === "macos" ? macInstallCommand : linuxInstallCommand)(bootstrap.server, bootstrap));
-        setDownloaded(true);
-        return;
+      // Don't spend an authorization until the Windows build is verified.
+      const windows = isWindowsPlatform(platform) ? { platform, build: await fetchInstallerBuild(platform) } : null;
+      if (!current()) return;
+      const requestedAt = Date.now();
+      const response = await authorizedFetch("/v1/agent-installers", jsonBody({ platform, company_id: companyId || null }));
+      const issued = await expectJson<IssuedInstaller>(response, "The Agent installer could not be authorized.");
+      if (!current()) return;
+      const { bootstrap, deviceId, expiresAt } = unpackInstaller(issued, requestedAt);
+      if (windows) {
+        saveEnrolledInstaller(windows.platform, windows.build, bootstrap);
+        setPending({ deviceId, expiresAt, command: null });
+      } else {
+        const install = platform === "macos" ? macInstallCommand : linuxInstallCommand;
+        setPending({ deviceId, expiresAt, command: install(bootstrap.server, bootstrap) });
       }
-      const build = await fetchInstallerBuild(platform);
-      if (!current()) return;
-      const bootstrap = await authorize();
-      if (!current()) return;
-      saveEnrolledInstaller(platform, build, bootstrap);
-      setDownloaded(true);
     } catch (downloadError) {
       if (current()) setError(downloadError instanceof Error ? downloadError.message : "The Agent installer could not be created.");
     } finally {
@@ -94,5 +60,9 @@ export function useInstallerDownload(authorizedFetch: AuthorizedFetch) {
     }
   };
 
-  return { platform, setPlatform: changePlatform, companyId, setCompanyId, isDownloading, downloaded, error, command, reset, download };
+  return {
+    platform, companyId, isDownloading, pending, error, clear, download,
+    changePlatform: (next: AgentPlatform) => { clear(); setPlatform(next); },
+    changeCompany: (next: string) => { clear(); setCompanyId(next); },
+  };
 }

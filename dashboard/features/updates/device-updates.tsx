@@ -1,3 +1,4 @@
+import "./updates.css";
 import { Ban, CircleAlert, Download, ListFilter, LoaderCircle, PackageCheck, RefreshCw, RotateCcw, SearchX, ServerOff, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";

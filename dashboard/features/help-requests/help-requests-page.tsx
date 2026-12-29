@@ -1,4 +1,5 @@
-import { CircleAlert, ExternalLink, Hand, Image as ImageIcon, LifeBuoy, LoaderCircle, Monitor, RefreshCw, Undo2, X, CheckCheck } from "lucide-react";
+import { useConfirmation } from "../../lib/confirmation";
+import { CircleAlert, Hand, Image as ImageIcon, LifeBuoy, LoaderCircle, RefreshCw, Undo2, X, CheckCheck } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { formatDateTime, formatRelative } from "../../lib/format";
@@ -8,7 +9,7 @@ import { useNow } from "../../lib/use-now";
 import { useResource } from "../../lib/use-resource";
 import type { Agent } from "../agents/types";
 import { useDevice } from "../agents/use-devices";
-import { remotePagePath } from "../remote/links";
+import { ConnectMenu } from "../remote/connect-options";
 import { RemoteNotices, useConnectFlow } from "../session/connect-flow";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -150,6 +151,7 @@ function RequestDialog({ id, returnFocus, onClose, onConnect }: {
   onClose: () => void;
   onConnect: (agent: Agent, background: boolean, helpRequestId?: string) => void;
 }) {
+  const confirmAction = useConfirmation();
   const { account, authorizedFetch, can, help, inventory } = useWorkspace();
   const titleId = useId();
   const load = useCallback(() => fetchRequest(authorizedFetch, id), [authorizedFetch, id]);
@@ -164,7 +166,7 @@ function RequestDialog({ id, returnFocus, onClose, onConnect }: {
   });
 
   const step = async (next: Step) => {
-    if (next === "close" && request && !window.confirm(`Close ${request.user_name}’s request? They are told, and a session started from it ends.`)) return;
+    if (next === "close" && request && !(await confirmAction("Close request", `Close ${request.user_name}’s request? They are told, and a session started from it ends.`))) return;
     setBusy(next);
     setProblem(null);
     try {
@@ -217,14 +219,14 @@ function RequestDialog({ id, returnFocus, onClose, onConnect }: {
               {canRespond && button("close", <CheckCheck size={15} />, "Close request")}
               {canRespond && request.status === "claimed" && button("release", <Undo2 size={15} />, "Put back")}
               {canRespond && request.status === "open" && button("claim", <Hand size={15} />, "Claim", "primary-button")}
-              {given !== "none" && can("sessions.connect") && agent && <>
-                <a className={`secondary-button${agent.connected ? "" : " disabled"}`} aria-disabled={!agent.connected} href={agent.connected ? remotePagePath(agent.id, false, given === "given" ? id : undefined) : undefined} target="_blank" rel="noreferrer">
-                  Connect in a tab <ExternalLink size={14} aria-hidden="true" />
-                </a>
-                <button type="button" className="primary-button" disabled={!agent.connected} title={agent.connected ? undefined : "The device is offline"} onClick={() => { onClose(); onConnect(agent, false, given === "given" ? id : undefined); }}>
-                  <Monitor size={15} aria-hidden="true" /> Connect
-                </button>
-              </>}
+              {given !== "none" && can("sessions.connect") && agent && (
+                <ConnectMenu
+                  agent={agent}
+                  busy={busy !== null}
+                  helpRequestId={given === "given" ? id : undefined}
+                  onApp={() => { onClose(); onConnect(agent, false, given === "given" ? id : undefined); }}
+                />
+              )}
             </div>
           )}
         </>

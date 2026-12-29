@@ -23,6 +23,7 @@ import {
   parseBootstrap,
   parseSignal,
   reconnectReason,
+  reconnectTitle,
   resumeFailureReason,
   resumeSocketUrl,
   sessionLabel,
@@ -133,6 +134,7 @@ test("signals are read as the Agent and server send them", () => {
     sdp_mid: "0",
     sdp_mline_index: 0,
   });
+  assert.deepEqual(parseSignal('{"type":"ready"}'), { type: "ready" });
   assert.deepEqual(parseSignal('{"type":"ice_complete"}'), { type: "ice_complete" });
   assert.deepEqual(parseSignal('{"type":"peer_left"}'), { type: "peer_left" });
   assert.deepEqual(parseSignal('{"type":"awaiting_approval","remaining_seconds":25,"refuse_unanswered":true}'), {
@@ -148,7 +150,7 @@ test("signals are read as the Agent and server send them", () => {
 });
 
 test("signals the browser doesn't act on are ignored", () => {
-  for (const text of ["not json", "[]", "null", '{"type":"offer"}', '{"type":"ice_candidate"}', '{"type":"answer","sdp":"v=0"}', '{"type":"ready"}']) {
+  for (const text of ["not json", "[]", "null", '{"type":"offer"}', '{"type":"ice_candidate"}', '{"type":"answer","sdp":"v=0"}']) {
     assert.equal(parseSignal(text), null, text);
   }
 });
@@ -188,8 +190,8 @@ test("an ended, superseded, unsupported or idle session isn't retried", () => {
   }
 });
 
-test("a device that can't encode video stops a session only before the first frame", () => {
-  for (const code of ["video_encoder_unavailable", "no_mutual_profile"]) {
+test("a device waiting for user action or missing an encoder stops only the initial connection", () => {
+  for (const code of ["video_encoder_unavailable", "no_mutual_profile", "screen_recording_denied", "sign_in_required"]) {
     assert.equal(disposition({ kind: "agent", message: "", code }, false, 0, 0), "terminal", code);
     assert.equal(disposition({ kind: "agent", message: "", code }, true, 0, 0), "retry", code);
   }
@@ -220,6 +222,14 @@ test("the page says why it reconnects, as the native viewer does", () => {
   assert.equal(reconnectReason({ kind: "video_failed", message: "" }), "video_restarting");
   assert.equal(RECONNECT_TITLES.device_unavailable, "The device is restarting or offline");
   assert.equal(RECONNECT_TITLES.video_restarting, "Restarting the device’s display");
+});
+
+test("reconnect explains a requested restart until video returns, giving a server outage priority", () => {
+  assert.equal(reconnectTitle("interrupted", false, "normal"), "Restarting the remote computer…");
+  assert.equal(reconnectTitle("device_unavailable", true, "safe"), "Restarting in Safe Mode with Networking…");
+  assert.equal(reconnectTitle("server_lost", false, "safe"), RECONNECT_TITLES.server_lost);
+  assert.equal(reconnectTitle("interrupted", false), RECONNECT_TITLES.device_unavailable);
+  assert.equal(reconnectTitle("interrupted", true), RECONNECT_TITLES.interrupted);
 });
 
 test("a refused resume says when the device is out of reach", () => {

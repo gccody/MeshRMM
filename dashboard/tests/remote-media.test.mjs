@@ -6,6 +6,7 @@ import { OPUS_RATE, OpusTimeline, Playout, parseOpus, parsePcm } from "../featur
 import { H265_SPS, codecString, hevcProfile, parameterSet, profileLabel, sameProfile, supportsChroma } from "../features/remote/codec.ts";
 import { codecPrivate, matroskaCluster, matroskaHeader } from "../features/remote/matroska.ts";
 import { Recorder, lossText, recordingName, safeName } from "../features/remote/recording.ts";
+import { VideoPresenter } from "../features/remote/presenter.ts";
 import { annexBUnits } from "../features/remote/video.ts";
 import { Crc32, zipBlob } from "../features/remote/zip.ts";
 
@@ -306,4 +307,60 @@ test("playback keeps a lead that grows after an underrun and comes down when unu
     assert.ok(played.rate >= 0.998 && played.rate <= 1.002, "speed changes stay inaudible");
   }
   assert.ok(steady.stats(now).targetMs < 50);
+});
+
+test("a busy decoder keeps reference frames but paints only timely pictures from the current stream", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  let output;
+  const decoded = [];
+  const drawn = [];
+  const closed = [];
+  const original = { VideoDecoder: globalThis.VideoDecoder, EncodedVideoChunk: globalThis.EncodedVideoChunk };
+  t.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+  globalThis.VideoDecoder = class {
+    constructor(callbacks) { output = callbacks.output; }
+    configure() { this.state = "configured"; }
+    decode(chunk) { decoded.push(chunk.timestamp); }
+    reset() { this.state = "unconfigured"; }
+    close() { this.state = "closed"; }
+  };
+  globalThis.EncodedVideoChunk = class {
+    constructor({ timestamp }) { this.timestamp = timestamp; }
+  };
+  const presenter = new VideoPresenter({ onSize() {}, onDrawn() {} });
+  presenter.attach({ getContext: () => ({ drawImage: (picture) => drawn.push(picture.timestamp) }) });
+  const data = fixture("yuv420p.h264");
+  const send = (captureUs, streamId = 1, keyframe = false) =>
+    presenter.decode({ captureUs, streamId, keyframe, data }, { codec: "H264", pixel_format: "Nv12" });
+  const paint = (timestamp, displayWidth = 64) =>
+    output({ timestamp, displayWidth, displayHeight: 48, close() { closed.push(timestamp); } });
+
+  send(1, 1, true);
+  for (let index = 2; index <= 6; index++) send(index);
+  now = 40;
+  paint(1);
+  paint(2); // late with a newer picture waiting
+  paint(3, 96); // resizing always paints
+  now += 50;
+  paint(4, 96); // a sustained backlog must still paint
+  paint(5, 96);
+  paint(6, 96); // last picture
+  send(7);
+  send(8, 2, true);
+  send(9, 2);
+  now += 40;
+  paint(7, 96); // old monitor
+  paint(8, 96);
+  presenter.close();
+  paint(9, 96);
+  assert.deepEqual(decoded, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(drawn, [1, 3, 4, 6, 8]);
+  assert.deepEqual(closed, decoded);
+  assert.equal(presenter.stats.skipped, 2);
 });

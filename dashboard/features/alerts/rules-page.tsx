@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, ListChecks, LoaderCircle, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
@@ -14,6 +15,7 @@ const byName = (left: AlertRule, right: AlertRule) => left.name.localeCompare(ri
 
 // `/alert-rules`: what raises alerts, for whom, and who hears about it.
 export function RulesPage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can, inventory } = useWorkspace();
   const canManage = can("alerts.manage");
   const [dialog, setDialog] = useState<{ rule: AlertRule | null } | null>(null);
@@ -40,7 +42,7 @@ export function RulesPage() {
   };
 
   const remove = async (rule: AlertRule) => {
-    if (!window.confirm(`Delete the rule “${rule.name}”? Its alerts, open and resolved, are deleted with it.`)) return;
+    if (!(await confirmAction("Delete rule", `Delete the rule “${rule.name}”? Its alerts, open and resolved, are deleted with it.`))) return;
     setBusyId(rule.id);
     setActionError(null);
     try {

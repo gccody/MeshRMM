@@ -1,14 +1,15 @@
-import { Check, ChevronDown, CircleAlert, Copy, ExternalLink, Headset, LoaderCircle, Monitor, MonitorCheck, Plus, X } from "lucide-react";
+import { useConfirmation } from "../../lib/confirmation";
+import { CircleAlert, Headset, LoaderCircle, MonitorCheck, Plus, X } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
 import { formatDateTime } from "../../lib/format";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
 import { useNow } from "../../lib/use-now";
-import { usePopover } from "../../lib/use-popover";
+import { CopyButton } from "../../lib/copy-button";
 import { useCompanies } from "../agents/use-devices";
 import { useSession } from "../auth/session";
 import { canEverywhere } from "../auth/types";
-import { supportRemotePath } from "../remote/links";
+import { ConnectMenu } from "../remote/connect-options";
 import { RemoteNotices, useConnectFlow } from "../session/connect-flow";
 import type { RemoteTarget } from "../session/use-remote-handoff";
 import { VIEW_PATHS } from "../workspace/views";
@@ -27,6 +28,7 @@ const target = (session: SupportSession): RemoteTarget => ({
 // Quick Support: codes for people at computers that aren't enrolled, and
 // the support sessions that came of them.
 export function QuickSupportPage() {
+  const confirmAction = useConfirmation();
   const { instance } = useSession();
   const { can, authorizedFetch } = useWorkspace();
   const enabled = instance?.quick_support ?? false;
@@ -50,8 +52,8 @@ export function QuickSupportPage() {
     setBusyId(null);
   };
 
-  const end = (session: SupportSession) => {
-    if (session.computer && !window.confirm("End this support session? The program on the other computer closes and removes itself.")) return;
+  const end = async (session: SupportSession) => {
+    if (session.computer && !(await confirmAction("End support session", "End this support session? The program on the other computer closes and removes itself."))) return;
     void act(session, () => authorizedFetch(`/v1/quick-support/${encodeURIComponent(session.id)}`, { method: "DELETE" }), "The support session could not be ended.");
   };
   const offer = (session: SupportSession) =>
@@ -73,7 +75,7 @@ export function QuickSupportPage() {
     <>
       <RemoteNotices supportTarget={(id) => {
         const session = sessions?.find((candidate) => candidate.id === id);
-        return session && target(session);
+        return session?.mine ? target(session) : undefined;
       }} />
       {error && (
         <div className="error-banner" role="alert">
@@ -167,7 +169,7 @@ function SessionCard({ session, code, now, busy, onApp, onOffer, onEnd }: {
   onOffer: () => void;
   onEnd: () => void;
 }) {
-  const { can } = useWorkspace();
+  const { can, remote } = useWorkspace();
   const { computer } = session;
   const state = supportState(session);
   const mayOffer = computer !== null && session.mine && can("devices.enroll");
@@ -186,7 +188,7 @@ function SessionCard({ session, code, now, busy, onApp, onOffer, onEnd }: {
         : code ? <CodeDetails code={code} /> : <p className="support-meta">Nobody has used the code yet. It was shown only when it was created, on {formatDateTime(session.created_at)}.</p>}
       {computer?.enrollment && <p className="support-enrollment" role="status">{ENROLLMENT_TEXT[computer.enrollment]}</p>}
       <div className="support-actions">
-        {computer && session.mine && <ConnectMenu session={session} onApp={onApp} />}
+        {computer && session.mine && can("sessions.quick_support") && <ConnectMenu agent={target(session)} busy={busy || remote.connectingId === session.id} onApp={onApp} />}
         {mayOffer && computer.enrollment !== "accepted" && (
           <button type="button" className="secondary-button" disabled={busy || !computer.online || computer.enrollment === "offered"} onClick={onOffer} title="Asks the person whether to install the Agent, so the computer becomes one of your devices">
             <MonitorCheck size={15} aria-hidden="true" />Keep this computer managed…
@@ -214,16 +216,11 @@ function CodeDetails({ code }: { code: CreatedSupport }) {
 }
 
 function CopyValue({ label, value, large = false }: { label: string; value: string; large?: boolean }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    await navigator.clipboard.writeText(value);
-    setCopied(true);
-  };
   return (
     <div>
       <span className="support-meta">{label}</span>
       <code className={large ? "support-code-value" : undefined}>{value}</code>
-      <button type="button" className="icon-button" onClick={() => void copy()} aria-label={copied ? `${label} copied` : `Copy ${label.toLowerCase()}`} title={copied ? "Copied" : "Copy"}>{copied ? <Check size={15} /> : <Copy size={15} />}</button>
+      <CopyButton value={value} label={`Copy ${label.toLowerCase()}`} iconOnly />
     </div>
   );
 }
@@ -242,26 +239,5 @@ function ComputerDetails({ computer }: { computer: SupportComputer }) {
         <dd>{reported || "Nothing"} <span className="badge badge-warn" title="The program on the other computer sends this, and anyone could have made it up.">Not verified</span></dd>
       </div>
     </dl>
-  );
-}
-
-function ConnectMenu({ session, onApp }: { session: SupportSession; onApp: () => void }) {
-  const { open, setOpen, close, container, trigger } = usePopover();
-  const menuId = `support-connect-${session.id}`;
-  const online = session.computer?.online ?? false;
-  return (
-    <div className="popover-anchor" ref={container}>
-      <button ref={trigger} type="button" className="primary-button" disabled={!online} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? menuId : undefined}>
-        <Monitor size={15} aria-hidden="true" />Connect<ChevronDown size={14} aria-hidden="true" />
-      </button>
-      {open && (
-        <div id={menuId} className="popover menu" role="group" aria-label={`Connect to ${supportName(session)}`}>
-          <button type="button" onClick={() => { close(); onApp(); }}><Monitor size={16} aria-hidden="true" />MeshRMM Remote app</button>
-          <a href={supportRemotePath(session.id)} target="_blank" rel="noreferrer" onClick={close}>
-            <Monitor size={16} aria-hidden="true" />This browser<ExternalLink size={13} className="menu-trailing" aria-hidden="true" />
-          </a>
-        </div>
-      )}
-    </div>
   );
 }

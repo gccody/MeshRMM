@@ -1,20 +1,20 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { Ban, CircleAlert, LoaderCircle, RefreshCw, SearchX, X } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { formatDateTime } from "../../lib/format";
 import { AuthenticationRequired, errorText } from "../../lib/http";
-import { ModalDialog } from "../../lib/modal-dialog";
+import { useListPages } from "../../lib/use-list-history";
 import { useResource } from "../../lib/use-resource";
 import { PLATFORM_LABELS } from "../agents/types";
 import { LANGUAGE_LABELS, RUN_AS_LABELS } from "../toolbox/model";
 import { describeReboot, describeSelection } from "../updates/model";
-import { RunResult, useScriptRun } from "../toolbox/run-result";
-import { fetchRun } from "../toolbox/toolbox-api";
+import { useRunDialog } from "./run-dialog";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
 import { cancelJob, fetchJob, fetchJobDevices } from "./automation-api";
 import { JobProgressBar, OutcomeChips, OutcomePill } from "./job-progress";
-import { JOB_DEVICES_PAGE, type Job, type JobDevice, type JobDeviceList, MAX_JOB_DEVICES_PAGE, type Outcome, applicationProblems, applyJobDevicesAnswer, countsSummary, describeApproval, deviceResult, devicesRefreshDelay, isApplicationJob, isJobFinished, isUpdateJob, jobChanged, jobDevicesKey, jobStarter, moreJobDevices, progressLabel } from "./model";
+import { JOB_DEVICES_PAGE, type Job, type JobDevice, type JobDeviceList, MAX_JOB_DEVICES_PAGE, type Outcome, applicationProblems, applyJobDevicesAnswer, countsSummary, describeApproval, deviceResult, devicesRefreshDelay, isApplicationJob, isJobFinished, isUpdateJob, jobChanged, jobDevicesKey, jobOutcome, jobStarter, moreJobDevices, progressLabel } from "./model";
 import { useJobEvents } from "./use-job-feed";
 
 // Unfinished jobs are read again this often, in case an event was missed.
@@ -43,18 +43,25 @@ export function JobPage() {
 }
 
 function JobView({ id }: { id: string }) {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, setPageTitle } = useWorkspace();
   const load = useCallback(() => fetchJob(authorizedFetch, id), [authorizedFetch, id]);
   const { data: job, error, reload, setData } = useResource(load, "The job could not be loaded.");
-  const [filter, setFilter] = useState<Outcome | null>(null);
+  const [params, setParams] = useSearchParams();
+  const filter = jobOutcome(params);
+  const setFilter = (next: Outcome | null) => {
+    const updated = new URLSearchParams(params);
+    if (next) updated.set("outcome", next);
+    else updated.delete("outcome");
+    setParams(updated, { replace: true });
+  };
   const key = jobDevicesKey(filter);
   const [list, setList] = useState<JobDeviceList | null>(null);
   const [devicesError, setDevicesError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [output, setOutput] = useState<JobDevice | null>(null);
+  const { resultButton, dialog } = useRunDialog();
   const [cancelling, setCancelling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const opener = useRef<HTMLElement | null>(null);
   // Requests are numbered as they're sent, so an older one's answer never
   // replaces a newer one's.
   const tickets = useRef(0);
@@ -163,6 +170,8 @@ function JobView({ id }: { id: string }) {
     }
   };
 
+  useListPages(key, list?.key === key ? list.devices.length : 0, !devicesError && !loadingMore && moreJobDevices(list) > 0, showMore);
+
   const refresh = () => {
     reload();
     const count = list && list.key === key ? list.devices.length : 0;
@@ -170,7 +179,7 @@ function JobView({ id }: { id: string }) {
   };
 
   const cancel = async () => {
-    if (!job || !window.confirm("Cancel the devices that haven't started? Scripts and installs already running finish.")) return;
+    if (!job || !(await confirmAction("Cancel pending work", "Cancel the devices that haven't started? Scripts and installs already running finish."))) return;
     setCancelling(true);
     setActionError(null);
     try {
@@ -248,9 +257,7 @@ function JobView({ id }: { id: string }) {
                     <td><OutcomePill outcome={device.outcome} kind={job.kind} />{deviceResult(device) && <span>{deviceResult(device)}</span>}<ApplicationProblems device={device} /></td>
                     <td className="nowrap">{device.completed_at_unix_ms ? formatDateTime(device.completed_at_unix_ms) : ""}</td>
                     <td className="row-actions">
-                      {device.run_id && <button type="button" className="secondary-button" onClick={(event) => { opener.current = event.currentTarget; setOutput(device); }} aria-haspopup="dialog">View output</button>}
-                      {device.update_run_id && device.device_name && <Link className="secondary-button" to={`/device?${new URLSearchParams({ id: device.device_id, tab: "updates" })}`}>View updates</Link>}
-                      {device.application_run_id && device.device_name && <Link className="secondary-button" to={`/device?${new URLSearchParams({ id: device.device_id, tab: "applications" })}`}>View applications</Link>}
+                      {resultButton(device, "secondary-button")}
                     </td>
                   </tr>
                 ))}
@@ -267,7 +274,7 @@ function JobView({ id }: { id: string }) {
           </>
         )}
       </section>
-      {output?.run_id && <RunOutputModal runId={output.run_id} deviceName={output.device_name ?? "Deleted device"} returnFocus={opener} onClose={() => setOutput(null)} />}
+      {dialog}
     </>
   );
 }
@@ -318,28 +325,5 @@ function JobFacts({ job }: { job: Job }) {
         : <div><dt>Offline devices</dt><dd>{job.offline === "wait" ? `Run if they connect by ${formatDateTime(job.expires_at_unix_ms)}` : "Skipped"}</dd></div>}
       {job.finished_at_unix_ms !== null && <div><dt>Finished</dt><dd>{formatDateTime(job.finished_at_unix_ms)}</dd></div>}
     </dl>
-  );
-}
-
-// A device's run of the job's script, with its output.
-function RunOutputModal({ runId, deviceName, returnFocus, onClose }: {
-  runId: string;
-  deviceName: string;
-  returnFocus: RefObject<HTMLElement | null>;
-  onClose: () => void;
-}) {
-  const { authorizedFetch } = useWorkspace();
-  const load = useCallback(() => fetchRun(authorizedFetch, runId), [authorizedFetch, runId]);
-  const { data: loaded, error: loadError } = useResource(load, "The run could not be loaded.");
-  const { run, error } = useScriptRun(authorizedFetch, loaded);
-  return (
-    <ModalDialog className="dialog toolbox-modal" labelledBy="job-run-title" onClose={onClose} returnFocus={returnFocus}>
-      <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
-      <h2 id="job-run-title">{deviceName}</h2>
-      {run
-        ? <RunResult run={run} deviceName={deviceName} error={error} />
-        : loadError ? <p role="alert" className="dialog-error">{loadError}</p> : <p className="page-status" role="status"><LoaderCircle size={16} className="spin" /> Loading the output…</p>}
-      <div className="dialog-actions"><button type="button" className="primary-button" onClick={onClose}>Done</button></div>
-    </ModalDialog>
   );
 }

@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { BellRing, CircleAlert, CircleCheck, LoaderCircle, Mail, MessageSquare, Pencil, Plus, RefreshCw, Send, Trash2, Webhook, X } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
@@ -24,6 +25,7 @@ const byName = (left: Channel, right: Channel) => left.name.localeCompare(right.
 
 // `/notification-channels`: where alert rules send notifications.
 export function ChannelsPage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const [dialog, setDialog] = useState<{ channel: Channel | null } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -64,7 +66,7 @@ export function ChannelsPage() {
   };
 
   const remove = async (channel: Channel) => {
-    if (!window.confirm(`Delete the channel “${channel.name}”? Rules that notify it stop doing so.`)) return;
+    if (!(await confirmAction("Delete channel", `Delete the channel “${channel.name}”? Rules that notify it stop doing so.`))) return;
     setBusyId(channel.id);
     setActionError(null);
     setNotice(null);

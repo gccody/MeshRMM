@@ -839,7 +839,8 @@ async fn answer_enrollment(
                 support.company_id.as_deref(),
                 Some(id),
             )
-            .await?;
+            .await?
+            .bootstrap;
             QuickSupportCommand::Enroll {
                 server: installer.server,
                 install_token: installer.install_token,

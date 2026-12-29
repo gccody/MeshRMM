@@ -204,9 +204,12 @@ async fn run_session(config: config::Config, notices: &mut Vec<Notice>) -> anyho
     };
     resume_state.close_reconnecting_window();
     let recording = resume_state.clone();
-    let recording_notice = tokio::task::spawn_blocking(move || recording.finish_recording())
-        .await
-        .unwrap_or_default();
+    let recording_notice = tokio::task::spawn_blocking(move || {
+        recording.save_video_choice();
+        recording.finish_recording()
+    })
+    .await
+    .unwrap_or_default();
     notices.extend(recording_notice.map(|notice| ("Session recording", notice)));
     result
 }
@@ -264,6 +267,10 @@ async fn run_resumable_session(
     let mut backoff = ReconnectBackoff::new(Duration::from_secs(1), Duration::from_secs(15));
     if bootstrap.start_in_background {
         resume_state.select_background_display();
+    } else if !bootstrap.support_session
+        && let Some(key) = &config.video_key
+    {
+        resume_state.load_video_choice(key);
     }
     let startup_started = Instant::now();
     let mut startup_failures = 0_u32;

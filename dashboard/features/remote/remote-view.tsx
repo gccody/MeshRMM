@@ -18,9 +18,10 @@ import { type AuthorizedFetch, RequestError, errorText, expectOk } from "../../l
 import { useLeaveWarning } from "../../lib/use-leave-warning";
 import { useNow } from "../../lib/use-now";
 import { type RemoteTarget, requestHandoff } from "../session/use-remote-handoff";
+import { videoPreferenceKey } from "../session/remote-link";
 import { useWorkspace } from "../workspace/workspace-context";
 import { formatDuration } from "./diagnostics";
-import { CURSORS, DENIED, type DesktopAsking, RECONNECT_TITLES, type SessionBootstrap, askingText } from "./model";
+import { CURSORS, DENIED, type DesktopAsking, type SessionBootstrap, askingText, reconnectTitle, restartTitle } from "./model";
 import { RemoteSession, type SessionStatus, redeemHandoff } from "./session";
 import {
   ConfirmDialog,
@@ -64,9 +65,13 @@ async function openSession(authorizedFetch: AuthorizedFetch, target: Pick<Remote
 // One session with the device, from its handoff to its end; the page keys
 // it so that Connect again starts another.
 export default function RemoteView({ agent, background, reason, helpRequestId, back, onConnectAgain }: Props) {
-  const { authorizedFetch } = useWorkspace();
+  const { account, authorizedFetch } = useWorkspace();
   const { id, name: deviceName, support } = agent;
-  const [session] = useState(() => new RemoteSession({ open: () => openSession(authorizedFetch, { id, support }, background, reason, helpRequestId), deviceName }));
+  const [session] = useState(() => new RemoteSession({
+    open: () => openSession(authorizedFetch, { id, support }, background, reason, helpRequestId),
+    deviceName,
+    videoKey: videoPreferenceKey(window.location.origin, account.user.id, agent, background),
+  }));
   const endTimer = useRef<number | undefined>(undefined);
   useEffect(() => {
     window.clearTimeout(endTimer.current);
@@ -88,6 +93,7 @@ const LEDS: Record<SessionStatus["state"], string> = {
   approval: "updating",
   connecting: "updating",
   streaming: "online",
+  restarting: "updating",
   reconnecting: "updating",
   ended: "offline",
 };
@@ -97,6 +103,7 @@ const STATUS_TEXT: Record<SessionStatus["state"], string> = {
   approval: "Waiting for approval…",
   connecting: "Connecting…",
   streaming: "Connected",
+  restarting: "Restarting…",
   reconnecting: "Reconnecting…",
   ended: "Disconnected",
 };
@@ -134,6 +141,7 @@ function SessionScreen({ session, agent, back, onConnectAgain }: { session: Remo
   const online = agent.connected;
   useEffect(() => {
     if (online) session.retryNow();
+    else session.deviceOffline();
   }, [online, session]);
 
   // Leaving the page ends the session, so it asks first.
@@ -374,13 +382,22 @@ function StatusOverlay({ session, status, agent, onConnectAgain }: { session: Re
           </div>
         </div>
       );
+    case "restarting":
+      return (
+        <div className="remote-overlay" role="status">
+          <div>
+            <LoaderCircle size={22} className="spin" aria-hidden="true" />
+            <strong>{restartTitle(status.restart)}</strong>
+            <span>Keep this tab open. The session will reconnect automatically.</span>
+          </div>
+        </div>
+      );
     case "reconnecting":
       return (
         <div className="remote-overlay">
           <div>
             <LoaderCircle size={22} className="spin" aria-hidden="true" />
-            {/* The server says when the device is offline before the session can. */}
-            <strong>{agent.connected ? status.title : RECONNECT_TITLES.device_unavailable}</strong>
+            <strong>{reconnectTitle(status.reason, agent.connected, status.restart)}</strong>
             <span>
               Disconnected for {duration(now - status.since)}.{" "}
               {status.retryAt !== null && status.retryAt > now ? `Trying again in ${seconds(status.retryAt - now)} s.` : "Trying again…"}

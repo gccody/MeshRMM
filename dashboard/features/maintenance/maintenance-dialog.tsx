@@ -1,11 +1,13 @@
 import { LoaderCircle, X } from "lucide-react";
-import { type FormEvent, type RefObject, useId, useState } from "react";
+import { type FormEvent, type RefObject, useId, useMemo, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useNow } from "../../lib/use-now";
 import type { Agent, MaintenanceAutomation } from "../agents/types";
 import { useCompanies, useDevices, useTags } from "../agents/use-devices";
 import { canEverywhere } from "../auth/types";
+import { coveredAgents } from "../automation/model";
+import { ReviewTargets } from "../device-picker/scope-review";
 import { DevicePicker } from "../device-picker/device-picker";
 import { TagTargetFields } from "../tags/tag-chip";
 import type { TagMatch } from "../tags/model";
@@ -71,6 +73,7 @@ export function StartMaintenanceDialog({ agents, returnFocus, onClose, onDone }:
   const chosen = agents ? targetOf({ ...target, target: "devices", deviceIds: agents.map((agent) => agent.id) }) : targetOf(target);
   const problem = startDraftProblem(draft, now) ?? (agents ? null : targetProblem(target));
   const held = (agents ?? []).filter(inMaintenance);
+  const reviewed = useMemo(() => agents ?? (target.target === "devices" ? [] : coveredAgents(fleet, { ...target, kind: target.target })), [agents, fleet, target]);
   const title = agents ? maintenanceTitle(agents.map((agent) => agent.name)) : "Put devices in maintenance";
 
   const run = async (action: () => Promise<unknown>, fallback: string) => {
@@ -100,6 +103,7 @@ export function StartMaintenanceDialog({ agents, returnFocus, onClose, onDone }:
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{title}</h2>
       <p>While a device is in maintenance it raises no alerts and sends no notifications, and self-healing waits. Its open alerts stay as they are until it ends, when the device is judged again. People can still connect to it, open terminals and run jobs on it.</p>
+      {agents && agents.length > 1 && <ReviewTargets devices={agents} />}
       {held.length > 0 && (
         <div className="maintenance-held">
           <span>{held.length === agents?.length ? (held.length === 1 ? "It is" : "They are all") : `${held.length} of them ${held.length === 1 ? "is" : "are"}`} in maintenance already.</span>
@@ -135,6 +139,7 @@ export function StartMaintenanceDialog({ agents, returnFocus, onClose, onDone }:
               {target.target === "devices" && <DevicePicker agents={fleet} chosen={target.deviceIds} onChange={(deviceIds) => setTarget({ ...target, deviceIds: [...deviceIds] })} language={null} />}
             </>
           )}
+          {!agents && target.target !== "devices" && <ReviewTargets devices={reviewed} />}
           <fieldset className="choice-list">
             <legend>Starts</legend>
             <label><input type="radio" name="maintenance-start" checked={!draft.later} onChange={() => update({ later: false })} /><span><strong>Now</strong>Its alerts are held back at once.</span></label>

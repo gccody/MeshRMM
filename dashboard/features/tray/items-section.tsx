@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Pencil, Plus, Trash2, WandSparkles, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
 import { AuthenticationRequired, RequestError, errorText } from "../../lib/http";
@@ -22,6 +23,7 @@ const byName = (items: SelfServiceItem[]) => items.sort((left, right) => left.na
 
 // The scripts and applications users may run from the tray by themselves.
 export function SelfServiceSection() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can } = useWorkspace();
   const titleId = useId();
   const load = useCallback(() => fetchItems(authorizedFetch), [authorizedFetch]);
@@ -38,7 +40,7 @@ export function SelfServiceSection() {
     setDialog({ item });
   };
   const remove = async (item: SelfServiceItem) => {
-    if (!window.confirm(`Delete “${item.name}”? Users can no longer run it from the tray.`)) return;
+    if (!(await confirmAction("Delete item", `Delete “${item.name}”? Users can no longer run it from the tray.`))) return;
     setBusy(item.id);
     setActionError(null);
     try {

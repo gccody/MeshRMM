@@ -15,6 +15,12 @@ async fn installers_enroll_one_computer_that_can_recover_its_credential() {
             .await;
         assert_eq!(installer.status, StatusCode::CREATED, "{name}");
         assert_eq!(installer.body["server"], common::ORIGIN);
+        assert_eq!(
+            installer.body["expires_at_unix_ms"].as_i64().unwrap()
+                - installer.body["issued_at_unix_ms"].as_i64().unwrap(),
+            30 * 60 * 1000
+        );
+        assert_eq!(admin.get("/v1/agents").await.body["agents"], json!([]));
         let token = installer.body["install_token"].as_str().unwrap().to_owned();
         assert_eq!(token.len(), 64);
         assert!(
@@ -29,6 +35,7 @@ async fn installers_enroll_one_computer_that_can_recover_its_credential() {
         assert_eq!(config.body.get("update_manifest_url"), None);
         assert_eq!(config.body["frames_per_second"], 60);
         let device_id = config.body["device_id"].as_str().unwrap().to_owned();
+        assert_eq!(installer.body["device_id"], device_id);
         let agent_token = config.body["agent_token"].as_str().unwrap().to_owned();
 
         // The same computer finishing an interrupted install gets the same
@@ -92,6 +99,47 @@ async fn installers_enroll_one_computer_that_can_recover_its_credential() {
             StatusCode::UNAUTHORIZED,
             "{name}"
         );
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn the_installer_identifies_its_own_device_even_when_the_names_match() {
+    for app in common::apps().await {
+        let mut admin = common::set_up(&app).await;
+        let issue = json!({ "platform": "linux" });
+        let before_upgrade = admin.post("/v1/agent-installers", issue.clone()).await.body;
+        // Pending installers in a beta database don't have a reserved ID.
+        app.db()
+            .execute(
+                &sea_query::Query::update()
+                    .table(sea_query::Alias::new("agent_install_tokens"))
+                    .value(sea_query::Alias::new("device_id"), Option::<String>::None)
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let first = admin.post("/v1/agent-installers", issue.clone()).await.body;
+        let second = admin.post("/v1/agent-installers", issue).await.body;
+        assert_ne!(first["device_id"], second["device_id"]);
+        for installer in [&second, &before_upgrade, &first] {
+            let token = installer["install_token"].as_str().unwrap();
+            let config = redeem_on(&app, token, "DESKTOP", &random_hex(32), "linux").await;
+            assert_eq!(
+                config.status,
+                StatusCode::OK,
+                "{}: {:?}",
+                app.name,
+                config.body
+            );
+            let id = config.body["device_id"].as_str().unwrap();
+            if installer == &before_upgrade {
+                assert_ne!(first["device_id"], id);
+                assert_ne!(second["device_id"], id);
+            } else {
+                assert_eq!(installer["device_id"], id);
+            }
+        }
         app.finish().await;
     }
 }

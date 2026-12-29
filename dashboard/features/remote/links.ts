@@ -15,3 +15,15 @@ export function unsupportedReason(environment: { RTCPeerConnection?: unknown; Vi
   if (!environment.VideoDecoder) return "This browser can’t decode video for the browser viewer. Use a current Chrome, Edge, Firefox or Safari, or the MeshRMM Remote app.";
   return null;
 }
+
+// Carry only the request's routing details into a new tab. The tab checks
+// permissions and obtains its own one-time handoff, even during recovery.
+export function viewerPath(target: { agentId: string; background: boolean; support?: boolean; helpRequestId?: string }) {
+  return target.support ? supportRemotePath(target.agentId) : remotePagePath(target.agentId, target.background, target.helpRequestId);
+}
+
+export type Viewer = "app" | "browser";
+
+export function preferredViewer(value: string | null, unsupported: string | null): Viewer {
+  return value === "browser" && !unsupported ? "browser" : "app";
+}

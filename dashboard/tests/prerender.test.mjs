@@ -62,22 +62,18 @@ test("the build carries no hosted-service code and stays small", async () => {
   for (const name of ["workos", "radix-ui", "cloudflare", "meshrmm.com"]) {
     assert.doesNotMatch(bundle, new RegExp(name, "i"), name);
   }
-  assert.ok(bundle.length < 1_300_000, `the bundle is ${bundle.length} bytes`);
+  assert.ok(Buffer.byteLength(bundle) < 800_000, `the bundle is ${Buffer.byteLength(bundle)} bytes`);
 });
 
-// xterm.js is loaded only when a terminal opens, the remote tools' panels and
-// the server's settings only when their page does, and the browser viewer
-// only when it connects.
-test("the terminal, the remote tools, the server's settings and the browser viewer are lazy chunks no page loads up front", async () => {
+test("workspace pages, editors and viewers are absent from the initial download", async () => {
   const assets = await readdir(new URL("assets/", dist));
   const scripts = assets.filter((name) => name.endsWith(".js"));
-  const lazy = scripts.filter((name) => !name.startsWith("index-")).sort();
-  assert.equal(lazy.length, 4, `only the viewer, the settings, the terminal and the tools are split off: ${lazy}`);
-  const [viewer, settings, terminal, tools] = lazy;
-  assert.ok(settings.startsWith("server-settings-"), settings);
-  assert.ok(viewer.startsWith("remote-view-"), viewer);
-  assert.ok(terminal.startsWith("terminal-view-"), terminal);
-  assert.ok(tools.startsWith("tools-panels-"), tools);
+  const lazy = scripts.filter((name) => !name.startsWith("index-"));
+  for (const prefix of ["terminal-view", "remote-view", "tools-panels", "server-settings", "authentication-panel",
+    "users-panel", "reports-page", "audit-panel", "device-page", "files-page", "settings-page"]) {
+    assert.ok(lazy.some((name) => name.startsWith(`${prefix}-`)), `expected ${prefix} to load on demand`);
+  }
+  const terminal = lazy.find((name) => name.startsWith("terminal-view-"));
   const chunk = await readFile(new URL(`assets/${terminal}`, dist), "utf8");
   assert.match(chunk, /xterm/);
   const entry = await readFile(new URL(`assets/${scripts.find((name) => name.startsWith("index-"))}`, dist), "utf8");

@@ -37,7 +37,8 @@ import {
   type Failure,
   IdleDisconnect,
   type OutgoingSignal,
-  RECONNECT_TITLES,
+  type ReconnectReason,
+  type RestartMode,
   SESSION_ENDED_CLOSE_CODES,
   STABLE_CONNECTION_MS,
   SUPERSEDED_CLOSE_CODE,
@@ -61,6 +62,7 @@ import {
   signalSocketUrl,
   typedTextProblem,
 } from "./model.ts";
+import { type VideoChoice, consoleMonitor, readVideoChoice, saveVideoChoice } from "./video-preferences.ts";
 import { VideoPresenter } from "./presenter.ts";
 import {
   AUDIO_OPUS_CHANNEL,
@@ -134,7 +136,8 @@ export type SessionStatus =
   | { state: "approval"; remainingSeconds: number; refuseUnanswered: boolean; receivedAt: number }
   | { state: "connecting" }
   | { state: "streaming" }
-  | { state: "reconnecting"; title: string; since: number; retryAt: number | null }
+  | { state: "restarting"; restart: RestartMode; requestedAt: number }
+  | { state: "reconnecting"; reason: ReconnectReason; since: number; retryAt: number | null; restart?: RestartMode }
   // `code` is the server's, when it refused to start the session.
   | { state: "ended"; message: string; byUser: boolean; code?: string };
 
@@ -249,6 +252,7 @@ type Attempt = {
   clipboard: ClipboardReceiver;
   pendingCandidates: RTCIceCandidateInit[];
   remoteDescriptionSet: boolean;
+  answeredReady: boolean;
   offerReceived: boolean;
   // WebRTC connected at some point in the attempt.
   connected: boolean;
@@ -258,6 +262,7 @@ type Attempt = {
   waitingSince: number;
   approvalSince: number | null;
   configurations: number;
+  pendingMonitor: DisplayId | null;
   capabilitiesSent: boolean;
   presentedAt: number | null;
   // Frames drawn when the console last moved to another session; one more
@@ -299,7 +304,6 @@ function endOnServer(bootstrap: SessionBootstrap) {
 }
 
 const PREFERENCE = {
-  chroma: "remote.chroma",
   headless: "remote.headless",
   syncClipboard: "remote.syncClipboard",
   confirmDisconnect: "remote.confirmDisconnect",
@@ -327,7 +331,7 @@ function savedSettings(): SessionSettings {
     closeAction: "no_action",
     wallpaperHidden: false,
     remoteCursor: true,
-    chroma: readPreference(PREFERENCE.chroma) === "Yuv444" ? "Yuv444" : "Yuv420",
+    chroma: "Yuv420",
     headless: headlessPreference(readPreference(PREFERENCE.headless)),
     syncClipboard: readPreference(PREFERENCE.syncClipboard) !== "off",
     confirmDisconnect: readPreference(PREFERENCE.confirmDisconnect) !== "off",
@@ -345,11 +349,14 @@ export type SessionOptions = {
   open: () => Promise<SessionBootstrap>;
   // The device's name, for recordings and downloads.
   deviceName: string;
+  videoKey: string | null;
 };
 
 export class RemoteSession {
   readonly #open: () => Promise<SessionBootstrap>;
   readonly #deviceName: string;
+  readonly #videoKey: string | null;
+  readonly #videoChoice: VideoChoice;
   readonly #listeners = new Set<() => void>();
   #snapshot: SessionSnapshot = {
     status: { state: "starting" },
@@ -419,6 +426,10 @@ export class RemoteSession {
   constructor(options: SessionOptions) {
     this.#open = options.open;
     this.#deviceName = options.deviceName;
+    this.#videoKey = options.videoKey;
+    this.#videoChoice = readVideoChoice(this.#videoKey);
+    this.#snapshot.settings.quality = this.#videoChoice.quality;
+    this.#snapshot.settings.chroma = this.#videoChoice.chroma;
     this.#tools = new SessionTools(() => this.#bootstrap, (tools) => this.#update({ tools }));
     this.#recorder = new Recorder({
       requestKeyframe: (streamId) => {
@@ -510,7 +521,9 @@ export class RemoteSession {
   }
 
   selectDisplay(displayId: DisplayId) {
-    this.#control({ SelectDisplay: { display_id: displayId } });
+    if (this.#attempt && this.#control({ SelectDisplay: { display_id: displayId } })) {
+      this.#attempt.pendingMonitor = consoleMonitor(this.#snapshot.displays, displayId);
+    }
   }
 
   // Shows the next of the desktop's displays.
@@ -535,12 +548,15 @@ export class RemoteSession {
 
   #chooseQuality(quality: VideoQuality) {
     this.#updateSettings({ quality });
+    this.#videoChoice.quality = quality;
+    saveVideoChoice(this.#videoKey, this.#videoChoice);
     this.#control({ SetQuality: { quality } });
   }
 
   setChroma(chroma: ChromaMode) {
     this.#updateSettings({ chroma });
-    writePreference(PREFERENCE.chroma, chroma);
+    this.#videoChoice.chroma = chroma;
+    saveVideoChoice(this.#videoKey, this.#videoChoice);
     this.#control({ SetChroma: { mode: chroma } });
   }
 
@@ -681,7 +697,23 @@ export class RemoteSession {
   }
 
   restart(safeMode: boolean) {
-    this.#control({ Restart: { safe_mode: safeMode } });
+    if (this.#snapshot.status.state !== "streaming") return;
+    if (!this.#control({ Restart: { safe_mode: safeMode } })) {
+      this.#update({ notice: problemNotice("The restart request couldn’t be sent. Check the connection and try again.") });
+      return;
+    }
+    this.#backoff.reset();
+    const restart = safeMode ? "safe" : "normal";
+    this.#update({ status: { state: "restarting", restart, requestedAt: performance.now() } });
+  }
+
+  // After a requested reboot the old peer cannot recover. The device's
+  // presence can tell us it has gone away well before ICE times out.
+  deviceOffline() {
+    const attempt = this.#attempt;
+    if (attempt && this.#snapshot.status.state === "restarting") {
+      this.#fail(attempt, { kind: "peer_failed", connected: attempt.connected });
+    }
   }
 
   // Plays the device's sound, or stops. Called in the click that asked, as
@@ -896,12 +928,14 @@ export class RemoteSession {
       if (presentedAt != null && performance.now() - presentedAt >= STABLE_CONNECTION_MS) this.#backoff.reset();
       const delay = this.#backoff.delay();
       this.#failingSince ??= Date.now();
-      let reconnecting = { state: "reconnecting", title: RECONNECT_TITLES[reconnectReason(failure)], since: this.#failingSince } as const;
+      const previous = this.#snapshot.status;
+      const restart = "restart" in previous ? previous.restart : undefined;
+      let reconnecting = { state: "reconnecting", reason: reconnectReason(failure), since: this.#failingSince, restart } as const;
       this.#update({ status: { ...reconnecting, retryAt: null }, path: null, switching: null, asking: null });
       // Until the server is reached, neither is the device through it.
       let resumed = await resume(bootstrap);
       while (!this.#ended && "unreachable" in resumed) {
-        reconnecting = { ...reconnecting, title: RECONNECT_TITLES.server_lost };
+        reconnecting = { ...reconnecting, reason: "server_lost" };
         this.#update({ status: { ...reconnecting, retryAt: Date.now() + RESUME_RETRY_MS } });
         await this.#sleep(RESUME_RETRY_MS);
         if (this.#ended) return;
@@ -914,11 +948,12 @@ export class RemoteSession {
         return;
       }
       if ("bootstrap" in resumed) {
+        if (reconnecting.reason === "server_lost") reconnecting = { ...reconnecting, reason: "interrupted" };
         bootstrap = resumed.bootstrap;
         this.#bootstrap = resumed.bootstrap;
         this.#grantChanged(resumed.bootstrap.grant);
       } else if (resumed.reason) {
-        reconnecting = { ...reconnecting, title: RECONNECT_TITLES[resumed.reason] };
+        reconnecting = { ...reconnecting, reason: resumed.reason };
       }
       // Gives the Agent time to start its side again.
       this.#update({ status: { ...reconnecting, retryAt: Date.now() + delay } });
@@ -954,10 +989,12 @@ export class RemoteSession {
     return new Promise<void>((resolve) => {
       const done = () => {
         window.clearTimeout(timer);
+        window.removeEventListener("online", done);
         this.#wake = null;
         resolve();
       };
       const timer = window.setTimeout(done, ms);
+      window.addEventListener("online", done);
       this.#wake = done;
     });
   }
@@ -1013,12 +1050,14 @@ export class RemoteSession {
         clipboard: new ClipboardReceiver(),
         pendingCandidates: [],
         remoteDescriptionSet: false,
+        answeredReady: false,
         offerReceived: false,
         connected: false,
         disconnectedSince: null,
         waitingSince: performance.now(),
         approvalSince: null,
         configurations: 0,
+        pendingMonitor: null,
         capabilitiesSent: false,
         presentedAt: null,
         drawnAtSwitch: 0,
@@ -1128,6 +1167,14 @@ export class RemoteSession {
 
   async #onSignal(attempt: Attempt, signal: Signal) {
     switch (signal.type) {
+      case "ready":
+        // The viewer may have sent its first Ready before the Agent joined.
+        // Reply once, without waiting for the periodic negotiation retry.
+        if (!attempt.offerReceived && !attempt.answeredReady) {
+          attempt.answeredReady = true;
+          this.#signal(attempt, { type: "ready" });
+        }
+        break;
       case "offer":
         await this.#answer(attempt, signal.sdp);
         break;
@@ -1195,6 +1242,7 @@ export class RemoteSession {
         break;
       case "disconnected":
         attempt.disconnectedSince ??= performance.now();
+        this.deviceOffline();
         break;
       case "failed":
       case "closed":
@@ -1207,6 +1255,11 @@ export class RemoteSession {
 
   #checkHealth(attempt: Attempt) {
     const now = performance.now();
+    const status = this.#snapshot.status;
+    if (status.state === "restarting" && now - status.requestedAt >= 60_000) {
+      // The device stayed connected without reporting a restart or error.
+      this.#update({ status: { state: "streaming" }, notice: problemNotice("The device is still connected. Check whether it restarted before trying again.") });
+    }
     if (attempt.disconnectedSince !== null && now - attempt.disconnectedSince >= DISCONNECTED_GRACE_MS) {
       this.#fail(attempt, { kind: "peer_failed", connected: attempt.connected });
       return;
@@ -1259,7 +1312,7 @@ export class RemoteSession {
           draw: stats.drawRate.update(now, presenter.stats.drawn),
         },
         frames: { received: stats.framesReceived, drawn: presenter.stats.drawn },
-        drops: { incomplete: assembler.incompleteDropped, stale: assembler.stalePackets, restarts: presenter.stats.restarts },
+        drops: { incomplete: assembler.incompleteDropped, stale: assembler.stalePackets, skipped: presenter.stats.skipped, restarts: presenter.stats.restarts },
         packets: { duplicate: assembler.duplicatePackets, invalid: assembler.invalidPackets },
         latency: attempt.latency.report(nowUs()),
         audio: !this.#snapshot.audio || !audio
@@ -1388,7 +1441,11 @@ export class RemoteSession {
     else if ("MaintenanceState" in message) {
       this.#update({ maintenance: { available: true, inputBlocked: message.MaintenanceState.agent_input_blocked, blackedOut: message.MaintenanceState.blacked_out } });
     } else if ("MaintenanceError" in message) {
-      this.#update({ notice: problemNotice(asSentence(message.MaintenanceError.reason)) });
+      const status = this.#snapshot.status;
+      this.#update({
+        status: status.state === "restarting" ? { state: "streaming" } : status,
+        notice: problemNotice(asSentence(message.MaintenanceError.reason)),
+      });
     } else if ("Switching" in message) {
       attempt.drawnAtSwitch = attempt.presenter.stats.drawn;
       this.#update({ switching: message.Switching.reason });
@@ -1422,7 +1479,15 @@ export class RemoteSession {
       return;
     }
     if (attempt.keyframes.request(streamId, nowUs())) this.#send(attempt, { RequestKeyframe: { stream_id: streamId } });
-    const remembered = this.#rememberedDisplay;
+    // Wait for the device to confirm the requested monitor. Stream resets
+    // and rejected switches must not become a new default.
+    if (attempt.pendingMonitor === activeDisplayId && active.session === "Console") {
+      this.#videoChoice.monitor = activeDisplayId;
+      saveVideoChoice(this.#videoKey, this.#videoChoice);
+    }
+    attempt.pendingMonitor = null;
+    const remembered = this.#rememberedDisplay ?? (active.session === "Console" && !attempt.bootstrap.start_in_background
+      ? consoleMonitor(displays, this.#videoChoice.monitor) : null);
     if (attempt.configurations === 2 && remembered !== null && remembered !== activeDisplayId && displays.some((display) => display.id === remembered)) {
       this.#send(attempt, { SelectDisplay: { display_id: remembered } });
     } else {

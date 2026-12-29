@@ -1,5 +1,5 @@
 import { type FieldFilter, parseFieldFilter, writeFieldFilter } from "../custom-fields/model.ts";
-import { type TagMatch, hasTags, tagsOf } from "../tags/model.ts";
+import { type TagMatch, hasTags, tagLookup } from "../tags/model.ts";
 import type { Agent, Tag } from "./types.ts";
 
 // The Devices filters live in the URL (?q=…&status=…&company=…&tags=…) so a
@@ -81,30 +81,45 @@ export function serializeDeviceFilters({ query, status, company, tags, tagMatch,
   return search ? `?${search}` : "";
 }
 
+type Searchable = Pick<Agent, "id" | "name" | "system" | "tag_ids" | "agent_version">;
+const NO_TAGS: readonly Tag[] = [];
+// Both keys are immutable store snapshots. Replacing a device or changing a
+// tag invalidates its text. Neither the old fleet nor its text stays pinned.
+const searches = new WeakMap<readonly Tag[], { names: ReturnType<typeof tagLookup>; text: WeakMap<Searchable, string> }>();
+
 // What the search box matches: the device's name, ID, tags' names and Agent
 // version, and from its system information its operating system,
 // manufacturer, model, serial number and IP addresses.
-export function searchText(agent: Pick<Agent, "id" | "name" | "system" | "tag_ids" | "agent_version">, tags: readonly Tag[] = []) {
+export function searchText(agent: Searchable, tags: readonly Tag[] = NO_TAGS) {
+  let index = searches.get(tags);
+  if (!index) {
+    index = { names: tagLookup(tags), text: new WeakMap() };
+    searches.set(tags, index);
+  }
+  const cached = index.text.get(agent);
+  if (cached !== undefined) return cached;
   const system = agent.system;
-  const parts = [agent.name, agent.id, ...tagsOf(agent.tag_ids, tags).map((tag) => tag.name), agent.agent_version ?? ""];
+  const parts = [agent.name, agent.id, ...index.names(agent.tag_ids).map((tag) => tag.name), agent.agent_version ?? ""];
   if (system) {
     parts.push(system.os, system.manufacturer ?? "", system.model ?? "", system.serial_number ?? "", system.public_ip ?? "", ...system.ip_addresses);
   }
-  return parts.join("\n").toLowerCase();
+  const text = parts.join("\n").toLowerCase();
+  index.text.set(agent, text);
+  return text;
 }
 
 // `tags` are the inventory's, whose names the search matches. With a field
 // filter, `fieldMatches` holds the IDs of the devices the server found it
 // matches; none match until it has answered.
-export function filterAgents<T extends Pick<Agent, "id" | "name" | "connected" | "company_id" | "system" | "tag_ids"> & Partial<Pick<Agent, "maintenance">>>(agents: readonly T[], filters: DeviceFilters, tags: readonly Tag[] = [], fieldMatches: ReadonlySet<string> | null = null) {
+export function filterAgents<T extends Pick<Agent, "id" | "name" | "connected" | "company_id" | "system" | "tag_ids"> & Partial<Pick<Agent, "maintenance">>>(agents: readonly T[], filters: DeviceFilters, tags: readonly Tag[] = NO_TAGS, fieldMatches: ReadonlySet<string> | null = null) {
   const { query, status, company, tagMatch } = filters;
   const search = query.trim().toLowerCase();
   return agents.filter((agent) => {
-    const matchesSearch = !search || searchText(agent, tags).includes(search);
     const matchesStatus = status === "all"
       || (status === "maintenance" ? Boolean(agent.maintenance?.current) : status === "online" ? agent.connected : !agent.connected);
     const matchesCompany = !company || (company === NO_COMPANY ? !agent.company_id : agent.company_id === company);
     const matchesField = !filters.field || (fieldMatches?.has(agent.id) ?? false);
-    return matchesSearch && matchesStatus && matchesCompany && matchesField && hasTags(agent, filters.tags, tagMatch);
+    return matchesStatus && matchesCompany && matchesField && hasTags(agent, filters.tags, tagMatch)
+      && (!search || searchText(agent, tags).includes(search));
   });
 }

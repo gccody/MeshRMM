@@ -318,6 +318,11 @@ export const OUTCOMES: readonly Outcome[] = [
   "waiting",
 ];
 
+export function jobOutcome(params: URLSearchParams): Outcome | null {
+  const requested = params.get("outcome");
+  return OUTCOMES.find((option) => option === requested) ?? null;
+}
+
 export const OUTCOME_LABELS: Record<Outcome, string> = {
   queued: "Queued",
   waiting: "Waiting for the device",
@@ -477,7 +482,10 @@ export function coveredAgents(agents: readonly Agent[], target: JobTarget) {
 // What a job will do on the devices it covers, before it starts: how many
 // it covers, skip for want of an interpreter, and find offline.
 export function jobPreview(agents: readonly Agent[], target: JobTarget, language: ScriptLanguage | null) {
-  const covered = coveredAgents(agents, target);
+  return previewDevices(coveredAgents(agents, target), language);
+}
+
+export function previewDevices(covered: readonly Agent[], language: ScriptLanguage | null) {
   // One pass: the skipped aren't counted again as offline.
   let skipped = 0;
   let offline = 0;

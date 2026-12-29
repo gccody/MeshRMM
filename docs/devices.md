@@ -7,11 +7,22 @@ Windows; the [macOS Agent](macos-agent.md) and the
 
 ## Enrollment
 
-**Add device** in the website asks for the platform and, once companies
-exist, the [company](#companies) the device joins. For Windows it downloads
-a setup executable; for macOS and Linux it shows an install command. Each carries a
-random, single-use enrollment authorization that expires after 30 minutes
-(`INSTALLER_TTL_MS` in `server/src/api/enrollment.rs`). The browser adds
+Choose **Add device** on the Devices page. Check the suggested operating
+system and, once companies exist, choose the [company](#companies) the
+device joins. The website suggests the platform of the computer you're
+using when it recognizes it. Change it if you're enrolling another one.
+
+Windows uses a setup executable. macOS and Linux use a terminal command.
+Each carries a random, single-use enrollment authorization that expires
+after 30 minutes (`INSTALLER_TTL_MS` in `server/src/api/enrollment.rs`).
+The dialog counts down the time left. You can close it while setup runs,
+or keep it open to see when that computer enrolls and when it comes online.
+Then choose **Open device** or, if you have access, **Connect**. On a Mac,
+the user must also grant [screen and control permissions](macos-agent.md#privacy-permissions).
+Repairing an existing installation keeps its device ID, so it won't show
+up in this dialog as a new device.
+
+The browser adds
 the authorization to the Windows installer itself, so the server never
 builds a per-device executable: when the server signs the Windows builds with
 the company's certificate (see
@@ -253,8 +264,10 @@ search and the online filter, both are kept in the page's address
 `&tag_match=all` for all of them). The search also matches tag names.
 
 A device's name or tile opens its page. **Connect**, in an online device's
-row or on its tile when the pointer is over it, opens a remote session on
-the console or in [background mode](background-mode.md); its **⋯** menu
+row or on its tile when the pointer is over it, opens a remote session
+on the console. The arrow beside it offers a [choice of
+viewer](remote-sessions.md#starting-and-ending) and [background mode](background-mode.md)
+where available. The device's **⋯** menu
 runs a [script](toolbox.md) on it and opens its terminal or files. Ticking
 devices' checkboxes opens a selection bar that runs a script or sends a
 file on all of them as a [job](automation.md), tags them, or wakes the
@@ -263,6 +276,17 @@ offline ones. An offline device's menu has **Wake device** (see
 which for users with `sessions.close_any` disconnects the device's viewer and
 clears a stale session reservation. The Agent stays online and can take a new
 connection at once. It is safe to repeat and is recorded in the audit log.
+
+Changing filters keeps selected devices, including those now hidden. On
+**Devices** and **Updates**, **Review selection** shows the devices and their
+companies, with the hidden ones first. Search by name, company or device ID,
+or remove all hidden devices at once. On Updates, devices outside the
+currently loaded pages count as hidden too.
+
+After opening a device, use the link above its name or the browser’s Back
+button to return to the filtered list. The tab remembers recent scroll
+positions and reloads the pages you had opened. Selections clear when you
+leave the list, so returning never restores a pending bulk action.
 
 ## Resource monitoring
 

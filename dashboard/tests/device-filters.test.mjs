@@ -123,6 +123,19 @@ test("search matches tag names", () => {
   assert.deepEqual(found, ["a"]);
 });
 
+test("search text follows changed devices and renamed or removed tags", () => {
+  const tags = [{ id: "t", name: "Lab", color: "green" }];
+  const original = { id: "a", name: "Desk", connected: true, tag_ids: ["t"] };
+  const matches = (agent, tags, query) => filterAgents([agent], { ...DEFAULT_DEVICE_FILTERS, query }, tags).length;
+  assert.equal(matches(original, tags, "Lab"), 1);
+  const renamed = [{ ...tags[0], name: "Office" }];
+  assert.equal(matches(original, renamed, "Lab"), 0);
+  assert.equal(matches(original, renamed, "Office"), 1);
+  assert.equal(matches(original, [], "Office"), 0);
+  assert.equal(matches({ ...original, name: "Server" }, tags, "Desk"), 0);
+  assert.equal(matches({ ...original, tag_ids: [] }, tags, "Lab"), 0);
+});
+
 test("keeps a column sort in the URL, either way, and leaves the default out", () => {
   assert.deepEqual(parseDeviceSort("name"), { key: "name", descending: false });
   assert.deepEqual(parseDeviceSort("-enrolled"), { key: "enrolled", descending: true });

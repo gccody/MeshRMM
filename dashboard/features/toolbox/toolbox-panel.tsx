@@ -1,4 +1,4 @@
-
+import { useConfirmation } from "../../lib/confirmation";
 import {
   CircleAlert,
   Download,
@@ -60,6 +60,7 @@ type OpenDialog = (next: ToolboxDialog, event?: { currentTarget: HTMLElement }) 
 // The toolbox's scripts and library files, and the runs of those scripts.
 // Each item is private to the user who added it unless they share it.
 export function ToolboxPanel() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can } = useWorkspace();
   const access = toolboxAccess(can);
   const tabs = TABS.filter(({ id }) => access.tabs.includes(id));
@@ -84,7 +85,7 @@ export function ToolboxPanel() {
   const folders = useMemo(() => folderSuggestions([...scripts, ...files]), [scripts, files]);
 
   const removeScript = async (script: ToolboxScript) => {
-    if (!window.confirm(`Delete the script “${script.name}”?${script.shared ? " Everyone in the company loses it." : ""} Past runs keep its name and output.`)) return;
+    if (!(await confirmAction("Delete script", `Delete the script “${script.name}”?${script.shared ? " Everyone in the company loses it." : ""} Past runs keep its name and output.`))) return;
     setBusyId(script.id);
     setActionError(null);
     try {
@@ -98,7 +99,7 @@ export function ToolboxPanel() {
   };
 
   const removeFile = async (file: ToolboxFile) => {
-    if (!window.confirm(`Delete “${file.name}” from the toolbox?${file.shared ? " Everyone in the company loses it." : ""} Copies already sent to devices stay there.`)) return;
+    if (!(await confirmAction("Delete file", `Delete “${file.name}” from the toolbox?${file.shared ? " Everyone in the company loses it." : ""} Copies already sent to devices stay there.`))) return;
     setBusyId(file.id);
     setActionError(null);
     try {

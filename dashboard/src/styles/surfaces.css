@@ -106,9 +106,14 @@ td.row-actions > * + * { margin-left: 4px; }
 .page-notice { margin-bottom: 14px; }
 .filter-notice { margin-bottom: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; color: var(--text-muted); font-size: 13px; }
 .filter-notice .link-button { display: inline-flex; align-items: center; gap: 4px; }
-.viewer-launch-notice { align-items: flex-start; border-color: var(--border-strong); color: var(--text); background: var(--surface); box-shadow: var(--shadow-sm); }
+/* The technician may have opened a device far down the list. */
+.viewer-launch-notice {
+  position: fixed; right: 12px; bottom: 12px; z-index: 15; margin: 0; width: min(480px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px); overflow-y: auto; overflow-wrap: anywhere; align-items: flex-start;
+  border-color: var(--border-strong); color: var(--text); background: var(--surface); box-shadow: var(--shadow-lg);
+}
 .viewer-launch-notice > svg { flex: 0 0 auto; margin-top: 2px; color: var(--accent); }
-.viewer-launch-notice.not-detected { border-color: var(--warn-border); background: var(--warn-soft); }
+.viewer-launch-notice.not-detected { border-color: var(--warn-border); }
 .viewer-launch-body { flex: 1; min-width: 0; }
 .viewer-launch-actions { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .viewer-launch-dismiss { flex: 0 0 auto; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); background: none; cursor: pointer; }
@@ -307,3 +312,9 @@ td.row-actions > * + * { margin-left: 4px; }
   .settings-categories [role=tab][aria-selected=true] { background: none; box-shadow: inset 0 -2px 0 var(--accent); }
   .dialog { padding: 18px; }
 }
+
+dialog.confirmation { position: fixed; margin: auto; width: min(440px, calc(100% - 32px)); color: var(--text); }
+dialog.confirmation::backdrop { background: var(--backdrop); }
+dialog.confirmation p { white-space: pre-line; }
+.dialog :is(h2, p, strong), .empty-state, .form-error, .dialog-error, .form-notice { overflow-wrap: anywhere; }
+.copy-error { grid-column: 1 / -1; flex-basis: 100%; }

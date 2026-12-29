@@ -45,7 +45,12 @@ The dialog chooses:
 - what happens to devices that are offline: skip them, or run when they
   connect within 1 to 168 hours (24 by default).
 
-It previews how many devices the job covers, how many will be skipped and how
+**Review devices** lists the target computers and companies in the current
+inventory, including devices outside a picker’s search. Dynamic targets such
+as tags can change before submission. When updating wherever a package is
+outdated, the server determines the devices as the job starts.
+
+The dialog previews how many devices the job covers, how many will be skipped and how
 many are offline, then opens the job's page. A device's **Scripts** button
 still runs a script on that one device and shows its output in place.
 
@@ -79,7 +84,11 @@ waiting or running.
 sends, its devices, who or which policy started it, a progress bar and its
 counts. `?policy=<id>` lists one policy's jobs. A job's page
 (`/job?id=<id>`) shows the counts, which filter the device list when chosen,
-each device's outcome and detail, and **View output** for a device's run.
+each device's outcome and detail, and the run’s result. The address keeps
+the outcome filter (for example, `/job?id=<id>&outcome=failed`). **View
+output**, **View update result** and **View application result** open that
+specific run in place, even if a newer run has since finished on the device.
+Close the result to continue through the same list.
 The server filters the devices by outcome and sends them 100 at a time, in
 device ID order (not by name, which a job of tens of thousands of devices
 couldn't be sorted by on every read); **Show more** loads the next 100 after

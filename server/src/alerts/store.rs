@@ -104,6 +104,8 @@ pub struct Alert {
     pub script_run_id: Option<String>,
     /// The failed install of an update install failure alert.
     pub update_run_id: Option<String>,
+    /// The latest failed application install or update, when recorded.
+    pub application_run_id: Option<String>,
     /// A monitor's output: a script check's, or the events that matched.
     pub output: String,
     /// Whether the rule's channels were told it was raised.
@@ -161,6 +163,7 @@ fn select() -> sea_query::SelectStatement {
             (Alerts::Table, Alerts::Detail),
             (Alerts::Table, Alerts::ScriptRunId),
             (Alerts::Table, Alerts::UpdateRunId),
+            (Alerts::Table, Alerts::ApplicationRunId),
             (Alerts::Table, Alerts::Output),
             (Alerts::Table, Alerts::Notified),
             (Alerts::Table, Alerts::RemediationState),
@@ -365,6 +368,7 @@ pub struct Raise<'a> {
     pub detail: &'a str,
     pub script_run_id: Option<&'a str>,
     pub update_run_id: Option<&'a str>,
+    pub application_run_id: Option<&'a str>,
     /// A monitor's output.
     pub output: &'a str,
 }
@@ -392,6 +396,7 @@ pub async fn raise(
                     Alerts::Detail,
                     Alerts::ScriptRunId,
                     Alerts::UpdateRunId,
+                    Alerts::ApplicationRunId,
                     Alerts::Output,
                     Alerts::RaisedAt,
                     Alerts::LastOccurredAt,
@@ -407,6 +412,7 @@ pub async fn raise(
                     raise.detail.into(),
                     raise.script_run_id.into(),
                     raise.update_run_id.into(),
+                    raise.application_run_id.into(),
                     raise.output.into(),
                     now.into(),
                     now.into(),
@@ -447,6 +453,7 @@ pub async fn recur(
                 .value(Alerts::Detail, raise.detail)
                 .value(Alerts::ScriptRunId, raise.script_run_id)
                 .value(Alerts::UpdateRunId, raise.update_run_id)
+                .value(Alerts::ApplicationRunId, raise.application_run_id)
                 .value(Alerts::LastOccurredAt, now)
                 .and_where(unresolved())
                 .to_owned(),

@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useState } from "react";
+import { useDevice } from "../agents/use-devices";
 import { useWorkspace } from "../workspace/workspace-context";
 import { ConnectionReasonModal } from "./connection-reason-modal";
 import type { RemoteTarget } from "./use-remote-handoff";
@@ -35,11 +36,24 @@ export function useConnectFlow(): { connect: (agent: RemoteTarget, background: b
 // How the last connection went: a session closed, or the viewer launching.
 // The Quick Support page gives `supportTarget`, which finds its computers.
 export function RemoteNotices({ supportTarget }: { supportTarget?: (id: string) => RemoteTarget | undefined }) {
-  const { remote, inventory } = useWorkspace();
+  const { remote, inventory, can } = useWorkspace();
+  const { launch } = remote;
+  const device = useDevice(inventory.devices, launch?.agentId ?? "");
+  const target = launch && (supportTarget ? supportTarget(launch.agentId) : device);
+  const allowed = launch?.support ? can("sessions.quick_support")
+    : can("sessions.connect") && (!launch?.background || (can("sessions.control") && can("sessions.connect_background")));
   return (
     <>
       {remote.sessionNotice && <div className="session-notice" role="status">{remote.sessionNotice}</div>}
-      {remote.launch && remote.launch.support === (supportTarget !== undefined) && <ViewerLaunchNotice key={remote.launch.attempt} launch={remote.launch} offline={inventory.connection === "offline"} onRetry={() => remote.retryLaunch(supportTarget ?? ((id) => inventory.devices.get(id)))} onDismiss={remote.dismissLaunch} />}
+      {launch && allowed && launch.support === (supportTarget !== undefined) && (
+        <ViewerLaunchNotice
+          key={launch.attempt}
+          launch={launch}
+          offline={inventory.connection === "offline" || !target?.connected}
+          onRetry={() => remote.retryLaunch(supportTarget ?? ((id) => inventory.devices.get(id)))}
+          onDismiss={remote.dismissLaunch}
+        />
+      )}
     </>
   );
 }

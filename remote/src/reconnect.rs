@@ -59,7 +59,12 @@ pub fn disposition(
     }
     if matches!(
         code,
-        Some(SignalErrorCode::VideoEncoderUnavailable | SignalErrorCode::NoMutualProfile)
+        Some(
+            SignalErrorCode::VideoEncoderUnavailable
+                | SignalErrorCode::NoMutualProfile
+                | SignalErrorCode::ScreenRecordingDenied
+                | SignalErrorCode::SignInRequired
+        )
     ) {
         return Disposition::Terminal;
     }
@@ -365,6 +370,8 @@ mod tests {
         for code in [
             SignalErrorCode::VideoEncoderUnavailable,
             SignalErrorCode::NoMutualProfile,
+            SignalErrorCode::SignInRequired,
+            SignalErrorCode::ScreenRecordingDenied,
         ] {
             assert_eq!(
                 disposition(&agent(code), false, 1, SOON),
@@ -374,8 +381,6 @@ mod tests {
         }
         for code in [
             SignalErrorCode::CaptureUnavailable,
-            SignalErrorCode::SignInRequired,
-            SignalErrorCode::ScreenRecordingDenied,
             SignalErrorCode::Unknown,
         ] {
             assert_eq!(

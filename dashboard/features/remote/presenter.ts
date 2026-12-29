@@ -1,6 +1,6 @@
 // Shows the device's video: decodes its H.264 or H.265 frames with
-// WebCodecs and draws each on the page's canvas as soon as it is decoded,
-// which is the lowest latency a page has. A decoder that breaks is replaced
+// WebCodecs. Draw immediately unless newer frames are waiting and the
+// decoder has fallen behind. A decoder that breaks is replaced
 // at the next keyframe. A profile the browser turns out not to decode is
 // given back to the Agent, which falls back to another, down to H.264 4:2:0;
 // a browser that can't decode that ends the session.
@@ -24,7 +24,7 @@ export type PresenterEvents = {
   onFailed: (message: string) => void;
 };
 
-export type PresenterStats = { codec: string | null; decoded: number; drawn: number; restarts: number; queue: number };
+export type PresenterStats = { codec: string | null; decoded: number; drawn: number; skipped: number; restarts: number; queue: number };
 
 // Frames waiting to decode beyond which the decoder has fallen behind, and
 // starts again from a keyframe rather than show ever older frames.
@@ -58,7 +58,8 @@ export class VideoPresenter {
   #errors: number[] = [];
   #closed = false;
   #presented = false;
-  readonly stats: PresenterStats = { codec: null, decoded: 0, drawn: 0, restarts: 0, queue: 0 };
+  #lastDrawUs: number | null = null;
+  readonly stats: PresenterStats = { codec: null, decoded: 0, drawn: 0, skipped: 0, restarts: 0, queue: 0 };
 
   constructor(events: PresenterEvents) {
     this.#events = events;
@@ -116,6 +117,7 @@ export class VideoPresenter {
   // Forgets the stream, as when the video pauses: the next starts afresh.
   reset() {
     if (this.#decoder?.state === "configured") this.#decoder.reset();
+    this.#lastDrawUs = null;
     this.#decoding.clear();
     this.#codec = null;
     this.#streamId = null;
@@ -129,8 +131,11 @@ export class VideoPresenter {
 
   #configure(codec: string, profile: VideoProfile, streamId: number): boolean {
     if (this.#decoder?.state === "configured" && this.#codec === codec && this.#streamId === streamId) return true;
+    // A display switch supersedes queued pictures from the previous
+    // stream, including a switch to another monitor of the same size.
+    this.reset();
     if (!this.#decoder || this.#decoder.state === "closed") {
-      const decoder: VideoDecoder = new VideoDecoder({ output: (frame) => this.#draw(frame), error: (error) => this.#failed(error, decoder) });
+      const decoder: VideoDecoder = new VideoDecoder({ output: (frame) => this.#draw(frame, decoder), error: (error) => this.#failed(error, decoder) });
       this.#decoder = decoder;
     }
     try {
@@ -159,15 +164,26 @@ export class VideoPresenter {
     return timing;
   }
 
-  #draw(frame: VideoFrame) {
-    const decodedUs = nowUs();
-    const timing = this.#decoded(frame.timestamp);
+  #draw(frame: VideoFrame, decoder: VideoDecoder) {
     try {
-      if (this.#closed) return;
+      if (this.#closed || decoder !== this.#decoder) return;
+      const decodedUs = nowUs();
+      const timing = this.#decoded(frame.timestamp);
+      if (!timing) return;
       this.stats.decoded += 1;
       const width = frame.displayWidth;
       const height = frame.displayHeight;
-      if (width !== this.#width || height !== this.#height || !this.#presented) {
+      const resize = width !== this.#width || height !== this.#height || !this.#presented;
+      // Under load a large canvas copy can cost more than a frame. Keep
+      // decoding every reference picture, but skip painting a late one if
+      // a newer picture is queued. Never skip the first, last or resized
+      // picture, or let a continuous backlog starve the display.
+      if (!resize && this.#lastDrawUs !== null && this.#decoding.size > 0 &&
+          decodedUs - timing.receivedUs > 32_000 && decodedUs - this.#lastDrawUs < 50_000) {
+        this.stats.skipped += 1;
+        return;
+      }
+      if (resize) {
         this.#width = width;
         this.#height = height;
         if (this.#canvas) {
@@ -180,7 +196,8 @@ export class VideoPresenter {
       if (this.#context) {
         this.#context.drawImage(frame, 0, 0, width, height);
         this.stats.drawn += 1;
-        if (timing) this.#events.onDrawn({ ...timing, decodedUs, drawnUs: nowUs() });
+        this.#lastDrawUs = nowUs();
+        this.#events.onDrawn({ ...timing, decodedUs, drawnUs: this.#lastDrawUs });
       }
     } finally {
       frame.close();

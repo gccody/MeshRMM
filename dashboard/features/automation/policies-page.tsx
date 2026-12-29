@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CalendarClock, CircleAlert, LoaderCircle, Pencil, Play, Plus, RefreshCw, Trash2, TriangleAlert, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -41,6 +42,7 @@ async function sharedScripts(authorizedFetch: AuthorizedFetch): Promise<ToolboxS
 // `/policies`: scripts the server runs by itself, and updates it has devices
 // scan for and install, on a schedule or on newly enrolled devices.
 export function PoliciesPage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, inventory, can } = useWorkspace();
   const navigate = useNavigate();
   // A saved policy runs with its saver's access, which must allow what it does.
@@ -96,8 +98,8 @@ export function PoliciesPage() {
     void navigate(`/job?id=${encodeURIComponent(ran.id)}`);
   }, "The policy could not be run.");
 
-  const remove = (policy: Policy) => {
-    if (!window.confirm(`Delete the policy “${policy.name}”? Its jobs stay in the history.`)) return;
+  const remove = async (policy: Policy) => {
+    if (!(await confirmAction("Delete policy", `Delete the policy “${policy.name}”? Its jobs stay in the history.`))) return;
     void act(policy, async () => {
       await deletePolicy(authorizedFetch, policy.id);
       setData((current) => ({ ...current, policies: current.policies.filter((candidate) => candidate.id !== policy.id) }));

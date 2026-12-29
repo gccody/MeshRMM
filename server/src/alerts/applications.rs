@@ -156,6 +156,7 @@ async fn check(state: &AppState, run_id: &str, now: i64) -> anyhow::Result<()> {
                 detail,
                 script_run_id: None,
                 update_run_id: None,
+                application_run_id: Some(run_id),
                 output: "",
             };
             if let Some(id) = store::raise(&mut database, &raise, now).await? {

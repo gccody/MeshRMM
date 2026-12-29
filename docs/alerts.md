@@ -30,6 +30,12 @@ The **Alerts** area has three pages:
 A device's page lists its unresolved alerts and its latest resolved ones.
 Every page updates live over the website's event socket.
 
+On failure alerts, open the script output, update result or application
+result directly in the list. A repeated failure links to the latest run.
+The server checks your permission to read that run separately. Application
+alerts raised before the server recorded run IDs link to the device’s
+application history until another failure updates them.
+
 ## Rules
 
 A rule has a name, a severity (info, warning or critical), a condition, and

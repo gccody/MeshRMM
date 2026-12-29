@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
@@ -14,6 +15,7 @@ type Editing = { companyId: string | null; name: string | null; start: TraySetti
 
 // What the tray shows: for every company, and for those with their own.
 export function TraySettingsSection() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, inventory } = useWorkspace();
   const titleId = useId();
   const companies = useCompanies(inventory.devices);
@@ -33,7 +35,7 @@ export function TraySettingsSection() {
   };
   const reset = async (settings: TraySettings) => {
     const companyId = settings.company_id;
-    if (!companyId || !window.confirm(`Remove ${nameOf(settings)}’s own settings? Its devices show what every company’s do again.`)) return;
+    if (!companyId || !(await confirmAction("Remove settings", `Remove ${nameOf(settings)}’s own settings? Its devices show what every company’s do again.`))) return;
     setBusy(companyId);
     setActionError(null);
     try {

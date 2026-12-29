@@ -3,6 +3,7 @@ import { type FormEvent, type RefObject, useId, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { type Agent, TAG_COLORS, type Tag, type TagColor } from "../agents/types";
+import { ReviewTargets } from "../device-picker/scope-review";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useTags } from "../agents/use-devices";
 import { MAX_TAG_NAME_CHARS, TAG_COLOR_LABELS, type TagSummary, matchesTagName, tagChanges, tagCoverage, tagNameProblem } from "./model";
@@ -134,6 +135,7 @@ export function TagDevicesDialog({ agents, returnFocus, onClose }: {
     <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{title}</h2>
+      {agents.length > 1 && <ReviewTargets devices={agents} />}
       <p>{tags.length
         ? one ? "Tick the tags this device has." : "Tick a tag to add it to every chosen device, or clear it to take it off. A dash means only some have it; leave it to keep it that way."
         : "There are no tags yet. Someone with the tags.manage permission can create them on the Tags page."}</p>

@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -131,6 +132,7 @@ export function CredentialsSection({ owner, companyName }: {
   // The device's company, which its inherited credentials come from.
   companyName?: string | null;
 }) {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can } = useWorkspace();
   const titleId = useId();
   const canManage = can("credentials.manage");
@@ -163,7 +165,7 @@ export function CredentialsSection({ owner, companyName }: {
 
   const remove = async (credential: StoredCredential) => {
     const where = owner.kind === "device" ? "this device" : "this company’s devices";
-    if (!window.confirm(`Delete the credential “${credential.name}”? Technicians can no longer fill it on ${where}, and its password can’t be recovered.`)) return;
+    if (!(await confirmAction("Delete credential", `Delete the credential “${credential.name}”? Technicians can no longer fill it on ${where}, and its password can’t be recovered.`))) return;
     setBusyId(credential.id);
     setActionError(null);
     try {

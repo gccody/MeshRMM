@@ -147,6 +147,7 @@ pub async fn run_receiver(
         pending_candidates: Vec::new(),
         disconnected_since: None,
         peer_connected: false,
+        answered_ready: false,
         offer_received: false,
         awaiting_approval_since: None,
     };
@@ -274,6 +275,7 @@ struct SignalingLoop<'a> {
     // Whether WebRTC connected in this attempt, and whether the Agent
     // answered at all, tell a blocked network path from a silent Agent.
     peer_connected: bool,
+    answered_ready: bool,
     offer_received: bool,
     awaiting_approval_since: Option<tokio::time::Instant>,
 }
@@ -323,6 +325,12 @@ impl SignalingLoop<'_> {
 
     async fn handle_signal(&mut self, signal: SignalMessage) -> anyhow::Result<()> {
         match signal {
+            // Our first Ready can precede the Agent's signaling socket. Answer
+            // its greeting once rather than waiting for the two-second tick.
+            SignalMessage::Ready if !self.offer_received && !self.answered_ready => {
+                self.answered_ready = true;
+                self.outgoing.send(SignalMessage::Ready)?;
+            }
             SignalMessage::Offer { sdp } => self.answer_offer(sdp).await?,
             SignalMessage::IceCandidate {
                 candidate,
@@ -426,6 +434,13 @@ impl SignalingLoop<'_> {
             self.peer_connected = true;
             self.disconnected_since = None;
         } else if state == RTCPeerConnectionState::Disconnected {
+            if self.resume_state.restarting_current_peer() {
+                return Err(SessionFailure::new(
+                    FailureKind::PeerConnectionLost,
+                    "The remote computer disconnected during restart",
+                )
+                .into());
+            }
             self.disconnected_since
                 .get_or_insert_with(tokio::time::Instant::now);
         }

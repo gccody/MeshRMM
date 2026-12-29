@@ -23,6 +23,10 @@ const APPLICATION: &str = "MeshRMM";
 /// bus gives up, far longer than a session's start may take. A busy desktop
 /// may take longer than this too, and still shows the notification.
 const PATIENCE: Duration = Duration::from_secs(3);
+// Session notices stay in flight. The Agent only waits here to catch a
+// prompt rejection, never for a desktop service to start. Connection
+// approval runs independently and must still finish before capture.
+const SESSION_PATIENCE: Duration = Duration::from_millis(150);
 /// How long a call waits for the service's answer in the background.
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -182,12 +186,21 @@ impl Notice {
         persistent: bool,
         actions: &'static [(&'static str, &'static str)],
         handler: Option<ActionHandler>,
+        patience: Duration,
     ) -> anyhow::Result<Self> {
         let notifications = notifications().context("desktop notifications are unavailable")?;
-        Self::show_with(notifications, summary, body, persistent, actions, handler)
+        Self::show_with(
+            notifications,
+            summary,
+            body,
+            persistent,
+            actions,
+            handler,
+            patience,
+        )
     }
 
-    /// Fails if the service refuses the notification within `PATIENCE`. One
+    /// Fails if the service refuses the notification within the wait period. One
     /// that takes longer to answer may still show it.
     fn show_with(
         notifications: Arc<Notifications>,
@@ -196,6 +209,7 @@ impl Notice {
         persistent: bool,
         actions: &'static [(&'static str, &'static str)],
         handler: Option<ActionHandler>,
+        patience: Duration,
     ) -> anyhow::Result<Self> {
         let notice = Self {
             notifications: Arc::clone(&notifications),
@@ -207,7 +221,7 @@ impl Notice {
         let patience = if notifications.slow.load(Ordering::Relaxed) {
             Duration::ZERO
         } else {
-            PATIENCE
+            patience
         };
         let service = Arc::clone(&notifications);
         std::thread::Builder::new()
@@ -259,13 +273,20 @@ impl Drop for Notice {
 
 /// Tells the user a technician connected, as company policy words it.
 pub(crate) fn connection_notification(text: &str) -> anyhow::Result<Notice> {
-    Notice::show("Remote connection", text, false, &[], None)
+    Notice::show(
+        "Remote connection",
+        text,
+        false,
+        &[],
+        None,
+        SESSION_PATIENCE,
+    )
 }
 
 /// Warns the user that the computer will restart. An urgent one stays until
 /// the user closes it.
 pub(crate) fn restart_notice(summary: &str, body: &str, urgent: bool) -> anyhow::Result<Notice> {
-    Notice::show(summary, body, urgent, &[], None)
+    Notice::show(summary, body, urgent, &[], None, PATIENCE)
 }
 
 /// Tells the user how their request for help or a self-service item goes,
@@ -276,7 +297,7 @@ pub(crate) fn support_notice(title: &str, text: &str) -> anyhow::Result<()> {
     // First: GNOME doesn't pop up a notification that waits for one on
     // screen that is closed.
     *shown = None;
-    *shown = Some(Notice::show(title, text, false, &[], None)?);
+    *shown = Some(Notice::show(title, text, false, &[], None, PATIENCE)?);
     Ok(())
 }
 
@@ -306,6 +327,7 @@ impl SessionIndicator {
                 true,
                 &[("chat", "Chat")],
                 Some(Box::new(move |_| open_chat(&opens))),
+                SESSION_PATIENCE,
             )?)
         } else {
             None
@@ -342,6 +364,7 @@ impl SessionIndicator {
             false,
             &[],
             None,
+            PATIENCE,
         ) {
             Ok(notice) => {
                 *self.message.lock().unwrap_or_else(|e| e.into_inner()) = Some(notice);
@@ -436,7 +459,16 @@ mod tests {
         let _serving = serving.join().unwrap();
         let notifications = Arc::new(Notifications::over(bus).unwrap());
         let show = |body: &str| {
-            Notice::show_with(Arc::clone(&notifications), "", body, true, &[], None).unwrap()
+            Notice::show_with(
+                Arc::clone(&notifications),
+                "",
+                body,
+                true,
+                &[],
+                None,
+                PATIENCE,
+            )
+            .unwrap()
         };
         let bodies = || -> Vec<String> {
             let shown = shown.lock().unwrap();
@@ -461,7 +493,7 @@ mod tests {
         // The next one doesn't wait for the desktop again.
         let started = std::time::Instant::now();
         let second = show("second");
-        assert!(started.elapsed() < PATIENCE);
+        assert!(started.elapsed() < Duration::from_secs(1));
 
         ready.store(true, Ordering::SeqCst);
         wait_for(&["second"]);

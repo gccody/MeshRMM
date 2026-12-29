@@ -4,6 +4,7 @@ import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { usePopover } from "../../lib/use-popover";
 import type { Agent } from "../agents/types";
+import { ReviewTargets } from "../device-picker/scope-review";
 import { useWorkspace } from "../workspace/workspace-context";
 import { FieldInput } from "./field-values";
 import { setOnDevices } from "./fields-api";
@@ -142,6 +143,7 @@ export function SetFieldDialog({ agents, fields, returnFocus, onClose }: {
     <ModalDialog className="dialog" labelledBy={titleId} onClose={onClose} returnFocus={returnFocus}>
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>Set a field on {count}</h2>
+      {done === null && agents.length > 1 && <ReviewTargets devices={agents} />}
       {shown.length === 0 ? (
         <p>There are no device fields yet. Someone with the custom_fields.manage permission can define them on the Custom fields page.</p>
       ) : done !== null ? (

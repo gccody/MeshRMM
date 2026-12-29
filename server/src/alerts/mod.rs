@@ -548,6 +548,7 @@ pub async fn evaluate(state: &AppState, now: i64) -> anyhow::Result<()> {
             detail: &breach.detail,
             script_run_id: None,
             update_run_id: None,
+            application_run_id: None,
             output: "",
         };
         if let Some(id) = store::raise(&mut database, &raise, now).await? {
@@ -980,6 +981,7 @@ async fn check_run(state: &AppState, run_id: &str, now: i64) -> anyhow::Result<(
             detail: &detail,
             script_run_id: Some(run_id),
             update_run_id: None,
+            application_run_id: None,
             output: "",
         };
         if let Some(id) = store::raise(&mut database, &raise, now).await? {
@@ -1087,6 +1089,7 @@ async fn check_install(state: &AppState, run_id: &str, now: i64) -> anyhow::Resu
             detail: &detail,
             script_run_id: None,
             update_run_id: Some(run_id),
+            application_run_id: None,
             output: "",
         };
         if let Some(id) = store::raise(&mut database, &raise, now).await? {

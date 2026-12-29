@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AuthenticationRequired, errorText } from "./http";
+import { useListPages } from "./use-list-history";
 import { type PagedList, applyPage, remainingItems } from "./paged-list";
 
 export type Page<T> = { items: readonly T[]; matching: number };
@@ -53,6 +54,8 @@ export function usePagedList<T>(
     await ask(list.items.length);
     setLoadingMore(false);
   };
+
+  useListPages(key, list?.key === key ? list.items.length : 0, !error && !loadingMore && remainingItems(list) > 0, showMore);
 
   return {
     list,

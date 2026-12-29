@@ -4,6 +4,7 @@ import { useNavigate } from "react-router";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import type { DevicePlatform } from "../agents/types";
+import { ReviewTargets } from "../device-picker/scope-review";
 import { DevicePicker } from "../device-picker/device-picker";
 import { devicesOn, platformCounts } from "../device-picker/model";
 import { DEFAULT_WAIT_HOURS, MAX_WAIT_HOURS, type JobTargetKind, type OfflineChoice, coveredAgents, waitHoursProblem } from "../automation/model";
@@ -13,13 +14,10 @@ import { canEverywhere } from "../auth/types";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useCompanies, useDevices, useTags } from "../agents/use-devices";
 import { startApplicationJob } from "./applications-api";
-import type { RunRequest } from "./model";
+import { type OutdatedPackage, type RunRequest, packageKey } from "./model";
 
-// For an update from the outdated applications: the packages (as
-// source:id) whose devices it runs on, none for any package that isn't
-// pinned; `label` says so in words, and `updates` is how many updates they
-// make now.
-export type OutdatedChoice = { packages: string[]; label: string; updates: number };
+// An empty list updates every outdated package that isn't pinned.
+export type OutdatedChoice = { packages: OutdatedPackage[]; label: string; updates: number };
 
 // Installs, updates or uninstalls on chosen devices, companies, tagged
 // devices or every device, or for an update on the devices where packages
@@ -86,7 +84,7 @@ export function DeployDialog({ title, intro, request, platforms, deviceIds, outd
         company_ids: target === "companies" ? [...chosenCompanies] : [],
         tag_ids: target === "tags" ? chosenTags : [],
         tag_match: tagMatch,
-        ...(target === "outdated" && outdated ? { packages: outdated.packages } : {}),
+        ...(target === "outdated" && outdated ? { packages: outdated.packages.map(packageKey) } : {}),
         offline,
         wait_hours: offline === "wait" ? Number(waitHours) : DEFAULT_WAIT_HOURS,
       });
@@ -114,6 +112,18 @@ export function DeployDialog({ title, intro, request, platforms, deviceIds, outd
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{title}</h2>
       <p>{intro} The job&apos;s page follows every device and shows how each application went.</p>
+      {outdated && outdated.packages.length > 0 && (
+        <details className="scope-review">
+          <summary>Review applications ({outdated.packages.length})</summary>
+          <div className="scope-list">
+            <ul>
+              {outdated.packages.map((pkg) => (
+                <li key={packageKey(pkg)}><strong>{pkg.application_name ?? pkg.name}</strong><small>{packageKey(pkg)}</small></li>
+              ))}
+            </ul>
+          </div>
+        </details>
+      )}
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={busy}>
           <fieldset className="choice-list">
@@ -155,6 +165,7 @@ export function DeployDialog({ title, intro, request, platforms, deviceIds, outd
               </span>
             </label>
           )}
+          {target !== "devices" && target !== "outdated" && <ReviewTargets devices={covered} />}
           <p className="job-preview" role="status">{notes.join(" ")}</p>
         </fieldset>
         {(error || (problem && (covered.length > 0 || target === "outdated"))) && <p role="alert" className="dialog-error">{error ?? problem}</p>}

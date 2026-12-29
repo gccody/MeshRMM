@@ -4,7 +4,7 @@
 //! clipboard channels, and [`video`] reassembles the video stream.
 
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use meshrmm_protocol::{ChromaMode, SessionMessage, VideoProfile, VideoQuality, VideoStreamId};
 use tokio::sync::mpsc;
@@ -65,6 +65,16 @@ impl ReceiverLifecycle {
     }
 }
 
+#[derive(Default)]
+struct DisplaySelection {
+    /// Used for reconnections within a session, including other desktops.
+    current: Option<meshrmm_protocol::DisplayId>,
+    /// Waiting for the device to acknowledge a selection.
+    pending: Option<meshrmm_protocol::DisplayId>,
+    /// Only an explicitly selected console monitor may outlive the session.
+    monitor: Option<meshrmm_protocol::DisplayId>,
+}
+
 /// Viewer choices that should survive rebuilding the signaling and WebRTC
 /// transports after a network change or remote reboot.
 #[derive(Clone)]
@@ -85,7 +95,8 @@ pub struct ViewerResumeState {
     session_close_action: Arc<Mutex<meshrmm_protocol::SessionCloseAction>>,
     quality: Arc<Mutex<VideoQuality>>,
     chroma: Arc<Mutex<ChromaMode>>,
-    display_id: Arc<Mutex<Option<meshrmm_protocol::DisplayId>>>,
+    display: Arc<Mutex<DisplaySelection>>,
+    saved_video: Arc<OnceLock<crate::preferences::SavedVideo>>,
     audio: meshrmm_audio::PlaybackState,
     /// Keeps recording across reconnects; each new stream starts a new part.
     recording: crate::recording::Recorder,
@@ -135,7 +146,8 @@ impl Default for ViewerResumeState {
             session_close_action: Default::default(),
             quality: Default::default(),
             chroma: Default::default(),
-            display_id: Default::default(),
+            display: Default::default(),
+            saved_video: Default::default(),
             audio: Default::default(),
             recording: crate::recording::Recorder::with_activity_callback(move |enabled| {
                 if let Some(outgoing) = activity
@@ -166,6 +178,37 @@ impl ViewerResumeState {
         Self {
             audio: meshrmm_audio::PlaybackState::new(muted),
             ..Self::default()
+        }
+    }
+
+    pub fn load_video_choice(&self, key: &str) {
+        let Some(saved) = crate::preferences::SavedVideo::for_key(key) else {
+            return;
+        };
+        *self.quality.lock().unwrap_or_else(|e| e.into_inner()) = saved.choice.quality;
+        *self.chroma.lock().unwrap_or_else(|e| e.into_inner()) = saved.choice.chroma;
+        self.display
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .monitor = saved.choice.monitor;
+        let _ = self.saved_video.set(saved);
+    }
+
+    pub fn save_video_choice(&self) {
+        let Some(saved) = self.saved_video.get() else {
+            return;
+        };
+        let choice = crate::preferences::VideoChoice {
+            quality: *self.quality.lock().unwrap_or_else(|e| e.into_inner()),
+            chroma: *self.chroma.lock().unwrap_or_else(|e| e.into_inner()),
+            monitor: self
+                .display
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .monitor,
+        };
+        if let Err(error) = saved.save(choice) {
+            tracing::warn!(%error, "could not save video preferences");
         }
     }
 
@@ -228,6 +271,15 @@ impl ViewerResumeState {
             .restarting
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// The peer that received a restart command will not come back. Keep
+    /// the normal grace period on new peers while the device is booting.
+    fn restarting_current_peer(&self) -> bool {
+        self.restarting().is_some()
+            && self
+                .attempt_streamed_for(std::time::Instant::now())
+                .is_some()
     }
 
     /// Changes the reconnect status, if there is one, and shows it in the
@@ -342,11 +394,10 @@ impl ViewerResumeState {
     }
 
     pub fn select_background_display(&self) {
-        *self
-            .display_id
+        self.display
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
-            Some(meshrmm_protocol::BACKGROUND_DISPLAY_ID);
+            .unwrap_or_else(|error| error.into_inner())
+            .current = Some(meshrmm_protocol::BACKGROUND_DISPLAY_ID);
     }
 }
 
@@ -440,7 +491,9 @@ mod idle_disconnect_tests {
         let start = Instant::now();
         state.begin_attempt();
         lifecycle.observe_presentation(Some(start));
+        assert!(!state.restarting_current_peer());
         *state.restarting.lock().unwrap() = Some(true);
+        assert!(state.restarting_current_peer());
         // Frames still arriving before Windows stops do not end the restart.
         lifecycle.observe_presentation(Some(start + Duration::from_secs(1)));
         let lost = anyhow::anyhow!("connection lost");
@@ -451,6 +504,7 @@ mod idle_disconnect_tests {
             crate::reconnect::ReconnectReason::Restarting { safe_mode: true }
         );
         state.begin_attempt();
+        assert!(!state.restarting_current_peer());
         lifecycle.observe_presentation(Some(start + Duration::from_secs(90)));
         assert_eq!(state.restarting(), None);
         assert_eq!(

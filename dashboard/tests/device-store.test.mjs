@@ -125,6 +125,88 @@ test("a snapshot already in the list's order costs one comparison a device; one 
   assert.notDeepEqual(devices.agents(), outOfOrder);
 });
 
+test("an equivalent snapshot updates freshness without sorting, replacing lists or waking their subscribers", () => {
+  const clock = frames();
+  const counter = counted();
+  let time = 1;
+  const store = new DeviceStore({ schedule: clock.schedule, now: () => time, compare: counter.compare });
+  const snapshot = {
+    agents: Array.from({ length: 10_000 }, (_, i) => ({ ...device(String(i), "Desk", i % 2 === 0), tag_ids: ["t"] })),
+    companies: [{ id: "c", name: "Acme" }],
+    tags: [{ id: "t", name: "Blue", color: "blue" }, { id: "z", name: "Red", color: "red" }],
+  };
+  store.replace(snapshot);
+  clock.run();
+  const lists = () => [store.agents(), store.lookup(), store.companies(), store.tags(), store.get("1")];
+  const before = lists();
+  const heard = [];
+  for (const topic of ["agents", "ids", "companies", "tags", "meta"]) store.subscribe(topic, () => heard.push(topic));
+  store.subscribeDevice("1", () => heard.push("device"));
+  counter.comparisons = 0;
+  for (const reversed of [false, true]) {
+    const fresh = structuredClone(snapshot);
+    if (reversed) {
+      fresh.agents.reverse();
+      fresh.tags.reverse();
+    }
+    time++;
+    store.replace(fresh);
+    clock.run();
+    lists().forEach((list, i) => assert.equal(list, before[i]));
+    assert.equal(store.lastUpdated().getTime(), time);
+    assert.deepEqual(heard.splice(0), ["meta"]);
+    assert.equal(counter.comparisons, 0);
+  }
+});
+
+test("a refresh catches nested changes but retains untouched devices and pending moves", () => {
+  const clock = frames();
+  const store = new DeviceStore({ schedule: clock.schedule });
+  const original = {
+    ...device("a", "A", true), tag_ids: ["t"],
+    system: { os: "Windows", ip_addresses: ["127.0.0.1"], received_at: 1 },
+    maintenance: { current: { window_id: "w", reason: "Service", automation: "skip" }, next_starts_at: 8 },
+  };
+  const other = device("b", "B", false);
+  const data = { agents: [original, other], companies: [{ id: "c", name: "Company" }], tags: [{ id: "t", name: "North", color: "gray" }] };
+  store.replace(data);
+  clock.run();
+  const heard = [];
+  for (const topic of ["agents", "ids", "companies", "tags"]) store.subscribe(topic, () => heard.push(topic));
+  for (const id of ["a", "b"]) store.subscribeDevice(id, () => heard.push(id));
+  const snapshot = structuredClone(data);
+  snapshot.tags[0].color = "green";
+  snapshot.companies[0].name = "Elsewhere";
+  store.replace(snapshot);
+  clock.run();
+  assert.deepEqual(heard.splice(0).sort(), ["companies", "tags"]);
+  for (const change of [
+    (a) => { a.tag_ids[0] = "u"; },
+    (a) => { a.system.ip_addresses.push("::1"); },
+    (a) => { a.system.received_at++; },
+    (a) => { a.maintenance.current.automation = "run"; },
+    (a) => { a.maintenance.current = null; },
+    (a) => { a.maintenance.next_starts_at++; },
+    (a) => { a.notes_revision = 2; },
+  ]) {
+    change(snapshot.agents[0]);
+    store.replace(structuredClone(snapshot));
+    clock.run();
+    assert.deepEqual(heard.splice(0).sort(), ["a", "agents"]);
+    assert.equal(store.get("b"), other);
+    assert.deepEqual(store.get("a"), snapshot.agents[0]);
+  }
+  assert.equal(store.counts().maintenance, 0);
+  // An equivalent snapshot between an event and a frame must not discard
+  // the event's pending change to the visible list.
+  snapshot.agents[1] = device("b", "0", true);
+  store.apply({ type: "agent_upsert", revision: 2, agent: snapshot.agents[1] });
+  store.replace(structuredClone(snapshot));
+  clock.run();
+  assert.deepEqual(store.agents().map((a) => a.id), ["b", "a"]);
+  assert.deepEqual(heard.sort(), ["agents", "b"]);
+});
+
 test("a snapshot replaces everything", () => {
   const clock = frames();
   const devices = new DeviceStore({ schedule: clock.schedule });

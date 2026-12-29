@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { KeyRound, LoaderCircle, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, expectOk } from "../../lib/http";
@@ -15,6 +16,7 @@ type TokenList = { tokens: DeploymentToken[] };
 // Deployment tokens: one installer or command that enrolls any number of
 // computers into a company, for Group Policy, an MDM or a script.
 export function DeploymentPage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, inventory } = useWorkspace();
   const companies = useCompanies(inventory.devices);
   const load = useCallback(
@@ -30,7 +32,7 @@ export function DeploymentPage() {
   const now = useNow(60_000);
 
   const revoke = async (token: DeploymentToken) => {
-    if (!window.confirm(`Revoke “${token.name}”? It enrolls no more computers, and installs still using it fail. The ${token.uses === 1 ? "device" : "devices"} it enrolled stay.`)) return;
+    if (!(await confirmAction("Revoke token", `Revoke “${token.name}”? It enrolls no more computers, and installs still using it fail. The ${token.uses === 1 ? "device" : "devices"} it enrolled stay.`))) return;
     setBusyId(token.id);
     setError(null);
     try {

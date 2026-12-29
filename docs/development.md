@@ -272,9 +272,13 @@ a development server on your machine included; see
 For the website and the marketing page:
 
 ```sh
-cd dashboard && npm ci && npm run verify   # typecheck, lint, build, tests
+(cd dashboard && npm ci && npm run verify)   # typecheck, lint, build, tests
 node --test site/*.test.mjs
 ```
+
+The [dashboard checks](../dashboard/README.md#checks) include separate
+browser tests for first-run setup, enrollment, navigation and a live remote
+session, plus a fleet benchmark. They use an existing Chromium and Playwright.
 
 Windows-only code doesn't compile on a Mac, so macOS Clippy says nothing
 about it. `cargo xwin clippy --target x86_64-pc-windows-msvc --workspace
@@ -297,6 +301,31 @@ nothing is installed on your machine, and leaves the release in
 `dist/package-test` and the image as `meshrmm-server:package-test`. Don't run
 `scripts/test-server-package.sh` without `--image` yourself: it installs the
 server on the machine it runs on.
+
+### Before a release
+
+Use a disposable server and test computers with no unsaved work. Record the
+build, OS, viewer, monitor sizes, network path shown in F12 and any skipped
+checks. Repeat the following in the browser and installed viewer.
+
+1. Enroll a computer, then another with the same name. Check that the
+   connection opens the intended computer. Test an expired command and a
+   refused clipboard write. Verify that a rejected session stays closed.
+2. Time the first picture and switch between two monitors and the combined
+   view. Close and reopen the same device, then try a different account.
+   Verify the selected monitor and picture settings stay with the right
+   device and account.
+3. Repeat on a direct link and over the relay. Interrupt the network,
+   restart the server, and try to connect a second viewer. Check that input
+   works after recovery and that the busy response leaves the first session
+   alone. Cancel a large transfer halfway through, resend it and compare
+   the file with the source.
+4. On a Windows test machine with the service installed, verify an ordinary
+   restart, a [Safe Mode restart](maintenance-controls.md#restart-and-safe-mode)
+   and a return to a normal boot. Keep console access independent of the Agent.
+5. Keep a moving desktop connected for 24 to 72 hours. Sample frame progress,
+   memory and connection state over time. Record interruptions and the time
+   until video and input resume. A short smoke test doesn't cover this check.
 
 ### Database migrations
 
