@@ -121,7 +121,9 @@ fn in_session(
 
 pub(crate) fn clear_clipboard_here() -> anyhow::Result<()> {
     super::on_main(|_| {
-        objc2_app_kit::NSPasteboard::generalPasteboard().clearContents();
+        if let Some(board) = meshrmm_file_transfer::macos::general_pasteboard() {
+            board.clearContents();
+        }
     });
     Ok(())
 }

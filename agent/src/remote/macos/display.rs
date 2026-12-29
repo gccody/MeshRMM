@@ -154,6 +154,18 @@ pub(crate) fn members(display: &Display, displays: &[Display]) -> Vec<Display> {
     }
 }
 
+/// The first of `members` that isn't among the `online` displays. While none
+/// is online, as between two of them, there is no other to show, so none is
+/// missing yet.
+pub(crate) fn missing<'a>(
+    members: &'a [Display],
+    online: &[CGDirectDisplayID],
+) -> Option<&'a Display> {
+    members
+        .iter()
+        .find(|member| !online.is_empty() && !online.contains(&member.id.0))
+}
+
 /// Where each display sits in All displays' picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Layout {
@@ -235,6 +247,14 @@ mod tests {
         assert_eq!(members(&displays[1], &with_all), [displays[1].clone()]);
         // The pointer is on a real display, not on All displays.
         assert_eq!(at(&with_all, 1600.0, 0.0), Some(DisplayId(2)));
+    }
+
+    #[test]
+    fn a_captured_display_is_missing_once_only_others_are_online() {
+        let members = [display(5, 0, 0, 1280, 800)];
+        assert!(missing(&members, &[5, 6]).is_none());
+        assert!(missing(&members, &[]).is_none());
+        assert_eq!(missing(&members, &[6]), Some(&members[0]));
     }
 
     #[test]

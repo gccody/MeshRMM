@@ -343,6 +343,8 @@ For developers:
   rotation and its two-phase commit, reveals, and each platform's account
 - [Screen thumbnails](docs/screen-thumbnails.md)
 - [macOS Agent](docs/macos-agent.md)
+- [The macOS login window](docs/macos-login-window.md): what any program needs
+  to run there, for other projects too
 - [Linux Agent](docs/linux-agent.md)
 - [Platform parity](docs/platform-parity.md): what the Agent does on
   Windows, macOS and Linux, and why the gaps exist

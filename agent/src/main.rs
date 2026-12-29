@@ -215,6 +215,14 @@ fn main() -> anyhow::Result<()> {
         .nth(1)
         .is_some_and(|argument| argument == "--session-helper")
     {
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 && !macos_app::has_window_server() {
+            // launchd starts the login window's helper again.
+            logging::initialize_helper(logging::HELPER_LOG_FILE)?;
+            tracing::warn!("the login window has no window server yet; trying again");
+            logging::flush();
+            std::process::exit(1);
+        }
         return macos_app::run_main_loop(true, remote::run_session_helper);
     }
 

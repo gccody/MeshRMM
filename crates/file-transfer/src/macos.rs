@@ -1,8 +1,9 @@
 use anyhow::{Context, ensure};
-use objc2::{MainThreadMarker, runtime::ProtocolObject};
+use objc2::{ClassType, MainThreadMarker, msg_send, rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::{NSOpenPanel, NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use std::path::PathBuf;
+const NO_PASTEBOARD: &str = "the login window has no clipboard";
 pub struct NativeGuard;
 pub fn initialize() -> anyhow::Result<NativeGuard> {
     Ok(NativeGuard)
@@ -36,7 +37,7 @@ pub fn documents() -> anyhow::Result<PathBuf> {
 }
 thread_local! {
     /// Open panels on the main thread, by pick.
-    static PICKERS: std::cell::RefCell<std::collections::HashMap<u64, objc2::rc::Retained<NSOpenPanel>>> = std::cell::RefCell::default();
+    static PICKERS: std::cell::RefCell<std::collections::HashMap<u64, Retained<NSOpenPanel>>> = std::cell::RefCell::default();
 }
 /// Shows an open panel and waits until it closes. The panel is modeless, so
 /// the main thread, which the worker's clipboard and progress calls also
@@ -91,6 +92,12 @@ pub fn pick(cancel: &crate::PickCancel) -> anyhow::Result<Vec<PathBuf>> {
         paths
     })
 }
+/// The clipboard. The login window has none: AppKit returns nil there, which
+/// `NSPasteboard::generalPasteboard` panics on.
+pub fn general_pasteboard() -> Option<Retained<NSPasteboard>> {
+    // SAFETY: the class method takes nothing and returns an object or nil.
+    unsafe { msg_send![NSPasteboard::class(), generalPasteboard] }
+}
 pub fn paths_from_pasteboard(board: &NSPasteboard) -> Vec<PathBuf> {
     board
         .pasteboardItems()
@@ -110,13 +117,12 @@ pub fn paths_from_pasteboard(board: &NSPasteboard) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 pub fn clipboard_sequence() -> u64 {
-    main_thread(|_| NSPasteboard::generalPasteboard().changeCount() as u64)
+    main_thread(|_| general_pasteboard().map_or(0, |board| board.changeCount() as u64))
 }
 
 pub fn clipboard_files() -> anyhow::Result<Vec<PathBuf>> {
-    Ok(main_thread(|_| {
-        paths_from_pasteboard(&NSPasteboard::generalPasteboard())
-    }))
+    main_thread(|_| general_pasteboard().map(|board| paths_from_pasteboard(&board)))
+        .context(NO_PASTEBOARD)
 }
 pub fn set_clipboard_files(paths: &[PathBuf]) -> anyhow::Result<()> {
     let paths = paths.to_vec();
@@ -129,7 +135,7 @@ pub fn set_clipboard_files(paths: &[PathBuf]) -> anyhow::Result<()> {
             .iter()
             .map(|u| ProtocolObject::from_ref(&**u))
             .collect();
-        let board = NSPasteboard::generalPasteboard();
+        let board = general_pasteboard().context(NO_PASTEBOARD)?;
         board.clearContents();
         ensure!(
             board.writeObjects(&NSArray::from_slice(&writers)),

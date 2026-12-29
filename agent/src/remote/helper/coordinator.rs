@@ -64,6 +64,10 @@ pub(crate) struct Registry {
     arriving: Mutex<Vec<u32>>,
     /// Who holds the console: the platform's answer, or a test's.
     console: Box<dyn Fn() -> Console + Send + Sync>,
+    /// Has launchd start the session helper of the user on the console, or
+    /// a test's stand-in.
+    #[cfg(target_os = "macos")]
+    start_helper: Box<dyn Fn(u32) + Send + Sync>,
     /// Injects input on Linux, where the coordinator holds the uinput
     /// descriptors rather than the session helper. The default drives
     /// `/dev/uinput`; a test substitutes one that records what it is asked.
@@ -79,6 +83,28 @@ pub(crate) struct Registry {
     /// How many remote sessions were made: the newest is the Agent's one
     /// remote session, and any older one was replaced.
     sessions: AtomicU64,
+}
+
+/// How long a remote session waits for the helper of the user on the console
+/// before it asks launchd to start it, and between asking again.
+#[cfg(target_os = "macos")]
+const HELPER_PATIENCE: Duration = Duration::from_secs(2);
+
+/// Starts the helper of `uid`, who is signed in, without waiting for it.
+/// launchd starts it by itself only once their sign-in has settled: not while
+/// the Setup Assistant of their first sign-in shows, which the technician who
+/// signed them in has to see. Nothing happens if it runs already.
+#[cfg(target_os = "macos")]
+fn launch_helper(uid: u32) {
+    use crate::installer::{HELPER_LABEL, launchctl};
+    std::thread::spawn(move || {
+        match launchctl(&["kickstart", &format!("gui/{uid}/{HELPER_LABEL}")]) {
+            Ok(()) => tracing::info!(uid, "asked launchd to start the session helper"),
+            Err(error) => {
+                tracing::debug!(uid, error = ?error, "launchd did not start the session helper");
+            }
+        }
+    });
 }
 
 /// Whose session a helper runs in. The coordinator knows it from how the
@@ -119,6 +145,8 @@ impl Default for Registry {
             #[cfg(target_os = "macos")]
             arriving: Mutex::default(),
             console: Box::new(Console::now),
+            #[cfg(target_os = "macos")]
+            start_helper: Box::new(launch_helper),
             #[cfg(target_os = "linux")]
             inject: uinput_injector(),
             #[cfg(target_os = "linux")]
@@ -1215,6 +1243,10 @@ pub(crate) struct Remote {
     /// The session whose helper the remote session waits for, or whose user
     /// has not accepted it.
     waiting: Mutex<Option<Target>>,
+    /// Whose helper the session waits for, and since when, or when it last
+    /// asked launchd for it.
+    #[cfg(target_os = "macos")]
+    awaited: Mutex<Option<(u32, Instant)>>,
     /// Which desktops the session may show, when their users are asked.
     consent: Option<Arc<Consent>>,
     /// The desktop to show is one the session may not, so it uses no helper.
@@ -1352,6 +1384,8 @@ impl Remote {
             ui: Mutex::new(ui),
             moved: AtomicBool::new(false),
             waiting: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            awaited: Mutex::default(),
             consent: None,
             held: AtomicBool::new(false),
             switching: Mutex::default(),
@@ -1475,6 +1509,26 @@ impl Remote {
         self.attach(&mut current, target)
     }
 
+    /// Has the helper of the user on the console started once the session has
+    /// waited [`HELPER_PATIENCE`] for it, as often as that.
+    #[cfg(target_os = "macos")]
+    fn hurry_helper(&self, target: &Target) {
+        let Target::Console(Console::User(uid)) = target else {
+            return;
+        };
+        let mut awaited = self.awaited.lock().unwrap_or_else(|e| e.into_inner());
+        match *awaited {
+            Some((user, since)) if user == *uid => {
+                if since.elapsed() < HELPER_PATIENCE {
+                    return;
+                }
+                (self.registry.start_helper)(*uid);
+            }
+            _ => {}
+        }
+        *awaited = Some((*uid, Instant::now()));
+    }
+
     /// Whether the session may show `helper`'s desktop.
     fn accepted(&self, helper: &Connection) -> bool {
         self.consent
@@ -1549,6 +1603,8 @@ impl Remote {
         }
         let Some(helper) = self.registry.helper_for(&target) else {
             let error = target.no_helper();
+            #[cfg(target_os = "macos")]
+            self.hurry_helper(&target);
             let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
             if self.held.swap(false, Ordering::SeqCst) || waiting.as_ref() != Some(&target) {
                 tracing::info!(
@@ -1565,6 +1621,11 @@ impl Remote {
             return Err(NotAccepted(helper.desktop()).into());
         }
         self.held.store(false, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        self.awaited
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         self.waiting
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -3165,6 +3226,7 @@ mod tests {
             helpers: Mutex::default(),
             arriving: Mutex::default(),
             console: Box::new(move || console.lock().unwrap().clone()),
+            start_helper: Box::new(|_| {}),
             restart: Mutex::default(),
             sessions: AtomicU64::new(0),
         });
@@ -3931,6 +3993,39 @@ mod tests {
         drop(remote);
         #[cfg(target_os = "linux")]
         assert_eq!(*locked.lock().unwrap(), [A.session]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_helper_launchd_holds_back_is_started() {
+        let console = Arc::new(Mutex::new(Console::LoginWindow));
+        let (mut registry, _injected) = registry_on(&console);
+        let (started, starts) = mpsc::channel();
+        Arc::get_mut(&mut registry).unwrap().start_helper =
+            Box::new(move |uid| started.send(uid).unwrap());
+        let remote = Remote::with_registry(registry, SessionUi::default());
+        let waited = || {
+            assert!(remote.follow_target().is_err());
+            if let Some((_, since)) = remote.awaited.lock().unwrap().as_mut() {
+                *since -= HELPER_PATIENCE;
+            }
+        };
+        // The login window's helper isn't held back.
+        waited();
+        waited();
+        assert!(starts.try_recv().is_err());
+
+        *console.lock().unwrap() = Console::User(502);
+        waited();
+        assert!(starts.try_recv().is_err(), "launchd gets a moment first");
+        waited();
+        assert_eq!(starts.try_recv(), Ok(502));
+        // Again until the helper connects, but not at every try.
+        waited();
+        assert_eq!(starts.try_recv(), Ok(502));
+        remote.awaited.lock().unwrap().as_mut().unwrap().1 = Instant::now();
+        waited();
+        assert!(starts.try_recv().is_err());
     }
 
     #[test]

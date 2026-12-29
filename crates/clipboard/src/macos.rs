@@ -7,15 +7,14 @@ use crate::Formats;
 use anyhow::{Context, ensure};
 use image::{ExtendedColorType, ImageEncoder, codecs::tiff::TiffEncoder};
 use meshrmm_protocol::ClipboardImage;
-use objc2_app_kit::{
-    NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypeString, NSPasteboardTypeTIFF,
-};
+use objc2_app_kit::{NSPasteboardTypeHTML, NSPasteboardTypeString, NSPasteboardTypeTIFF};
 use objc2_foundation::{NSData, NSString};
 
 pub(crate) fn write(formats: Formats<'_>) -> anyhow::Result<()> {
     let tiff = formats.image.map(tiff).transpose()?;
     let written = objc2::rc::autoreleasepool(|_| {
-        let pasteboard = NSPasteboard::generalPasteboard();
+        let pasteboard = meshrmm_file_transfer::macos::general_pasteboard()
+            .context("the login window has no clipboard")?;
         // One change: the setters below add types to the item this starts.
         pasteboard.clearContents();
         let set_image = || {
@@ -46,8 +45,8 @@ pub(crate) fn write(formats: Formats<'_>) -> anyhow::Result<()> {
         } else {
             [html_and_text, image]
         };
-        first() && second()
-    });
+        anyhow::Ok(first() && second())
+    })?;
     ensure!(written, "the pasteboard refused the copy");
     Ok(())
 }

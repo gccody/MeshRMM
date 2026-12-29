@@ -43,9 +43,8 @@ yet.
   ad-hoc signed Agent loses them on every update, because macOS ties them to
   the code signature; a Developer ID signed Agent keeps them. See
   [macOS Agent](macos-agent.md#privacy-permissions).
-- **macOS 27's login window** turns the session helper away, and its Local
-  Network privacy kept a Mac from reaching a server on its own network
-  between a sign-out and the next sign-in; see
+- **macOS 27's Local Network privacy** kept a Mac from reaching a server on
+  its own network between a sign-out and the next sign-in; see
   [macOS Agent](macos-agent.md#what-doesnt-work-yet).
 - **Linux needs systemd** for the service, for logind (which finds the
   graphical sessions) and for `systemd-run`, which runs updates and the
@@ -61,7 +60,7 @@ yet.
 | Uptime | Yes | Yes | Yes |
 | Volumes | Fixed drives with a letter | Local writable volumes and `/` | Local block devices, once each |
 | Screen thumbnail | Yes | Yes | Partly: none without a graphical session, none of GNOME's Wayland lock screen, nor of its login screen on a GPU that tiles the screen's buffer |
-| Thumbnail of the sign-in and lock screens | Yes, UAC prompts too | Lock screen yes, while its display is on; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland's login screen where its buffer is linear, as in virtual machines; not GNOME Wayland's lock screen |
+| Thumbnail of the sign-in and lock screens | Yes, UAC prompts too | Yes, while the display is on | X11, KDE and wlroots yes; GNOME Wayland's login screen where its buffer is linear, as in virtual machines; not GNOME Wayland's lock screen |
 | [Alerts](alerts.md) | Yes | Yes | Yes |
 | [Service monitors and restarts](monitors.md) | Service Control Manager, by name or display name | launchd system domain only | systemd units |
 | Process monitors and ending processes | Yes | Yes | Yes |
@@ -411,7 +410,7 @@ yet.
 | Choose a monitor | Yes | Yes | Yes |
 | All displays in one view | Yes | Yes | X11, GNOME, KDE and wlroots, at mixed scales too |
 | Sessions offered | Console, each active Remote Desktop session, Background | Console | Console, and each session with a display server of its own: xrdp, VNC, a user's own X server, GNOME remote login and headless, KWin, sway and Hyprland off the console, another seat's |
-| Follows the user to sign-in, lock and UAC screens | Yes | Lock screen yes; not the login window on macOS 27 | X11, KDE and wlroots yes; GNOME Wayland's login screen from the display controller, its lock screen by unlocking |
+| Follows the user to sign-in, lock and UAC screens | Yes | Yes | X11, KDE and wlroots yes; GNOME Wayland's login screen from the display controller, its lock screen by unlocking |
 | Follows a switch of user at the console | Yes | Yes | Yes |
 | Virtual monitor when none is connected | Yes (SudoVDA), x64 only | Yes (`CGVirtualDisplay`), not run on a Mac | Partly: GNOME, KDE and sway; not X11 |
 | Cursor shape shown in the viewer | Yes | Partly: standard AppKit cursors | Partly: theme cursors; none on wlroots |
@@ -648,7 +647,7 @@ yet.
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | Keyboard, mouse and wheel | Yes (`SendInput`) | Yes (Quartz events) | Yes (uinput virtual devices) |
-| Input at the sign-in and lock screens | Yes | Lock screen not tried; not the login window on macOS 27 | Yes |
+| Input at the sign-in and lock screens | Yes | Login window yes; lock screen not tried | Yes |
 | Windows key | Windows | Command | Super |
 | Type clipboard | Yes, any character, about 40 a second | Yes, any character | X11: Yes, any character. Wayland: Partly, the characters of the session's layout |
 | Send Ctrl+Alt+Del | Yes | No | No |

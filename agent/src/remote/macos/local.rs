@@ -219,10 +219,25 @@ impl LocalScreen {
         self.capture = None;
     }
 
+    /// Why capture must start again, once it must: it stopped, or a display
+    /// it shows went away.
     pub(crate) fn poll_ended(&mut self) -> Option<anyhow::Error> {
-        let error = self.capture.as_ref()?.poll_ended()?;
+        let error = self
+            .capture
+            .as_ref()?
+            .poll_ended()
+            .or_else(|| self.display_gone())?;
         self.capture = None;
         Some(error.context("macOS screen capture stopped"))
+    }
+
+    /// ScreenCaptureKit reports no error when a display macOS added itself
+    /// goes away, and sends black from then on. A Mac without an open display
+    /// goes through several of those as a user signs out.
+    fn display_gone(&self) -> Option<anyhow::Error> {
+        let online = display::online_ids().ok()?;
+        display::missing(&self.members, &online)
+            .map(|member| anyhow::anyhow!("{} is no longer connected", member.name))
     }
 
     pub(crate) fn request_keyframe(&self) {
