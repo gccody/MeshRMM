@@ -53,6 +53,8 @@ pub(super) struct ViewerControlQueue {
 struct ViewerInputState {
     enabled: bool,
     pending_pointer: Option<SessionMessage>,
+    /// The keys sent down and not yet up, modifiers aside.
+    held_keys: Vec<(u16, bool)>,
 }
 
 /// Asks the device for a keyframe of `stream_id` unless one was just asked
@@ -136,6 +138,7 @@ impl ViewerControlQueue {
             input: Arc::new(Mutex::new(ViewerInputState {
                 enabled: false,
                 pending_pointer: None,
+                held_keys: Vec::new(),
             })),
             pointer_changed: Arc::new(Notify::new()),
             keyframes,
@@ -200,6 +203,21 @@ impl ViewerControlQueue {
             && (!input.enabled || self.resume_state.technician_blocked.load(Ordering::SeqCst))
         {
             return;
+        }
+        if let SessionMessage::Input(meshrmm_protocol::RemoteInput::Key {
+            scan_code,
+            extended,
+            pressed,
+            ..
+        }) = message
+            && !meshrmm_protocol::is_modifier(scan_code, extended)
+        {
+            input
+                .held_keys
+                .retain(|held| *held != (scan_code, extended));
+            if pressed {
+                input.held_keys.push((scan_code, extended));
+            }
         }
         if matches!(
             &message,
@@ -334,8 +352,32 @@ impl ViewerControlQueue {
             input.enabled = enabled;
             if !enabled {
                 input.pending_pointer = None;
+                input.held_keys.clear();
             }
         }
+    }
+
+    /// Says that keys are still down on the device, if any are and input
+    /// goes there.
+    fn tell_keys_held(&self) {
+        let held = self
+            .input
+            .lock()
+            .is_ok_and(|input| input.enabled && !input.held_keys.is_empty());
+        if held && !self.resume_state.technician_blocked.load(Ordering::SeqCst) {
+            let _ = self.outgoing.send(SessionMessage::KeysHeld);
+        }
+    }
+}
+
+/// Tells the device again and again that keys are held, for as long as any
+/// are: a Linux device lets them go when it stops hearing it.
+pub(super) async fn tell_device_of_held_keys(queue: ViewerControlQueue) {
+    let mut interval = tokio::time::interval(meshrmm_protocol::KEYS_HELD_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        queue.tell_keys_held();
     }
 }
 
@@ -1562,6 +1604,38 @@ mod tests {
         // The window's own request just after waits, as for any other.
         second.send(SessionMessage::RequestKeyframe { stream_id });
         assert!(second_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_device_is_told_of_held_keys_until_they_are_up_or_input_stops() {
+        let (queue, mut rx) = active_queue();
+        let key = |scan_code, pressed| {
+            SessionMessage::Input(meshrmm_protocol::RemoteInput::Key {
+                display_id: DisplayId(1),
+                scan_code,
+                extended: false,
+                pressed,
+            })
+        };
+        let mut told = |queue: &ViewerControlQueue| {
+            while rx.try_recv().is_ok() {}
+            queue.tell_keys_held();
+            matches!(rx.try_recv(), Ok(SessionMessage::KeysHeld))
+        };
+        assert!(!told(&queue));
+        // Shift alone types nothing.
+        queue.send(key(0x2a, true));
+        assert!(!told(&queue));
+        queue.send(key(0x17, true));
+        assert!(told(&queue));
+        assert!(told(&queue));
+        queue.send(key(0x17, false));
+        assert!(!told(&queue));
+        // A release that input no longer carries is not waited for.
+        queue.send(key(0x17, true));
+        queue.set_input_enabled(false);
+        queue.set_input_enabled(true);
+        assert!(!told(&queue));
     }
 
     const IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);

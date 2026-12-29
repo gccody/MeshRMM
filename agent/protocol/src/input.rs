@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use crate::DisplayId;
@@ -21,6 +23,19 @@ pub fn typed_text_problem(text: &str) -> Option<String> {
             "the text has {characters} characters, and at most {MAX_TYPED_TEXT_CHARS} can be typed"
         )
     })
+}
+
+/// How often the viewer sends `SessionMessage::KeysHeld` while a key that is
+/// not a modifier is down.
+pub const KEYS_HELD_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Whether a key's scan code is Shift's, Ctrl's, Alt's or the Windows key's,
+/// or a lock key's: keys that type nothing by themselves.
+pub const fn is_modifier(scan_code: u16, extended: bool) -> bool {
+    matches!(
+        (scan_code, extended),
+        (0x2a | 0x36 | 0x1d | 0x38 | 0x3a | 0x45 | 0x46, _) | (0x5b | 0x5c, true)
+    )
 }
 
 /// Platform-neutral cursor shapes that can be represented by native viewers.

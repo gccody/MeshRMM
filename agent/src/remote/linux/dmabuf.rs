@@ -68,7 +68,8 @@ pub(crate) struct DmaBufPlane<'a> {
 }
 
 /// A captured frame in GPU memory, borrowed from the capture until the
-/// sink returns. The compositor has finished drawing it.
+/// sink returns. The compositor has finished drawing it, where it says when it
+/// has (`syncobj.rs`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DmaBufFrame<'a> {
     pub fourcc: u32,

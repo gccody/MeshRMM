@@ -9,7 +9,7 @@
 // first puts what the technician pasted on the device's clipboard, then
 // presses the device's own paste keys; input that follows waits for it, so
 // it lands after the paste.
-import { HeldInput, type Rect, WheelNormalizer, letterbox, normalize, normalizeClamped, pointerButton } from "./input.ts";
+import { HeldInput, type Rect, WheelNormalizer, isModifier, letterbox, normalize, normalizeClamped, pointerButton } from "./input.ts";
 import { scanCode } from "./keymap.ts";
 import type { Annotation, DevicePlatform, DisplayId, RemoteInput } from "./protocol.ts";
 
@@ -60,10 +60,6 @@ const PASTE_EVENT_MS = 30;
 const PASTE_HOLD_MS = 3_000;
 // An annotation stroke is extended at most this often.
 const ANNOTATE_INTERVAL_MS = 16;
-
-// Shift, Ctrl, Alt, the Windows keys and Caps Lock, by scan code.
-export const isModifier = (code: number, extended: boolean) =>
-  code === 0x2a || code === 0x36 || code === 0x1d || code === 0x38 || code === 0x3a || (extended && (code === 0x5b || code === 0x5c));
 
 // Whether Num Lock decides what a key does: the number pad's digits and its
 // decimal point, by scan code.

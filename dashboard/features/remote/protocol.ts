@@ -237,6 +237,7 @@ export type SessionMessage =
   | { SelectDisplay: { display_id: DisplayId } }
   | { Input: RemoteInput }
   | "StopTyping"
+  | "KeysHeld"
   | { SetQuality: { quality: VideoQuality } }
   | { SetChroma: { mode: ChromaMode } }
   | { VideoProfileRejected: { profile: VideoProfile; reason: string } }
@@ -404,6 +405,7 @@ const sessionMessage: Codec<SessionMessage> = variants<SessionMessage>({
       Over: [3, null],
     }),
   })],
+  KeysHeld: [50, null],
 });
 
 const clipboardContent = struct<ClipboardContent>({

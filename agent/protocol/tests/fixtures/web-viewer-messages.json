@@ -379,6 +379,10 @@
     "postcard": "18"
   },
   {
+    "message": "KeysHeld",
+    "postcard": "32"
+  },
+  {
     "message": {
       "SetVideoPaused": {
         "paused": true

@@ -102,6 +102,11 @@ of about one frame with a 16 KiB floor, a speed-biased quality setting and an
 optional maximum-QP guard. Sequence headers go with every keyframe, so a
 viewer can start decoding at any of them.
 
+A keyframe that must fit in so few bits rounds colors coarsely, which shows
+most where they are faint: a dark gray desktop flashed pink until the next
+frames repaired it, in bands. NVENC therefore runs with adaptive
+quantization, and quantizes color more finely than brightness.
+
 When the device replaces its stream (another display, codec or size), the
 Windows viewer keeps its window and rebuilds only what the new stream needs
 (`remote/src/stream_reset.rs`).

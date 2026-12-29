@@ -28,7 +28,9 @@ use webrtc::peer_connection::{
 };
 use webrtc::stats::StatsReportType;
 
-use super::control::{ViewerControlQueue, flush_pointer_motion, install_control_handler};
+use super::control::{
+    ViewerControlQueue, flush_pointer_motion, install_control_handler, tell_device_of_held_keys,
+};
 use super::failure::{FailureKind, SessionFailure};
 use super::services::{ServiceInbox, start_viewer_services};
 use super::video::install_video_handler;
@@ -156,9 +158,11 @@ pub async fn run_receiver(
     let pointer_flusher = tokio::spawn(flush_pointer_motion(viewer_control.clone()));
     let video_pause = viewer_control.tell_device_of_pauses();
     let network_stats = spawn_network_stats(Arc::clone(&peer), debug.clone(), relay.tunneled());
+    let held_keys = tokio::spawn(tell_device_of_held_keys(viewer_control.clone()));
     let result = session.run(&mut signaling, &mut events).await;
     network_stats.abort();
     video_pause.abort();
+    held_keys.abort();
     session
         .finish(result, &mut signaling, pointer_flusher)
         .await

@@ -31,6 +31,7 @@ mod control_channel;
 #[cfg(test)]
 mod dead_link_tests;
 mod gate;
+mod held_keys;
 mod peer;
 mod sender_loop;
 mod service_channels;

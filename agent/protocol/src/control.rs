@@ -220,6 +220,11 @@ pub enum SessionMessage {
     /// Sent by the Agent when a user is asked to accept the session on
     /// their desktop, and once it is settled. The viewer counts down.
     DesktopApproval(DesktopApproval),
+    /// Sent by the viewer every [`KEYS_HELD_INTERVAL`](crate::KEYS_HELD_INTERVAL)
+    /// while a key that is not a modifier is down on the device. A Linux
+    /// Agent that stops hearing it lets the keys go, before the desktop
+    /// repeats them for as long as their release is delayed.
+    KeysHeld,
 }
 
 /// Where the Agent stands with a desktop whose user has not accepted the
@@ -699,6 +704,15 @@ mod tests {
                 message
             );
         }
+    }
+
+    #[test]
+    fn keys_held_is_appended_and_round_trips() {
+        assert_eq!(SessionMessage::KeysHeld.encode().unwrap(), vec![50]);
+        assert_eq!(
+            SessionMessage::decode(&[50]).unwrap(),
+            SessionMessage::KeysHeld
+        );
     }
 
     #[test]

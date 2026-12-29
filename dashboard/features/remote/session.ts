@@ -98,6 +98,7 @@ import { canChooseFolder, chooseFolder, downloadSink, folderSink } from "./save.
 import { EMPTY_TOOLS, SessionTools, type ToolsSnapshot } from "./session-tools.ts";
 import { FileTransfers, IDLE_TRANSFERS, type OpenSink, type TransfersState, sendEntries } from "./transfer.ts";
 import { type EncodedFrame, KeyframeRequests, VideoReceiver, parseVideoPacket } from "./video.ts";
+import { KeysDown } from "./input.ts";
 import { attachInput } from "./viewer-input.ts";
 
 // How often the viewer tells the server the session is in use, and asks
@@ -116,6 +117,8 @@ const RESUME_RETRY_MS = 3_000;
 const HEALTH_SLACK_MS = 250;
 // How often the Agent is asked for its clock, for the latency estimates.
 const CLOCK_PROBE_INTERVAL_MS = 1_000;
+// KEYS_HELD_INTERVAL in the protocol.
+const KEYS_HELD_INTERVAL_MS = 100;
 // The most ICE candidates kept until the offer arrives.
 const MAX_PENDING_CANDIDATES = 256;
 // Pointer moves wait while more than this is waiting to be sent.
@@ -262,6 +265,7 @@ type Attempt = {
   drawnAtSwitch: number;
   paused: boolean;
   pendingMove: { displayId: DisplayId; x: number; y: number } | null;
+  keysDown: KeysDown;
   timers: number[];
   signalRetry: number | null;
   signalBackoff: Backoff;
@@ -1020,6 +1024,7 @@ export class RemoteSession {
         drawnAtSwitch: 0,
         paused: false,
         pendingMove: null,
+        keysDown: new KeysDown(),
         timers: [],
         signalRetry: null,
         signalBackoff: new Backoff(),
@@ -1049,6 +1054,9 @@ export class RemoteSession {
       attempt.timers.push(
         window.setInterval(() => this.#pollVideo(attempt), 50),
         window.setInterval(() => this.#checkHealth(attempt), 1_000),
+        window.setInterval(() => {
+          if (attempt.keysDown.any) this.#send(attempt, "KeysHeld");
+        }, KEYS_HELD_INTERVAL_MS),
         window.setInterval(() => this.#send(attempt, { ClockSync: { Probe: { sent_us: Math.floor(nowUs()) } } }), CLOCK_PROBE_INTERVAL_MS),
         window.setInterval(() => this.#signal(attempt, { type: "activity" }), ACTIVITY_INTERVAL_MS),
         window.setInterval(() => {
@@ -1659,7 +1667,7 @@ export class RemoteSession {
     // takes the place of a move waiting to go, anything else follows it.
     if ("PointerButtonAt" in input || "WheelAt" in input) attempt.pendingMove = null;
     else this.#flushMove(attempt);
-    this.#send(attempt, { Input: input });
+    if (this.#send(attempt, { Input: input })) attempt.keysDown.note(input);
   }
 
   #move(displayId: DisplayId, x: number, y: number) {

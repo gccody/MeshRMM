@@ -205,7 +205,7 @@ const fn ioc(direction: u32, kind: u8, number: u8, size: usize) -> libc::c_ulong
 }
 const IOC_WRITE: u32 = 1;
 const IOC_READ: u32 = 2;
-const fn drm_iowr<T>(number: u8) -> libc::c_ulong {
+pub(super) const fn drm_iowr<T>(number: u8) -> libc::c_ulong {
     ioc(IOC_READ | IOC_WRITE, b'd', number, std::mem::size_of::<T>())
 }
 const fn drm_iow<T>(number: u8) -> libc::c_ulong {
@@ -412,7 +412,11 @@ const DMA_BUF_IOCTL_SYNC: libc::c_ulong = ioc(IOC_WRITE, b'b', 0, 8);
 const DMA_BUF_SYNC_READ: u64 = 1;
 const DMA_BUF_SYNC_END: u64 = 4;
 
-fn ioctl<T>(fd: BorrowedFd<'_>, request: libc::c_ulong, argument: &mut T) -> io::Result<()> {
+pub(super) fn ioctl<T>(
+    fd: BorrowedFd<'_>,
+    request: libc::c_ulong,
+    argument: &mut T,
+) -> io::Result<()> {
     loop {
         // SAFETY: `argument` is the structure `request` reads and writes,
         // and any arrays it points to are as long as its counts say.
