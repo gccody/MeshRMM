@@ -338,6 +338,17 @@
     "postcard": "0a06010b68c3a96c6c6f0af09f9491"
   },
   {
+    "message": {
+      "Input": {
+        "NumLock": {
+          "display_id": 1,
+          "on": true
+        }
+      }
+    },
+    "postcard": "0a070101"
+  },
+  {
     "message": "StopTyping",
     "postcard": "2c"
   },

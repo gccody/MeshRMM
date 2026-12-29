@@ -668,6 +668,29 @@ impl crate::remote::linux::input::DisplayServerInput for MutterInput {
         self.call("NotifyKeyboardKeycode", &(u32::from(code), pressed))
     }
 
+    fn num_lock(&mut self) -> anyhow::Result<Option<bool>> {
+        let remote = REMOTE_INPUT.lock().unwrap_or_else(|e| e.into_inner());
+        let remote = remote
+            .as_ref()
+            .context("GNOME takes the viewer's input only while the session is captured")?;
+        // Asked for each time: the proxy would keep the first answer unless
+        // Mutter announced every change.
+        let session = &remote.session;
+        let state: zbus::zvariant::OwnedValue = session
+            .connection()
+            .call_method(
+                Some(session.destination()),
+                session.path(),
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(session.interface(), "NumLockState"),
+            )
+            .context("Mutter did not say whether Num Lock is on")?
+            .body()
+            .deserialize()?;
+        Ok(Some(state.try_into()?))
+    }
+
     fn button(&mut self, code: u16, pressed: bool) -> anyhow::Result<()> {
         self.call("NotifyPointerButton", &(i32::from(code), pressed))
     }

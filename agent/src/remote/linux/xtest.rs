@@ -42,9 +42,8 @@ impl Xtest {
         }
     }
 
-    /// Sends one fake event, and drops the connection when it fails so the
-    /// next event connects again.
-    fn fake(&mut self, kind: u8, detail: u8, x: i16, y: i16) -> anyhow::Result<()> {
+    /// The connection, and the root window.
+    fn connected(&mut self) -> anyhow::Result<&(RustConnection, xproto::Window)> {
         if self.connection.is_none() {
             let (connection, screen) = RustConnection::connect(self.display.as_deref())
                 .context("could not connect to the session's X server")?;
@@ -55,7 +54,33 @@ impl Xtest {
             let root = connection.setup().roots[screen].root;
             self.connection = Some((connection, root));
         }
-        let (connection, root) = self.connection.as_ref().expect("just connected");
+        Ok(self.connection.as_ref().expect("just connected"))
+    }
+
+    /// Whether Num Lock is on: whether the modifier its key is on is in
+    /// effect. `None` when it is on none.
+    fn query_num_lock(&mut self) -> anyhow::Result<Option<bool>> {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let (connection, root) = self.connected()?;
+        let key = x_keycode(super::keymap::KEY_NUMLOCK).expect("Num Lock has an X keycode");
+        let modifiers = connection.get_modifier_mapping()?.reply()?;
+        let per_modifier = usize::from(modifiers.keycodes_per_modifier()).max(1);
+        let Some(modifier) = modifiers
+            .keycodes
+            .chunks(per_modifier)
+            .position(|keys| keys.contains(&key))
+        else {
+            return Ok(None);
+        };
+        let pointer = connection.query_pointer(*root)?.reply()?;
+        Ok(Some(u16::from(pointer.mask) & (1 << modifier) != 0))
+    }
+
+    /// Sends one fake event, and drops the connection when it fails so the
+    /// next event connects again.
+    fn fake(&mut self, kind: u8, detail: u8, x: i16, y: i16) -> anyhow::Result<()> {
+        let (connection, root) = self.connected()?;
         let sent = connection
             .xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, *root, x, y, 0)
             .map_err(anyhow::Error::from)
@@ -119,6 +144,14 @@ impl DisplayServerInput for Xtest {
             keycode,
             pressed,
         )
+    }
+
+    fn num_lock(&mut self) -> anyhow::Result<Option<bool>> {
+        let state = self.query_num_lock();
+        if state.is_err() {
+            self.connection = None;
+        }
+        state.context("the session's X server did not say whether Num Lock is on")
     }
 
     fn button(&mut self, code: u16, pressed: bool) -> anyhow::Result<()> {
@@ -265,6 +298,16 @@ pub(crate) mod tests {
         xtest.key(30, false).unwrap();
         xtest.sync();
         assert!(!key_down(&connection));
+        assert_eq!(xtest.num_lock().unwrap(), Some(false));
+        for on in [true, false] {
+            xtest
+                .key(crate::remote::linux::keymap::KEY_NUMLOCK, true)
+                .unwrap();
+            xtest
+                .key(crate::remote::linux::keymap::KEY_NUMLOCK, false)
+                .unwrap();
+            assert_eq!(xtest.num_lock().unwrap(), Some(on));
+        }
         xtest.button(BTN_LEFT, true).unwrap();
         xtest.sync();
         let pointer = connection.query_pointer(root).unwrap().reply().unwrap();

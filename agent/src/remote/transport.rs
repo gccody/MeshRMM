@@ -28,6 +28,8 @@ use super::video::LatestFrameSlot;
 mod audio;
 mod capture_control;
 mod control_channel;
+#[cfg(test)]
+mod dead_link_tests;
 mod gate;
 mod peer;
 mod sender_loop;
@@ -48,7 +50,7 @@ use control_channel::{
     ControlRouting, spawn_clock_replies, spawn_control_start, wire_control_channel,
 };
 use gate::{Gate, Offer};
-use peer::create_peer;
+use peer::{create_peer, spawn_network_stats};
 use sender_loop::{Negotiation, SenderEvents, SenderLoop};
 use service_channels::open_service_channels;
 use service_workers::{SessionWorkers, spawn_session_workers};
@@ -65,9 +67,7 @@ struct SenderCleanup {
 
 impl Drop for SenderCleanup {
     fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
-        }
+        self.abort_tasks();
         if self.closed {
             return;
         }
@@ -79,6 +79,12 @@ impl Drop for SenderCleanup {
 }
 
 impl SenderCleanup {
+    fn abort_tasks(&self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+
     async fn finish(
         &mut self,
         mut session_state: SessionState,
@@ -86,6 +92,9 @@ impl SenderCleanup {
         session_id: &RemoteSessionId,
         slot: &LatestFrameSlot,
     ) -> anyhow::Result<()> {
+        // Closing the peer waits for the lock a task holds while it sends, and
+        // on a dead link a send may never end.
+        self.abort_tasks();
         for worker in &mut self.workers {
             worker.shutdown().await;
         }
@@ -320,6 +329,10 @@ async fn run_connected_sender(
         Arc::clone(&channels.audio.mode),
     );
     cleanup.tasks.push(control_start.abort_handle());
+
+    cleanup
+        .tasks
+        .push(spawn_network_stats(Arc::clone(&peer)).abort_handle());
 
     let mut session_state = SessionState::Requested.transition(SessionState::Signaling)?;
     outgoing_tx.send(SignalMessage::Ready)?;

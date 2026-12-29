@@ -400,12 +400,20 @@ async fn browser_signal(
     session_id: &str,
     protocols: &str,
 ) -> Result<(Ws, Option<String>), u16> {
+    browser_socket(server, session_id, "signal?role=client", protocols).await
+}
+
+/// Opens a session's socket at `action` as a browser does.
+async fn browser_socket(
+    server: &Server,
+    session_id: &str,
+    action: &str,
+    protocols: &str,
+) -> Result<(Ws, Option<String>), u16> {
     use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
     let mut request = server
-        .ws_url(&format!(
-            "/v1/remote/sessions/{session_id}/signal?role=client"
-        ))
+        .ws_url(&format!("/v1/remote/sessions/{session_id}/{action}"))
         .into_client_request()
         .unwrap();
     request
@@ -462,6 +470,55 @@ async fn browsers_signal_with_their_token_as_a_subprotocol() {
         send_json(&mut peer, offer.clone()).await;
         assert_eq!(receive_json(&mut browser).await, offer);
 
+        app.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn browsers_resume_over_a_socket() {
+    for app in apps().await {
+        let server = app.serve().await;
+        let mut admin = set_up(&app).await;
+        let agent = app.enroll(&mut admin, "Desk").await;
+        let mut control = agent.connect(&server).await.unwrap();
+        let live = start(&app, &mut admin, &agent, &mut control).await;
+        let resume = async |token: &str| {
+            let (mut socket, chosen) = browser_socket(
+                &server,
+                &live.id,
+                "resume",
+                &format!("meshrmm.signal, meshrmm.token.{token}"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(chosen.as_deref(), Some("meshrmm.signal"), "{}", app.name);
+            let answer = receive_json(&mut socket).await;
+            assert_eq!(receive_close(&mut socket).await, 1000);
+            answer
+        };
+
+        // The Agent's token doesn't resume, and a refusal comes as a message.
+        let refused = resume(&live.agent_token).await;
+        assert_eq!(refused["status"], 401, "{}: {refused}", app.name);
+
+        let resumed = resume(&live.client_token).await;
+        assert_eq!(resumed["status"], 200, "{}: {resumed}", app.name);
+        assert_eq!(resumed["session"]["session_id"], live.id.as_str());
+        assert_eq!(
+            resumed["session"]["signaling_token"],
+            live.client_token.as_str()
+        );
+        // The Agent is told to start its side again.
+        let refreshed = receive_json(&mut control).await;
+        assert!(differs_beyond_the_deadline(&refreshed, &live.request));
+
+        let ended = live.post(&mut app.browser(), "end").await;
+        assert_eq!(ended.status, 204, "{:?}", ended.body);
+        let gone = resume(&live.client_token).await;
+        assert_eq!(gone["status"], 410, "{}: {gone}", app.name);
+        assert_eq!(gone["error"], "the session was ended by its viewer");
+
+        drop(control);
         app.finish().await;
     }
 }

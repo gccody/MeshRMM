@@ -74,6 +74,12 @@ impl RemoteView {
 
     pub(super) fn send_scan_code(&self, scan_code: u16, extended: bool, pressed: bool) {
         let display_id = self.ivars().active_display.borrow().id;
+        // A Mac's number pad always types digits.
+        let num_lock =
+            crate::input::num_lock_event(display_id, scan_code, extended, pressed, false, || true);
+        if let Some(input) = num_lock {
+            self.send(SessionMessage::Input(input));
+        }
         let input = self
             .ivars()
             .held

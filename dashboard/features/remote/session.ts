@@ -38,7 +38,6 @@ import {
   IdleDisconnect,
   type OutgoingSignal,
   RECONNECT_TITLES,
-  type ReconnectReason,
   SESSION_ENDED_CLOSE_CODES,
   STABLE_CONNECTION_MS,
   SUPERSEDED_CLOSE_CODE,
@@ -58,7 +57,6 @@ import {
   parseBootstrap,
   parseSignal,
   reconnectReason,
-  resumeFailureReason,
   signalProtocols,
   signalSocketUrl,
   typedTextProblem,
@@ -95,6 +93,7 @@ import {
   encodeMessage,
 } from "./protocol.ts";
 import { Recorder } from "./recording.ts";
+import { resume } from "./resume.ts";
 import { canChooseFolder, chooseFolder, downloadSink, folderSink } from "./save.ts";
 import { EMPTY_TOOLS, SessionTools, type ToolsSnapshot } from "./session-tools.ts";
 import { FileTransfers, IDLE_TRANSFERS, type OpenSink, type TransfersState, sendEntries } from "./transfer.ts";
@@ -109,6 +108,9 @@ const READY_INTERVAL_MS = 2_000;
 // before the attempt fails.
 const DISCONNECTED_GRACE_MS = 10_000;
 const VIDEO_TIMEOUT_MS = 30_000;
+// How long after the server couldn't be reached to resume the session the
+// viewer tries again.
+const RESUME_RETRY_MS = 3_000;
 // How early the once-a-second health check may run: the connection's stats
 // are fetched every check while the diagnostics show, every other one else.
 const HEALTH_SLACK_MS = 250;
@@ -271,17 +273,6 @@ type Attempt = {
 
 const nowUs = () => performance.now() * 1_000;
 
-// The server's error text, a sentence fragment, from a failed response.
-async function responseError(response: Response): Promise<string> {
-  try {
-    const body: unknown = await response.json();
-    if (body && typeof body === "object" && "error" in body && typeof body.error === "string") return body.error;
-  } catch {
-    // No JSON.
-  }
-  return "";
-}
-
 // Redeems a handoff the website made, with this browser as the viewer. A
 // refusal throws the server's RequestError, with its code.
 export async function redeemHandoff(handoffToken: string): Promise<SessionBootstrap> {
@@ -297,31 +288,6 @@ const streamSize = (format: VideoFormat) =>
   format.width === format.source_width && format.height === format.source_height
     ? `${format.width}×${format.height}`
     : `${format.width}×${format.height} of ${format.source_width}×${format.source_height}`;
-
-// What resuming the session found: the bootstrap to go on with, the end
-// of the session, or, when it couldn't resume, what that says about why.
-type Resumed = { bootstrap: SessionBootstrap } | { ended: Failure } | { reason: ReconnectReason | null };
-
-async function resume(bootstrap: SessionBootstrap): Promise<Resumed> {
-  let response: Response;
-  try {
-    response = await apiFetch(sessionPath(bootstrap, "resume"), { method: "POST", headers: bearer(bootstrap) });
-  } catch {
-    return { reason: resumeFailureReason(null) };
-  }
-  if (response.ok) {
-    try {
-      return { bootstrap: parseBootstrap(await response.json()) };
-    } catch {
-      return { reason: null };
-    }
-  }
-  if ([400, 401, 403, 404, 410].includes(response.status)) {
-    return { ended: { kind: "ended", reason: await responseError(response) } };
-  }
-  await response.body?.cancel();
-  return { reason: resumeFailureReason(response.status) };
-}
 
 // Ends the session on the server, also while the page unloads.
 function endOnServer(bootstrap: SessionBootstrap) {
@@ -928,10 +894,17 @@ export class RemoteSession {
       this.#failingSince ??= Date.now();
       let reconnecting = { state: "reconnecting", title: RECONNECT_TITLES[reconnectReason(failure)], since: this.#failingSince } as const;
       this.#update({ status: { ...reconnecting, retryAt: null }, path: null, switching: null, asking: null });
-      // Resuming gives both ends new relay credentials and has the Agent
-      // start its side again; the wait gives it time to.
-      const resumed = await resume(bootstrap);
-      if (this.#ended) return;
+      // Until the server is reached, neither is the device through it.
+      let resumed = await resume(bootstrap);
+      while (!this.#ended && "unreachable" in resumed) {
+        reconnecting = { ...reconnecting, title: RECONNECT_TITLES.server_lost };
+        this.#update({ status: { ...reconnecting, retryAt: Date.now() + RESUME_RETRY_MS } });
+        await this.#sleep(RESUME_RETRY_MS);
+        if (this.#ended) return;
+        this.#update({ status: { ...reconnecting, retryAt: null } });
+        resumed = await resume(bootstrap);
+      }
+      if (this.#ended || "unreachable" in resumed) return;
       if ("ended" in resumed) {
         this.#stop(resumed.ended);
         return;
@@ -943,6 +916,7 @@ export class RemoteSession {
       } else if (resumed.reason) {
         reconnecting = { ...reconnecting, title: RECONNECT_TITLES[resumed.reason] };
       }
+      // Gives the Agent time to start its side again.
       this.#update({ status: { ...reconnecting, retryAt: Date.now() + delay } });
       await this.#sleep(delay);
       if (!this.#ended) this.#update({ status: { ...reconnecting, retryAt: null } });

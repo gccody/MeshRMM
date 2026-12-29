@@ -73,7 +73,7 @@ test("the fixture has every kind of message the browser viewer handles", () => {
     assert.ok(covered.has(name), name);
   }
   const inner = (outer) => new Set(entries.filter(({ message }) => kind(message) === outer).map(({ message }) => kind(message[outer])));
-  assert.deepEqual([...inner("Input")].sort(), ["Key", "PointerButton", "PointerButtonAt", "PointerMove", "TypeText", "Wheel", "WheelAt"]);
+  assert.deepEqual([...inner("Input")].sort(), ["Key", "NumLock", "PointerButton", "PointerButtonAt", "PointerMove", "TypeText", "Wheel", "WheelAt"]);
   assert.deepEqual(
     [...inner("FileTransfer")].sort(),
     ["Ack", "Available", "Begin", "Chunk", "EndEntry", "Entry", "Error", "Finish", "Pick", "Totals"],

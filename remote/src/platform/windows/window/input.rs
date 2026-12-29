@@ -185,7 +185,20 @@ impl WindowContext {
             repeat,
         );
         if let Some(input) = input {
-            self.send(SessionMessage::Input(input));
+            let num_lock = crate::input::num_lock_event(
+                self.active_display_id(),
+                scan_code,
+                extended,
+                pressed,
+                repeat,
+                || unsafe {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_NUMLOCK};
+                    GetKeyState(i32::from(VK_NUMLOCK.0)) & 1 != 0
+                },
+            );
+            for input in num_lock.into_iter().chain([input]) {
+                self.send(SessionMessage::Input(input));
+            }
         }
     }
 

@@ -65,6 +65,11 @@ const ANNOTATE_INTERVAL_MS = 16;
 export const isModifier = (code: number, extended: boolean) =>
   code === 0x2a || code === 0x36 || code === 0x1d || code === 0x38 || code === 0x3a || (extended && (code === 0x5b || code === 0x5c));
 
+// Whether Num Lock decides what a key does: the number pad's digits and its
+// decimal point, by scan code.
+export const followsNumLock = (code: number, extended: boolean) =>
+  !extended && ((code >= 0x47 && code <= 0x49) || (code >= 0x4b && code <= 0x4d) || (code >= 0x4f && code <= 0x53));
+
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
 // The technician's paste shortcut: Command+V on a Mac, else Ctrl+V or
@@ -300,6 +305,11 @@ export function attachInput(canvas: HTMLCanvasElement, target: InputTarget): () 
     }
     // The browser's own shortcuts, where it lets a page keep them.
     event.preventDefault();
+    if (pressed && !event.repeat && followsNumLock(code[0], code[1])) {
+      // A Mac's number pad always types digits.
+      const on = isMac() || event.getModifierState("NumLock");
+      run(() => target.send({ NumLock: { display_id: display, on } }, false));
+    }
     sendKey(display, code, pressed, event.repeat);
     // A Mac doesn't report letting go of other keys while Command is down,
     // so they are let go with it.

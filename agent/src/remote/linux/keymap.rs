@@ -70,6 +70,7 @@ pub(super) fn key_code(scan_code: u16, extended: bool) -> Option<u16> {
 
 /// Left Shift's evdev code.
 pub(super) const KEY_LEFTSHIFT: u16 = 42;
+pub(super) const KEY_NUMLOCK: u16 = 69;
 
 /// The evdev code of the key that types `character` on a US keyboard, and
 /// whether Shift is needed. Typed text uses these keys only where the

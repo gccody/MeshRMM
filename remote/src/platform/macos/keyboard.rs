@@ -404,7 +404,7 @@ pub(super) fn scan_code(code: u16, iso: bool) -> Option<ScanCode> {
         65 => (0x53, false),
         67 => (0x37, false),
         69 => (0x4e, false),
-        71 => (0x45, false),
+        71 => (0x45, true),
         75 => (0x35, true),
         76 => (0x1c, true),
         78 => (0x4a, false),

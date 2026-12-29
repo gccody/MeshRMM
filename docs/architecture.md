@@ -89,7 +89,10 @@ start, long enough for the computer's user to answer an approval prompt.
 After that it has a sliding deadline, `remote.idle_timeout_seconds` (900 by
 default), which a connected viewer renews every 30 seconds. A viewer that
 loses its connection resumes the same session; the session record is in the
-database, so this works across a server restart. When the viewer disconnects
+database, so this works across a server restart. A browser resumes over a
+WebSocket (`GET /v1/remote/sessions/{id}/resume`), which always opens a new
+connection: a request could wait on the browser's old connection to the
+server, dead with the session's. When the viewer disconnects
 on purpose it posts to the session's `/end` endpoint, which is idempotent, so
 the Agent is free at once. TURN credentials work only while the session
 lasts.

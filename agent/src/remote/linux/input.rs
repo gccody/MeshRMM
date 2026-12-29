@@ -12,7 +12,7 @@
 //! devices are created the first time input is injected.
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 
 use anyhow::{Context, bail};
@@ -35,6 +35,8 @@ const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
 const EV_REL: u16 = 0x02;
 const EV_ABS: u16 = 0x03;
+const EV_LED: u16 = 0x11;
+const LED_NUML: u16 = 0x00;
 const SYN_REPORT: u16 = 0;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
@@ -56,6 +58,7 @@ const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
 const UI_SET_KEYBIT: libc::c_ulong = 0x4004_5565;
 const UI_SET_RELBIT: libc::c_ulong = 0x4004_5566;
 const UI_SET_ABSBIT: libc::c_ulong = 0x4004_5567;
+const UI_SET_LEDBIT: libc::c_ulong = 0x4004_5569;
 
 /// `struct uinput_user_dev`, the device description the kernel reads.
 #[repr(C)]
@@ -177,11 +180,13 @@ impl UinputFiles {
     }
 }
 
-/// Opens uinput for writing. Only root may; a session helper cannot.
+/// Opens uinput to write input, and to read the lights the display server
+/// sets. Only root may; a session helper cannot.
 pub(crate) fn open_uinput() -> anyhow::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
 
     std::fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
         .open("/dev/uinput")
@@ -191,6 +196,9 @@ pub(crate) fn open_uinput() -> anyhow::Result<File> {
 struct Devices {
     keyboard: Device,
     pointer: Device,
+    /// The keyboard's Num Lock light, off on a new device. The display server
+    /// keeps it as it does every keyboard's.
+    num_lock: bool,
 }
 
 impl Devices {
@@ -203,6 +211,8 @@ impl Devices {
                 for code in keymap::all_key_codes() {
                     ioctl(file, UI_SET_KEYBIT, code.into())?;
                 }
+                ioctl(file, UI_SET_EVBIT, EV_LED.into())?;
+                ioctl(file, UI_SET_LEDBIT, LED_NUML.into())?;
                 Ok(())
             },
             false,
@@ -226,7 +236,45 @@ impl Devices {
             },
             true,
         )?;
-        Ok(Self { keyboard, pointer })
+        Ok(Self {
+            keyboard,
+            pointer,
+            num_lock: false,
+        })
+    }
+
+    /// Presses or releases a key.
+    fn key(&mut self, code: u16, value: i32) -> anyhow::Result<()> {
+        // The light follows a moment after the key.
+        let toggled = (code == keymap::KEY_NUMLOCK && value == 1).then(|| !self.num_lock());
+        self.keyboard.send(&[(EV_KEY, code, value)])?;
+        if let Some(on) = toggled {
+            self.num_lock = on;
+        }
+        Ok(())
+    }
+
+    /// Whether Num Lock is on, by what the display server last set its light
+    /// to, or by the Num Lock presses since.
+    fn num_lock(&mut self) -> bool {
+        // SAFETY: the event is plain data, for which zero is valid.
+        let mut event: Event = unsafe { std::mem::zeroed() };
+        loop {
+            // SAFETY: the event is `repr(C)` plain data, valid for any bytes.
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(
+                    (&raw mut event).cast::<u8>(),
+                    std::mem::size_of::<Event>(),
+                )
+            };
+            // Fails once no event waits.
+            if (&self.keyboard.file).read_exact(bytes).is_err() {
+                return self.num_lock;
+            }
+            if (event.kind, event.code) == (EV_LED, LED_NUML) {
+                self.num_lock = event.value != 0;
+            }
+        }
     }
 }
 
@@ -254,6 +302,10 @@ pub(crate) trait DisplayServerInput: Send {
     ) -> anyhow::Result<()>;
     /// Turns the wheel by whole notches: up and right are positive.
     fn wheel(&mut self, horizontal: i32, vertical: i32) -> anyhow::Result<()>;
+    /// Whether Num Lock is on, or `None` where the display server doesn't say.
+    fn num_lock(&mut self) -> anyhow::Result<Option<bool>> {
+        Ok(None)
+    }
 }
 
 /// Where the controller sends input.
@@ -322,7 +374,7 @@ impl InputController {
         &self.displays
     }
 
-    fn devices(devices: &mut Option<Devices>) -> anyhow::Result<&Devices> {
+    fn devices(devices: &mut Option<Devices>) -> anyhow::Result<&mut Devices> {
         if devices.is_none() {
             let files = UinputFiles::open()
                 .context("remote input is unavailable: the Agent could not open /dev/uinput")?;
@@ -332,7 +384,7 @@ impl InputController {
             // locker as the session's first input would lose its first keys.
             std::thread::sleep(NEW_DEVICE_SETTLE);
         }
-        Ok(devices.as_ref().expect("the devices were just created"))
+        Ok(devices.as_mut().expect("the devices were just created"))
     }
 
     /// The point of the desktop's logical layout for a point on the active
@@ -447,7 +499,21 @@ impl InputController {
             }
             // Text typed without the session's layout: see `type_plan`.
             RemoteInput::TypeText { text, .. } => self.press_plan(&KeyPlan::us(&text)),
+            RemoteInput::NumLock { on, .. } => self.set_num_lock(on),
         }
+    }
+
+    /// Taps Num Lock unless it is `on` already, or nothing says whether it is.
+    fn set_num_lock(&mut self, on: bool) -> anyhow::Result<()> {
+        let current = match &mut self.sink {
+            Sink::Uinput(devices) => Some(Self::devices(devices)?.num_lock()),
+            Sink::DisplayServer(display_server) => display_server.num_lock()?,
+        };
+        if current.is_none_or(|current| current == on) {
+            return Ok(());
+        }
+        self.send_key(keymap::KEY_NUMLOCK, 1)?;
+        self.send_key(keymap::KEY_NUMLOCK, 0)
     }
 
     fn move_pointer(&mut self, x: u16, y: u16) -> anyhow::Result<()> {
@@ -546,9 +612,7 @@ impl InputController {
     /// Sends a key event without tracking it.
     fn send_key(&mut self, code: u16, value: i32) -> anyhow::Result<()> {
         match &mut self.sink {
-            Sink::Uinput(devices) => Self::devices(devices)?
-                .keyboard
-                .send(&[(EV_KEY, code, value)]),
+            Sink::Uinput(devices) => Self::devices(devices)?.key(code, value),
             Sink::DisplayServer(display_server) => display_server.key(code, value != 0),
         }
     }
@@ -748,6 +812,66 @@ mod tests {
     fn device_structures_have_the_kernel_layout() {
         assert_eq!(std::mem::size_of::<DeviceDescription>(), 1116);
         assert_eq!(std::mem::size_of::<Event>(), 24);
+    }
+
+    /// A display server with Num Lock at `on`, or that doesn't say, keeping
+    /// the keys it is given.
+    struct NumLock {
+        on: Option<bool>,
+        keys: std::sync::Arc<std::sync::Mutex<Vec<(u16, bool)>>>,
+    }
+
+    impl DisplayServerInput for NumLock {
+        fn key(&mut self, code: u16, pressed: bool) -> anyhow::Result<()> {
+            if (code, pressed) == (keymap::KEY_NUMLOCK, true) {
+                self.on = self.on.map(|on| !on);
+            }
+            self.keys.lock().unwrap().push((code, pressed));
+            Ok(())
+        }
+        fn button(&mut self, _: u16, _: bool) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn move_to(
+            &mut self,
+            _: i32,
+            _: i32,
+            _: &Display,
+            _: (i32, i32, u32, u32),
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn wheel(&mut self, _: i32, _: i32) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn num_lock(&mut self) -> anyhow::Result<Option<bool>> {
+            Ok(self.on)
+        }
+    }
+
+    #[test]
+    fn num_lock_is_tapped_only_where_it_differs() {
+        let taps =
+            |device: Option<bool>, viewer: &[bool]| {
+                let keys = std::sync::Arc::default();
+                let mut controller =
+                    InputController::with_sink(Sink::DisplayServer(Box::new(NumLock {
+                        on: device,
+                        keys: std::sync::Arc::clone(&keys),
+                    })));
+                for &on in viewer {
+                    controller.set_num_lock(on).unwrap();
+                }
+                let keys = keys.lock().unwrap();
+                assert!(keys.chunks(2).all(|tap| {
+                    tap == [(keymap::KEY_NUMLOCK, true), (keymap::KEY_NUMLOCK, false)]
+                }));
+                keys.len() / 2
+            };
+        assert_eq!(taps(Some(false), &[true, true]), 1);
+        assert_eq!(taps(Some(true), &[true]), 0);
+        assert_eq!(taps(Some(true), &[false, false, true]), 2);
+        assert_eq!(taps(None, &[true, false]), 0);
     }
 
     /// The key events `strokes` are typed with, and how many pauses they

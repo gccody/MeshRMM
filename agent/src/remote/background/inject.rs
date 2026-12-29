@@ -2,7 +2,9 @@
 //! background desktop is Session 0's input desktop. Windows then does what it
 //! does for a local user: activation, double-clicks, menu loops, scrollbar and
 //! caption tracking, wheel routing, and the cursor position apps read.
-use crate::remote::input::{key_input, mouse_button_input, mouse_input, send, type_text};
+use crate::remote::input::{
+    key_input, mouse_button_input, mouse_input, send, set_num_lock, type_text,
+};
 use meshrmm_protocol::PointerButton;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -66,6 +68,10 @@ impl Injector {
             self.keys.remove(&(scan_code, extended));
         }
         Ok(())
+    }
+
+    pub(super) fn num_lock(&self, on: bool) -> anyhow::Result<()> {
+        set_num_lock(on, inject)
     }
 
     pub(super) fn text(&mut self, text: &str) -> anyhow::Result<()> {

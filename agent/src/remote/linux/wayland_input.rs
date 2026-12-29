@@ -177,6 +177,13 @@ impl DisplayServerInput for WaylandInput {
         })
     }
 
+    fn num_lock(&mut self) -> anyhow::Result<Option<bool>> {
+        Ok(match &self.devices()?.kind {
+            Kind::Virtual { state, .. } => state.num_lock(),
+            Kind::FakeInput(_) => None,
+        })
+    }
+
     fn button(&mut self, code: u16, pressed: bool) -> anyhow::Result<()> {
         let state = if pressed {
             wl_pointer::ButtonState::Pressed
@@ -550,6 +557,7 @@ mod tests {
     fn the_keymaps_state_says_the_modifiers_keys_leave() {
         const KEY_LEFTSHIFT: u32 = 42;
         const KEY_CAPSLOCK: u32 = 58;
+        const KEY_NUMLOCK: u32 = 69;
         const KEY_A: u32 = 30;
         let context = xkb::Context::new().unwrap();
         let keymap = context.keymap_from_names("us", "").unwrap();
@@ -569,6 +577,13 @@ mod tests {
         let locked = state.modifiers();
         assert_eq!(locked.depressed, 0);
         assert_ne!(locked.locked, 0);
+        // So does Num Lock, until it is pressed again.
+        assert_eq!(state.num_lock(), Some(false));
+        for on in [true, false] {
+            state.key(KEY_NUMLOCK + EVDEV_TO_XKB, true);
+            state.key(KEY_NUMLOCK + EVDEV_TO_XKB, false);
+            assert_eq!(state.num_lock(), Some(on));
+        }
     }
 
     #[test]

@@ -100,6 +100,16 @@ pub enum RemoteInput {
     /// `StopTyping`, a new text or a key the technician presses stops it. At
     /// most [`MAX_TYPED_TEXT_CHARS`] characters.
     TypeText { display_id: DisplayId, text: String },
+    /// The technician's Num Lock, sent ahead of each press of a key it changes
+    /// ([`follows_num_lock`]): the device turns its own the same way, so the
+    /// key types a digit there exactly when it does here.
+    NumLock { display_id: DisplayId, on: bool },
+}
+
+/// Whether Num Lock decides what a key does: the number pad's digits and its
+/// decimal point, by set-1 scan code.
+pub fn follows_num_lock(scan_code: u16, extended: bool) -> bool {
+    !extended && matches!(scan_code, 0x47..=0x49 | 0x4b..=0x4d | 0x4f..=0x53)
 }
 
 impl RemoteInput {
@@ -111,7 +121,8 @@ impl RemoteInput {
             | Self::Wheel { display_id, .. }
             | Self::WheelAt { display_id, .. }
             | Self::Key { display_id, .. }
-            | Self::TypeText { display_id, .. } => *display_id = id,
+            | Self::TypeText { display_id, .. }
+            | Self::NumLock { display_id, .. } => *display_id = id,
         }
     }
 
@@ -123,7 +134,8 @@ impl RemoteInput {
             | Self::Wheel { display_id, .. }
             | Self::WheelAt { display_id, .. }
             | Self::Key { display_id, .. }
-            | Self::TypeText { display_id, .. } => *display_id,
+            | Self::TypeText { display_id, .. }
+            | Self::NumLock { display_id, .. } => *display_id,
         }
     }
 }

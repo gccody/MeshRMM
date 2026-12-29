@@ -255,6 +255,18 @@ struct ErrorBody<'a> {
     code: Option<&'a str>,
 }
 
+impl ApiError {
+    /// The error for a socket that has to tell of it in a message: the
+    /// response's body, and its status.
+    pub fn to_message(&self) -> serde_json::Value {
+        serde_json::json!({
+            "status": self.status.as_u16(),
+            "error": self.message,
+            "code": self.code,
+        })
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut response = (

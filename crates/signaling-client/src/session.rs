@@ -64,6 +64,12 @@ impl SessionSignaling {
         .await
     }
 
+    /// Connects without TLS to a test's own server.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn plaintext(address: std::net::SocketAddr) -> anyhow::Result<Self> {
+        Self::open(Arc::new(move || Box::pin(crate::plain_websocket(address)))).await
+    }
+
     async fn open(connect: Connect) -> anyhow::Result<Self> {
         let socket = connect().await?;
         Ok(Self {

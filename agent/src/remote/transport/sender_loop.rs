@@ -13,7 +13,6 @@ use webrtc::peer_connection::{
 };
 
 use super::control_channel::send_control_message;
-use super::peer::log_network_stats;
 use super::{ControlCommand, DISCONNECTED_GRACE_PERIOD};
 use crate::remote::sender_failure::transport_failure;
 use crate::remote::sender_progress::SenderProgress;
@@ -49,8 +48,7 @@ pub(super) struct SenderLoop<'a> {
 
 impl SenderLoop<'_> {
     pub(super) async fn run(&mut self, events: &mut SenderEvents) -> anyhow::Result<()> {
-        let mut stats_interval = tokio::time::interval(std::time::Duration::from_secs(2));
-        stats_interval.tick().await;
+        let mut health_check = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             tokio::select! {
             Some(outgoing) = events.outgoing.recv() => {
@@ -70,14 +68,13 @@ impl SenderLoop<'_> {
             }
             Some(state) = events.state.recv() => self.handle_state(state)?,
             Some(error) = events.video_failure.recv() => break Err(error),
-            _ = stats_interval.tick() => {
+            _ = health_check.tick() => {
                 if self.disconnected_since.is_some_and(|since| since.elapsed() >= DISCONNECTED_GRACE_PERIOD) {
                     break Err(transport_failure(format!(
                         "WebRTC remained disconnected for {} seconds",
                         DISCONNECTED_GRACE_PERIOD.as_secs()
                     )));
                 }
-                log_network_stats(self.peer).await;
             },
             }
         }

@@ -2,7 +2,7 @@
 //! native windows track them so a lost focus, blocked input or a file drop
 //! can release everything instead of leaving a key or button stuck down.
 
-use meshrmm_protocol::{DisplayId, PointerButton, RemoteInput};
+use meshrmm_protocol::{DisplayId, PointerButton, RemoteInput, follows_num_lock};
 
 #[derive(Default)]
 pub struct HeldInput {
@@ -147,6 +147,22 @@ impl HeldInput {
             });
         keys.chain(buttons).collect()
     }
+}
+
+/// The technician's Num Lock, for the device to match before a press of a
+/// number-pad key that it changes. `on` says whether it is on here.
+pub fn num_lock_event(
+    display_id: DisplayId,
+    scan_code: u16,
+    extended: bool,
+    pressed: bool,
+    repeat: bool,
+    on: impl FnOnce() -> bool,
+) -> Option<RemoteInput> {
+    (pressed && !repeat && follows_num_lock(scan_code, extended)).then(|| RemoteInput::NumLock {
+        display_id,
+        on: on(),
+    })
 }
 
 /// Whether a WM_WTSSESSION_CHANGE event takes the keyboard from the viewer:
@@ -415,6 +431,24 @@ mod tests {
                 key_up(CTRL, false),
             ]
         );
+    }
+
+    #[test]
+    fn a_number_pad_press_says_whether_num_lock_is_on() {
+        let event = |scan_code, extended, pressed, repeat| {
+            num_lock_event(DISPLAY, scan_code, extended, pressed, repeat, || true)
+        };
+        let on = RemoteInput::NumLock {
+            display_id: DISPLAY,
+            on: true,
+        };
+        assert_eq!(event(0x47, false, true, false), Some(on));
+        assert_eq!(event(0x47, false, true, true), None);
+        assert_eq!(event(0x47, false, false, false), None);
+        // Home itself, minus and plus, and Num Lock.
+        for (scan_code, extended) in [(0x47, true), (0x4a, false), (0x4e, false), (0x45, true)] {
+            assert_eq!(event(scan_code, extended, true, false), None);
+        }
     }
 
     #[test]

@@ -5,8 +5,10 @@
 import type { CursorShape, DesktopApproval, DesktopSession, Display, QualityPreset } from "./protocol.ts";
 import { ALL_DISPLAYS_ID } from "./protocol.ts";
 
-export const signalSocketUrl = (location: Pick<Location, "protocol" | "host">, sessionId: string) =>
-  `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/v1/remote/sessions/${encodeURIComponent(sessionId)}/signal?role=client`;
+const socketUrl = (location: Pick<Location, "protocol" | "host">, sessionId: string, action: string) =>
+  `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/v1/remote/sessions/${encodeURIComponent(sessionId)}/${action}`;
+export const signalSocketUrl = (location: Pick<Location, "protocol" | "host">, sessionId: string) => socketUrl(location, sessionId, "signal?role=client");
+export const resumeSocketUrl = (location: Pick<Location, "protocol" | "host">, sessionId: string) => socketUrl(location, sessionId, "resume");
 
 // A browser can't set a WebSocket's Authorization header, so the session
 // token goes as a second subprotocol, which the server never echoes.
@@ -297,10 +299,9 @@ export function reconnectReason(failure: Failure): ReconnectReason {
   }
 }
 
-// What a resume that failed, with the server's `status` or none at all,
-// says about why: the server answers 409 for a device that is offline.
-export function resumeFailureReason(status: number | null): ReconnectReason | null {
-  if (status === null) return "server_lost";
+// What a resume the server refused with `status` says about why: it answers
+// 409 for a device that is offline.
+export function resumeFailureReason(status: number): ReconnectReason | null {
   return status === 409 || status >= 500 ? "device_unavailable" : null;
 }
 

@@ -795,6 +795,7 @@ impl Workspace {
                 pressed,
                 ..
             } => self.input.key(scan_code, extended, pressed),
+            RemoteInput::NumLock { on, .. } => self.input.num_lock(on),
         }
     }
 }

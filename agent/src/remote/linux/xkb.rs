@@ -54,6 +54,7 @@ struct Api {
     state_key_get_one_sym: unsafe extern "C" fn(*mut c_void, u32) -> u32,
     state_serialize_mods: unsafe extern "C" fn(*mut c_void, c_int) -> u32,
     state_serialize_layout: unsafe extern "C" fn(*mut c_void, c_int) -> u32,
+    state_led_name_is_active: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
     keysym_to_utf32: unsafe extern "C" fn(u32) -> u32,
     utf32_to_keysym: unsafe extern "C" fn(u32) -> u32,
     compose_table_new_from_locale:
@@ -116,6 +117,7 @@ fn load() -> anyhow::Result<Api> {
         state_key_get_one_sym: symbol!("xkb_state_key_get_one_sym"),
         state_serialize_mods: symbol!("xkb_state_serialize_mods"),
         state_serialize_layout: symbol!("xkb_state_serialize_layout"),
+        state_led_name_is_active: symbol!("xkb_state_led_name_is_active"),
         keysym_to_utf32: symbol!("xkb_keysym_to_utf32"),
         utf32_to_keysym: symbol!("xkb_utf32_to_keysym"),
         compose_table_new_from_locale: symbol!("xkb_compose_table_new_from_locale"),
@@ -373,6 +375,16 @@ impl TrackedState {
                 locked: (self.api.state_serialize_mods)(self.raw, MODS_LOCKED),
                 group: (self.api.state_serialize_layout)(self.raw, LAYOUT_EFFECTIVE),
             }
+        }
+    }
+
+    /// Whether Num Lock is on, or `None` for a keymap without its light.
+    pub(super) fn num_lock(&self) -> Option<bool> {
+        // SAFETY: the state is valid, and the name ends with a NUL.
+        match unsafe { (self.api.state_led_name_is_active)(self.raw, c"Num Lock".as_ptr()) } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
         }
     }
 }
