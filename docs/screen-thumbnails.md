@@ -125,8 +125,7 @@ compared with the image the server has.
 
 A Mac whose displays are off, as a few seconds after its screen locks, has
 nothing to capture, so its thumbnail keeps the last image until a display is
-on again. On macOS 27 the login window's helper doesn't run, so the login
-window has no thumbnail ([macOS Agent](macos-agent.md#what-doesnt-work-yet)).
+on again.
 
 ## Setup
 

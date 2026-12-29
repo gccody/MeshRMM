@@ -295,8 +295,8 @@ with an error that says so.
   removes a virtual display once nothing holds it.
 - This has been built and linted, but not run on a Mac without a display:
   the Mac it was tested on is a laptop, which has its built-in display
-  whenever it's awake. On macOS 27 the login window's helper doesn't run at
-  all ([macOS Agent](macos-agent.md#what-doesnt-work-yet)).
+  whenever it's open. With its lid closed, macOS 27.2.1 added a display of
+  its own, which the Agent captured instead.
 
 ### Linux
 

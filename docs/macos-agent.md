@@ -37,6 +37,11 @@ there.
 - **The lock screen.** A session shows it, and follows the user to their
   desktop when they unlock. macOS turns the display off a few seconds after
   the screen locks; a session turns it back on.
+- **The login window.** A session shows it, takes the technician's keyboard
+  and pointer, and follows whoever signs in to their desktop, and back to the
+  login window when they sign out. The Mac's thumbnail shows it too. There is
+  no clipboard there. With FileVault on, a Mac that starts up waits for a
+  password before macOS runs, and nothing can show that screen.
 - **Restart.** The viewer offers only **Restart…**: Apple silicon Macs enter
   Safe Mode only from the power button at startup. Macs have no Ctrl+Alt+Del,
   so the viewer leaves that button out.
@@ -57,19 +62,13 @@ a display gets a virtual one for the session
 ([video](video.md#computers-without-a-monitor)); that hasn't run on a Mac
 yet, as a laptop with its lid open always has a display.
 [Credential passthrough](credential-passthrough.md#macos) fills
-authorization dialogs, and is meant to fill the login window and the lock
+authorization dialogs and the login window, and is meant to fill the lock
 screen too.
 
 ## What doesn't work yet
 
 Seen on macOS 27.2 with an ad-hoc signed Agent:
 
-- **The login window.** WindowServer refuses the session helper the Agent
-  starts there ("This program is not permitted to connect to or launch
-  Window Server before login"), and launchd restarts it every few seconds.
-  Until someone signs in, the Mac has no thumbnail, sessions can't show the
-  login window, and credential passthrough can't fill it. Whether an Agent
-  signed with a Developer ID fares better hasn't been tried.
 - **A server on the Mac's local network, between a sign-out and the next
   sign-in.** macOS's Local Network privacy dropped the coordinator's
   connections to the server's local address while nobody was signed in, so
@@ -129,8 +128,7 @@ or controlled.
 - A launchd daemon runs the **root coordinator**, which keeps the signaling
   connection and the WebRTC session.
 - Capture and input need a graphical session, so a launchd agent runs a
-  **session helper** in each one, the login window's included (though not on
-  macOS 27; see [what doesn't work yet](#what-doesnt-work-yet)). Helpers
+  **session helper** in each one, the login window's included. Helpers
   connect to the coordinator's socket at `/var/run/com.meshrmm.agent.sock`.
   Any user can reach it, so the coordinator asks the kernel for each peer's
   code directory hash and admits only processes that run its own code. The
@@ -141,8 +139,16 @@ or controlled.
   may have four helpers connected at once. A user's helper logs to
   `~/Library/Logs/MeshRMM/agent-session-helper.log`.
 
+At the login window macOS refuses the Agent unless its program carries a
+section named `__CGPreLoginApp,__cgpreloginapp`. It does
+(`agent/src/macos/app.rs`), and a test checks that the linker kept it. [The
+macOS login window](macos-login-window.md) explains it, for other projects
+too.
+
 A session follows the console: when another user takes it, capture moves to
-that user's helper.
+that user's helper. launchd holds that helper back while a user's first
+sign-in shows the Setup Assistant, so the coordinator asks launchd to start
+it once a session has waited two seconds for it.
 
 ## Privacy permissions
 
@@ -173,6 +179,11 @@ switched on in System Settings. If the user chooses **Later** rather than
 control until it restarts, as it does at the next sign-in. A technician who
 connects before the screen permission is given is told that someone at the
 Mac has to allow it.
+
+The same permissions cover the login window. The first time a session shows
+it, macOS puts a prompt over it that says MeshRMM Agent "is requesting to
+bypass the system private window picker". The session works meanwhile, and the
+technician can click **Allow** in it.
 
 macOS ties those permissions to the app's code signature. An Agent signed
 with a Developer ID keeps them across updates. An ad-hoc signed Agent does
