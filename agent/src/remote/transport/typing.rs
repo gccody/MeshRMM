@@ -20,6 +20,7 @@ use meshrmm_protocol::{DisplayId, RemoteInput};
 use tokio::sync::mpsc;
 
 use super::ControlCommand;
+use super::held_keys::HeldKeys;
 use crate::remote::platform::ScreenInput;
 
 /// The most characters in a piece. Linux types a US keyboard's character in
@@ -33,6 +34,8 @@ pub(crate) const TYPING_PIECE_CHARS: usize = 64;
 #[derive(Debug)]
 pub(super) enum InputCommand {
     Input(RemoteInput),
+    /// Keys are still down on the viewer's side.
+    KeysHeld,
     /// Stop typing: the technician asked, or the viewer chose another display.
     StopTyping,
 }
@@ -72,6 +75,9 @@ pub(super) struct InputWorker {
     typing: Option<Typing>,
     /// When the input will have typed the last piece it was given.
     piece_typed_at: Instant,
+    /// The keys the viewer holds, where the desktop repeats them for as long
+    /// as they are down. Windows and macOS don't repeat injected keys.
+    held_keys: Option<HeldKeys>,
 }
 
 impl InputWorker {
@@ -84,6 +90,7 @@ impl InputWorker {
             errors,
             typing: None,
             piece_typed_at: Instant::now(),
+            held_keys: cfg!(target_os = "linux").then(|| HeldKeys::new(Instant::now())),
         }
     }
 
@@ -97,8 +104,26 @@ impl InputWorker {
         self.piece_typed_at
     }
 
+    /// Lets go of the viewer's keys when it falls silent, and presses them
+    /// again when it is back. Call this when no command is waiting.
+    pub(super) fn check_held_keys(&mut self) {
+        let due = self
+            .held_keys
+            .as_mut()
+            .map(|held| held.due(Instant::now()))
+            .unwrap_or_default();
+        for input in due {
+            tracing::debug!(?input, "a held key follows the viewer's connection");
+            self.apply(input);
+        }
+    }
+
     pub(super) fn command(&mut self, command: InputCommand) {
+        if let Some(held) = &mut self.held_keys {
+            held.heard(Instant::now());
+        }
         match command {
+            InputCommand::KeysHeld => {}
             InputCommand::StopTyping => self.typing = None,
             InputCommand::Input(RemoteInput::TypeText { display_id, text }) => {
                 // A new text replaces the one being typed.
@@ -119,7 +144,13 @@ impl InputWorker {
                 if matches!(input, RemoteInput::Key { pressed: true, .. }) {
                     self.typing = None;
                 }
-                self.apply(input);
+                if self
+                    .held_keys
+                    .as_mut()
+                    .is_none_or(|held| held.input(&input))
+                {
+                    self.apply(input);
+                }
             }
         }
     }
@@ -288,6 +319,33 @@ mod tests {
         let input = Arc::new(RecordedInput::default());
         let (errors, received) = mpsc::unbounded_channel();
         (InputWorker::new(input.clone(), errors), input, received)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_key_whose_release_is_late_is_let_go() {
+        let input = Arc::new(RecordedInput::default());
+        let (errors, _errors) = mpsc::unbounded_channel();
+        let mut worker = InputWorker::new(input.clone(), errors);
+        worker.command(key(true));
+        worker.check_held_keys();
+        assert_eq!(input.applied().len(), 1);
+        // Heard meanwhile, so the key stays down.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        worker.command(InputCommand::KeysHeld);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        worker.check_held_keys();
+        assert_eq!(input.applied().len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        worker.check_held_keys();
+        worker.command(key(false));
+        assert!(matches!(
+            input.applied()[..],
+            [
+                RemoteInput::Key { pressed: true, .. },
+                RemoteInput::Key { pressed: false, .. }
+            ]
+        ));
     }
 
     fn typed(applied: &[RemoteInput]) -> Vec<&str> {

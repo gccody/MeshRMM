@@ -463,6 +463,7 @@ pub(super) fn spawn_input_worker(
                     worker.command(command);
                 }
                 _ = tick.tick() => {
+                    worker.check_held_keys();
                     if status_channel.ready_state() == RTCDataChannelState::Open {
                         status.report(input.as_ref(), worker.typing(), &updates, &errors);
                     }

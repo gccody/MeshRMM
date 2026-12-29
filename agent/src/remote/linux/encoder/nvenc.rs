@@ -1123,8 +1123,17 @@ fn copy_plane(target: &mut [u8], pitch: usize, source: &[u8], width: usize) {
     }
 }
 
+/// How much finer the color is quantized than H.264 and HEVC would pair with
+/// the brightness.
+const CHROMA_QP_OFFSET: i8 = -6;
+
 /// Constant bitrate with a single-frame buffer, as the Windows encoder
 /// asks of Media Foundation, with its 16 KiB floor.
+///
+/// A keyframe has to fit that buffer, so it is coarse, and what it rounds
+/// away most visibly is the faint color of dark, flat areas: a dark gray
+/// desktop turns pink, until the frames after it repair it from the top down.
+/// Adaptive quantization and the chroma offset spend the bits there instead.
 fn set_rate(rate: &mut sys::NV_ENC_RC_PARAMS, frames_per_second: u32, bits_per_second: u32) {
     let bits_per_second = bits_per_second.max(1);
     let frame_bits = (bits_per_second.div_ceil(frames_per_second.max(1))).max(16 * 1024 * 8);
@@ -1134,6 +1143,9 @@ fn set_rate(rate: &mut sys::NV_ENC_RC_PARAMS, frames_per_second: u32, bits_per_s
     rate.max_bit_rate = bits_per_second;
     rate.vbv_buffer_size = frame_bits;
     rate.vbv_initial_delay = frame_bits;
+    rate.flags |= sys::RC_ENABLE_AQ;
+    rate.cb_qp_index_offset = CHROMA_QP_OFFSET;
+    rate.cr_qp_index_offset = CHROMA_QP_OFFSET;
 }
 
 /// The preset's configuration, changed for remote desktop streaming.
@@ -1223,6 +1235,88 @@ mod tests {
             .initialize(width.max(2), height.max(2), 30, 100_000)
             .unwrap();
         Some(session)
+    }
+
+    /// A dark desktop: rows of text on a gray with a little purple in it, as
+    /// RGBX.
+    fn dark_desktop(width: usize, height: usize) -> Vec<u8> {
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                // Strokes two pixels wide, of a different letter each time.
+                let letter = (x / 12 * 31 + y / 24 * 17) % 251;
+                let stroke = letter * (1 + y % 24 / 2 * 5 + x % 12 / 2 * 3) % 7 < 3;
+                let text = y % 24 < 14 && x % 12 < 10 && x % 640 < 150 && stroke;
+                pixels.extend(if text {
+                    [210, 208, 216, 255]
+                } else {
+                    [24, 22, 30, 255]
+                });
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn a_starved_keyframe_keeps_the_color_of_a_dark_desktop() {
+        use super::super::{BandPool, PictureFit, PixelLayout, RawFrame};
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        const WIDTH: usize = 2560;
+        const HEIGHT: usize = 1440;
+        let desktop = dark_desktop(WIDTH, HEIGHT);
+        let mut picture = Picture::default();
+        picture.convert(
+            &RawFrame {
+                data: &desktop,
+                width: WIDTH as u32,
+                height: HEIGHT as u32,
+                stride: WIDTH * 4,
+                layout: PixelLayout::Rgbx,
+                timestamp_us: 1,
+            },
+            ChromaMode::Yuv420,
+            PictureFit::from((WIDTH as u32, HEIGHT as u32)),
+            &BandPool::new(4),
+        );
+        for (codec, format) in [(Codec::H264, "h264"), (Codec::H265, "hevc")] {
+            let mut session = match Session::open(codec, ChromaMode::Yuv420) {
+                Ok(session) => session,
+                Err(error) => {
+                    eprintln!("skipped: {error:#}");
+                    return;
+                }
+            };
+            session
+                .initialize(WIDTH as u32, HEIGHT as u32, 60, 22_000_000)
+                .unwrap();
+            let mut keyframe = Vec::new();
+            session.encode(&picture, true, &mut keyframe).unwrap();
+            let decoder = Command::new("ffmpeg")
+                .args(["-v", "error", "-f", format, "-i", "-"])
+                .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn();
+            let Ok(mut decoder) = decoder else {
+                eprintln!("skipped: no ffmpeg");
+                return;
+            };
+            decoder.stdin.take().unwrap().write_all(&keyframe).unwrap();
+            let decoded = decoder.wait_with_output().unwrap().stdout;
+            assert_eq!(decoded.len(), WIDTH * HEIGHT * 3 / 2);
+            // The lower half is all text on the dark gray.
+            let (u, v) = decoded[WIDTH * HEIGHT..].split_at(WIDTH * HEIGHT / 4);
+            let half = u.len() / 2;
+            let off = std::iter::zip(&u[half..], &picture.u[half..])
+                .chain(std::iter::zip(&v[half..], &picture.v[half..]))
+                .filter(|(decoded, drawn)| decoded.abs_diff(**drawn) >= 2)
+                .count();
+            let percent = off * 100 / (half * 2);
+            eprintln!("{codec:?}: {} bytes, {percent}% tinted", keyframe.len());
+            assert!(percent < 15, "{codec:?} tinted {percent}% of the desktop");
+        }
     }
 
     #[test]

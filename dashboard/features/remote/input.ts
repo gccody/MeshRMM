@@ -80,6 +80,34 @@ export class WheelNormalizer {
   }
 }
 
+// Shift, Ctrl, Alt, the Windows keys and Caps Lock, by scan code.
+export const isModifier = (code: number, extended: boolean) =>
+  code === 0x2a || code === 0x36 || code === 0x1d || code === 0x38 || code === 0x3a || (extended && (code === 0x5b || code === 0x5c));
+
+const NUM_LOCK = 0x45;
+const SCROLL_LOCK = 0x46;
+
+// The keys sent down to the device and not yet up, other than modifiers and
+// lock keys, which type nothing by themselves. While there are any the
+// viewer keeps saying so (`KeysHeld`): a Linux device lets them go when it
+// stops hearing it, before its desktop repeats them.
+export class KeysDown {
+  #keys = new Set<number>();
+
+  note(input: RemoteInput) {
+    if (!("Key" in input)) return;
+    const { scan_code: code, extended, pressed } = input.Key;
+    if (isModifier(code, extended) || code === NUM_LOCK || code === SCROLL_LOCK) return;
+    const key = extended ? code | 0x1_0000 : code;
+    if (pressed) this.#keys.add(key);
+    else this.#keys.delete(key);
+  }
+
+  get any() {
+    return this.#keys.size > 0;
+  }
+}
+
 // The keys and buttons held down on the device.
 export class HeldInput {
   #keys: (readonly [number, boolean])[] = [];

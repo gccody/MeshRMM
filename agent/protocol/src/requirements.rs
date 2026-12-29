@@ -20,6 +20,7 @@ impl SessionMessage {
                 &[Needs::Control, Needs::ClipboardToDevice]
             }
             Self::Input(_)
+            | Self::KeysHeld
             | Self::StopTyping
             | Self::SendSecureAttention
             | Self::SetAgentInputBlocked { .. }

@@ -1376,6 +1376,82 @@ pub(super) mod tests {
         eprintln!("{tested} conversions of framebuffers read as root matched the CPU's");
     }
 
+    /// Run in a GNOME or KDE session on a computer with an NVIDIA GPU, with
+    /// something moving on the screen and, to give the GPU a backlog,
+    /// something heavy drawing: reads each captured frame as it arrives and
+    /// again a little later. A frame that changed in between was handed over
+    /// before the compositor had drawn it.
+    ///
+    /// `MESHRMM_STREAM_SECONDS` says how long to capture, and
+    /// `MESHRMM_FRAMES_DIRECTORY` where to write the first frames that
+    /// changed, as RGBX.
+    #[test]
+    #[ignore = "captures the session's screen"]
+    fn captured_frames_are_finished_when_they_arrive() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use crate::remote::linux::capture::{self, CaptureSettings};
+        use crate::remote::linux::dmabuf::GpuFrames;
+
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+        let gpu = gpu().expect("an NVIDIA GPU");
+        let formats = gpu.formats().into();
+        let gpu = Mutex::new(gpu);
+        let directory = std::env::var_os("MESHRMM_FRAMES_DIRECTORY").map(std::path::PathBuf::from);
+        let (frames, changed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counted, differed) = (Arc::clone(&frames), Arc::clone(&changed));
+        let mut backend = capture::detect().unwrap();
+        let outputs = backend.outputs().unwrap();
+        let output = crate::remote::linux::display::choose(&outputs, None).unwrap();
+        let mut stream = backend
+            .start(
+                &output,
+                CaptureSettings {
+                    frames_per_second: 60,
+                    capture_cursor: false,
+                    gpu: Some(GpuFrames {
+                        formats,
+                        sink: Arc::new(move |frame: &DmaBufFrame<'_>| {
+                            let mut gpu = gpu.lock().unwrap();
+                            let early = gpu.read(frame).unwrap().to_vec();
+                            std::thread::sleep(Duration::from_millis(12));
+                            let late = gpu.read(frame).unwrap();
+                            counted.fetch_add(1, Ordering::SeqCst);
+                            if early != late {
+                                let index = differed.fetch_add(1, Ordering::SeqCst);
+                                if let Some(directory) = directory.as_ref().filter(|_| index < 40) {
+                                    let size = format!("{}x{}", frame.width, frame.height);
+                                    for (name, pixels) in [("early", &early[..]), ("late", late)] {
+                                        let file = format!("{index:02}-{name}-{size}.rgbx");
+                                        std::fs::write(directory.join(file), pixels).unwrap();
+                                    }
+                                }
+                            }
+                            true
+                        }),
+                    }),
+                },
+                Arc::new(|_: &RawFrame<'_>| panic!("a frame came through memory")),
+            )
+            .unwrap();
+        let seconds = std::env::var("MESHRMM_STREAM_SECONDS")
+            .ok()
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or(5);
+        std::thread::sleep(Duration::from_secs(seconds));
+        assert!(stream.poll_ended().is_none());
+        let (frames, changed) = (
+            frames.load(Ordering::SeqCst),
+            changed.load(Ordering::SeqCst),
+        );
+        drop(stream);
+        eprintln!("{changed} of {frames} frames changed after they arrived");
+        assert!(frames > 0, "no frame came in GPU memory");
+        assert_eq!(changed, 0, "frames were read before they were drawn");
+    }
+
     fn is_root() -> bool {
         // SAFETY: geteuid has no preconditions.
         unsafe { libc::geteuid() == 0 }

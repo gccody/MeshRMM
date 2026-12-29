@@ -37,6 +37,7 @@ pub(crate) mod session_close;
 pub(crate) mod sessions;
 pub(crate) mod snapshot;
 pub(crate) mod support_window;
+mod syncobj;
 pub(crate) mod tray;
 pub(crate) mod ui;
 mod wallpaper;

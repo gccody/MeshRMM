@@ -54,6 +54,8 @@ pub(super) const NV_ENC_BUFFER_FORMAT_IYUV: u32 = 0x100;
 pub(super) const NV_ENC_BUFFER_FORMAT_YUV444: u32 = 0x1000;
 
 pub(super) const NV_ENC_PARAMS_RC_CBR: u32 = 0x2;
+/// `NV_ENC_RC_PARAMS::enableAQ`; an `aqStrength` of 0 lets the driver choose.
+pub(super) const RC_ENABLE_AQ: u32 = 1 << 3;
 pub(super) const NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY: u32 = 3;
 pub(super) const NV_ENC_PARAMS_FRAME_FIELD_MODE_FRAME: u32 = 1;
 pub(super) const NV_ENC_PIC_STRUCT_FRAME: u32 = 1;
@@ -216,10 +218,14 @@ pub(super) struct NV_ENC_RC_PARAMS {
     pub max_bit_rate: u32,
     pub vbv_buffer_size: u32,
     pub vbv_initial_delay: u32,
-    /// `enableMinQP` and the other single-bit flags.
+    /// `enableMinQP` and the other single-bit flags, and `aqStrength`.
     pub flags: u32,
-    /// From `minQP` on.
-    pub rest: [u32; 22],
+    /// From `minQP` to `alphaLayerBitrateRatio`.
+    pub rest: [u32; 17],
+    pub cb_qp_index_offset: i8,
+    pub cr_qp_index_offset: i8,
+    pub reserved2: u16,
+    pub reserved: [u32; 4],
 }
 
 #[repr(C)]
@@ -626,6 +632,7 @@ const _: () = {
     assert!(offset_of!(NV_ENC_RC_PARAMS, average_bit_rate) == 20);
     assert!(offset_of!(NV_ENC_RC_PARAMS, vbv_initial_delay) == 32);
     assert!(offset_of!(NV_ENC_RC_PARAMS, rest) == 40);
+    assert!(offset_of!(NV_ENC_RC_PARAMS, cb_qp_index_offset) == 108);
     assert!(size_of::<NV_ENC_CONFIG_VUI_PARAMETERS>() == 112);
     assert!(size_of::<NV_ENC_CONFIG_H264>() == 1792);
     assert!(offset_of!(NV_ENC_CONFIG_H264, level) == 4);

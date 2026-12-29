@@ -13,11 +13,16 @@
 //! encodes. One that sends more anyway is paced before its frames are
 //! converted: an early frame's buffer is held, newest first, and converted
 //! when its time comes, so the last frame of a burst is still shown.
+//!
+//! A DMA-BUF can arrive before the GPU has drawn it. Where the driver does
+//! not make readers wait, the compositor is asked to say when it is done,
+//! through a DRM timeline beside each buffer (explicit sync), and is told
+//! through it when the buffer has been read.
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::os::fd::BorrowedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use meshrmm_protocol::CursorShape;
@@ -31,6 +36,7 @@ use crate::remote::linux::dmabuf::{
     DmaBufFormat, DmaBufFrame, DmaBufPlane, GpuFrames,
 };
 use crate::remote::linux::encoder::{MAX_FRAMES_PER_SECOND, PixelLayout, RawFrame};
+use crate::remote::linux::syncobj::TimelineDevice;
 
 // SPA types, from spa/utils/type.h.
 const SPA_TYPE_ID: u32 = 3;
@@ -103,15 +109,20 @@ fn drm_format_of(spa_format: u32) -> Option<u32> {
 }
 // spa/param/buffers.h
 const SPA_PARAM_BUFFERS_BUFFERS: u32 = 1;
+const SPA_PARAM_BUFFERS_BLOCKS: u32 = 2;
 const SPA_PARAM_BUFFERS_DATA_TYPE: u32 = 6;
+const SPA_PARAM_BUFFERS_META_TYPE: u32 = 7;
 const SPA_PARAM_META_TYPE: u32 = 1;
 const SPA_PARAM_META_SIZE: u32 = 2;
 // spa/buffer/meta.h
 const SPA_META_CURSOR: u32 = 5;
+const SPA_META_SYNC_TIMELINE: u32 = 9;
+const SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE: u32 = 1 << 0;
 // spa/buffer/buffer.h
 const SPA_DATA_MEM_PTR: u32 = 1;
 const SPA_DATA_MEM_FD: u32 = 2;
 const SPA_DATA_DMABUF: u32 = 3;
+const SPA_DATA_SYNCOBJ: u32 = 5;
 const SPA_CHUNK_FLAG_CORRUPTED: i32 = 1;
 // pipewire/stream.h
 const PW_DIRECTION_INPUT: c_int = 0;
@@ -187,6 +198,17 @@ struct SpaMetaBitmap {
     size: [u32; 2],
     stride: i32,
     offset: u32,
+}
+
+/// `struct spa_meta_sync_timeline`.
+#[repr(C)]
+struct SpaMetaSyncTimeline {
+    flags: u32,
+    padding: u32,
+    /// Reached when the frame is drawn.
+    acquire_point: u64,
+    /// To be reached when the frame is no longer read.
+    release_point: u64,
 }
 
 #[repr(C)]
@@ -532,6 +554,43 @@ fn buffers(dmabuf: bool, count: Option<u32>) -> Vec<u8> {
     pod.0
 }
 
+/// DMA-BUFs of one plane, each with the two timelines of explicit sync: the
+/// one that says when the frame is drawn, then the one to say on when it has
+/// been read. Compositors without it take the plain [`buffers`] instead.
+fn synced_buffers() -> Vec<u8> {
+    let mut pod = PodWriter::default();
+    pod.object(SPA_TYPE_OBJECT_PARAM_BUFFERS, SPA_PARAM_BUFFERS, |pod| {
+        pod.property(SPA_PARAM_BUFFERS_BLOCKS);
+        pod.int(3);
+        pod.property(SPA_PARAM_BUFFERS_DATA_TYPE);
+        pod.choice(
+            SPA_CHOICE_FLAGS,
+            SPA_TYPE_INT,
+            4,
+            &[&[1 << SPA_DATA_DMABUF]],
+        );
+        pod.property_with(SPA_PARAM_BUFFERS_META_TYPE, SPA_POD_PROP_FLAG_MANDATORY);
+        pod.int(1 << SPA_META_SYNC_TIMELINE);
+    });
+    pod.0
+}
+
+/// The metadata with the points of explicit sync's timelines.
+fn sync_timeline_meta() -> Vec<u8> {
+    let mut pod = PodWriter::default();
+    pod.object(SPA_TYPE_OBJECT_PARAM_META, SPA_PARAM_META, |pod| {
+        pod.property(SPA_PARAM_META_TYPE);
+        pod.id(SPA_META_SYNC_TIMELINE);
+        pod.property(SPA_PARAM_META_SIZE);
+        pod.int(std::mem::size_of::<SpaMetaSyncTimeline>() as u32);
+    });
+    pod.0
+}
+
+/// How long to wait for the compositor to draw a frame it handed over.
+/// Longer means the GPU hangs, and the frame is taken as it is.
+const DRAWING_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// How many buffers a stream read only for its cursor asks for: each is as
 /// large as a frame, and goes back as soon as its cursor is read.
 const CURSOR_BUFFERS: u32 = 3;
@@ -716,6 +775,10 @@ struct Callbacks {
     /// Set once a DMA-BUF could not be imported: only shared memory is
     /// offered from then on.
     dmabuf_failed: AtomicBool,
+    /// Waits for frames to be drawn, when explicit sync can be used.
+    timelines: Option<TimelineDevice>,
+    /// Set once waiting for a frame failed, to log it once.
+    sync_failed: AtomicBool,
 }
 
 /// Frames paced to the stream's rate.
@@ -764,6 +827,65 @@ impl Callbacks {
         };
     }
 
+    /// Returns a buffer to the stream, telling a compositor that asked when
+    /// it is no longer read.
+    ///
+    /// # Safety
+    ///
+    /// Called on the PipeWire thread, or holding the loop's lock, with a
+    /// buffer dequeued from the stream.
+    unsafe fn requeue(&self, buffer: *mut PwBuffer) {
+        // SAFETY: a dequeued buffer stays valid until it is queued again.
+        if let Some(sync) = unsafe { explicit_sync(&*buffer) }
+            && let Some(device) = &self.timelines
+        {
+            // SAFETY: the metadata is the dequeued buffer's, written by one
+            // side at a time.
+            let release_point = unsafe {
+                (*sync.points).flags &= !SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE;
+                (*sync.points).release_point
+            };
+            // A buffer without a frame may carry the last one's point, which
+            // was reached then.
+            if release_point != 0
+                && let Err(error) = device.signal(sync.release, release_point)
+            {
+                self.sync_failure(&format!("could not release a frame: {error}"));
+            }
+        }
+        // SAFETY: as this function's.
+        unsafe { (self.api.stream_queue_buffer)(self.stream, buffer) };
+    }
+
+    /// Waits until the compositor has drawn a buffer's frame, if it says
+    /// when it has.
+    ///
+    /// # Safety
+    ///
+    /// `buffer` must be dequeued from the stream.
+    unsafe fn wait_until_drawn(&self, buffer: &PwBuffer) {
+        // SAFETY: as this function's.
+        let Some(sync) = (unsafe { explicit_sync(buffer) }) else {
+            return;
+        };
+        let Some(device) = &self.timelines else {
+            return;
+        };
+        // SAFETY: the metadata is the dequeued buffer's.
+        let acquire_point = unsafe { (*sync.points).acquire_point };
+        match device.wait(sync.acquire, acquire_point, DRAWING_TIMEOUT) {
+            Ok(true) => {}
+            Ok(false) => self.sync_failure("the compositor did not finish a frame in time"),
+            Err(error) => self.sync_failure(&format!("could not wait for a frame: {error}")),
+        }
+    }
+
+    fn sync_failure(&self, reason: &str) {
+        if !self.sync_failed.swap(true, Ordering::SeqCst) {
+            tracing::warn!(reason, "the screencast's explicit sync failed");
+        }
+    }
+
     /// Takes a held frame back from the pacer without converting it,
     /// returning it to the stream.
     ///
@@ -779,7 +901,7 @@ impl Callbacks {
             .take();
         if let Some((buffer, _)) = held {
             // SAFETY: the held buffer was dequeued from this stream.
-            unsafe { (self.api.stream_queue_buffer)(self.stream, buffer) };
+            unsafe { self.requeue(buffer) };
         }
     }
 }
@@ -849,11 +971,17 @@ unsafe extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const 
     *callbacks.format.lock().unwrap_or_else(|e| e.into_inner()) = format;
     let dmabuf = format.is_some_and(|format| format.modifier.is_some());
     let count = callbacks.sink.is_none().then_some(CURSOR_BUFFERS);
-    let (buffers, meta) = (buffers(dmabuf, count), cursor_meta());
-    let mut params = [
-        buffers.as_ptr().cast::<c_void>(),
-        meta.as_ptr().cast::<c_void>(),
-    ];
+    let mut pods = vec![buffers(dmabuf, count), cursor_meta()];
+    // A stream read only for its cursor never looks at the frames.
+    if dmabuf && callbacks.sink.is_some() && callbacks.timelines.is_some() {
+        // The first that the compositor can do is used.
+        pods.insert(0, synced_buffers());
+        pods.push(sync_timeline_meta());
+    }
+    let mut params: Vec<*const c_void> = pods
+        .iter()
+        .map(|pod| pod.as_ptr().cast::<c_void>())
+        .collect();
     // SAFETY: called on the PipeWire thread with a live stream; the pods
     // outlive the call, which copies them.
     unsafe {
@@ -884,12 +1012,12 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
         if callbacks.sink.is_none() || unsafe { frame_data(&*buffer) }.is_none() {
             // Only the cursor's metadata, which must not replace a frame.
             // SAFETY: the buffer was dequeued from this stream.
-            unsafe { (api.stream_queue_buffer)(callbacks.stream, buffer) };
+            unsafe { callbacks.requeue(buffer) };
             continue;
         }
         if !newest.is_null() {
             // SAFETY: the buffer was dequeued from this stream.
-            unsafe { (api.stream_queue_buffer)(callbacks.stream, newest) };
+            unsafe { callbacks.requeue(newest) };
         }
         newest = buffer;
     }
@@ -905,14 +1033,14 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
     drop(pacing);
     if let Some((older, _)) = replaced {
         // SAFETY: the held buffer was dequeued from this stream.
-        unsafe { (api.stream_queue_buffer)(callbacks.stream, older) };
+        unsafe { callbacks.requeue(older) };
     }
     match admit {
         Admit::Now => {
             // SAFETY: a dequeued buffer stays valid until it is queued again.
             unsafe { deliver(callbacks, &*newest) };
             // SAFETY: as above.
-            unsafe { (api.stream_queue_buffer)(callbacks.stream, newest) };
+            unsafe { callbacks.requeue(newest) };
         }
         Admit::At(_) => callbacks.held_changed.notify_one(),
     }
@@ -982,7 +1110,7 @@ fn convert_held_frames(callbacks: &Callbacks) {
                     // still dequeued from the live stream.
                     unsafe {
                         deliver(callbacks, &*buffer);
-                        (api.stream_queue_buffer)(callbacks.stream, buffer);
+                        callbacks.requeue(buffer);
                     }
                 }
                 // SAFETY: locked above.
@@ -1108,6 +1236,49 @@ unsafe fn frame_data(buffer: &PwBuffer) -> Option<(&SpaData, &SpaChunk)> {
     Some((data, chunk))
 }
 
+/// A buffer's part in explicit sync.
+struct ExplicitSync<'a> {
+    points: *mut SpaMetaSyncTimeline,
+    acquire: BorrowedFd<'a>,
+    release: BorrowedFd<'a>,
+}
+
+/// The timelines a buffer comes with, if the compositor syncs explicitly:
+/// its last two data entries.
+///
+/// # Safety
+///
+/// `buffer` must be dequeued from the stream.
+unsafe fn explicit_sync(buffer: &PwBuffer) -> Option<ExplicitSync<'_>> {
+    // SAFETY: a dequeued buffer has a valid spa_buffer.
+    let spa = unsafe { &*buffer.buffer };
+    if spa.metas.is_null() || spa.datas.is_null() {
+        return None;
+    }
+    // SAFETY: the buffer has `meta_count` metadata entries.
+    let metas = unsafe { std::slice::from_raw_parts(spa.metas, spa.meta_count as usize) };
+    let points = metas.iter().find(|meta| {
+        meta.kind == SPA_META_SYNC_TIMELINE
+            && !meta.data.is_null()
+            && meta.size as usize >= std::mem::size_of::<SpaMetaSyncTimeline>()
+    })?;
+    // SAFETY: the buffer has `data_count` data entries.
+    let datas = unsafe { std::slice::from_raw_parts(spa.datas, spa.data_count as usize) };
+    let [_, .., acquire, release] = datas else {
+        return None;
+    };
+    let timeline = |data: &SpaData| {
+        // SAFETY: the descriptor stays open while the buffer is dequeued.
+        (data.kind == SPA_DATA_SYNCOBJ && data.fd >= 0)
+            .then(|| unsafe { BorrowedFd::borrow_raw(data.fd as c_int) })
+    };
+    Some(ExplicitSync {
+        points: points.data.cast(),
+        acquire: timeline(acquire)?,
+        release: timeline(release)?,
+    })
+}
+
 /// Sends a buffer's frame to the sink.
 ///
 /// # Safety
@@ -1175,7 +1346,8 @@ unsafe fn deliver_dmabuf(callbacks: &Callbacks, buffer: &PwBuffer, format: &Form
     // SAFETY: the buffer has `data_count` data entries.
     let datas = unsafe { std::slice::from_raw_parts(spa.datas, spa.data_count as usize) };
     let mut planes = Vec::with_capacity(datas.len().min(4));
-    for data in datas.iter().take(4) {
+    let planes_only = datas.iter().filter(|data| data.kind != SPA_DATA_SYNCOBJ);
+    for data in planes_only.take(4) {
         if data.kind != SPA_DATA_DMABUF || data.chunk.is_null() || data.fd < 0 {
             return;
         }
@@ -1189,6 +1361,8 @@ unsafe fn deliver_dmabuf(callbacks: &Callbacks, buffer: &PwBuffer, format: &Form
             stride: chunk.stride.max(0) as u32,
         });
     }
+    // SAFETY: as this function's.
+    unsafe { callbacks.wait_until_drawn(buffer) };
     let frame = DmaBufFrame {
         fourcc,
         modifier,
@@ -1277,6 +1451,7 @@ impl Stream {
     ) -> anyhow::Result<Self> {
         let api = api()?;
         let frames_per_second = frames_per_second.clamp(1, MAX_FRAMES_PER_SECOND);
+        let timelines = gpu.as_ref().and_then(|_| TimelineDevice::open());
         // SAFETY: the calls follow PipeWire's documented setup order; every
         // pointer is checked before it is used.
         unsafe {
@@ -1329,6 +1504,8 @@ impl Stream {
                     size,
                     gpu,
                     dmabuf_failed: AtomicBool::new(false),
+                    timelines,
+                    sync_failed: AtomicBool::new(false),
                 }),
                 _events: Box::new(StreamEvents {
                     version: PW_VERSION_STREAM_EVENTS,
@@ -1446,6 +1623,8 @@ impl Drop for Stream {
 
 #[cfg(test)]
 mod tests {
+    use std::os::fd::AsRawFd;
+
     use super::*;
 
     #[test]
@@ -1690,11 +1869,88 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_metadata_request_is_a_well_formed_pod() {
-        let pod = cursor_meta();
-        assert_eq!(pod.len() % 8, 0);
-        let size = u32::from_ne_bytes(pod[..4].try_into().unwrap()) as usize;
-        assert_eq!(size + 8, pod.len());
+    fn metadata_and_buffer_requests_are_well_formed_pods() {
+        for pod in [
+            cursor_meta(),
+            sync_timeline_meta(),
+            synced_buffers(),
+            buffers(true, Some(3)),
+        ] {
+            assert_eq!(pod.len() % 8, 0);
+            let size = u32::from_ne_bytes(pod[..4].try_into().unwrap()) as usize;
+            assert_eq!(size + 8, pod.len());
+        }
+    }
+
+    #[test]
+    fn explicit_sync_is_a_must_for_buffers_with_timelines() {
+        // Without the flag, a compositor without explicit sync would take
+        // the request and send three planes.
+        let pod = synced_buffers();
+        let meta_type = property_of(&pod, SPA_PARAM_BUFFERS_META_TYPE).unwrap();
+        assert_eq!(meta_type[..4], SPA_POD_PROP_FLAG_MANDATORY.to_ne_bytes());
+        assert!(property_of(&buffers(true, None), SPA_PARAM_BUFFERS_META_TYPE).is_none());
+    }
+
+    #[test]
+    fn finds_the_timelines_after_the_planes() {
+        let data = |kind, fd| SpaData {
+            kind,
+            flags: 0,
+            fd,
+            map_offset: 0,
+            max_size: 0,
+            data: std::ptr::null_mut(),
+            chunk: std::ptr::null_mut(),
+        };
+        let mut points = SpaMetaSyncTimeline {
+            flags: 0,
+            padding: 0,
+            acquire_point: 7,
+            release_point: 8,
+        };
+        let mut metas = [SpaMeta {
+            kind: SPA_META_SYNC_TIMELINE,
+            size: std::mem::size_of::<SpaMetaSyncTimeline>() as u32,
+            data: (&raw mut points).cast(),
+        }];
+        let mut sync_of = |datas: &mut [SpaData]| {
+            let mut spa = SpaBuffer {
+                meta_count: 1,
+                data_count: datas.len() as u32,
+                metas: metas.as_mut_ptr(),
+                datas: datas.as_mut_ptr(),
+            };
+            let buffer = PwBuffer {
+                buffer: &raw mut spa,
+                user_data: std::ptr::null_mut(),
+                size: 0,
+                requested: 0,
+            };
+            // SAFETY: the buffer and all it points to live through the call.
+            unsafe { explicit_sync(&buffer) }
+                .map(|sync| (sync.acquire.as_raw_fd(), sync.release.as_raw_fd()))
+        };
+        let plane = || data(SPA_DATA_DMABUF, 0);
+        assert_eq!(
+            sync_of(&mut [
+                plane(),
+                data(SPA_DATA_SYNCOBJ, 1),
+                data(SPA_DATA_SYNCOBJ, 2)
+            ]),
+            Some((1, 2))
+        );
+        assert_eq!(sync_of(&mut [plane()]), None);
+        assert_eq!(sync_of(&mut [plane(), plane(), plane()]), None);
+        // The compositor could not make its timeline.
+        assert_eq!(
+            sync_of(&mut [
+                plane(),
+                data(SPA_DATA_SYNCOBJ, -1),
+                data(SPA_DATA_SYNCOBJ, -1)
+            ]),
+            None
+        );
     }
 
     /// Cursor metadata with a `width` by `height` RGBA image whose alpha is

@@ -285,6 +285,11 @@ impl ControlRouting {
                     Err(_) => Some(ControlCommand::Stop),
                 }
             }
+            // Said again soon, so one that finds no room is not missed.
+            SessionMessage::KeysHeld => {
+                let _ = queues.input.try_send(InputCommand::KeysHeld);
+                None
+            }
             SessionMessage::StopTyping => {
                 if queues.input.try_send(InputCommand::StopTyping).is_err() {
                     Some(ControlCommand::Stop)

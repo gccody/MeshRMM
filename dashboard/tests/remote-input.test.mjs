@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HeldInput, WheelNormalizer, letterbox, normalize, normalizeClamped, pointerButton } from "../features/remote/input.ts";
+import { HeldInput, KeysDown, WheelNormalizer, letterbox, normalize, normalizeClamped, pointerButton } from "../features/remote/input.ts";
 import { KNOWN_CODES, scanCode } from "../features/remote/keymap.ts";
 
 test("letters are the keys in the same place on a US keyboard", () => {
@@ -138,6 +138,26 @@ test("only a fresh press holds a key, and only a held key is released", () => {
   assert.equal(held.key(1, 0x1e, true, false, false), null);
   assert.deepEqual(held.key(1, 0x1e, false, false, false), { Key: { display_id: 1, scan_code: 0x1e, extended: false, pressed: false } });
   assert.equal(held.key(1, 0x1e, false, false, false), null);
+});
+
+test("the viewer says keys are down until the last is up, and never for modifiers", () => {
+  const down = new KeysDown();
+  const key = (scan_code, pressed, extended = false) => down.note({ Key: { display_id: 1, scan_code, extended, pressed } });
+  // Shift, Caps Lock, Num Lock and the Windows key.
+  key(0x2a, true);
+  key(0x3a, true);
+  key(0x45, true);
+  key(0x5b, true, true);
+  down.note({ PointerMove: { display_id: 1, x: 1, y: 1 } });
+  assert.equal(down.any, false);
+  // 8 on the number pad and the up arrow share a scan code.
+  key(0x48, true);
+  key(0x48, true);
+  key(0x48, true, true);
+  key(0x48, false);
+  assert.equal(down.any, true);
+  key(0x48, false, true);
+  assert.equal(down.any, false);
 });
 
 test("buttons press on the video and release anywhere", () => {

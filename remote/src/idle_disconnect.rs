@@ -99,6 +99,8 @@ pub fn is_activity(message: &SessionMessage) -> bool {
         // The viewer sends these by itself.
         SessionMessage::RequestKeyframe { .. }
         | SessionMessage::SetBitrate { .. }
+        // A key lying down is no more activity than its press was.
+        | SessionMessage::KeysHeld
         | SessionMessage::ClockSync(_)
         | SessionMessage::Start { .. }
         | SessionMessage::Stop { .. }

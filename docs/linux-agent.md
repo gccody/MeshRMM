@@ -30,7 +30,10 @@ With a graphical session on the computer's screen, remote sessions too:
   Wayland, PipeWire hands over DMA-BUFs, which OpenGL ES converts to YUV on
   the GPU that drew them, through `libEGL` and that GPU's EGL driver: into
   CUDA memory for NVENC, into VA-API's own surfaces for VA-API, and back
-  into memory for OpenH264. The first frame each way is checked against the
+  into memory for OpenH264. A frame can arrive before the GPU has drawn it,
+  which NVIDIA's driver lets a reader see, so the Agent asks the compositor
+  for explicit sync (GNOME has it) and waits for each frame's timeline point.
+  The first frame each way is checked against the
   CPU's conversion; a way that fails is dropped for the next. Elsewhere
   OpenH264 encodes them in
   software as H.264 4:2:0, at up to 30 frames a second, scaling a display
@@ -84,7 +87,11 @@ With a graphical session on the computer's screen, remote sessions too:
 - **Input.** A virtual keyboard and pointer from uinput carry the viewer's
   keys and pointer. The display server reads them like real devices, so
   input reaches the lock and login screens too, and the session's own
-  keyboard layout applies. **Type clipboard** presses the keys that type
+  keyboard layout applies. The desktop repeats a key for as long as it is
+  down, so a release delayed by the network would type it over and over.
+  The viewer therefore says ten times a second that keys are held, and the
+  Agent lets go of all but modifiers after 300 ms without word from it, and
+  presses them again once the connection is steady. **Type clipboard** presses the keys that type
   each character in the session's keyboard layout, which the session's
   helper reads from the X server or the Wayland compositor and maps with
   libxkbcommon, dead keys included. On X11 a character the layout lacks is
