@@ -15,7 +15,7 @@ use meshrmm_protocol::{
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::ModifiersState;
+use winit::keyboard::{Key, ModifiersState};
 use winit::platform::scancode::PhysicalKeyExtScancode;
 use winit::window::{ResizeDirection, Window, WindowAttributes};
 
@@ -427,7 +427,21 @@ impl View {
             event.repeat,
         );
         if let Some(input) = input {
-            self.send(SessionMessage::Input(input));
+            // Winit doesn't say whether Num Lock is on, but the key does: on,
+            // it types a character, and off, it is Home, an arrow and so on.
+            // With Shift held it can be the same key either way, so the
+            // device's Num Lock stays as it is.
+            let num_lock = crate::input::num_lock_event(
+                self.active_display.id,
+                scan_code,
+                extended,
+                pressed && !self.modifiers.shift_key(),
+                event.repeat,
+                || matches!(event.logical_key, Key::Character(_)),
+            );
+            for input in num_lock.into_iter().chain([input]) {
+                self.send(SessionMessage::Input(input));
+            }
         }
     }
 

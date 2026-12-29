@@ -5,7 +5,7 @@
 //! handoff the same way, and signals like any other.
 use axum::{
     Json,
-    extract::{Path, Query as QueryParameters, State, WebSocketUpgrade},
+    extract::{Path, Query as QueryParameters, State, WebSocketUpgrade, ws::Message as WsMessage},
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
@@ -31,9 +31,12 @@ use crate::{
     http::{ApiError, AppState, JsonBody, client_ip::ClientIp},
     local_admin, quick_support,
     rbac::Permission,
-    realtime::sessions::{
-        self, MAX_SIGNAL_BYTES, NewSession, Refusal, Remote, Role, SessionHandle, ended,
-        user_access,
+    realtime::{
+        close_frame, send,
+        sessions::{
+            self, MAX_SIGNAL_BYTES, NewSession, Refusal, Remote, Role, SessionHandle, ended,
+            user_access,
+        },
     },
     secrets::token_hash,
     support::help_requests,
@@ -297,6 +300,37 @@ pub async fn resume(
 ) -> Result<Json<SessionBootstrap>, ApiError> {
     let (handle, token) = session(&state, &session_id, bearer_token(&headers)).await?;
     Ok(Json(handle.resume(token).await?))
+}
+
+/// `GET /v1/remote/sessions/{id}/resume`: the same for the website's viewer,
+/// over a WebSocket authenticated like the one in [`signal`]. A browser opens
+/// a new connection for each, while it may send a request on the very
+/// connection whose loss the viewer resumes from, and wait on it for minutes.
+///
+/// The answer is one message, `{"status": 200, "session": …}` or the error's
+/// `{"status", "error", "code"}`: a browser can't read a refused upgrade.
+pub async fn resume_socket(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    super::limit_messages(upgrade, MAX_SIGNAL_BYTES)
+        .protocols([SIGNAL_PROTOCOL])
+        .on_upgrade(async move |mut socket| {
+            let resumed = async {
+                let (handle, token) =
+                    session(&state, &session_id, subprotocol_token(&headers)).await?;
+                handle.resume(token).await
+            };
+            let answer = match resumed.await {
+                Ok(session) => json!({ "status": 200, "session": session }),
+                Err(error) => error.to_message(),
+            };
+            if send(&mut socket, WsMessage::Text(answer.to_string().into())).await {
+                send(&mut socket, close_frame(1000, "")).await;
+            }
+        })
 }
 
 /// `POST /v1/remote/sessions/{id}/end`: the viewer ends its session. Ending

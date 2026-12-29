@@ -108,6 +108,30 @@ test("a view-only session sends no keys, pastes or dropped files, whichever was 
   input.detach();
 });
 
+test("a number-pad press says whether Num Lock is on", () => {
+  const input = attached();
+  const press = (code, on, fields = {}) => {
+    input.sent.length = 0;
+    input.key("keydown", code, { getModifierState: (name) => name === "NumLock" && on, ...fields });
+    const sent = input.sent.map((message) => (message.NumLock ? message.NumLock.on : message.Key.scan_code));
+    input.key("keyup", code);
+    return sent;
+  };
+  assert.deepEqual(press("Numpad7", true), [true, 0x47]);
+  assert.deepEqual(press("Numpad7", false), [false, 0x47]);
+  assert.deepEqual(press("NumpadDecimal", true), [true, 0x53]);
+  // Keys that Num Lock doesn't change.
+  for (const [code, scan] of [["Home", 0x47], ["NumpadAdd", 0x4e], ["NumpadSubtract", 0x4a], ["Digit7", 8]]) {
+    assert.deepEqual(press(code, true), [scan], code);
+  }
+  // Said once for a held key.
+  input.key("keydown", "Numpad7", { getModifierState: () => true });
+  input.sent.length = 0;
+  input.key("keydown", "Numpad7", { getModifierState: () => true, repeat: true });
+  assert.equal(input.sent.filter((message) => "NumLock" in message).length, 0);
+  input.detach();
+});
+
 test("letting go as the page loses focus waits for input held behind a paste", async () => {
   let finish;
   const input = attached({ paste: () => new Promise((resolve) => (finish = resolve)) });

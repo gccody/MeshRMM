@@ -125,7 +125,9 @@ export type RemoteInput =
   | { Wheel: { display_id: DisplayId; horizontal: number; vertical: number } }
   | { WheelAt: { display_id: DisplayId; x: number; y: number; horizontal: number; vertical: number } }
   | { Key: { display_id: DisplayId; scan_code: number; extended: boolean; pressed: boolean } }
-  | { TypeText: { display_id: DisplayId; text: string } };
+  | { TypeText: { display_id: DisplayId; text: string } }
+  // The technician's Num Lock, sent ahead of each press of a key it changes.
+  | { NumLock: { display_id: DisplayId; on: boolean } };
 
 export type SessionCloseAction = "no_action" | "lock" | "logout";
 export type AudioFormat = "Pcm16" | "Opus";
@@ -299,6 +301,7 @@ const remoteInput = variants<RemoteInput>({
   WheelAt: [4, struct({ display_id: u32, x: u16, y: u16, horizontal: i16, vertical: i16 })],
   Key: [5, struct({ display_id: u32, scan_code: u16, extended: bool, pressed: bool })],
   TypeText: [6, struct({ display_id: u32, text: string })],
+  NumLock: [7, struct({ display_id: u32, on: bool })],
 });
 
 const enabled = struct({ enabled: bool });

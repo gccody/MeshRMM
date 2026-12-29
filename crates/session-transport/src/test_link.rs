@@ -26,7 +26,7 @@ pub fn install_crypto_provider() {
 
 pub struct TestLink {
     /// Creates the channels and writes on them.
-    pub sender: RTCPeerConnection,
+    pub sender: Arc<RTCPeerConnection>,
     /// Accepts the channels and passes on what arrives.
     pub receiver: RTCPeerConnection,
     cut: Arc<AtomicBool>,
@@ -109,7 +109,7 @@ impl TestLink {
             channel.wait_open().await.unwrap();
         }
         let link = Self {
-            sender,
+            sender: Arc::new(sender),
             receiver,
             cut,
             arrived,

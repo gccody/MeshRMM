@@ -220,6 +220,8 @@ impl InputController {
                 }
                 self.key(scan_code, extended, pressed)
             }
+            // A Mac's number pad types digits whatever happens.
+            RemoteInput::NumLock { .. } => Ok(()),
         }
     }
 

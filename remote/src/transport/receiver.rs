@@ -131,7 +131,6 @@ pub async fn run_receiver(
     launch_status::report(LaunchStatus::WaitingForRemoteComputer);
     let mut session = SignalingLoop {
         bootstrap: &bootstrap,
-        tunneled: relay.tunneled(),
         resume_state: &resume_state,
         identity: &identity,
         debug: &debug,
@@ -142,7 +141,6 @@ pub async fn run_receiver(
         lifecycle: &lifecycle,
         session_state,
         presenter_missing_since: Some(tokio::time::Instant::now()),
-        statistics_log: crate::debug::StatisticsLog::default(),
         remote_description_set: false,
         pending_candidates: Vec::new(),
         disconnected_since: None,
@@ -157,7 +155,9 @@ pub async fn run_receiver(
     // position after the coalescing window.
     let pointer_flusher = tokio::spawn(flush_pointer_motion(viewer_control.clone()));
     let video_pause = viewer_control.tell_device_of_pauses();
+    let network_stats = spawn_network_stats(Arc::clone(&peer), debug.clone(), relay.tunneled());
     let result = session.run(&mut signaling, &mut events).await;
+    network_stats.abort();
     video_pause.abort();
     session
         .finish(result, &mut signaling, pointer_flusher)
@@ -220,7 +220,7 @@ struct SignalingEvents {
     outgoing: mpsc::UnboundedReceiver<SignalMessage>,
     peer_state: mpsc::UnboundedReceiver<RTCPeerConnectionState>,
     presentation_failure: mpsc::UnboundedReceiver<String>,
-    stats: tokio::time::Interval,
+    health_check: tokio::time::Interval,
     activity: tokio::time::Interval,
     negotiation: tokio::time::Interval,
 }
@@ -231,8 +231,8 @@ impl SignalingEvents {
         peer_state: mpsc::UnboundedReceiver<RTCPeerConnectionState>,
         presentation_failure: mpsc::UnboundedReceiver<String>,
     ) -> Self {
-        let mut stats = tokio::time::interval(std::time::Duration::from_secs(2));
-        stats.tick().await;
+        let mut health_check = tokio::time::interval(std::time::Duration::from_secs(2));
+        health_check.tick().await;
         let mut activity = tokio::time::interval(SESSION_ACTIVITY_INTERVAL);
         activity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         activity.tick().await;
@@ -243,7 +243,7 @@ impl SignalingEvents {
             outgoing,
             peer_state,
             presentation_failure,
-            stats,
+            health_check,
             activity,
             negotiation,
         }
@@ -254,8 +254,6 @@ impl SignalingEvents {
 /// offer until the session ends.
 struct SignalingLoop<'a> {
     bootstrap: &'a SessionBootstrap,
-    /// Whether this viewer relays through the server's HTTPS port.
-    tunneled: bool,
     resume_state: &'a ViewerResumeState,
     identity: &'a PeerIdentity,
     debug: &'a DebugInfo,
@@ -266,7 +264,6 @@ struct SignalingLoop<'a> {
     lifecycle: &'a ReceiverLifecycle,
     session_state: SessionState,
     presenter_missing_since: Option<tokio::time::Instant>,
-    statistics_log: crate::debug::StatisticsLog,
     remote_description_set: bool,
     pending_candidates: Vec<RTCIceCandidateInit>,
     disconnected_since: Option<tokio::time::Instant>,
@@ -309,8 +306,8 @@ impl SignalingLoop<'_> {
                 tracing::error!(%error, "viewer presentation path reported a terminal failure");
                 return Err(SessionFailure::new(FailureKind::PresentationFailed, error).into());
             }
-            _ = events.stats.tick() => {
-                if self.check_health().await?.is_break() {
+            _ = events.health_check.tick() => {
+                if self.check_health()?.is_break() {
                     return Ok(());
                 }
             },
@@ -443,7 +440,7 @@ impl SignalingLoop<'_> {
 
     /// The periodic check of the connection and the video. Breaks when the
     /// presenter ended cleanly.
-    async fn check_health(&mut self) -> anyhow::Result<ControlFlow<()>> {
+    fn check_health(&mut self) -> anyhow::Result<ControlFlow<()>> {
         if self
             .disconnected_since
             .is_some_and(|since| since.elapsed() >= DISCONNECTED_GRACE_PERIOD)
@@ -458,11 +455,6 @@ impl SignalingLoop<'_> {
             .into());
         }
         self.check_video_arrived()?;
-        let log = self.statistics_log.due();
-        update_network_stats(self.peer, self.debug, self.tunneled, log).await;
-        if log {
-            self.debug.latency.log(monotonic_timestamp_us());
-        }
         self.poll_presenter_end()
     }
 
@@ -641,6 +633,33 @@ fn connection_path(local_relay: bool, remote_relay: bool, tunneled: bool) -> &'s
         (false, false) => "P2P / direct",
         _ => "TURN relay",
     }
+}
+
+/// Refreshes the diagnostics overlay's statistics every 2 seconds, and logs
+/// them now and then, until aborted.
+///
+/// A task of its own, which nothing may wait for: webrtc-rs reads a channel's
+/// statistics under the lock its `send` holds, and a send waits for as long as
+/// a dead link leaves the queue full.
+fn spawn_network_stats(
+    peer: Arc<RTCPeerConnection>,
+    debug: DebugInfo,
+    tunneled: bool,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut statistics_log = crate::debug::StatisticsLog::default();
+        let mut due = tokio::time::interval(std::time::Duration::from_secs(2));
+        due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        due.tick().await;
+        loop {
+            due.tick().await;
+            let log = statistics_log.due();
+            update_network_stats(&peer, &debug, tunneled, log).await;
+            if log {
+                debug.latency.log(monotonic_timestamp_us());
+            }
+        }
+    })
 }
 
 /// Refreshes the diagnostics overlay, and logs the statistics when `log` is set.

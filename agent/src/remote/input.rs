@@ -280,6 +280,7 @@ impl WindowsInputController {
                 }
                 Ok(())
             }
+            RemoteInput::NumLock { on, .. } => set_num_lock(on, send),
         }
     }
 
@@ -463,12 +464,38 @@ pub(super) fn mouse_input(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32)
     }
 }
 
+/// Taps Num Lock unless it is `on` already.
+pub(super) fn set_num_lock(
+    on: bool,
+    send: impl FnOnce(&[INPUT]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    if num_lock() == on {
+        return Ok(());
+    }
+    send(&[true, false].map(|pressed| key_input(0x45, true, pressed)))
+}
+
+fn num_lock() -> bool {
+    unsafe { GetKeyState(i32::from(VK_NUMLOCK.0)) & 1 != 0 }
+}
+
 fn send_key(scan_code: u16, extended: bool, pressed: bool) -> anyhow::Result<()> {
     send(&[key_input(scan_code, extended, pressed)])
 }
 
 pub(super) fn key_input(scan_code: u16, extended: bool, pressed: bool) -> INPUT {
-    let mut flags = KEYEVENTF_SCANCODE;
+    // Num Lock and Pause share a scan code, which Windows reads by itself as
+    // Num Lock, and extended as no key, so these two go by name.
+    let named = match (scan_code, extended) {
+        (0x45, true) => VK_NUMLOCK,
+        (0x45, false) => VK_PAUSE,
+        _ => VIRTUAL_KEY(0),
+    };
+    let mut flags = if named.0 == 0 {
+        KEYEVENTF_SCANCODE
+    } else {
+        KEYBD_EVENT_FLAGS(0)
+    };
     if extended {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
@@ -479,7 +506,7 @@ pub(super) fn key_input(scan_code: u16, extended: bool, pressed: bool) -> INPUT 
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0),
+                wVk: named,
                 wScan: scan_code,
                 dwFlags: flags,
                 time: 0,
@@ -683,6 +710,18 @@ mod tests {
             self::keys("🔑"),
             [TypedKey::Unit(0xd83d), TypedKey::Unit(0xdd11)]
         );
+    }
+
+    #[test]
+    fn num_lock_and_pause_go_by_name() {
+        let named = |scan_code, extended| {
+            // SAFETY: `key_input` makes keyboard input.
+            let key = unsafe { key_input(scan_code, extended, true).Anonymous.ki };
+            (key.wVk, key.dwFlags.contains(KEYEVENTF_SCANCODE))
+        };
+        assert_eq!(named(0x45, true), (VK_NUMLOCK, false));
+        assert_eq!(named(0x45, false), (VK_PAUSE, false));
+        assert_eq!(named(0x47, false), (VIRTUAL_KEY(0), true));
     }
 
     #[test]

@@ -165,7 +165,7 @@ pub async fn authenticated_websocket(url: Url, token: &str) -> anyhow::Result<(S
 }
 
 /// A WebSocket without TLS to `address`, for tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn plain_websocket(address: std::net::SocketAddr) -> anyhow::Result<Socket> {
     let stream = TcpStream::connect(address).await?;
     let (socket, _) = tokio_tungstenite::client_async(

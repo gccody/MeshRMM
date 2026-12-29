@@ -13,13 +13,27 @@ use webrtc::peer_connection::{
 };
 use webrtc::stats::StatsReportType;
 
-/// Logs how much the connection has sent and received. Only the ICE
-/// transport's byte counts are measured: webrtc-rs leaves its candidate pair
-/// statistics, such as the round-trip time, at zero.
-pub(super) async fn log_network_stats(peer: &RTCPeerConnection) {
-    if let Some((bytes_sent, bytes_received)) = transport_bytes(peer.get_stats().await.reports) {
-        tracing::info!(bytes_sent, bytes_received, "WebRTC network statistics");
-    }
+/// Logs how much the connection has sent and received, every 2 seconds until
+/// aborted. Only the ICE transport's byte counts are measured: webrtc-rs leaves
+/// its candidate pair statistics, such as the round-trip time, at zero.
+///
+/// A task of its own, which nothing may wait for: webrtc-rs reads a channel's
+/// statistics under the lock its `send` holds, and a send waits for as long as
+/// a dead link leaves the queue full.
+pub(super) fn spawn_network_stats(peer: Arc<RTCPeerConnection>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut due = tokio::time::interval(std::time::Duration::from_secs(2));
+        due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        due.tick().await;
+        loop {
+            due.tick().await;
+            if let Some((bytes_sent, bytes_received)) =
+                transport_bytes(peer.get_stats().await.reports)
+            {
+                tracing::info!(bytes_sent, bytes_received, "WebRTC network statistics");
+            }
+        }
+    })
 }
 
 /// The ICE transport's bytes sent and received, from a statistics report.

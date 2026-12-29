@@ -118,7 +118,8 @@ is a per-user preference, on by default.
 
 If the connection drops, the viewer reconnects to the same session and shows
 why it dropped, for how long it has been trying, and when the next attempt
-starts, with **Retry now**. Session choices described below survive a
+starts, with **Retry now**. While the server can't be reached it goes on
+trying. Session choices described below survive a
 reconnect unless they say otherwise. Capture, encoder, decoder and
 presentation failures end only the session; the Agent goes back to waiting
 and stays available.
@@ -383,6 +384,13 @@ coordinates are relative to the display being streamed and each event
 carries that display's ID, so the Agent rejects input left over from another
 display. Unfocusing the viewer, switching displays or ending the session
 releases held keys and buttons.
+
+The number pad types digits on the device when Num Lock is on for the
+technician, and moves the cursor when it is off: with each press the viewer
+says which, and the Agent turns the device's Num Lock the same way first. A
+Mac has no Num Lock, so from a Mac the number pad always types digits. In a
+KDE Plasma session off the console the Agent can't read Num Lock and leaves
+it alone.
 
 The computer's user and the technician share control: neither locks the
 other out, and the newest action wins. A remote click or wheel step carries

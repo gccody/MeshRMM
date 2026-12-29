@@ -24,6 +24,7 @@ import {
   parseSignal,
   reconnectReason,
   resumeFailureReason,
+  resumeSocketUrl,
   sessionLabel,
   signalErrorText,
   signalProtocols,
@@ -50,6 +51,7 @@ test("a browser without WebRTC, video decoding or HTTPS can't be a viewer", () =
 test("signaling goes to the website's own host, with the token as a subprotocol", () => {
   assert.equal(signalSocketUrl({ protocol: "https:", host: "rmm.example.com" }, "s 1"), "wss://rmm.example.com/v1/remote/sessions/s%201/signal?role=client");
   assert.equal(signalSocketUrl({ protocol: "http:", host: "localhost:5173" }, "s"), "ws://localhost:5173/v1/remote/sessions/s/signal?role=client");
+  assert.equal(resumeSocketUrl({ protocol: "https:", host: "rmm.example.com" }, "s 1"), "wss://rmm.example.com/v1/remote/sessions/s%201/resume");
   assert.deepEqual(signalProtocols("abc"), ["meshrmm.signal", "meshrmm.token.abc"]);
 });
 
@@ -220,12 +222,11 @@ test("the page says why it reconnects, as the native viewer does", () => {
   assert.equal(RECONNECT_TITLES.video_restarting, "Restarting the device’s display");
 });
 
-test("a failed resume says when the device or the server is out of reach", () => {
+test("a refused resume says when the device is out of reach", () => {
   // The server answers 409 for a device that is offline.
   assert.equal(resumeFailureReason(409), "device_unavailable");
   assert.equal(resumeFailureReason(500), "device_unavailable");
   assert.equal(resumeFailureReason(503), "device_unavailable");
-  assert.equal(resumeFailureReason(null), "server_lost");
   assert.equal(resumeFailureReason(429), null);
 });
 

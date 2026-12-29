@@ -85,7 +85,7 @@ pub(super) fn key_code(scan_code: u16, extended: bool, iso: bool) -> Option<u16>
         (0x53, false) => 65,
         (0x37, false) => 67,
         (0x4e, false) => 69,
-        (0x45, false) => 71,
+        (0x45, true) => 71,
         (0x35, true) => 75,
         (0x1c, true) => 76,
         (0x4a, false) => 78,
