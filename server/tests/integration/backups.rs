@@ -52,7 +52,6 @@ fn set_up_backups(config: &mut Config) {
         passphrase_file,
         directory: Some(directory),
         s3: None,
-        postgres_bin_dir: None,
     });
 }
 

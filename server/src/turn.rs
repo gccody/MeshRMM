@@ -39,6 +39,7 @@ use axum::extract::ws::WebSocket;
 use hmac::{Hmac, KeyInit, Mac};
 use ipnet::IpNet;
 use meshrmm_protocol_types::IceServer;
+use serde::Serialize;
 use sha2::Sha256;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -76,7 +77,32 @@ pub struct Turn {
 struct Inner {
     credentials: Arc<Credentials>,
     running: OnceLock<Running>,
+    status: Mutex<Status>,
 }
+
+/// How the TURN server is doing, for the Server page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Status {
+    #[default]
+    Disabled,
+    /// Nobody has set the server's address yet, which peers would use.
+    NeedsAddress,
+    Running {
+        host: String,
+        listen: SocketAddr,
+        /// The address of the relays.
+        public_ip: Ipv4Addr,
+        /// How many remote sessions the relay ports serve at once.
+        sessions: u32,
+    },
+    /// It is tried again each minute.
+    Failed { error: String },
+}
+
+/// How long until the TURN server is tried again: its host's DNS record may
+/// be missing, or its port taken, for now.
+const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 struct Running {
     server: Server,
@@ -116,8 +142,52 @@ impl Turn {
                     live: Mutex::default(),
                 }),
                 running: OnceLock::new(),
+                status: Mutex::default(),
             }),
         }
+    }
+
+    pub fn status(&self) -> Status {
+        self.inner
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_status(&self, status: Status) {
+        *self
+            .inner
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = status;
+    }
+
+    /// [Starts](Self::start) the TURN server, however often it takes: the
+    /// website, where its settings are, works without it. It runs until
+    /// [`Turn::stop`]; abort the task first.
+    pub fn spawn(&self, config: Arc<Config>) -> tokio::task::JoinHandle<()> {
+        let turn = self.clone();
+        tokio::spawn(async move {
+            if config.turn.enabled && config.turn.host.is_none() && !config.public_url_set {
+                turn.set_status(Status::NeedsAddress);
+                return;
+            }
+            while let Err(error) = turn.start(&config).await {
+                let error = format!("{error:#}");
+                let status = Status::Failed {
+                    error: error.clone(),
+                };
+                if turn.status() != status {
+                    tracing::error!(
+                        error,
+                        "could not start the TURN server; trying again. Until it runs, remote sessions connect only directly"
+                    );
+                    turn.set_status(status);
+                }
+                tokio::time::sleep(RETRY_INTERVAL).await;
+            }
+        })
     }
 
     /// Starts answering STUN and TURN requests, unless `turn.enabled` is
@@ -186,6 +256,12 @@ impl Turn {
             let _ = running.server.close().await;
             bail!("the TURN server is already running");
         }
+        self.set_status(Status::Running {
+            host: host.clone(),
+            listen: address,
+            public_ip,
+            sessions: turn.relay_sessions(),
+        });
         if public_ip.is_private() || public_ip.is_loopback() || public_ip.is_link_local() {
             tracing::warn!(
                 %public_ip,
@@ -320,9 +396,9 @@ impl Turn {
 
 /// Where browsers reach TURN over TLS: the HTTPS port, at the name in
 /// `public_url`, which its certificate has. None behind a reverse proxy,
-/// which carries only HTTP.
+/// which carries only HTTP, or with a certificate browsers don't trust.
 fn tls_url(config: &Config) -> Option<String> {
-    if matches!(config.tls, TlsConfig::Proxy { .. }) {
+    if matches!(config.tls, TlsConfig::Proxy { .. } | TlsConfig::SelfSigned) {
         return None;
     }
     let url = &config.public_url;

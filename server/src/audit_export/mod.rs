@@ -1,8 +1,9 @@
 //! The audit log's outputs outside the database: JSON-lines files and syslog
 //! collectors. See docs/audit-log-export.md.
 //!
-//! Only `audit_export` in server.toml sets them, so nobody can turn them off
-//! from the website. Events are delivered from the database and never from
+//! `audit_export` in the server's settings lists them. The website can't turn
+//! off those in the configuration file, so they suit a log that even whoever
+//! runs the website must not silence. Events are delivered from the database and never from
 //! the request that records them: one task numbers committed events, and a
 //! task for each output sends those after the last it delivered, whose number
 //! is saved once the output has the events. So a slow or dead output holds up

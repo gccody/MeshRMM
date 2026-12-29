@@ -6,13 +6,18 @@ of JSON for each event, and syslog collectors over UDP, TCP, TLS or the local
 syslog socket. A SIEM can then collect the log, and what happened stays on
 record somewhere the website's administrators can't reach.
 
-The outputs are set only in `server.toml`. The website shows how they are
-doing and can't change them.
+The website shows how they are doing under **Audit log**.
 
 ## Set it up
 
-Each output is a table under `audit_export`, with a name of your choosing and
-either `file` or `syslog`. Any number may be on at once:
+On the **Server** page, under **Audit log**, choose **Add an output**. That takes
+the `server.manage` permission, and so does removing one: to keep an output out
+of reach of everyone on the website, set it in the server's [configuration
+file](self-hosting.md#configuration-file) instead. The website shows an output
+from there and can't change it.
+
+In the file, each output is a table under `audit_export`, with a name of your
+choosing and either `file` or `syslog`. Any number may be on at once:
 
 ```toml
 [audit_export.archive]
@@ -34,7 +39,7 @@ ca_file = "/etc/meshrmm/collector-ca.pem"
 A name has up to 64 lowercase letters, digits, `-` and `_`. Environment
 variables work as for every setting: `MESHRMM_AUDIT_EXPORT__SIEM__SYSLOG`.
 `meshrmm-server check-config` reads the certificates and says where events
-will go. Restart the server to apply a change; it reads renewed certificate
+will go. Restart the server to apply a change to the file; it reads renewed certificate
 files by itself.
 
 An output starts with the whole log, from the server's first event. Its

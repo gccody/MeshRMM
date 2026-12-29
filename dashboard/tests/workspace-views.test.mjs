@@ -15,6 +15,12 @@ test("maps each workspace route to its view", () => {
   }
 });
 
+test("the server's settings open to their own permission", () => {
+  assert.equal(viewForPath("/server"), "server");
+  assert.equal(canView(account(["server.manage"]), "server"), true);
+  assert.equal(canView(account(["settings.manage", "backups.manage"]), "server"), false);
+});
+
 test("ignores a trailing slash", () => {
   assert.equal(viewForPath("/settings/"), "settings");
   assert.equal(viewForPath("/users//"), "users");

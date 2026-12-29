@@ -29,6 +29,9 @@ pub fn relying_party(config: &Config, instance_name: &str) -> Result<Webauthn, A
         ApiError::conflict("passkeys need the server's public URL to use a domain name")
             .with_code("passkeys_unavailable")
     };
+    if !config.public_url_set {
+        return Err(unavailable());
+    }
     let host = config.public_url.host_str().ok_or_else(unavailable)?;
     let origin = url::Url::parse(&config.public_origin()).map_err(|_| unavailable())?;
     WebauthnBuilder::new(host, &origin)

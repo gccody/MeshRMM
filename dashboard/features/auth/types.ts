@@ -7,6 +7,11 @@ export type Instance = {
   name: string;
   // No account exists yet; first-run setup creates the administrator.
   setup_required: boolean;
+  // What first-run setup can choose, while it's required. The database can
+  // be chosen unless the server's configuration sets it.
+  setup: { database: "sqlite" | "postgres"; database_locked: boolean } | null;
+  // Someone set the server's address. Until then nothing can enroll.
+  address_set: boolean;
   sign_in: {
     password: boolean;
     // Whether "forgot password" can email a reset link.
@@ -82,6 +87,7 @@ export type Permission =
   | "users.manage"
   | "roles.manage"
   | "settings.manage"
+  | "server.manage"
   | "backups.manage"
   | "authentication.manage"
   | "api_tokens.manage"

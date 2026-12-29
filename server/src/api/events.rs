@@ -66,7 +66,7 @@ use axum::{
         State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    http::{HeaderMap, header},
+    http::HeaderMap,
     response::Response,
 };
 use serde::Deserialize;
@@ -82,7 +82,7 @@ use crate::{
         session,
     },
     automation::jobs::Viewer,
-    http::{ApiError, AppState, client_ip::ClientIp},
+    http::{ApiError, AppState, client_ip::ClientIp, csrf::FromWebsite},
     rbac::Permission,
     realtime::{
         close_frame,
@@ -134,6 +134,7 @@ fn bounded(device_ids: Vec<String>) -> Vec<String> {
 pub async fn subscribe(
     State(state): State<AppState>,
     signed_in: SignedIn,
+    _: FromWebsite,
     ClientIp(ip): ClientIp,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
@@ -141,18 +142,6 @@ pub async fn subscribe(
     // A website session only: the session cookie keeps the socket's
     // access checked while it stays open.
     let actor = Authorized::new(signed_in)?;
-    // Browsers send any site's cookies with a WebSocket handshake, so only
-    // the website's own pages may open one.
-    let origin = state.config.public_origin();
-    if headers
-        .get(header::ORIGIN)
-        .is_none_or(|value| value.as_bytes() != origin.as_bytes())
-    {
-        return Err(
-            ApiError::forbidden("this socket must be opened by the MeshRMM website")
-                .with_code("cross_site_request"),
-        );
-    }
     actor.require(Permission::DevicesView)?;
     let allowed = Allowed::of(&actor);
     let token = session::token(&headers).expect("an authorized request has a session cookie");

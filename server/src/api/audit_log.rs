@@ -96,7 +96,7 @@ pub struct Exports {
     outputs: Vec<OutputStatus>,
 }
 
-/// `GET /v1/audit/exports`: the outputs server.toml sends the audit log to.
+/// `GET /v1/audit/exports`: the outputs the audit log goes to besides the database.
 pub async fn exports(
     State(state): State<AppState>,
     actor: Authorized,

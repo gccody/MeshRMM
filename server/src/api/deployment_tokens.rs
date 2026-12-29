@@ -246,6 +246,7 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
     actor.require_website()?;
     actor.require(Permission::DevicesEnroll)?;
+    super::server_settings::require_address(&state)?;
     let name = request.name.trim();
     if name.is_empty()
         || name.chars().count() > MAX_NAME_LENGTH

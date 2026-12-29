@@ -31,6 +31,7 @@ import { QuickSupportPage } from "../features/quick-support/quick-support-page";
 import { SupportPage } from "../features/quick-support/support-page";
 import { ReportsPage } from "../features/reports/reports-page";
 import { RolesPanel } from "../features/roles/roles-panel";
+import { ServerPage } from "../features/server/server-page";
 import { SettingsPanel } from "../features/settings/settings-page";
 import { SecurityPage } from "../features/security/security-page";
 import { SoftwarePage } from "../features/system-info/software-page";
@@ -84,6 +85,7 @@ const PAGE_CONTENT: Record<View, ReactNode> = {
   roles: <RolesPanel />,
   authentication: <AuthenticationPanel />,
   settings: <SettingsPanel />,
+  server: <ServerPage />,
   backups: <BackupsPage />,
   audit: <AuditPanel />,
   account: <AccountPanel />,

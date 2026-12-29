@@ -209,6 +209,7 @@ pub async fn create(
     JsonBody(request): JsonBody<CreateRequest>,
 ) -> Result<(StatusCode, Json<CreatedView>), ApiError> {
     actor.require(Permission::SessionsQuickSupport)?;
+    super::server_settings::require_address(&state)?;
     quick_support::ensure_enabled(&state).await?;
     let company_id = enrollment::company_for(
         &actor,

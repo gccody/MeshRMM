@@ -412,11 +412,11 @@ fn signing_config(
         &format!(
             r#"
             tls.mode = "proxy"
+            downloads.rcodesign = "{rcodesign}"
             [downloads.macos_signing]
             certificate = "{secrets}/developer-id.p12"
             certificate_password_file = "{secrets}/password"
             notary_api_key = "{secrets}/notary.json"
-            rcodesign = "{rcodesign}"
             "#,
             secrets = secrets.display(),
             rcodesign = rcodesign.display(),

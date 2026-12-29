@@ -22,6 +22,8 @@ const GROUP_LABELS: Record<string, string> = {
   users: "Users",
   roles: "Roles",
   settings: "Settings",
+  server: "Server",
+  backups: "Backups",
   authentication: "Authentication",
   api_tokens: "API tokens",
   audit: "Audit log",

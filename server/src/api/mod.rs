@@ -37,6 +37,7 @@ mod roles;
 mod runs;
 mod scim;
 mod security;
+mod server_settings;
 mod settings;
 mod setup;
 mod sign_in;
@@ -124,6 +125,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 fn sign_in_routes() -> Router<AppState> {
     Router::new()
         .route("/setup", post(setup::complete))
+        .route("/setup/database", post(server_settings::choose_database))
         .route("/auth/sign-in", post(sign_in::password))
         .route("/auth/sign-in/second-factor", post(sign_in::second_factor))
         .route("/auth/sign-out", post(sign_in::sign_out))
@@ -287,6 +289,12 @@ fn administration_routes() -> Router<AppState> {
                     .put(sso::put_settings)
                     .delete(sso::delete_settings),
             ),
+        )
+        // Where the server listens, its keys and its backups: whoever changes
+        // them controls the server.
+        .route(
+            "/server",
+            website_only_route(get(server_settings::get).put(server_settings::put)),
         )
         .route("/audit", get(audit_log::list))
         .route("/audit/exports", get(audit_log::exports))
@@ -920,7 +928,7 @@ fn signed_in_response(
 /// A one-time link to a website page. The token is in the fragment, which
 /// browsers never send to a server, so it stays out of logs and referrers.
 fn link(state: &AppState, page: &str, token: &str) -> String {
-    format!("{}/{page}#token={token}", state.config.public_origin())
+    format!("{}/{page}#token={token}", state.config.link_origin())
 }
 
 #[derive(Debug, Clone, Serialize)]

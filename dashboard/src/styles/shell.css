@@ -192,3 +192,6 @@
   .auth-page { padding-top: 6vh; }
   .auth-card { padding: 22px; }
 }
+.setup-database { margin-top: 18px; font-size: 13px; }
+.setup-database summary { width: fit-content; color: var(--text-muted); font-size: 12.5px; }
+.setup-database[open] summary { margin-bottom: 12px; }

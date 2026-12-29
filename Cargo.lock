@@ -729,7 +729,6 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1df331683d982a0b9492b38127151e6453639cd34926eb9c07d4cd8c6d22bfc"
 dependencies = [
- "arc-swap",
  "bytes",
  "either",
  "fs-err",
@@ -737,11 +736,7 @@ dependencies = [
  "http-body",
  "hyper",
  "hyper-util",
- "pin-project-lite",
- "rustls",
- "rustls-pki-types",
  "tokio",
- "tokio-rustls",
  "tower-service",
 ]
 
@@ -4331,6 +4326,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
+ "toml 0.8.23",
  "totp-rs",
  "tower",
  "tower-http 0.7.1",
@@ -6672,7 +6668,6 @@ dependencies = [
  "async-io",
  "async-trait",
  "async-web-client",
- "axum-server",
  "base64 0.22.1",
  "blocking",
  "chrono",
@@ -6686,9 +6681,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.24",
- "tokio",
- "tokio-util",
- "tower-service",
  "webpki-roots 1.0.11",
  "x509-parser 0.18.1",
 ]
@@ -7998,7 +7990,6 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
- "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",

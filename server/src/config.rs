@@ -1,8 +1,12 @@
-//! The server's configuration: a TOML file (by default
-//! `/etc/meshrmm/server.toml`) overridden by `MESHRMM_*` environment variables.
+//! The server's configuration. It needs none to start: what the website's
+//! Server page saved in the data directory ([`crate::server_settings`]) fills
+//! in the defaults.
 //!
-//! An environment variable names a key path with `__` between levels, e.g.
-//! `MESHRMM_TLS__MODE=proxy` or `MESHRMM_DATABASE__URL=postgres://...`.
+//! A TOML file (by default `/etc/meshrmm/server.toml`) and `MESHRMM_*`
+//! environment variables override it, the variables over the file. A variable
+//! names a key path with `__` between levels, e.g. `MESHRMM_TLS__MODE=proxy`
+//! or `MESHRMM_DATABASE__URL=postgres://...`. What they set, the website
+//! shows but can't change.
 use std::{
     collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -13,13 +17,13 @@ use std::{
 use anyhow::{Context, bail};
 use figment::{
     Figment,
-    providers::{Env, Format, Toml},
+    providers::{Env, Format, Serialized, Toml},
 };
 use ipnet::IpNet;
 use serde::Deserialize;
 use url::{Host, Url};
 
-use crate::{audit_export, db};
+use crate::{audit_export, db, server_settings};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/meshrmm/server.toml";
 const DEFAULT_DATA_DIR: &str = "/var/lib/meshrmm";
@@ -36,6 +40,12 @@ const MICROSOFT_TIMESTAMP_URL: &str = "https://timestamp.acs.microsoft.com";
 /// without `timestamp_roots` (see `meshrmm_authenticode::timestamp`).
 const BUNDLED_TIMESTAMP_HOSTS: &[&str] = &["timestamp.digicert.com", "timestamp.acs.microsoft.com"];
 const DEFAULT_ENTRA_AUTHORITY: &str = "https://login.microsoftonline.com";
+/// The server's address until someone sets one: true only on its own machine.
+const UNSET_PUBLIC_URL: &str = "https://localhost";
+/// Where the server listens by default, and instead of 443 while it is new
+/// and can't have that port.
+const HTTPS_PORT: u16 = 443;
+pub const FALLBACK_PORTS: std::ops::RangeInclusive<u16> = 8443..=8452;
 const LETS_ENCRYPT_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
 /// The top-level keys environment variables may set. Anything else with the
@@ -60,13 +70,18 @@ const TOP_LEVEL_KEYS: &[&str] = &[
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// The URL users, Agents and viewers reach this server at.
+    #[serde(default = "default_public_url")]
     pub public_url: Url,
+    /// Whether someone set `public_url`. Until then no device can enroll.
+    #[serde(skip)]
+    pub public_url_set: bool,
     /// Where the server keeps its instance key, ACME account and certificates,
     /// uploaded files, and (by default) its SQLite database.
     #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
     #[serde(default)]
     pub database: DatabaseConfig,
+    #[serde(default)]
     pub tls: TlsConfig,
     #[serde(default)]
     pub http: HttpConfig,
@@ -86,6 +101,110 @@ pub struct Config {
     /// choosing, which each output's progress is saved under.
     #[serde(default)]
     pub audit_export: BTreeMap<String, AuditExportConfig>,
+    /// What this was read from.
+    #[serde(skip)]
+    pub sources: Sources,
+}
+
+/// Where a [`Config`]'s settings come from.
+#[derive(Debug, Clone, Default)]
+pub struct Sources {
+    /// The configuration file and the environment.
+    overrides: Figment,
+    /// They, and what the website saved.
+    merged: Figment,
+}
+
+impl Sources {
+    /// The configuration file, which must exist if `required`, and the
+    /// environment.
+    pub fn read(path: &Path, required: bool) -> anyhow::Result<Self> {
+        if required && !path.exists() {
+            bail!("configuration file {} does not exist", path.display());
+        }
+        let environment = Env::prefixed("MESHRMM_").split("__").filter(|key| {
+            let top = key.as_str().split('.').next().unwrap_or_default();
+            TOP_LEVEL_KEYS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(top))
+        });
+        let overrides = Figment::new().merge(Toml::file(path)).merge(environment);
+        Ok(Self {
+            merged: overrides.clone(),
+            overrides,
+        })
+    }
+
+    /// The data directory, which only they can set, as it holds the rest.
+    pub fn data_dir(&self) -> anyhow::Result<PathBuf> {
+        if self.overrides.contains("data_dir") {
+            Ok(self.overrides.extract_inner("data_dir")?)
+        } else {
+            Ok(default_data_dir())
+        }
+    }
+
+    /// What sets the setting at `path` outside the website, if anything, in
+    /// words.
+    pub fn overridden(&self, path: &str) -> Option<String> {
+        if !self.overrides.contains(path) {
+            return None;
+        }
+        let metadata = self.overrides.find_metadata(path);
+        let file = metadata
+            .and_then(|metadata| metadata.source.as_ref())
+            .and_then(figment::Source::file_path);
+        Some(match file {
+            Some(file) => file.display().to_string(),
+            None if metadata.is_some_and(|metadata| metadata.name.contains("environment")) => {
+                format!("the environment variable {}", variable(path))
+            }
+            None => "the configuration file".to_owned(),
+        })
+    }
+
+    /// The setting at `path`, wherever it comes from; `None` if it has its
+    /// default.
+    pub fn value(&self, path: &str) -> Option<serde_json::Value> {
+        self.merged
+            .contains(path)
+            .then(|| self.merged.extract_inner(path).ok())
+            .flatten()
+    }
+
+    /// The configuration with `saved`, settings by their paths, for whatever
+    /// the file and the environment leave open.
+    pub fn with(&self, saved: Vec<(String, toml::Value)>) -> anyhow::Result<Config> {
+        let mut merged = self.overrides.clone();
+        for (path, value) in saved {
+            if !self.overrides.contains(&path) {
+                merged = merged.join(Serialized::default(&path, value));
+            }
+        }
+        let mut config: Config = merged.extract()?;
+        config.public_url_set = merged.contains("public_url");
+        config.sources = Self {
+            overrides: self.overrides.clone(),
+            merged,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+/// The environment variable that sets the setting at `path`, or something in
+/// it.
+fn variable(path: &str) -> String {
+    let name = format!("MESHRMM_{}", path.to_ascii_uppercase().replace('.', "__"));
+    let inside = format!("{name}__");
+    std::env::vars_os()
+        .filter_map(|(variable, _)| variable.into_string().ok())
+        .filter(|variable| {
+            let variable = variable.to_ascii_uppercase();
+            variable == name || variable.starts_with(&inside)
+        })
+        .min()
+        .unwrap_or(name)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -104,6 +223,10 @@ pub struct DatabaseConfig {
     /// How long a write waits its turn for SQLite's one writer.
     #[serde(default = "default_write_timeout_seconds")]
     pub write_timeout_seconds: u64,
+    /// Where PostgreSQL's `pg_dump`, `pg_restore` and `psql`, which backups
+    /// need, are, if not on `PATH`. They must be at least as new as the
+    /// PostgreSQL server. The server runs them, so the website can't set it.
+    pub postgres_bin_dir: Option<PathBuf>,
 }
 
 impl Default for DatabaseConfig {
@@ -113,14 +236,20 @@ impl Default for DatabaseConfig {
             max_connections: None,
             acquire_timeout_seconds: default_acquire_timeout_seconds(),
             write_timeout_seconds: default_write_timeout_seconds(),
+            postgres_bin_dir: None,
         }
     }
 }
 
 /// How the server gets the certificate it serves HTTPS with.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum TlsConfig {
+    /// Serve a certificate the server made itself, which browsers warn about
+    /// and Agents and viewers refuse: only for setting the server up. Plain
+    /// HTTP is served to a reverse proxy, so it can be set up through one.
+    #[default]
+    SelfSigned,
     /// Obtain and renew a certificate from an ACME CA (Let's Encrypt by
     /// default) using the TLS-ALPN-01 challenge on the HTTPS port.
     Acme {
@@ -147,7 +276,9 @@ pub enum TlsConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpConfig {
-    /// Defaults to `0.0.0.0:443`, or `127.0.0.1:8080` in proxy mode.
+    /// Defaults to `0.0.0.0:443`, or `127.0.0.1:8080` in proxy mode. The
+    /// Server page writes down the address in use when it saves, so changing
+    /// the mode there doesn't move the server.
     pub listen: Option<SocketAddr>,
 }
 
@@ -158,6 +289,10 @@ pub struct DownloadsConfig {
     /// `artifacts.json` that lists them.
     #[serde(default = "default_downloads_dir")]
     pub dir: PathBuf,
+    /// The rcodesign executable that signs and notarizes the macOS builds.
+    /// The server runs it, so the website can't set it.
+    #[serde(default = "default_rcodesign")]
+    pub rcodesign: PathBuf,
     /// Signs the macOS Agent and viewer with the company's own Developer ID.
     /// Releases ship them signed only ad hoc.
     pub macos_signing: Option<MacosSigningConfig>,
@@ -170,6 +305,7 @@ impl Default for DownloadsConfig {
     fn default() -> Self {
         Self {
             dir: default_downloads_dir(),
+            rcodesign: default_rcodesign(),
             macos_signing: None,
             windows_signing: None,
         }
@@ -187,8 +323,8 @@ pub struct MacosSigningConfig {
     /// An App Store Connect API key, as `rcodesign
     /// encode-app-store-connect-api-key` writes it, to notarize the builds.
     pub notary_api_key: Option<PathBuf>,
-    /// The rcodesign executable that signs and notarizes.
-    #[serde(default = "default_rcodesign")]
+    /// `downloads.rcodesign`.
+    #[serde(skip)]
     pub rcodesign: PathBuf,
 }
 
@@ -427,8 +563,8 @@ impl Default for TurnConfig {
     }
 }
 
-/// Where backups go and the passphrase that encrypts them. When they run is
-/// set in the website, which shows where they go but never the passphrase.
+/// Where backups go and the passphrase that encrypts them, which the website
+/// takes but never shows. When they run is in the database.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupsConfig {
@@ -440,9 +576,6 @@ pub struct BackupsConfig {
     /// An S3-compatible bucket to keep backups in, besides or instead of
     /// `directory`.
     pub s3: Option<S3Config>,
-    /// Where PostgreSQL's `pg_dump`, `pg_restore` and `psql` are, if not on
-    /// `PATH`. They must be at least as new as the PostgreSQL server.
-    pub postgres_bin_dir: Option<PathBuf>,
 }
 
 /// A bucket in Amazon S3, or in another service that speaks its API.
@@ -472,7 +605,6 @@ impl BackupsConfig {
         for (name, path) in [
             ("passphrase_file", Some(&self.passphrase_file)),
             ("directory", self.directory.as_ref()),
-            ("postgres_bin_dir", self.postgres_bin_dir.as_ref()),
             (
                 "s3.secret_access_key_file",
                 self.s3.as_ref().map(|s3| &s3.secret_access_key_file),
@@ -557,6 +689,10 @@ pub enum SyslogFraming {
     Newline,
 }
 
+fn default_public_url() -> Url {
+    Url::parse(UNSET_PUBLIC_URL).expect("the default public URL is valid")
+}
+
 fn default_data_dir() -> PathBuf {
     PathBuf::from(DEFAULT_DATA_DIR)
 }
@@ -629,31 +765,33 @@ fn default_trusted_proxies() -> Vec<IpNet> {
 }
 
 impl Config {
-    /// Loads the configuration from `path` (if it exists) and the environment,
-    /// then validates it. A missing file is an error only when `required`.
+    /// Loads the configuration from `path` (if it exists), the environment
+    /// and what the website saved in the data directory, then validates it. A
+    /// missing file is an error only when `required`.
     pub fn load(path: &Path, required: bool) -> anyhow::Result<Self> {
-        if required && !path.exists() {
-            bail!("configuration file {} does not exist", path.display());
-        }
-        let environment = Env::prefixed("MESHRMM_").split("__").filter(|key| {
-            let top = key.as_str().split('.').next().unwrap_or_default();
-            TOP_LEVEL_KEYS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(top))
-        });
-        Self::from_figment(Figment::new().merge(Toml::file(path)).merge(environment))
+        Self::from_sources(&Sources::read(path, required)?)
             .with_context(|| format!("invalid configuration (file {})", path.display()))
     }
 
-    /// Parses and validates a configuration given as TOML text.
-    pub fn from_toml(text: &str) -> anyhow::Result<Self> {
-        Self::from_figment(Figment::new().merge(Toml::string(text)))
+    /// [`Config::load`], with the file and the environment read already.
+    pub fn from_sources(sources: &Sources) -> anyhow::Result<Self> {
+        sources.with(server_settings::Store::new(&sources.data_dir()?).settings()?)
     }
 
-    fn from_figment(figment: Figment) -> anyhow::Result<Self> {
-        let mut config: Self = figment.extract()?;
-        config.validate()?;
-        Ok(config)
+    /// Parses and validates a configuration given as TOML text, as if it were
+    /// the configuration file, without what the website saved.
+    pub fn from_toml(text: &str) -> anyhow::Result<Self> {
+        Sources {
+            overrides: Figment::new().merge(Toml::string(text)),
+            merged: Figment::new(),
+        }
+        .with(Vec::new())
+    }
+
+    /// This configuration with what the website has saved since.
+    pub fn reloaded(&self) -> anyhow::Result<Self> {
+        self.sources
+            .with(server_settings::Store::new(&self.data_dir).settings()?)
     }
 
     fn validate(&mut self) -> anyhow::Result<()> {
@@ -691,9 +829,22 @@ impl Config {
         if !self.data_dir.is_absolute() {
             bail!("data_dir must be an absolute path");
         }
+        if self
+            .database
+            .postgres_bin_dir
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            bail!("database.postgres_bin_dir must be an absolute path");
+        }
         if let Some(signing) = &self.downloads.windows_signing {
             signing.validate()?;
         }
+        if let Some(signing) = &mut self.downloads.macos_signing {
+            signing.rcodesign.clone_from(&self.downloads.rcodesign);
+        }
+        tracing_subscriber::EnvFilter::try_new(&self.log.level)
+            .with_context(|| format!("log.level {:?} isn't a filter", self.log.level))?;
         self.validate_audit_export()?;
         if let Some(backups) = &self.backups {
             backups.validate()?;
@@ -759,6 +910,16 @@ impl Config {
         self.public_url.origin().ascii_serialization()
     }
 
+    /// [`Config::public_origin`] for a link someone opens, with a gap to fill
+    /// in while nobody has set it.
+    pub fn link_origin(&self) -> String {
+        if self.public_url_set {
+            self.public_origin()
+        } else {
+            "https://<this server's address>".to_owned()
+        }
+    }
+
     pub fn database_url(&self) -> String {
         match &self.database.url {
             Some(url) => url.clone(),
@@ -781,7 +942,7 @@ impl Config {
     pub fn listen_addr(&self) -> SocketAddr {
         self.http.listen.unwrap_or(match self.tls {
             TlsConfig::Proxy { .. } => SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
-            _ => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 443)),
+            _ => SocketAddr::from((Ipv4Addr::UNSPECIFIED, HTTPS_PORT)),
         })
     }
 
@@ -857,6 +1018,49 @@ mod tests {
             "sqlite:///var/lib/meshrmm/meshrmm.db"
         );
         assert!(config.trusted_proxies().is_empty());
+    }
+
+    #[test]
+    fn a_server_starts_with_no_configuration() {
+        let config = Config::from_toml("").unwrap();
+        assert!(!config.public_url_set);
+        assert!(matches!(config.tls, TlsConfig::SelfSigned));
+        assert_eq!(config.listen_addr(), "0.0.0.0:443".parse().unwrap());
+        assert!(Config::from_toml(ACME).unwrap().public_url_set);
+    }
+
+    #[test]
+    fn saved_settings_fill_in_what_the_file_leaves_open() {
+        let file = Config::from_toml(
+            "public_url = \"https://rmm.example.com\"\nturn.host = \"turn.example.com\"\n[audit_export.siem]\nsyslog = \"udp://logs\"",
+        )
+        .unwrap();
+        let saved =
+            |text: &str| -> toml::Value { toml::from_str::<toml::Table>(text).unwrap().into() };
+        let config = file
+            .sources
+            .with(vec![
+                ("public_url".into(), "https://other.example.com".into()),
+                ("tls".into(), saved("mode = \"proxy\"")),
+                ("turn.host".into(), "elsewhere.example.com".into()),
+                ("turn.relay_port_max".into(), 24999.into()),
+                ("audit_export.siem".into(), saved("file = \"/audit\"")),
+                ("audit_export.archive".into(), saved("file = \"/audit\"")),
+            ])
+            .unwrap();
+        assert_eq!(config.public_origin(), "https://rmm.example.com");
+        assert!(matches!(config.tls, TlsConfig::Proxy { .. }));
+        assert_eq!(config.turn_host(), "turn.example.com");
+        assert_eq!(config.turn.relay_port_max, 24999);
+        assert!(config.audit_export["siem"].file.is_none());
+        assert!(config.audit_export["archive"].file.is_some());
+        assert!(config.sources.overridden("turn.host").is_some());
+        assert!(config.sources.overridden("turn.relay_port_max").is_none());
+        assert_eq!(
+            config.sources.value("turn.relay_port_max"),
+            Some(24999.into())
+        );
+        assert_eq!(config.sources.value("turn.listen"), None);
     }
 
     #[test]
@@ -967,20 +1171,32 @@ mod tests {
             assert!(matches!(config.tls, TlsConfig::Proxy { .. }));
             assert_eq!(config.database_url(), "postgres://env@db/meshrmm");
             assert!(config.audit_export["siem"].syslog.is_some());
+            assert_eq!(
+                config.sources.overridden("tls").as_deref(),
+                Some("the environment variable MESHRMM_TLS__MODE")
+            );
+            assert_eq!(
+                config.sources.overridden("database.url").as_deref(),
+                Some("the environment variable MESHRMM_DATABASE__URL")
+            );
+            let file = config.sources.overridden("public_url").unwrap();
+            assert!(file.ends_with("server.toml"), "{file}");
             Ok(())
         });
     }
 
     #[test]
-    fn the_example_configuration_is_valid() {
-        let config = Config::from_toml(include_str!("../server.example.toml")).unwrap();
-        assert!(matches!(config.tls, TlsConfig::Acme { .. }));
-        assert_eq!(config.public_origin(), "https://rmm.example.com");
-        assert_eq!(config.remote.idle_timeout_seconds, 900);
-        assert!(config.turn.enabled);
-        assert_eq!(config.turn.listen, default_turn_listen());
-        assert!(config.downloads.macos_signing.is_none());
-        assert!(config.downloads.windows_signing.is_none());
+    fn the_example_configuration_sets_nothing_and_names_every_setting() {
+        let example = include_str!("../server.example.toml");
+        assert_eq!(example.parse::<toml::Table>().unwrap(), toml::Table::new());
+        for path in crate::server_settings::SETTINGS_PATHS {
+            let key = path.rsplit('.').next().unwrap();
+            assert!(
+                example.contains(&format!("# {key} = "))
+                    || example.contains(&format!("# [{path}]")),
+                "{path}"
+            );
+        }
     }
 
     #[test]

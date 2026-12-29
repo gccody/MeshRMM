@@ -36,8 +36,15 @@ pub struct SetupRequest {
     password: String,
 }
 
-fn already_complete() -> ApiError {
+pub(super) fn already_complete() -> ApiError {
     ApiError::conflict("setup is already complete; sign in instead").with_code("setup_complete")
+}
+
+pub(super) fn invalid_token() -> ApiError {
+    ApiError::forbidden(
+        "this setup link is invalid or was replaced; use the newest link in the server log",
+    )
+    .with_code("invalid_token")
 }
 
 pub async fn complete(
@@ -51,12 +58,6 @@ pub async fn complete(
     if users::count(&mut database).await? > 0 {
         return Err(already_complete());
     }
-    let invalid_token = || {
-        ApiError::forbidden(
-            "this setup link is invalid or was replaced; use the newest link in the server log",
-        )
-        .with_code("invalid_token")
-    };
     // Checked before the costly hash, and taken after it.
     if !state.auth.setup.matches(&request.token) {
         return Err(invalid_token());
@@ -128,6 +129,7 @@ pub async fn complete(
     match created {
         Ok(cookie) => {
             tracing::info!(%email, "setup complete; created the first administrator");
+            let _ = std::fs::remove_file(crate::setup_token_file(&state.config.data_dir));
             Ok(signed_in_response(
                 StatusCode::CREATED,
                 cookie,
