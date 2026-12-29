@@ -6,6 +6,7 @@ import { LANGUAGE_LABELS, type ScriptLanguage, runsOn } from "../toolbox/model";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useTags } from "../agents/use-devices";
 import { DEVICE_ROW_HEIGHT, searchDevices } from "./model";
+import { ReviewTargets } from "./scope-review";
 import "./device-picker.css";
 
 // A searchable list of devices to tick, noting those offline or without the
@@ -24,6 +25,8 @@ export function DevicePicker({ agents, chosen, onChange, language }: {
   const search = useDeferredValue(query);
   const chosenSet = useMemo(() => new Set(chosen), [chosen]);
   const shown = useMemo(() => searchDevices(agents, search, tags), [agents, search, tags]);
+  const targets = useMemo(() => chosen.length ? agents.filter((agent) => chosenSet.has(agent.id)) : [], [agents, chosenSet, chosen.length]);
+  const shownIds = useMemo(() => search.trim() && chosen.length ? new Set(shown.map((agent) => agent.id)) : undefined, [shown, search, chosen.length]);
   const scroller = useRef<HTMLDivElement>(null);
   const above = useRef<HTMLDivElement>(null);
   const below = useRef<HTMLDivElement>(null);
@@ -48,7 +51,7 @@ export function DevicePicker({ agents, chosen, onChange, language }: {
     <div className="device-picker">
       <div className="device-picker-tools">
         <label className="search-field"><Search size={16} aria-hidden="true" /><input type="search" aria-label="Search devices" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search devices" /></label>
-        <button type="button" className="link-button" onClick={chooseShown} disabled={!shown.length}>Choose all shown</button>
+        <button type="button" className="link-button" onClick={chooseShown} disabled={!shown.length || query !== search}>Choose all shown</button>
         <button type="button" className="link-button" onClick={() => onChange([])} disabled={!chosen.length}>Clear</button>
       </div>
       <fieldset className="choice-list">
@@ -60,6 +63,7 @@ export function DevicePicker({ agents, chosen, onChange, language }: {
         </div>
         {!shown.length && <p className="field-help">{agents.length ? "No devices match." : "There are no devices yet."}</p>}
       </fieldset>
+      <ReviewTargets devices={targets} shown={shownIds} />
     </div>
   );
 }

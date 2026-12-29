@@ -37,6 +37,8 @@ type Props = {
   onStatus: (status: TerminalStatus) => void;
   // Something to tell the user that isn't the terminal's state.
   onNotice: (notice: string) => void;
+  onCopy: () => void;
+  onPaste: () => void;
   controls: RefObject<TerminalControls | null>;
 };
 
@@ -115,7 +117,7 @@ function adoptDivertedStyles(root: HTMLElement) {
   };
 }
 
-export default function TerminalView({ attempt, active, label, start, onStatus, onNotice, controls }: Props) {
+export default function TerminalView({ attempt, active, label, start, onStatus, onNotice, onCopy, onPaste, controls }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
@@ -123,9 +125,9 @@ export default function TerminalView({ attempt, active, label, start, onStatus, 
   // The size last sent, so a resize goes out only when it changes.
   const sent = useRef<{ columns: number; rows: number } | null>(null);
   // Callbacks can change between renders; the terminal's handlers read these.
-  const latest = useRef({ start, onStatus, onNotice, active });
+  const latest = useRef({ start, onStatus, onNotice, onCopy, onPaste, active });
   useEffect(() => {
-    latest.current = { start, onStatus, onNotice, active };
+    latest.current = { start, onStatus, onNotice, onCopy, onPaste, active };
   });
 
   useImperativeHandle(controls, () => ({
@@ -198,17 +200,11 @@ export default function TerminalView({ attempt, active, label, start, onStatus, 
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown" || isMac() || !event.ctrlKey || !event.shiftKey) return true;
       const key = event.key.toLowerCase();
-      if (key === "c") {
-        const selection = term.getSelection();
-        if (selection) void navigator.clipboard.writeText(selection).catch(() => {});
-        return false;
-      }
-      if (key === "v") {
-        event.preventDefault();
-        void navigator.clipboard.readText().then((text) => text && term.paste(text), () => {});
-        return false;
-      }
-      return true;
+      if (key !== "c" && key !== "v") return true;
+      event.preventDefault();
+      if (key === "c") latest.current.onCopy();
+      else latest.current.onPaste();
+      return false;
     });
 
     // Fits the terminal to its box when the page lays it out again. A

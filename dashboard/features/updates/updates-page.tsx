@@ -5,8 +5,11 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { remainingItems } from "../../lib/paged-list";
 import { ShowMore } from "../../lib/show-more";
+import { useListPages } from "../../lib/use-list-history";
 import { useNow } from "../../lib/use-now";
 import { useSettled } from "../../lib/use-settled";
+import { useRunDialog } from "../automation/run-dialog";
+import { ReviewSelection } from "../device-picker/scope-review";
 import { PLATFORM_LABELS } from "../agents/types";
 import { HeaderActions } from "../workspace/header-actions";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -68,6 +71,7 @@ export function UpdatesPage() {
   const [attempt, setAttempt] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [chosen, setChosen] = useState<ChosenDevices>(() => new Map());
+  const { resultButton, dialog: resultDialog } = useRunDialog();
   const [dialog, setDialog] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -153,6 +157,9 @@ export function UpdatesPage() {
     return [...chosen.values()].map((device) => loaded.get(device.device_id) ?? device).filter(present).map(live);
   }, [chosen, list, present, live]);
   const shown = devices ?? [];
+  const changing = list?.key !== key || query !== filters.query.trim();
+  const shownIds = useMemo(() => new Set(devices?.map((device) => device.device_id)), [devices]);
+  const targets = useMemo(() => chosenDevices.map(({ device_id: id, device_name: name, company_id, connected }) => ({ id, name, company_id, connected })), [chosenDevices]);
   const allShownChosen = shown.length > 0 && shown.every((device) => chosen.has(device.device_id));
   const filtered = Boolean(filters.query.trim() || filters.company || filters.tag || filters.platform || filters.status);
   const remaining = remainingItems(list);
@@ -166,6 +173,8 @@ export function UpdatesPage() {
     await ask("page", list.items.length);
     setLoadingMore(false);
   };
+
+  useListPages(key, !changing && list ? list.items.length : 0, !error && !loadingMore && remaining > 0, showMore);
 
   const scan = async () => {
     setScanning(true);
@@ -209,10 +218,10 @@ export function UpdatesPage() {
       )}
       {chosenDevices.length > 0 && (
         <div className="selection-bar" role="region" aria-label="Chosen devices">
-          <strong>{deviceCount(chosenDevices.length)} chosen</strong>
+          <ReviewSelection devices={targets} shown={changing ? undefined : shownIds} onRemoveHidden={(hidden) => setChosen((current) => new Map([...current].filter(([id]) => !hidden.has(id))))} />
           <div className="selection-actions">
-            <button type="button" className="secondary-button" disabled={scanning} onClick={() => void scan()}>{scanning ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} Scan now</button>
-            {canInstall && <button type="button" className="primary-button" onClick={(event) => { opener.current = event.currentTarget; setDialog(true); }} aria-haspopup="dialog"><Download size={15} /> Install updates…</button>}
+            <button type="button" className="secondary-button" disabled={scanning || changing} onClick={() => void scan()}>{scanning ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />} Scan now</button>
+            {canInstall && <button type="button" className="primary-button" disabled={changing || scanning} onClick={(event) => { opener.current = event.currentTarget; setDialog(true); }} aria-haspopup="dialog"><Download size={15} /> Install updates…</button>}
             <button type="button" className="secondary-button" onClick={() => setChosen(new Map())}>Clear</button>
           </div>
         </div>
@@ -246,7 +255,7 @@ export function UpdatesPage() {
             </select>
           </div>
         </div>
-        {!list || !devices ? (
+        {!list || !devices || changing ? (
           error
             ? <div className="empty-state"><CircleAlert size={22} aria-hidden="true" /><strong>{error}</strong><button type="button" className="secondary-button" onClick={reload}><RefreshCw size={16} /> Try again</button></div>
             : <div className="empty-state"><LoaderCircle size={22} className="spin" aria-hidden="true" /><strong>Loading updates…</strong></div>
@@ -274,7 +283,7 @@ export function UpdatesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.map((device) => <FleetRow key={device.device_id} device={device} now={now} chosen={chosen.has(device.device_id)} onToggle={(checked) => toggle(device, checked)} />)}
+                  {shown.map((device) => <FleetRow key={device.device_id} device={device} now={now} resultButton={resultButton} chosen={chosen.has(device.device_id)} onToggle={(checked) => toggle(device, checked)} />)}
                 </tbody>
               </table>
             </div>
@@ -288,12 +297,13 @@ export function UpdatesPage() {
           </>
         )}
       </section>
-      {dialog && <BulkInstallDialog devices={chosenDevices} returnFocus={opener} onClose={() => setDialog(false)} />}
+      {resultDialog}
+      {dialog && <BulkInstallDialog devices={chosenDevices} targets={targets} shown={shownIds} returnFocus={opener} onClose={() => setDialog(false)} />}
     </>
   );
 }
 
-function FleetRow({ device, now, chosen, onToggle }: { device: DeviceUpdateSummary; now: number; chosen: boolean; onToggle: (checked: boolean) => void }) {
+function FleetRow({ device, now, chosen, onToggle, resultButton }: { resultButton: ReturnType<typeof useRunDialog>["resultButton"]; device: DeviceUpdateSummary; now: number; chosen: boolean; onToggle: (checked: boolean) => void }) {
   const link = `/device?${new URLSearchParams({ id: device.device_id, tab: "updates" })}`;
   const stale = isStale(device, now);
   return (
@@ -329,6 +339,7 @@ function FleetRow({ device, now, chosen, onToggle }: { device: DeviceUpdateSumma
           <>
             <span className={`run-pill run-pill-${runTone(device.last_install.status)}`}>{RUN_STATUS_LABELS[device.last_install.status]}</span>
             <span>{formatRelative(device.last_install.completed_at ?? device.last_install.created_at, now)}</span>
+            {resultButton({ device_id: device.device_id, device_name: device.device_name, update_run_id: device.last_install.id })}
           </>
         ) : <span>—</span>}
       </td>

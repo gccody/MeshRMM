@@ -10,10 +10,8 @@ import {
   FolderTree,
   Gauge,
   LayoutDashboard,
-  Layers,
   LoaderCircle,
   Lock,
-  Monitor,
   MonitorOff,
   Network,
   Package,
@@ -34,7 +32,7 @@ import { usePopover } from "../../lib/use-popover";
 import { DEFAULT_DEVICE_FILTERS, NO_COMPANY, serializeDeviceFilters } from "../agents/device-filters";
 import { companyName } from "../agents/model";
 import { type Agent, hasBackgroundDesktop } from "../agents/types";
-import { ConnectOptions } from "../remote/connect-options";
+import { ConnectMenu } from "../remote/connect-options";
 import { useCompanies, useDevice, useDeviceReading, useTags } from "../agents/use-devices";
 import { DeviceApplications } from "../applications/device-applications";
 import { MoveDeviceDialog } from "../companies/company-dialogs";
@@ -88,7 +86,7 @@ const TOOL_ICONS: Record<Tool, typeof Cog> = { processes: Workflow, services: Co
 // name, a line of what it is, and its tabs: an overview, its resource usage,
 // what it reported, its security, updates, applications and monitors.
 export function DevicePage() {
-  const { inventory, authorizedFetch, can, setPageTitle } = useWorkspace();
+  const { inventory, authorizedFetch, can, setPageTitle, devicesSearch } = useWorkspace();
   const [searchParams, setSearchParams] = useSearchParams();
   const deviceId = searchParams.get("id") ?? "";
   const requestedRange = searchParams.get("range");
@@ -124,7 +122,7 @@ export function DevicePage() {
         <MonitorOff size={22} aria-hidden="true" />
         <strong>Device not found</strong>
         <span>It may have been deleted.</span>
-        <Link className="secondary-button" to="/">Back to devices</Link>
+        <Link className="secondary-button" to={`/${devicesSearch}`}>Back to devices</Link>
       </div>
     );
   }
@@ -223,7 +221,7 @@ function DeviceActionsBar({ agent }: { agent: Agent }) {
     <>
       <HeaderActions>
         {online && (canConsole || canBackground) && (
-          <ConnectMenu agent={agent} console={canConsole} background={canBackground} busy={busy} onConnect={(background) => connect(agent, background)} />
+          <ConnectMenu agent={agent} console={canConsole} background={canBackground} busy={busy} onApp={(background) => connect(agent, background)} />
         )}
         {!agent.connected && can("devices.wake") && (
           <button type="button" className="primary-button" onClick={(event) => open("wake", event.currentTarget)} aria-haspopup="dialog"><Power size={15} aria-hidden="true" />Wake</button>
@@ -244,30 +242,6 @@ function DeviceActionsBar({ agent }: { agent: Agent }) {
       {dialog === "tags" && <TagDevicesDialog agents={[agent]} returnFocus={opener} onClose={() => setDialog(null)} />}
       {connectDialog}
     </>
-  );
-}
-
-// Connects to the console or the background desktop, whichever the user may
-// open and the device has, in the Remote app or in a browser tab.
-function ConnectMenu({ agent, console, background, busy, onConnect }: {
-  agent: Agent;
-  console: boolean;
-  background: boolean;
-  busy: boolean;
-  onConnect: (background: boolean) => void;
-}) {
-  const { open, setOpen, close, container, trigger } = usePopover();
-  return (
-    <div className="popover-anchor" ref={container}>
-      <button ref={trigger} type="button" className="primary-button" disabled={busy} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? "device-connect-menu" : undefined}>
-        {busy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : console ? <Monitor size={15} aria-hidden="true" /> : <Layers size={15} aria-hidden="true" />}Connect<ChevronDown size={14} aria-hidden="true" />
-      </button>
-      {open && (
-        <div id="device-connect-menu" className="popover menu" role="group" aria-label={`Connect to ${agent.name}`}>
-          <ConnectOptions agent={agent} console={console} background={background} onApp={onConnect} onChoose={close} />
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -296,7 +270,7 @@ function ToolsMenu({ agent, tools }: { agent: Agent; tools: readonly Tool[] }) {
 
 // Everything else to do with the device.
 function MoreMenu({ agent, busy, onOpen }: { agent: Agent; busy: boolean; onOpen: (dialog: DeviceDialog, opener: HTMLElement | null) => void }) {
-  const { can, remote, deleteAgent } = useWorkspace();
+  const { can, remote, deleteAgent, devicesSearch } = useWorkspace();
   const navigate = useNavigate();
   const { open, setOpen, close, container, trigger } = usePopover();
   const choose = (dialog: DeviceDialog) => {
@@ -320,7 +294,7 @@ function MoreMenu({ agent, busy, onOpen }: { agent: Agent; busy: boolean; onOpen
           {can("devices.delete") && (
             <>
               <hr />
-              <button type="button" className="danger" disabled={busy} onClick={() => { close(); void deleteAgent(agent).then((deleted) => { if (deleted) void navigate("/"); }); }}><Trash2 size={16} aria-hidden="true" />Delete device</button>
+              <button type="button" className="danger" disabled={busy} onClick={() => { close(); void deleteAgent(agent).then((deleted) => { if (deleted) void navigate(`/${devicesSearch}`); }); }}><Trash2 size={16} aria-hidden="true" />Delete device</button>
             </>
           )}
         </div>

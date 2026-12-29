@@ -191,9 +191,11 @@ impl ViewerControlQueue {
             return;
         }
         if let SessionMessage::SelectDisplay { display_id } = &message
-            && let Ok(mut selected) = self.resume_state.display_id.lock()
+            && let Ok(mut display) = self.resume_state.display.lock()
+            && display.current != Some(*display_id)
         {
-            *selected = Some(*display_id);
+            display.current = Some(*display_id);
+            display.pending = Some(*display_id);
         }
         let is_input = matches!(&message, SessionMessage::Input(_));
         let Ok(mut input) = self.input.lock() else {
@@ -477,6 +479,21 @@ struct ControlHandler {
     switching_since: Arc<Mutex<Option<Instant>>>,
 }
 
+// Some virtual monitors on Windows report a successful but empty name.
+// Use the same numbering as the toolbar, local to the desktop session.
+fn configured_display(displays: &[Display], id: DisplayId) -> Option<Display> {
+    let index = displays.iter().position(|display| display.id == id)?;
+    let mut active = displays[index].clone();
+    if active.name.trim().is_empty() {
+        let number = displays[..index]
+            .iter()
+            .filter(|display| display.session == active.session)
+            .count();
+        active.name = active.selection_label(number);
+    }
+    Some(active)
+}
+
 /// A display configuration from the device, with the display it shows.
 struct Configuration {
     sequence: u64,
@@ -484,6 +501,45 @@ struct Configuration {
     active_display: Display,
     stream_id: VideoStreamId,
     format: VideoFormat,
+}
+
+impl ViewerResumeState {
+    /// Configuration 1 always negotiates capabilities and returns before a
+    /// window opens. Restore once on the settled configuration (#2). Later
+    /// ones acknowledge a switch or recover from a rejected selection.
+    fn resumed_display(
+        &self,
+        sequence: u64,
+        active: &Display,
+        displays: &[Display],
+    ) -> Option<DisplayId> {
+        use meshrmm_protocol::DesktopSession;
+        if sequence == 1 {
+            return None;
+        }
+        let mut display = self.display.lock().ok()?;
+        if sequence == 2 {
+            // Within the same session keep its desktop. Across sessions
+            // restore only a monitor of the console we are already viewing.
+            let target = match display.current {
+                Some(id) => displays.iter().find(|d| d.id == id),
+                None if active.session == DesktopSession::Console => displays.iter().find(|d| {
+                    Some(d.id) == display.monitor && d.session == DesktopSession::Console
+                }),
+                None => None,
+            };
+            if let Some(target) = target
+                && target.id != active.id
+            {
+                return Some(target.id);
+            }
+        }
+        if display.pending.take() == Some(active.id) && active.session == DesktopSession::Console {
+            display.monitor = Some(active.id);
+        }
+        display.current = Some(active.id);
+        None
+    }
 }
 
 impl ControlHandler {
@@ -705,11 +761,7 @@ impl ControlHandler {
             codec = ?format.codec,
             "viewer received display configuration"
         );
-        let Some(active_display) = displays
-            .iter()
-            .find(|display| display.id == active_display_id)
-            .cloned()
-        else {
+        let Some(active_display) = configured_display(&displays, active_display_id) else {
             tracing::error!(
                 display_id = active_display_id.0,
                 "Agent selected an unknown display"
@@ -723,8 +775,11 @@ impl ControlHandler {
             .supported_profiles
             .get_or_init(|| Arc::new(crate::platform::supported_video_profiles(format)))
             .clone();
-        let resumed_display =
-            self.resumed_display(configuration_sequence, active_display_id, &displays);
+        let resumed_display = self.viewer_control.resume_state.resumed_display(
+            configuration_sequence,
+            &active_display,
+            &displays,
+        );
         let sink = self.viewer_control.control_sink(&profiles);
         self.debug.configure_stream(
             active_display.name.clone(),
@@ -756,35 +811,6 @@ impl ControlHandler {
         }
         self.start_presenter(configuration, &sink, resumed_display)
             .await;
-    }
-
-    /// The display to select again after a transport reconnect, if the
-    /// device came back showing another one.
-    fn resumed_display(
-        &self,
-        configuration_sequence: u64,
-        active_display_id: DisplayId,
-        displays: &[Display],
-    ) -> Option<DisplayId> {
-        let selected_display_id = &self.viewer_control.resume_state.display_id;
-        let resumed_display = selected_display_id
-            .lock()
-            .ok()
-            .and_then(|selected| *selected)
-            .filter(|selected| {
-                configuration_sequence == 1
-                    && *selected != active_display_id
-                    && displays.iter().any(|display| display.id == *selected)
-            });
-        // Replay a remembered choice only on transport reconnect. Later
-        // configurations acknowledge selection or recovery; replaying a
-        // failed choice there would cause an endless switch/restore loop.
-        if resumed_display.is_none()
-            && let Ok(mut selected) = selected_display_id.lock()
-        {
-            *selected = Some(active_display_id);
-        }
-        resumed_display
     }
 
     /// Resets the active presenter for a replacement stream, keeping its
@@ -1227,7 +1253,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     fn display(id: u32) -> Display {
         Display {
             session: meshrmm_protocol::DesktopSession::Console,
@@ -1239,6 +1264,23 @@ mod tests {
             height: REPLACEMENT_FORMAT.height,
             primary: id == 1,
         }
+    }
+
+    #[test]
+    fn an_unnamed_monitor_uses_its_toolbar_number_within_the_session() {
+        let mut monitors = [display(1), display(7), display(8)];
+        monitors[0].session = meshrmm_protocol::DesktopSession::Background;
+        monitors[1].name = "Office".into();
+        monitors[2].name = "  ".into();
+        assert_eq!(
+            configured_display(&monitors, DisplayId(7)).unwrap().name,
+            "Office"
+        );
+        assert_eq!(
+            configured_display(&monitors, DisplayId(8)).unwrap().name,
+            "Display 2"
+        );
+        assert!(configured_display(&monitors, DisplayId(9)).is_none());
     }
 
     #[cfg(windows)]
@@ -1536,6 +1578,74 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_monitor_is_restored_once_on_the_console_only() {
+        use meshrmm_protocol::DesktopSession;
+        let state = ViewerResumeState::unrestricted();
+        let one = display(1);
+        let two = display(2);
+        let displays = [one.clone(), two.clone()];
+        state.display.lock().unwrap().monitor = Some(two.id);
+        assert_eq!(state.resumed_display(1, &one, &displays), None);
+        assert_eq!(state.resumed_display(2, &one, &displays), Some(two.id));
+        assert_eq!(state.resumed_display(3, &one, &displays), None);
+        for session in [
+            DesktopSession::Background,
+            DesktopSession::Rdp {
+                id: 9,
+                user: "user".to_owned(),
+            },
+        ] {
+            let other = Display {
+                session,
+                ..two.clone()
+            };
+            state.display.lock().unwrap().current = None;
+            assert_eq!(
+                state.resumed_display(2, &one, &[one.clone(), other.clone()]),
+                None
+            );
+            state.display.lock().unwrap().current = None;
+            assert_eq!(state.resumed_display(2, &other, &displays), None);
+        }
+        state.display.lock().unwrap().current = None;
+        assert_eq!(
+            state.resumed_display(2, &one, std::slice::from_ref(&one)),
+            None
+        );
+        state.display.lock().unwrap().current = Some(two.id);
+        assert_eq!(state.resumed_display(1, &one, &displays), None);
+        assert_eq!(state.resumed_display(2, &one, &displays), Some(two.id));
+        assert_eq!(state.resumed_display(3, &two, &displays), None);
+        assert_eq!(state.display.lock().unwrap().monitor, Some(two.id));
+    }
+
+    #[test]
+    fn a_stream_reset_or_failed_selection_cannot_replace_the_saved_monitor() {
+        let state = ViewerResumeState::unrestricted();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let queue = ViewerControlQueue::new(tx, state.clone());
+        let one = display(1);
+        let two = display(2);
+        let displays = [one.clone(), two.clone()];
+        state.resumed_display(2, &one, &displays);
+        state.resumed_display(3, &one, &displays);
+        assert_eq!(state.display.lock().unwrap().monitor, None);
+        queue.send(SessionMessage::SelectDisplay { display_id: two.id });
+        state.resumed_display(4, &one, &displays);
+        assert_eq!(state.display.lock().unwrap().monitor, None);
+        queue.send(SessionMessage::SelectDisplay { display_id: two.id });
+        state.resumed_display(5, &two, &displays);
+        assert_eq!(state.display.lock().unwrap().monitor, Some(two.id));
+        queue.send(SessionMessage::SelectDisplay { display_id: one.id });
+        let background = Display {
+            session: meshrmm_protocol::DesktopSession::Background,
+            ..one
+        };
+        state.resumed_display(6, &background, &displays);
+        assert_eq!(state.display.lock().unwrap().monitor, Some(two.id));
+    }
+
+    #[test]
     fn display_selection_is_retained_for_a_reconnected_transport() {
         let resume_state = ViewerResumeState::unrestricted();
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1546,7 +1656,7 @@ mod tests {
         });
 
         assert_eq!(
-            *resume_state.display_id.lock().unwrap(),
+            resume_state.display.lock().unwrap().current,
             Some(DisplayId(42))
         );
         assert_eq!(

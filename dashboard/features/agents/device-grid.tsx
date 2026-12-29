@@ -124,7 +124,7 @@ const DeviceTile = memo(function DeviceTile({ agent, position, setSize, companyN
         {(canConnect || canRunScripts || canOpenTerminal) && (
           <div className="screen-actions">
             {canConnect && <ConnectButton agent={agent} allowed={connectActions} stale={state.stale} className="screen-action" onRemote={handlers.onRemote} onRemoteBackground={handlers.onRemoteBackground} />}
-            {canRunScripts && <button type="button" className="screen-action" onClick={(event) => handlers.onRunScript(agent, event.currentTarget)} aria-haspopup="dialog" aria-label={`Run a script on ${agent.name}`}><SquareTerminal size={15} aria-hidden="true" />Scripts</button>}
+            {canRunScripts && <button type="button" className="screen-action" title="Run a script" onClick={(event) => handlers.onRunScript(agent, event.currentTarget)} aria-haspopup="dialog" aria-label={`Run a script on ${agent.name}`}><SquareTerminal size={15} aria-hidden="true" />Scripts</button>}
             {canOpenTerminal && <TerminalLink agent={agent} className="screen-action" />}
           </div>
         )}

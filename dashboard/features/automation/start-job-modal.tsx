@@ -13,8 +13,9 @@ import { canEverywhere } from "../auth/types";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useCompanies, useDevices, useTags } from "../agents/use-devices";
 import { startJob } from "./automation-api";
+import { ReviewTargets } from "../device-picker/scope-review";
 import { DevicePicker } from "../device-picker/device-picker";
-import { DEFAULT_WAIT_HOURS, type Destination, type JobKind, MAX_WAIT_HOURS, type OfflineChoice, type TargetKind, jobPreview, previewText, waitHoursProblem } from "./model";
+import { DEFAULT_WAIT_HOURS, type Destination, type JobKind, MAX_WAIT_HOURS, type OfflineChoice, type TargetKind, coveredAgents, previewDevices, previewText, waitHoursProblem } from "./model";
 
 const DESTINATION_HELP: Record<Destination, { label: string; detail: string }> = {
   user: { label: "The signed-in user's Documents", detail: "Their MeshRMM Transferred Files folder. With nobody signed in, Public Documents." },
@@ -84,10 +85,11 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
   // Checked before the preview is memoized, which reads the script too.
   const valuesProblem = kind === "script" && script ? parameterValuesProblem(script.parameters ?? [], values) : null;
   const valuesBody = kind === "script" && script ? parameterValuesBody(script.parameters ?? [], values) : {};
-  const preview = useMemo(
-    () => jobPreview(agents, { kind: target, deviceIds: chosenDevices, companyIds: chosenCompanies, tagIds: chosenTags, tagMatch }, language),
-    [agents, target, chosenDevices, chosenCompanies, chosenTags, tagMatch, language],
+  const covered = useMemo(
+    () => coveredAgents(agents, { kind: target, deviceIds: chosenDevices, companyIds: chosenCompanies, tagIds: chosenTags, tagMatch }),
+    [agents, target, chosenDevices, chosenCompanies, chosenTags, tagMatch],
   );
+  const preview = useMemo(() => previewDevices(covered, language), [covered, language]);
   const waitProblem = offline === "wait" ? waitHoursProblem(waitHours) : null;
   const item = kind === "script" ? script : file;
   const problem = !item ? (kind === "script" ? "Choose a script." : "Choose a file.")
@@ -226,6 +228,7 @@ export function StartJobModal({ kind: initialKind, itemId, deviceIds, toolbox: g
               </span>
             </label>
           )}
+          {target !== "devices" && <ReviewTargets devices={covered} />}
           <p className="job-preview" role="status">{previewText(preview, language, offline, Number(waitHours) || DEFAULT_WAIT_HOURS)}</p>
         </fieldset>
         {(startError || (problem && item)) && <p role="alert" className="dialog-error">{startError ?? problem}</p>}

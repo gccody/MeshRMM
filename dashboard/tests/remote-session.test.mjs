@@ -160,7 +160,7 @@ test("diagnostics describe the route WebRTC chose", () => {
     codec: "hev1.1.6.L120.90",
     fps: { receive: 30, decode: 29.5, draw: null },
     frames: { received: 100, drawn: 98 },
-    drops: { incomplete: 1, stale: 2, restarts: 0 },
+    drops: { incomplete: 1, stale: 2, skipped: 3, restarts: 0 },
     packets: { duplicate: 0, invalid: 0 },
     latency: new Latency().report(0),
     audio: "off",
@@ -169,6 +169,7 @@ test("diagnostics describe the route WebRTC chose", () => {
   assert.equal(lines[2], "Local: relay via TURN over TLS 203.0.113.4:443");
   assert.equal(lines[5], "ICE RTT: 42.5 ms  Bandwidth: receive=4.00 Mbps available=5.00 Mbps");
   assert.equal(lines[9], "FPS: receive=30.0 decode=29.5 present=--");
+  assert.equal(lines[11], "Drops: network=1 stale=2 decoder restarts=0 skipped draws=3");
   assert.ok(lines.includes("  Capture to drawn: -- (waiting to compare the clocks)"));
   assert.equal(lines.at(-1), "Audio: off");
 });

@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CalendarClock, CircleAlert, Download, ExternalLink, FileBarChart, LoaderCircle, Pencil, Play, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
@@ -37,6 +38,7 @@ type Tab = "reports" | "schedules";
 // `/reports`: the report templates, the reports made from them, and the
 // schedules that make them.
 export function ReportsPage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can, inventory } = useWorkspace();
   const companies = useCompanies(inventory.devices);
   const tags = useTags(inventory.devices);
@@ -101,8 +103,8 @@ export function ReportsPage() {
     }
   };
 
-  const removeReport = (report: Report) => {
-    if (!window.confirm(`Delete this ${report.title ?? "report"}? Its page and downloads go too.`)) return;
+  const removeReport = async (report: Report) => {
+    if (!(await confirmAction("Delete report", `Delete this ${report.title ?? "report"}? Its page and downloads go too.`))) return;
     void act(report.id, "The report could not be deleted.", async () => {
       await deleteReport(authorizedFetch, report.id);
       setData((current) => ({ ...current, reports: current.reports.filter((candidate) => candidate.id !== report.id) }));
@@ -110,8 +112,8 @@ export function ReportsPage() {
     });
   };
 
-  const removeSchedule = (schedule: Schedule) => {
-    if (!window.confirm(`Delete the schedule “${schedule.name}”? The reports it made are kept until they expire.`)) return;
+  const removeSchedule = async (schedule: Schedule) => {
+    if (!(await confirmAction("Delete schedule", `Delete the schedule “${schedule.name}”? The reports it made are kept until they expire.`))) return;
     void act(schedule.id, "The schedule could not be deleted.", async () => {
       await deleteSchedule(authorizedFetch, schedule.id);
       setData((current) => ({ ...current, schedules: current.schedules.filter((candidate) => candidate.id !== schedule.id) }));

@@ -1,0 +1,18 @@
+.scope-summary, .scope-list li, .scope-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+.scope-summary strong, .scope-list strong { color: var(--text); }
+.scope-summary { display: inline-flex; max-width: 100%; }
+.scope-review summary { color: var(--text); cursor: pointer; font-size: 13px; }
+.scope-list { display: grid; gap: 8px; margin-top: 12px; min-width: 0; }
+.scope-list .search-field { display: flex; width: 100%; min-width: 0; }
+.scope-list ul { padding: 0; margin: 0; max-height: min(40vh, 320px); overflow-y: auto; }
+.scope-list li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.scope-list small { flex-basis: 100%; color: var(--text-subtle); }
+.scope-pages { justify-content: space-between; }

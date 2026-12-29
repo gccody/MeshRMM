@@ -6,7 +6,6 @@ import { SetFieldDialog } from "../custom-fields/field-filter";
 import { fetchDefinitions, matchingDevices } from "../custom-fields/fields-api";
 import { type FieldDefinition, type FieldFilter, sameFieldFilter } from "../custom-fields/model";
 import { EnrollmentModal } from "../enrollment/enrollment-modal";
-import { useInstallerDownload } from "../enrollment/use-installer-download";
 import { RemoteNotices, useConnectFlow } from "../session/connect-flow";
 import { StartJobModal } from "../automation/start-job-modal";
 import { TagDevicesDialog } from "../tags/tag-dialogs";
@@ -50,7 +49,6 @@ export function DevicesPanel() {
   const agents = useDevices(devices);
   const companies = useCompanies(devices);
   const deviceTags = useTags(devices);
-  const installer = useInstallerDownload(authorizedFetch);
   const [isEnrolling, setIsEnrolling] = useState(false);
   // The control that opened the enrollment dialog gets focus back.
   const enrollOpener = useRef<HTMLElement | null>(null);
@@ -221,7 +219,7 @@ ${fieldFilter.value}` : "";
         inventory={inventory}
         onReconnect={inventory.reconnect}
         onRefresh={() => void inventory.refresh()}
-        onAddDevice={(opener) => { enrollOpener.current = opener; installer.reset(enrollInto); setIsEnrolling(true); }}
+        onAddDevice={(opener) => { enrollOpener.current = opener; setIsEnrolling(true); }}
         companies={companies}
         tags={deviceTags}
         query={queryInput}
@@ -247,6 +245,7 @@ ${fieldFilter.value}` : "";
           onChange: onSelect,
           onSelectAll: (shown) => setSelected((current) => new Set([...current, ...shown.map((agent) => agent.id)])),
           onClear: () => setSelected(new Set()),
+          onRemoveHidden: (hidden) => setSelected((current) => new Set([...current].filter((id) => !hidden.has(id)))),
           onStartJob: (kind, opener) => { jobOpener.current = opener; setStartingJob(kind); },
         }}
         fields={fieldControls}
@@ -259,17 +258,11 @@ ${fieldFilter.value}` : "";
         returnFocus={jobOpener}
       />}
       {isEnrolling && <EnrollmentModal
-        platform={installer.platform}
-        error={installer.error}
-        isDownloading={installer.isDownloading}
-        downloaded={installer.downloaded}
-        command={installer.command}
         onClose={() => setIsEnrolling(false)}
-        onPlatformChange={installer.setPlatform}
         companies={companies}
-        companyId={installer.companyId}
-        onCompanyChange={installer.setCompanyId}
-        onSubmit={(event) => void installer.download(event)}
+        initialCompany={enrollInto}
+        allowed={allowed}
+        onConnect={connect}
         returnFocus={enrollOpener}
       />}
       {runScriptOn && <RunScriptModal

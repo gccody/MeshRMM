@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, MailPlus, RefreshCw, Search, ShieldCheck, Trash2, UserRound, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
@@ -18,6 +19,7 @@ type Dialog =
 
 // The people who can sign in, and the invitations not yet accepted.
 export function UsersPanel() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const [actionError, setActionError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -67,7 +69,7 @@ export function UsersPanel() {
   };
 
   const revoke = async (invitation: InvitationView) => {
-    if (!window.confirm(`Revoke the invitation for ${invitation.email}? Its link stops working.`)) return;
+    if (!(await confirmAction("Revoke invitation", `Revoke the invitation for ${invitation.email}? Its link stops working.`))) return;
     setBusyId(invitation.id);
     setActionError(null);
     try {
@@ -300,6 +302,7 @@ function UserDialog({ user, roles, returnFocus, onClose, onChanged }: {
   // The changed user, or null once deleted.
   onChanged: (user: UserView | null, id: string) => void;
 }) {
+  const confirmAction = useConfirmation();
   const { account, authorizedFetch, refreshAccount } = useWorkspace();
   const titleId = useId();
   const self = user.id === account.user.id;
@@ -353,8 +356,8 @@ function UserDialog({ user, roles, returnFocus, onClose, onChanged }: {
     setReset(await expectJson<ResetLink>(await authorizedFetch(`${userPath}/password-reset`, { method: "POST" }), "The reset link could not be made."));
   });
 
-  const remove = () => {
-    if (!window.confirm(`Delete ${user.display_name} (${user.email})? They are signed out everywhere and can't sign in again. The audit log keeps their actions.`)) return;
+  const remove = async () => {
+    if (!(await confirmAction("Delete user", `Delete ${user.display_name} (${user.email})? They are signed out everywhere and can't sign in again. The audit log keeps their actions.`))) return;
     void run("delete", async () => {
       await expectOk(await authorizedFetch(userPath, { method: "DELETE" }), "The user could not be deleted.");
       onChanged(null, user.id);
@@ -391,12 +394,12 @@ function UserDialog({ user, roles, returnFocus, onClose, onChanged }: {
           <h3>Access</h3>
           <div className="form-actions">
             <button type="button" className="secondary-button" disabled={busy !== null || user.disabled} onClick={() => void makeResetLink()}>Password reset link</button>
-            <button type="button" className="secondary-button" disabled={busy !== null || !user.two_factor_enabled} onClick={() => {
-              if (window.confirm(`Remove ${user.display_name}'s authenticator app, passkeys and recovery codes? They sign in with only their password until they set up two-factor authentication again.`)) void post("reset-two-factor", "two-factor", "Two-factor authentication was reset.");
+            <button type="button" className="secondary-button" disabled={busy !== null || !user.two_factor_enabled} onClick={async () => {
+              if (await confirmAction("Reset two-factor", `Remove ${user.display_name}'s authenticator app, passkeys and recovery codes? They sign in with only their password until they set up two-factor authentication again.`)) void post("reset-two-factor", "two-factor", "Two-factor authentication was reset.");
             }}>Reset two-factor</button>
             {user.sso_linked && (
-              <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => {
-                if (window.confirm(`Unlink ${user.display_name}'s SSO identity? Their next single sign-on links the account again by email address, to whichever identity has it then.`)) void post("unlink-sso", "unlink-sso", "The SSO identity was unlinked.");
+              <button type="button" className="secondary-button" disabled={busy !== null} onClick={async () => {
+                if (await confirmAction("Unlink SSO identity", `Unlink ${user.display_name}'s SSO identity? Their next single sign-on links the account again by email address, to whichever identity has it then.`)) void post("unlink-sso", "unlink-sso", "The SSO identity was unlinked.");
               }}>Unlink SSO identity</button>
             )}
             <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void post("sign-out", "sign-out", "Signed out everywhere.")}>Sign out everywhere</button>

@@ -2,6 +2,8 @@ import { Download, LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
 import { useNavigate } from "react-router";
 import { AuthenticationRequired, errorText } from "../../lib/http";
+import type { TargetDevice } from "../device-picker/scope";
+import { ReviewTargets } from "../device-picker/scope-review";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { DEFAULT_WAIT_HOURS, MAX_WAIT_HOURS, type OfflineChoice, waitHoursProblem } from "../automation/model";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -15,7 +17,9 @@ const COMMON: readonly UpdateCategory[] = ["security", "critical", "definition",
 
 // Installs updates of chosen categories, or all, on the chosen devices as
 // a job, then opens the job's page.
-export function BulkInstallDialog({ devices, returnFocus, onClose }: {
+export function BulkInstallDialog({ devices, targets, shown, returnFocus, onClose }: {
+  targets: readonly TargetDevice[];
+  shown: ReadonlySet<string>;
   devices: readonly DeviceUpdateSummary[];
   returnFocus: RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -78,6 +82,7 @@ export function BulkInstallDialog({ devices, returnFocus, onClose }: {
       <p>Each device looks for updates, installs those of the chosen kinds that are pending then, and looks again. The job&apos;s page follows every device.</p>
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={busy}>
+          <ReviewTargets devices={targets} shown={shown} />
           <CategoryChoice categories={categories} onToggle={toggle} />
           <RebootFields name="bulk-reboot" reboot={reboot} delay={delay} postpone={postpone} onReboot={setReboot} onDelay={setDelay} onPostpone={setPostpone} />
           <fieldset className="choice-list">

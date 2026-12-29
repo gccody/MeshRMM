@@ -1,6 +1,7 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { ChevronDown, ChevronRight, CircleAlert, LoaderCircle, LogIn, LogOut, Menu, Monitor, MonitorDown, Moon, PanelLeftClose, PanelLeftOpen, RefreshCw, Sun, UserRound, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useState } from "react";
-import { Link, Navigate, Outlet, useLocation } from "react-router";
+import { Link, Navigate, Outlet, useLocation, useNavigate } from "react-router";
 import { AuthenticationRequired, apiFetch, errorMessage } from "../../lib/http";
 import { THEME_PREFERENCES, type ThemePreference, applyTheme, parseNames, parseTheme } from "../../lib/preferences";
 import { usePopover } from "../../lib/use-popover";
@@ -25,6 +26,7 @@ import { formatIdleTimeout } from "../session/idle-session";
 import { useIdleSession } from "../session/use-idle-session";
 import { useRemoteHandoff } from "../session/use-remote-handoff";
 import { useViewerPlatform } from "../session/use-viewer-platform";
+import { ViewerChoiceProvider } from "../session/viewer-choice";
 import { ViewerDownloadLinks } from "../session/viewer-download-links";
 import type { GeneralSettings } from "../settings/general-settings";
 import { useSettingsDraft } from "../settings/use-settings-draft";
@@ -32,6 +34,8 @@ import { type ActionErrorSource, actionErrorsReducer } from "./action-errors";
 import { DeviceSearch } from "./device-search";
 import { VIEW_ICONS } from "./nav-icons";
 import { NAV_SECTIONS, type NavSection, VIEWS, VIEW_PATHS, type View, canView, groupViews, homeView, navViewFor, tabLabel, viewForPath } from "./views";
+import { ListPosition } from "../../lib/use-list-history";
+import { useListNavigation } from "./list-navigation";
 import { type Workspace, WorkspaceContext } from "./workspace-context";
 
 // The topbar status while the inventory on screen is out of date.
@@ -68,7 +72,9 @@ export function WorkspaceShell() {
   if (state.status === "signed-out" && state.reason === null) {
     return <Navigate to={loginPath(`${location.pathname}${location.search}`)} replace />;
   }
-  if (state.status === "signed-in") return <SignedInWorkspace key={state.account.user.id} account={state.account} view={view} title={title} setPageTitle={setPageTitle} />;
+  if (state.status === "signed-in") return (
+    <SignedInWorkspace key={state.account.user.id} account={state.account} view={view} title={title} setPageTitle={setPageTitle} />
+  );
 
   const status = state.status === "loading" ? "Checking session" : state.status === "unavailable" ? "Unavailable" : "Session paused";
   return (
@@ -91,8 +97,10 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
   title: string;
   setPageTitle: (title: string | null) => void;
 }) {
+  const confirmAction = useConfirmation();
   const { instance, refresh, signOut, lock } = useSession();
   const location = useLocation();
+  const entry = useListNavigation(view);
   const [devicesSearch, setDevicesSearch] = useState("");
   const [isNavOpen, setIsNavOpen] = useState(false);
   const [sidebar, setSidebar] = usePreference("sidebar", parseSidebar);
@@ -147,7 +155,7 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
     [],
   );
   const reportRemoteError = useCallback((message: string | null) => reportActionError("remote", message), [reportActionError]);
-  const remote = useRemoteHandoff({ authorizedFetch, reportError: reportRemoteError });
+  const remote = useRemoteHandoff({ authorizedFetch, reportError: reportRemoteError, userId: account.user.id });
   const settingsDraft = useSettingsDraft(settings);
 
   useIdleSession({
@@ -168,9 +176,7 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
   }
 
   const deleteAgent = useCallback(async (agent: Agent) => {
-    const confirmed = window.confirm(
-      `Delete ${agent.name}? The Agent will uninstall itself and remove its local files. If it is offline, cleanup will run the next time it connects.`,
-    );
+    const confirmed = await confirmAction("Delete device", `Delete ${agent.name}? The Agent will uninstall itself and remove its local files. If it is offline, cleanup will run the next time it connects.`);
     if (!confirmed) return false;
     setDeletingId(agent.id);
     reportActionError("delete", null);
@@ -187,7 +193,7 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
     } finally {
       setDeletingId(null);
     }
-  }, [authorizedFetch, reportActionError]);
+  }, [authorizedFetch, reportActionError, confirmAction]);
 
   const instanceName = instance?.name ?? "MeshRMM";
   // The same object until something in it changes, so pages re-render for
@@ -247,9 +253,11 @@ function SignedInWorkspace({ account, view, title, setPageTitle }: {
       >
         {canView(account, "backups") && !enrolling && view !== "backups" && <BackupWarning authorizedFetch={authorizedFetch} to={VIEW_PATHS.backups} />}
         {instance?.address_set === false && !enrolling && view !== "server" && <AddressNotice mayChange={canView(account, "server")} />}
-        <PageHeading title={title} view={view} slot={setHeaderSlot} />
+        <PageHeading title={title} view={view} slot={setHeaderSlot} origin={entry.parent} devicesSearch={devicesSearch} />
         {canView(account, view) && <SectionTabs account={account} view={view} />}
-        {canView(account, view) ? <Outlet /> : <NoAccessPanel />}
+        <ViewerChoiceProvider userId={account.user.id} onBrowserLaunch={remote.dismissLaunch}>
+          <ListPosition.Provider value={entry.place}>{canView(account, view) ? <Outlet /> : <NoAccessPanel />}</ListPosition.Provider>
+        </ViewerChoiceProvider>
       </Frame>
     </WorkspaceContext.Provider>
   );
@@ -414,12 +422,27 @@ export function BrandMark() {
 
 // The page's title and its own controls (HeaderActions), with a way back to
 // the page it opened from.
-function PageHeading({ title, view, slot }: { title: string; view?: View; slot?: (element: HTMLElement | null) => void }) {
+function PageHeading({ title, view, slot, origin, devicesSearch = "" }: {
+  title: string;
+  view?: View;
+  slot?: (element: HTMLElement | null) => void;
+  origin?: { view: View; url: string };
+  devicesSearch?: string;
+}) {
+  const navigate = useNavigate();
   const parent = view ? VIEWS[view].parent : undefined;
+  const back = parent && origin ? origin.view : parent;
+  const path = back ? origin?.url ?? (VIEW_PATHS[back] + (back === "devices" ? devicesSearch : "")) : null;
   return (
     <section className="page-heading">
       <div className="page-title">
-        {parent && <Link className="page-parent" to={VIEW_PATHS[parent]}>{VIEWS[parent].title}<ChevronRight size={13} aria-hidden="true" /></Link>}
+        {back && path && (
+          <Link className="page-parent" to={path} onClick={(event) => {
+            if (!origin || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            event.preventDefault();
+            void navigate(-1);
+          }}>{VIEWS[back].title}<ChevronRight size={13} aria-hidden="true" /></Link>
+        )}
         <h1>{title}</h1>
       </div>
       {slot && <div className="heading-actions" ref={slot} />}

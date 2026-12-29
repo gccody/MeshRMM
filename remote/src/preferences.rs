@@ -1,7 +1,7 @@
-//! Viewer-wide preferences for the current OS user, independent of agent/session IDs.
+//! Viewer preferences for the current OS user. Only video choices are per device.
 use crate::shortcuts::{ShortcutKey, ViewerShortcut};
 use anyhow::Context;
-use meshrmm_protocol::HeadlessResolution;
+use meshrmm_protocol::{ChromaMode, DisplayId, HeadlessResolution, VideoQuality};
 use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
@@ -11,6 +11,55 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+
+/// The only settings restored from a different session with this device.
+/// The key is an opaque hint supplied by the website, never an authority.
+/// Store no account, server, desktop or device names alongside the choices.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoChoice {
+    pub monitor: Option<DisplayId>,
+    pub quality: VideoQuality,
+    pub chroma: ChromaMode,
+}
+
+pub struct SavedVideo {
+    path: PathBuf,
+    pub choice: VideoChoice,
+}
+
+impl SavedVideo {
+    pub fn for_key(key: &str) -> Option<Self> {
+        // This string can come from any website. Accept only a fixed-size
+        // lowercase hex digest before using it in a file name.
+        if key.len() != 64
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        Some(Self::read(file("video").ok()?.join(format!("{key}.json"))))
+    }
+
+    fn read(path: PathBuf) -> Self {
+        let mut choice: VideoChoice = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        choice.quality.bandwidth_limit_bits_per_second = choice
+            .quality
+            .bandwidth_limit_bits_per_second
+            .filter(|limit| VideoQuality::BANDWIDTH_LIMITS.contains(limit));
+        Self { path, choice }
+    }
+
+    pub fn save(&self, choice: VideoChoice) -> anyhow::Result<()> {
+        if self.choice != choice {
+            replace_file(&self.path, &serde_json::to_vec(&choice)?)?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -207,6 +256,51 @@ pub fn replace_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_video_accepts_only_opaque_keys_and_valid_limits() {
+        let key = "a".repeat(64);
+        for bad in [
+            "",
+            "../",
+            &key[..63],
+            &format!("../{}", &key[..61]),
+            &format!("{}G", &key[..63]),
+        ] {
+            assert!(SavedVideo::for_key(bad).is_none());
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "meshrmm-video-test-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("video.json");
+        let initial = SavedVideo::read(path.clone());
+        initial.save(VideoChoice::default()).unwrap();
+        assert!(!path.exists(), "do not record visits with no choices");
+        let mut choice = VideoChoice {
+            monitor: Some(DisplayId(2)),
+            quality: VideoQuality {
+                preset: meshrmm_protocol::QualityPreset::Sharp,
+                bandwidth_limit_bits_per_second: Some(5_000_000),
+            },
+            chroma: ChromaMode::Yuv444,
+        };
+        initial.save(choice).unwrap();
+        assert_eq!(SavedVideo::read(path.clone()).choice, choice);
+        choice.quality.bandwidth_limit_bits_per_second = Some(1);
+        initial.save(choice).unwrap();
+        assert_eq!(
+            SavedVideo::read(path.clone())
+                .choice
+                .quality
+                .bandwidth_limit_bits_per_second,
+            None
+        );
+        std::fs::write(&path, b"broken").unwrap();
+        assert_eq!(SavedVideo::read(path).choice, VideoChoice::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn preferences_default_on_and_persist_across_new_loads() {
         let dir = std::env::temp_dir().join(format!(

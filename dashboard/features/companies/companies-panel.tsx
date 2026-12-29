@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { Building2, CircleAlert, LoaderCircle, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -20,6 +21,7 @@ const describe = ({ total, online }: Counts) =>
 // The companies devices are grouped into, with how many devices each has.
 // Both come from the live inventory.
 export function CompaniesPanel() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can, inventory } = useWorkspace();
   const canManage = can("companies.manage");
   const [dialog, setDialog] = useState<{ company: Company | null } | null>(null);
@@ -55,7 +57,7 @@ export function CompaniesPanel() {
   const remove = async (company: Company) => {
     const { total } = countOf(company.id);
     const devices = total === 1 ? "Its device stays enrolled" : `Its ${total} devices stay enrolled`;
-    if (!window.confirm(`Delete the company “${company.name}”?${total ? ` ${devices}, in no company.` : ""}`)) return;
+    if (!(await confirmAction("Delete company", `Delete the company “${company.name}”?${total ? ` ${devices}, in no company.` : ""}`))) return;
     setBusyId(company.id);
     setActionError(null);
     try {

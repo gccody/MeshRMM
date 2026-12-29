@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Pencil, Plus, Search, Tags, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -35,6 +36,7 @@ function targetedBy(summary: TagSummary | undefined) {
 // it. The tags and device counts come from the live inventory; the policies
 // and rules that use each tag from the server.
 export function TagsPage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can, inventory } = useWorkspace();
   const canManage = can("tags.manage");
   const [dialog, setDialog] = useState<{ tag: Tag | null } | null>(null);
@@ -84,7 +86,7 @@ export function TagsPage() {
     if (total) parts.push(total === 1 ? "Its device loses it." : `Its ${total} devices lose it.`);
     const targets = targetedBy(summaries.get(tag.id));
     if (targets) parts.push(`${targets} target it and will no longer cover its devices.`);
-    if (!window.confirm(parts.join(" "))) return;
+    if (!(await confirmAction("Delete tag", parts.join(" ")))) return;
     setBusyId(tag.id);
     setActionError(null);
     try {

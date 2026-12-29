@@ -68,6 +68,7 @@ export type Alert = {
   script_run_id: string | null;
   // The failed install of an update_install_failed alert.
   update_run_id?: string | null;
+  application_run_id?: string | null;
   occurrences: number;
   raised_at: number;
   last_occurred_at: number;

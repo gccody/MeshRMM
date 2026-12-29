@@ -1,3 +1,4 @@
+import "./updates.css";
 import { LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";

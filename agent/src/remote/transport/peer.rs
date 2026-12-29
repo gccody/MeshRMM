@@ -55,6 +55,19 @@ pub(super) async fn create_peer(
     certificate: webrtc::peer_connection::certificate::RTCCertificate,
 ) -> anyhow::Result<Arc<RTCPeerConnection>> {
     let mut settings = SettingEngine::default();
+    // A browser can hide its host address behind mDNS. Its incoming ICE
+    // checks still establish a direct, peer-reflexive path. Give plain host
+    // candidates a head start without waiting a full second on a working LAN.
+    let direct = Some(std::time::Duration::from_millis(150));
+    settings.set_srflx_acceptance_min_wait(direct);
+    settings.set_prflx_acceptance_min_wait(direct);
+    // When the UDP probe already failed and the HTTPS tunnel is open,
+    // allow several direct checks before taking that working relay. Keep
+    // the longer default preference for direct links on normal networks.
+    let tunneled = relay.tunneled();
+    if tunneled {
+        settings.set_relay_acceptance_min_wait(Some(std::time::Duration::from_millis(800)));
+    }
     // Windows Firewall would ask the person about a program that listens for
     // multicast DNS, and keep rules for it. Without, a browser on the same
     // network that hides its address behind a .local name may be relayed.
@@ -76,7 +89,6 @@ pub(super) async fn create_peer(
         ..Default::default()
     };
     let peer = Arc::new(api.new_peer_connection(configuration).await?);
-    let tunneled = relay.tunneled();
     peer.sctp()
         .transport()
         .ice_transport()

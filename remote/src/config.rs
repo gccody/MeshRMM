@@ -20,6 +20,8 @@ pub struct Config {
     /// a new link replaces; the handoff token alone authorizes the session.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub device_id: Option<String>,
+    /// Opaque key for local monitor and quality preferences only.
+    pub video_key: Option<String>,
 }
 
 #[derive(Debug, Parser)]
@@ -61,6 +63,7 @@ struct LinkedSession {
     server: String,
     handoff_token: String,
     device_id: Option<String>,
+    video_key: Option<String>,
 }
 
 impl Config {
@@ -86,6 +89,9 @@ impl Config {
         let device_id = linked
             .as_ref()
             .and_then(|session| session.device_id.clone());
+        let video_key = linked
+            .as_ref()
+            .and_then(|session| session.video_key.clone());
         let server = linked
             .as_ref()
             .map(|session| session.server.clone())
@@ -117,6 +123,7 @@ impl Config {
             auto_update: file.auto_update.unwrap_or(true),
             json_logs: arguments.json_logs || file.json_logs.unwrap_or(false),
             device_id,
+            video_key,
         })
     }
 }
@@ -169,6 +176,7 @@ fn session_from_deep_link(value: &str) -> anyhow::Result<LinkedSession> {
     let mut server = None;
     let mut handoff_token = None;
     let mut device_id = None;
+    let mut video_key = None;
     for (key, value) in link.query_pairs() {
         match key.as_ref() {
             "server" => server = Some(value.into_owned()),
@@ -176,6 +184,7 @@ fn session_from_deep_link(value: &str) -> anyhow::Result<LinkedSession> {
             // Older dashboards omit it; a malformed one is ignored rather than
             // failing a link whose token is valid.
             "device" if is_device_id(&value) => device_id = Some(value.into_owned()),
+            "video" => video_key = Some(value.into_owned()),
             _ => {}
         }
     }
@@ -188,6 +197,7 @@ fn session_from_deep_link(value: &str) -> anyhow::Result<LinkedSession> {
         server,
         handoff_token,
         device_id,
+        video_key,
     })
 }
 
@@ -248,6 +258,13 @@ mod tests {
         assert_eq!(linked.server, "https://api.example.com");
         assert_eq!(linked.handoff_token, token);
         assert_eq!(linked.device_id, None);
+        assert!(linked.video_key.is_none());
+        let key = "b".repeat(64);
+        let linked = session_from_deep_link(&format!(
+            "meshrmm://connect?handoff={token}&server=https%3A%2F%2Fapi.example.com&video={key}"
+        ))
+        .unwrap();
+        assert_eq!(linked.video_key.as_deref(), Some(key.as_str()));
     }
 
     #[test]

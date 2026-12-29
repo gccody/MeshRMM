@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { Ban, CircleAlert, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { formatDateTime, formatRelative } from "../../lib/format";
@@ -13,6 +14,7 @@ import { deleteRule, fetchRules } from "./updates-api";
 // policies that wait. Only users who may block updates on every device open
 // it.
 export function UpdateRulesPage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const load = useCallback(() => fetchRules(authorizedFetch), [authorizedFetch]);
   const { data, error, setData } = useResource(load, "The rules could not be loaded.");
@@ -31,7 +33,7 @@ export function UpdateRulesPage() {
 
   const remove = async (rule: UpdateRule) => {
     const after = rule.action === "block" ? "Policies may install it from their next run on." : "Policies that wait hold it back again until it has been out long enough.";
-    if (!window.confirm(`Delete the rule for “${ruleSubject(rule)}”? ${after}`)) return;
+    if (!(await confirmAction("Delete rule", `Delete the rule for “${ruleSubject(rule)}”? ${after}`))) return;
     setBusyId(rule.id);
     setActionError(null);
     try {

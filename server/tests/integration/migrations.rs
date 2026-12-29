@@ -129,3 +129,25 @@ async fn waiting_jobs_and_managed_accounts_survive_the_upgrade_from_0_8_1() {
         test.drop_database().await;
     }
 }
+
+#[tokio::test]
+async fn older_application_alerts_keep_their_detail_without_an_invented_run() {
+    for test in databases_at(2).await {
+        run(
+            &test,
+            "INSERT INTO alert_rules (id, name, severity, condition, created_at, updated_at)
+               VALUES ('app', 'Failed installs', 'warning', 'app_install_failed', 1, 1);
+             INSERT INTO alerts (id, rule_id, device_id, detail, raised_at, last_occurred_at)
+               VALUES ('a', 'app', 'desk', 'Install failed', 1, 1);",
+        )
+        .await;
+        test.database.migrate().await.unwrap();
+        assert_eq!(
+            pairs(&test, "SELECT detail, application_run_id FROM alerts").await,
+            owned(&[("Install failed", None)]),
+            "{}",
+            test.name
+        );
+        test.drop_database().await;
+    }
+}

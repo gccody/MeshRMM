@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use meshrmm_protocol_types::DevicePlatform;
-use sea_query::{Expr, ExprTrait, Query};
+use sea_query::{Expr, ExprTrait, Func, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -56,12 +56,22 @@ pub struct InstallerBootstrap {
     pub(crate) expires_at_unix_ms: i64,
 }
 
+/// The website can follow exactly this installer in its existing inventory
+/// stream, even when several computers with the same name enroll together.
+#[derive(Debug, Serialize)]
+pub struct IssuedInstaller {
+    device_id: String,
+    issued_at_unix_ms: i64,
+    #[serde(flatten)]
+    pub(crate) bootstrap: InstallerBootstrap,
+}
+
 /// `POST /v1/agent-installers`: issues an installer token for one device.
 pub async fn create(
     State(state): State<AppState>,
     actor: Authorized,
     JsonBody(request): JsonBody<InstallerRequest>,
-) -> Result<(StatusCode, Json<InstallerBootstrap>), ApiError> {
+) -> Result<(StatusCode, Json<IssuedInstaller>), ApiError> {
     actor.require(Permission::DevicesEnroll)?;
     if !PLATFORMS.contains(&request.platform.as_str()) {
         return Err(ApiError::bad_request(format!(
@@ -123,9 +133,11 @@ pub(crate) async fn issue(
     platform: &str,
     company_id: Option<&str>,
     quick_support_id: Option<&str>,
-) -> Result<InstallerBootstrap, ApiError> {
+) -> Result<IssuedInstaller, ApiError> {
     super::server_settings::require_address(state)?;
     let id = new_id();
+    // Reserve the ID only. Until redemption there is no device to manage.
+    let device_id = new_id();
     let token = new_token();
     let now = now_ms();
     let expires_at = now + INSTALLER_TTL_MS;
@@ -135,6 +147,7 @@ pub(crate) async fn issue(
                 .into_table(AgentInstallTokens::Table)
                 .columns([
                     AgentInstallTokens::Id,
+                    AgentInstallTokens::DeviceId,
                     AgentInstallTokens::TokenHash,
                     AgentInstallTokens::CreatedByUserId,
                     AgentInstallTokens::Platform,
@@ -144,6 +157,7 @@ pub(crate) async fn issue(
                 ])
                 .values_panic([
                     id.as_str().into(),
+                    device_id.as_str().into(),
                     token_hash(&token).into(),
                     user_id.into(),
                     platform.into(),
@@ -166,10 +180,14 @@ pub(crate) async fn issue(
         metadata,
     )
     .await?;
-    Ok(InstallerBootstrap {
-        server: state.config.public_origin(),
-        install_token: token,
-        expires_at_unix_ms: expires_at,
+    Ok(IssuedInstaller {
+        device_id,
+        issued_at_unix_ms: now,
+        bootstrap: InstallerBootstrap {
+            server: state.config.public_origin(),
+            install_token: token,
+            expires_at_unix_ms: expires_at,
+        },
     })
 }
 
@@ -375,7 +393,12 @@ async fn claim_installer(
             &Query::update()
                 .table(AgentInstallTokens::Table)
                 .value(AgentInstallTokens::UsedAt, now)
-                .value(AgentInstallTokens::DeviceId, new_id())
+                // An installer issued before the server upgrade can still
+                // be valid, with no ID reserved yet.
+                .value(
+                    AgentInstallTokens::DeviceId,
+                    Func::coalesce([Expr::col(AgentInstallTokens::DeviceId), Expr::val(new_id())]),
+                )
                 .value(AgentInstallTokens::ComputerName, name)
                 .value(AgentInstallTokens::RedemptionKeyHash, key_hash)
                 .and_where(Expr::col(AgentInstallTokens::TokenHash).eq(installer_hash))

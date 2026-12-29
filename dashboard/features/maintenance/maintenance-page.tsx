@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Plus, Wrench, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -20,6 +21,7 @@ const devicePath = (id: string) => `/device?id=${encodeURIComponent(id)}`;
 // those past, with a way to start more and to end them. It reads them again
 // whenever a device's maintenance changes.
 export function MaintenancePage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can, inventory } = useWorkspace();
   const canChange = can("devices.maintenance");
   const [searchParams, setSearchParams] = useSearchParams();
@@ -41,7 +43,7 @@ export function MaintenancePage() {
 
   const end = async (window: MaintenanceWindow) => {
     const verb = window.state === "upcoming" ? "Cancel" : "End";
-    if (!globalThis.confirm(`${verb} the maintenance window on ${window.device_name}?`)) return;
+    if (!(await confirmAction(verb + " maintenance", `${verb} the maintenance window on ${window.device_name}?`))) return;
     setBusyId(window.id);
     setActionError(null);
     try {

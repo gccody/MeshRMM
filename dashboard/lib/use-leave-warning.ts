@@ -1,5 +1,6 @@
 import { useCallback, useEffect } from "react";
 import { type BlockerFunction, useBlocker } from "react-router";
+import { useConfirmation } from "./confirmation";
 import { leavesDevicePage } from "./leaving";
 
 // Asks before a device's page is left while `active`, as leaving ends what it
@@ -13,14 +14,19 @@ export function useLeaveWarning(active: boolean, question: string) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [active]);
 
+  const confirmAction = useConfirmation();
   const blocker = useBlocker(useCallback<BlockerFunction>(
     ({ currentLocation, nextLocation }) => active && leavesDevicePage(currentLocation, nextLocation),
     [active],
   ));
   useEffect(() => {
     if (blocker.state !== "blocked") return;
-    // The browser's Back button is undone first, which takes it a moment.
-    if (window.confirm(question)) setTimeout(blocker.proceed, 0);
-    else blocker.reset();
-  }, [blocker, question]);
+    let current = true;
+    void confirmAction("Leave page", question).then((leave) => {
+      if (!current) return;
+      if (leave) blocker.proceed();
+      else blocker.reset();
+    });
+    return () => { current = false; };
+  }, [blocker, question, confirmAction]);
 }

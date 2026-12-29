@@ -137,6 +137,7 @@ export const effective = (policy: TogglePolicy, choice: boolean | null) => (poli
 // A message on the session's signaling socket, as the Agent and server send
 // them (crates/protocol-types/src/signaling.rs).
 export type Signal =
+  | { type: "ready" }
   | { type: "offer"; sdp: string }
   | { type: "ice_candidate"; candidate: string; sdp_mid?: string; sdp_mline_index?: number; username_fragment?: string }
   | { type: "ice_complete" }
@@ -165,6 +166,7 @@ export function parseSignal(text: string): Signal | null {
         ...(typeof value.sdp_mline_index === "number" ? { sdp_mline_index: value.sdp_mline_index } : {}),
         ...(typeof value.username_fragment === "string" ? { username_fragment: value.username_fragment } : {}),
       };
+    case "ready":
     case "ice_complete":
     case "peer_left":
       return { type: value.type };
@@ -262,7 +264,7 @@ export function disposition(failure: Failure, everPresented: boolean, startupFai
       return "terminal";
     case "agent":
       if (failure.code === "identity_mismatch" || failure.code === "connection_declined" || failure.code === "connection_unanswered") return "terminal";
-      if (!everPresented && (failure.code === "video_encoder_unavailable" || failure.code === "no_mutual_profile")) return "terminal";
+      if (!everPresented && (failure.code === "video_encoder_unavailable" || failure.code === "no_mutual_profile" || failure.code === "screen_recording_denied" || failure.code === "sign_in_required")) return "terminal";
       break;
     default:
       break;
@@ -281,6 +283,19 @@ export const RECONNECT_TITLES: Record<ReconnectReason, string> = {
   interrupted: "The connection to the device was interrupted",
   video_restarting: "Restarting the device’s display",
 };
+
+export type RestartMode = "normal" | "safe";
+
+export function restartTitle(mode: RestartMode): string {
+  return mode === "safe" ? "Restarting in Safe Mode with Networking…" : "Restarting the remote computer…";
+}
+
+export function reconnectTitle(reason: ReconnectReason, online: boolean, restart?: RestartMode): string {
+  // While the server is unreachable even the device presence may be stale.
+  if (reason === "server_lost") return RECONNECT_TITLES.server_lost;
+  if (restart) return restartTitle(restart);
+  return RECONNECT_TITLES[online ? reason : "device_unavailable"];
+}
 
 export function reconnectReason(failure: Failure): ReconnectReason {
   switch (failure.kind) {

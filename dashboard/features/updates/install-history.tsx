@@ -10,6 +10,7 @@ import {
   RUN_STATUS_LABELS,
   type RunTone,
   type UpdateRun,
+  type UpdateRunItem,
   applyRunUpdate,
   describeReboot,
   describeSelection,
@@ -111,21 +112,7 @@ export function InstallHistory({ deviceId, reloadKey }: { deviceId: string; relo
                     {expanded && (
                       <tr className="detail-row" id={detailsId}>
                         <td colSpan={5}>
-                          <table className="data-table nested-table">
-                            <thead><tr><th scope="col">Update</th><th scope="col">Category</th><th scope="col">Result</th></tr></thead>
-                            <tbody>
-                              {items.map((item) => (
-                                <tr key={item.update_id}>
-                                  <td><strong>{item.title}</strong>{item.kb && <span>{item.kb}</span>}</td>
-                                  <td>{CATEGORY_LABELS[item.category] ?? item.category}</td>
-                                  <td>
-                                    <span className={`run-pill run-pill-${ITEM_OUTCOMES[item.outcome].tone}`}>{ITEM_OUTCOMES[item.outcome].label}</span>
-                                    {item.error && <span>{item.error}</span>}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                          <UpdateItems items={items} />
                         </td>
                       </tr>
                     )}
@@ -137,5 +124,25 @@ export function InstallHistory({ deviceId, reloadKey }: { deviceId: string; relo
         </div>
       )}
     </section>
+  );
+}
+
+export function UpdateItems({ items }: { items: UpdateRunItem[] }) {
+  return (
+    <table className="data-table nested-table">
+      <thead><tr><th scope="col">Update</th><th scope="col">Category</th><th scope="col">Result</th></tr></thead>
+      <tbody>
+        {items.map((item) => (
+          <tr key={item.update_id}>
+            <td><strong>{item.title}</strong>{item.kb && <span>{item.kb}</span>}</td>
+            <td>{CATEGORY_LABELS[item.category] ?? item.category}</td>
+            <td>
+              <span className={`run-pill run-pill-${ITEM_OUTCOMES[item.outcome].tone}`}>{ITEM_OUTCOMES[item.outcome].label}</span>
+              {item.error && <span>{item.error}</span>}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }

@@ -1,8 +1,10 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { Check, CheckCheck, LoaderCircle } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { formatDateTime, formatRelative } from "../../lib/format";
+import { useRunDialog } from "../automation/run-dialog";
 import { AlertDetails } from "../monitors/remediation-history";
 import { useWorkspace } from "../workspace/workspace-context";
 import { respondToAlert } from "./alerts-api";
@@ -20,14 +22,14 @@ export function AlertTable({ alerts, showDevice, onChanged, onError, label }: {
   onError: (message: string | null) => void;
   label: string;
 }) {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can, inventory, alerts: feed } = useWorkspace();
   const [busy, setBusy] = useState<string | null>(null);
+  const { resultButton, dialog } = useRunDialog();
   const canRespond = can("alerts.respond");
 
   const respond = async (alert: Alert, action: "acknowledge" | "resolve") => {
-    if (action === "resolve" && clearsItself(alert.condition) && !window.confirm(
-      `Resolve “${alert.rule_name}” on ${alert.device_name}? It resolves itself when its condition passes; if the condition still holds, the rule raises it again.`,
-    )) return;
+    if (action === "resolve" && clearsItself(alert.condition) && !(await confirmAction("Resolve alert", `Resolve “${alert.rule_name}” on ${alert.device_name}? It resolves itself when its condition passes; if the condition still holds, the rule raises it again.`, false))) return;
     setBusy(`${alert.id}:${action}`);
     onError(null);
     try {
@@ -41,7 +43,7 @@ export function AlertTable({ alerts, showDevice, onChanged, onError, label }: {
     }
   };
 
-  return (
+  const table = (
     <table className="data-table alert-table" aria-label={label}>
       <thead>
         <tr>
@@ -61,8 +63,9 @@ export function AlertTable({ alerts, showDevice, onChanged, onError, label }: {
               <strong>{alert.rule_name}</strong>
               <span>{alert.detail}{alert.occurrences > 1 ? ` · ${alert.occurrences} times, last ${formatRelative(alert.last_occurred_at)}` : ""}</span>
               <AlertDetails alert={alert} />
-              {(alert.update_run_id || alert.condition === "updates_pending" || alert.condition === "reboot_pending") && can("updates.view") && <span><Link to={`/device?${new URLSearchParams({ id: alert.device_id, tab: "updates" })}`}>See the device’s updates</Link></span>}
-              {(alert.condition === "app_install_failed" || alert.condition === "app_updates_pending") && can("applications.view") && <span><Link to={`/device?${new URLSearchParams({ id: alert.device_id, tab: "applications" })}`}>See the device’s applications</Link></span>}
+              {resultButton(alert)}
+              {(alert.condition === "updates_pending" || alert.condition === "reboot_pending") && can("updates.view") && <span><Link to={`/device?${new URLSearchParams({ id: alert.device_id, tab: "updates" })}`}>See the device’s updates</Link></span>}
+              {((alert.condition === "app_install_failed" && !alert.application_run_id) || alert.condition === "app_updates_pending") && can("applications.view") && <span><Link to={`/device?${new URLSearchParams({ id: alert.device_id, tab: "applications" })}`}>See the device’s applications</Link></span>}
               {isSecurityCondition(alert.condition) && <span><Link to={`/device?${new URLSearchParams({ id: alert.device_id, tab: "security" })}`}>See the device’s security</Link></span>}
             </td>
             {showDevice && (
@@ -90,6 +93,7 @@ export function AlertTable({ alerts, showDevice, onChanged, onError, label }: {
       </tbody>
     </table>
   );
+  return <>{table}{dialog}</>;
 }
 
 function AlertStateCell({ alert }: { alert: Alert }) {

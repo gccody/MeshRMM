@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, RefreshCw, TriangleAlert, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
@@ -39,6 +40,7 @@ type Restart = { since: number; publicUrl: string | null };
 // How the server itself runs. Every change restarts it, which takes a few
 // seconds and which remote sessions survive.
 export default function ServerSettings() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, refreshAccount } = useWorkspace();
   const load = useCallback(() => fetchServer(authorizedFetch), [authorizedFetch]);
   const { data, error, reload, setData } = useResource(load, LOAD_FAILED);
@@ -55,14 +57,14 @@ export default function ServerSettings() {
     setNotice(null);
     let result = await saveServer(authorizedFetch, data.revision, changes, false);
     if (!result.saved) {
-      if (!window.confirm(`${result.warnings.join("\n\n")}\n\nSave anyway?`)) return;
+      if (!(await confirmAction("Save anyway", `${result.warnings.join("\n\n")}\n\nSave anyway?`, false))) return;
       result = await saveServer(authorizedFetch, data.revision, changes, true);
     }
     setSlow(false);
     setRestart({ since: data.status.started_at, publicUrl: result.public_url });
     // How it goes shows above the forms.
     window.scrollTo({ top: 0 });
-  }, [authorizedFetch, data]);
+  }, [authorizedFetch, data, confirmAction]);
 
   // Looks until the server that answers is another one than the one that
   // took the change.

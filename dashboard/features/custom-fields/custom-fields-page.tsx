@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { ArrowDown, ArrowUp, CircleAlert, ListPlus, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
@@ -140,6 +141,7 @@ function FieldDialog({ field, returnFocus, onClose, onSaved }: {
 // `/custom-fields`: the fields devices and companies have, for those who
 // define them.
 export function CustomFieldsPage() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can } = useWorkspace();
   const canManage = can("custom_fields.manage");
   const load = useCallback(() => fetchDefinitions(authorizedFetch), [authorizedFetch]);
@@ -158,7 +160,7 @@ export function CustomFieldsPage() {
     setData((current) => (current.some((entry) => entry.id === field.id) ? current.map((entry) => (entry.id === field.id ? field : entry)) : [...current, field]));
 
   const remove = async (field: FieldDefinition) => {
-    if (!window.confirm(`Delete the field “${field.label}”? Every device’s and company’s value of it is deleted too, and scripts that use ${fieldVariable(field.key)} no longer get it.`)) return;
+    if (!(await confirmAction("Delete field", `Delete the field “${field.label}”? Every device’s and company’s value of it is deleted too, and scripts that use ${fieldVariable(field.key)} no longer get it.`))) return;
     setBusyId(field.id);
     setActionError(null);
     try {

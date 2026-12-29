@@ -713,6 +713,7 @@ pub enum Alerts {
     Detail,
     ScriptRunId,
     UpdateRunId,
+    ApplicationRunId,
     Output,
     Notified,
     RemediationState,

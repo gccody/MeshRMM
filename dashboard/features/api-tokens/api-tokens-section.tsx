@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { KeyRound, LoaderCircle, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, expectOk } from "../../lib/http";
@@ -10,6 +11,7 @@ import { NewTokenDialog } from "./new-token-dialog";
 
 // The signed-in user's API tokens, on their account page.
 export function ApiTokensSection() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const load = useCallback(
     async () => expectJson<ApiTokenList>(await authorizedFetch("/v1/api-tokens"), "Your API tokens could not be loaded."),
@@ -23,7 +25,7 @@ export function ApiTokensSection() {
   const error = actionError ?? loadError;
 
   const revoke = async (token: ApiToken) => {
-    if (!window.confirm(`Revoke “${token.name}”? Anything using it stops working at once.`)) return;
+    if (!(await confirmAction("Revoke token", `Revoke “${token.name}”? Anything using it stops working at once.`))) return;
     setBusyId(token.id);
     setError(null);
     try {

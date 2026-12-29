@@ -80,8 +80,18 @@ and keeps the viewer's settings and logs.
 
 ## Starting and ending
 
-**Connect** on a device opens the viewer with a single-use link. If the
-company requires it, the technician can give a reason and the computer's user
+**Connect** opens the viewer you last chose for this account in this
+browser. It starts with **MeshRMM Remote app**. Use the arrow beside
+**Connect** to choose the app or **This browser**, or to open a Windows
+background session where allowed. The choice of viewer also applies to
+help requests and Quick Support. Opening the background desktop once
+leaves the main **Connect** button pointing at the console.
+
+If the app doesn't open, cancel the browser's app prompt and choose
+**Connect in browser** on the launch notice. The tab requests its own
+single-use link for the same computer, desktop and claimed help request.
+**Try app again** also creates a fresh link. If the company requires it,
+the technician can give a reason and the computer's user
 approves the connection first (see
 [connection approval](maintenance-controls.md#connection-approval)). The
 viewer's connecting window says what it is waiting on: the session, an
@@ -119,8 +129,12 @@ is a per-user preference, on by default.
 If the connection drops, the viewer reconnects to the same session and shows
 why it dropped, for how long it has been trying, and when the next attempt
 starts, with **Retry now**. While the server can't be reached it goes on
-trying. Session choices described below survive a
-reconnect unless they say otherwise. Capture, encoder, decoder and
+trying. The browser retries immediately when it comes back online. Before
+the first frame, both viewers stop and explain if someone needs to sign in
+on the computer or grant Screen Recording access. Start a new session after
+that step. A session that already had video keeps trying through a sign-in.
+Session choices described below survive a reconnect unless they say
+otherwise. Capture, encoder, decoder and
 presentation failures end only the session; the Agent goes back to waiting
 and stays available.
 
@@ -209,9 +223,8 @@ granted (`grant`).
 
 ## In a browser
 
-**Connect** on a device has two parts: **MeshRMM Remote app**, which opens
-the installed viewer, and **This browser**, which opens the session in a new
-tab at `/remote?id=<device>` (`&mode=background` for the background
+Choose **This browser** from the arrow beside **Connect**. It opens the
+session in a new tab at `/remote?id=<device>` (`&mode=background` for the background
 desktop), with nothing to install. The browser needs the website over HTTPS,
 WebRTC and WebCodecs video decoding: a current Chrome, Edge or Firefox
 (Safari is untested). The page says so when the browser lacks one of them.
@@ -312,6 +325,14 @@ The toolbar has a user-session menu (person icon) and a display menu
   console.
 - **Background** is the [background desktop](background-mode.md), with one
   display.
+
+Each viewer remembers your console monitor, quality preset, bandwidth
+limit and color mode locally, separately for each account and device.
+The app saves changes when the session ends. The browser and app keep
+independent choices. On a new console connection, the viewer selects
+the remembered monitor only if the console still offers it. It never
+restores another user's desktop from a previous session. Quick Support
+and connections started in background mode skip these preferences.
 
 **All displays** shows every monitor of the selected session in one view,
 keeping their positions, with black between them. A Windows Agent captures
@@ -661,6 +682,9 @@ signed-in user; logout uses `WTSLogoffSession`.
   HTTPS port. The overlay says so too.
 - The diagnostics overlay (F12) updates every two seconds. It shows
   [where a frame's delay comes from](video.md#latency), stage by stage.
+  In the browser, **skipped draws** counts late pictures the browser decoded
+  but skipped painting to catch up with newer ones. A rising count can
+  indicate that the viewer is struggling to keep up with the stream.
 - Viewer preferences are in `MeshRMM/viewer-preferences.json` under
   Application Support (macOS) or `%APPDATA%` (Windows), and in
   `~/.config/meshrmm-remote/viewer-preferences.json` on Linux (under

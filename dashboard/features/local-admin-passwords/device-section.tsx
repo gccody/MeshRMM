@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, Copy, Eye, EyeOff, LoaderCircle, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 import { Link } from "react-router";
@@ -64,6 +65,7 @@ const skip = () => new Promise<Loaded>(() => {});
 // manages, when its password was set and will be rotated, a rotation in
 // flight, and its history; with a way to reveal and to rotate it now.
 export function LocalAdminSection({ deviceId }: { deviceId: string }) {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, can } = useWorkspace();
   const titleId = useId();
   const canReveal = can("local_admin_passwords.reveal");
@@ -87,7 +89,7 @@ export function LocalAdminSection({ deviceId }: { deviceId: string }) {
   if (!visible || data === "unreachable") return null;
 
   const act = async (kind: "reveal" | "rotate") => {
-    if (kind === "rotate" && !window.confirm("Give this device’s local administrator a new password now? The current one stops working once the device sets it.")) return;
+    if (kind === "rotate" && !(await confirmAction("Rotate password", "Give this device’s local administrator a new password now? The current one stops working once the device sets it."))) return;
     setBusy(kind);
     setActionError(null);
     try {
@@ -107,7 +109,7 @@ export function LocalAdminSection({ deviceId }: { deviceId: string }) {
   };
 
   const dismiss = async (former: FormerAccount) => {
-    if (!window.confirm(`Forget the last password of “${former.account}”? Nobody can reveal it afterwards. If the account still exists on the device, it keeps that password.`)) return;
+    if (!(await confirmAction("Forget password", `Forget the last password of “${former.account}”? Nobody can reveal it afterwards. If the account still exists on the device, it keeps that password.`))) return;
     setBusy("dismiss");
     setActionError(null);
     try {

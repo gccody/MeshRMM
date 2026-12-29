@@ -931,6 +931,7 @@ async fn judge(
         detail: &result.detail,
         script_run_id: None,
         update_run_id: None,
+        application_run_id: None,
         output: &result.output,
     };
     let mut database = &state.database;

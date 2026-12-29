@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { KeyRound, LoaderCircle, Plus, RefreshCw, Trash2, Users } from "lucide-react";
 import { type FormEvent, useCallback, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
@@ -11,6 +12,7 @@ import type { CreatedScimToken, ScimGroup, ScimSettings } from "./model";
 // Directory sync: the identity provider creates, changes and deactivates
 // accounts, and pushes groups that grant roles. Administrators only.
 export function ScimSettingsSection() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, refreshAccount } = useWorkspace();
   const load = useCallback(async () => {
     const [settings, roles] = await Promise.all([
@@ -50,8 +52,8 @@ export function ScimSettingsSection() {
     });
   };
 
-  const revoke = (id: string, tokenName: string) => {
-    if (!window.confirm(`Revoke the token “${tokenName}”? An identity provider using it can't sync any more.`)) return;
+  const revoke = async (id: string, tokenName: string) => {
+    if (!(await confirmAction("Revoke token", `Revoke the token “${tokenName}”? An identity provider using it can't sync any more.`))) return;
     void run(id, async () => {
       await expectOk(await authorizedFetch(`/v1/settings/scim/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }), "The token could not be revoked.");
       setData((current) => ({ ...current, settings: { ...current.settings, tokens: current.settings.tokens.filter((token) => token.id !== id) } }));

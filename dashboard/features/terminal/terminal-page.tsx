@@ -139,7 +139,7 @@ export function TerminalPage() {
       const copied = await controls.get(active.key)?.current?.copy();
       setNotice(copied ? "Copied the selection." : "Select text in the terminal to copy it.");
     } catch {
-      setNotice("The browser didn’t allow copying. Use the keyboard shortcut instead.");
+      setNotice("The browser blocked copying. Allow clipboard access for this site and try again.");
     }
   };
   const paste = async () => {
@@ -148,7 +148,7 @@ export function TerminalPage() {
       await controls.get(active.key)?.current?.paste();
       setNotice(null);
     } catch {
-      setNotice("The browser didn’t allow pasting. Use the keyboard shortcut instead.");
+      setNotice("The browser blocked pasting. Allow clipboard access for this site and try again.");
     }
   };
 
@@ -223,6 +223,8 @@ export function TerminalPage() {
                       start={(size) => start(tab, size)}
                       onStatus={(status) => update(tab.key, { status })}
                       onNotice={setNotice}
+                      onCopy={copy}
+                      onPaste={() => { if (tab.status.state === "connected") void paste(); }}
                       controls={handle}
                     />
                   </Suspense>

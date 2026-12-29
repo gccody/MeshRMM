@@ -1,4 +1,5 @@
-import { Check, Copy, Download, LoaderCircle, X } from "lucide-react";
+import { CopyButton } from "../../lib/copy-button";
+import { Download, LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
@@ -53,12 +54,7 @@ export function PasswordPrompt({ title, description, action, danger = false, onC
 // Recovery codes, shown once: each signs in once in place of an
 // authenticator code.
 export function RecoveryCodes({ codes, instanceName, email }: { codes: string[]; instanceName: string; email: string }) {
-  const [copied, setCopied] = useState(false);
   const text = `${instanceName} recovery codes for ${email}\nEach code works once.\n\n${codes.join("\n")}\n`;
-  const copy = async () => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-  };
   const download = () => {
     const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
     const link = document.createElement("a");
@@ -75,7 +71,7 @@ export function RecoveryCodes({ codes, instanceName, email }: { codes: string[];
         {codes.map((code) => <li key={code}><code>{code}</code></li>)}
       </ol>
       <div className="recovery-code-actions">
-        <button type="button" className="secondary-button" onClick={() => void copy()}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "Copied" : "Copy"}</button>
+        <CopyButton value={text} label="Copy" />
         <button type="button" className="secondary-button" onClick={download}><Download size={15} /> Download</button>
       </div>
     </div>

@@ -18,7 +18,7 @@
    --device-columns from those that fit. The header sticks under the top bar. */
 .device-table { --device-row: 40px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm); }
 .device-table.two-line { --device-row: 52px; }
-.device-row { min-width: 0; display: grid; grid-template-columns: var(--device-columns, 36px minmax(200px, 2fr) 140px); align-items: center; }
+.device-row { min-width: 0; display: grid; grid-template-columns: var(--device-columns, 36px minmax(0, 2fr) 160px); align-items: center; }
 .device-row > * { min-width: 0; padding: 0 8px; }
 .device-table-head { position: sticky; top: var(--topbar-h); z-index: 6; border-bottom: 1px solid var(--border); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--surface-2); }
 .device-table-head .device-row { height: 34px; color: var(--text-subtle); font-size: 12px; font-weight: 560; white-space: nowrap; }
@@ -49,14 +49,17 @@
 .usage-cell { display: grid; grid-template-columns: minmax(0, 1fr) 34px; align-items: center; gap: 6px; }
 .usage-cell > span { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
 .cell-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
-/* One width with or without the menu's arrow, so the column lines up. */
+/* The primary Connect action and its menu share one 104 px column. */
 .row-connect {
-  min-width: 104px; height: 28px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-width: 76px; height: 28px; padding: 0 4px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--surface); cursor: pointer;
   font-size: 12.5px; font-weight: 560; white-space: nowrap;
 }
 .row-connect:hover, .row-connect[aria-expanded=true] { border-color: var(--accent-border); color: var(--accent-text); background: var(--accent-soft); }
 .row-connect svg { color: currentColor; }
+.compact-actions .row-connect:first-child { min-width: 32px; gap: 0; font-size: 0; }
+.compact-actions .name-line .badge-warn, .compact-actions .row-busy { padding: 3px; font-size: 0; gap: 0; }
+.compact-actions .name-line .badge-muted { max-width: 45%; overflow: hidden; }
 .cell-actions .icon-button { width: 30px; height: 30px; }
 /* The list may be out of date: online is a guess. */
 .device-table.stale .led.online, .device-wall.stale .led.online { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
@@ -68,7 +71,7 @@
 /* Room for every line a tile can have, so every row is the same height. */
 .device-details { height: 98px; }
 .device-screen {
-  position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--radius); background: var(--screen);
+  container-type: inline-size; position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--radius); background: var(--screen);
   box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-md); color: #e6e9ef; font-size: 13px; font-weight: 600; transition: box-shadow .15s ease;
 }
 .screen-link { position: absolute; inset: 0; display: block; overflow: hidden; border-radius: inherit; color: inherit; }
@@ -86,15 +89,25 @@
 .offline .device-screen:hover img { filter: grayscale(1) brightness(.55); }
 .busy .device-screen img { filter: brightness(.5); }
 /* Connect, Scripts and Terminal float over the screen while it's hovered or focused. */
-.screen-actions { position: absolute; left: 50%; top: 50%; display: flex; gap: 6px; transform: translate(-50%, -50%); opacity: 0; transition: opacity .15s ease; }
+.screen-actions { position: absolute; inset: 0; margin: auto; width: max-content; height: max-content; display: flex; gap: 6px; opacity: 0; transition: opacity .15s ease; }
 .device-screen:hover .screen-actions, .screen-actions:has(:focus-visible), .screen-actions:has([aria-expanded=true]) { opacity: 1; }
 /* An open Connect menu stays above the tiles that follow. */
 .device-screen:has([aria-expanded=true]) { z-index: 2; }
 .screen-action { min-height: 30px; padding: 0 11px; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 999px; color: #e6e9ef; background: rgb(7 9 13 / 80%); box-shadow: 0 0 0 1px rgb(255 255 255 / 14%); cursor: pointer; font: inherit; font-size: 12.5px; text-decoration: none; white-space: nowrap; backdrop-filter: blur(6px); }
 .screen-action:hover, .screen-action[aria-expanded=true] { color: #0f1236; background: #8c95ff; box-shadow: none; }
 .screen-actions .popover { left: 0; right: auto; min-width: 180px; }
+/* Keep the controls inside their own tile. Narrow tiles keep the named
+   buttons' icons, their accessible labels and their tooltips. */
+@container (max-width: 345px) {
+  .screen-actions:has(.connect-menu) > .screen-action { font-size: 0; gap: 0; padding: 0; width: 30px; justify-content: center; }
+}
+@container (max-width: 205px) {
+  .screen-actions > .screen-action, .screen-actions:has(> .screen-action) .connect-menu > :first-child {
+    font-size: 0; gap: 0; padding: 0; width: 30px; justify-content: center;
+  }
+}
 @media (hover: none) {
-  .screen-actions { top: auto; bottom: 8px; transform: translateX(-50%); opacity: 1; }
+  .screen-actions { top: auto; bottom: 8px; opacity: 1; }
 }
 .tile-select { position: absolute; top: 8px; left: 8px; z-index: 1; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px; background: rgb(7 9 13 / 78%); box-shadow: 0 0 0 1px rgb(255 255 255 / 12%); opacity: 0; cursor: pointer; transition: opacity .15s ease; }
 .tile-select input { width: 15px; height: 15px; margin: 0; cursor: pointer; }
@@ -129,7 +142,5 @@
   .device-toolbar-end { margin-left: 0; }
   .device-wall { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px 12px; }
   .device-meta strong { font-size: 13px; }
-  .device-menu .popover, .cell-actions .popover { position: fixed; inset: auto 12px 12px; }
-  .row-connect { min-width: 0; padding: 0 7px; }
-  .row-connect svg:last-child:not(:first-child) { display: none; }
+  .device-menu .popover, .cell-actions .popover, .screen-actions .popover { position: fixed; inset: auto 12px 12px; }
 }

@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
@@ -18,6 +19,7 @@ const companyCollator = new Intl.Collator(undefined, { sensitivity: "base", nume
 // hold each permission on the devices of the companies of the roles that
 // grant it.
 export function RolesPanel() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const [actionError, setActionError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -46,7 +48,7 @@ export function RolesPanel() {
 
   const remove = async (role: Role) => {
     const members = role.member_count === 1 ? "Its 1 member loses" : `Its ${role.member_count} members lose`;
-    if (!window.confirm(`Delete the role “${role.name}”?${role.member_count ? ` ${members} its permissions.` : ""}`)) return;
+    if (!(await confirmAction("Delete role", `Delete the role “${role.name}”?${role.member_count ? ` ${members} its permissions.` : ""}`))) return;
     setBusyId(role.id);
     setActionError(null);
     try {

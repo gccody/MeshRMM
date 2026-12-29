@@ -257,7 +257,8 @@ On a device's **Applications** tab:
 On the **Applications** page, **Install on devices** (a library application)
 starts a job on chosen devices, companies, tags or every device, which waits
 for offline devices or skips them. The job's page follows every device, and
-**View applications** opens a device's result.
+**View application result** opens that device's exact run and installer
+output. Closing the result keeps the current list and outcome filter.
 
 The **Outdated** tab lists the fleet's outdated packages a page at a time,
 on the most devices first: each with its source and ID, the newest version a
@@ -265,7 +266,12 @@ scan offered, and how many devices have it outdated. The search (by name,
 ID or library application) asks the server after a pause in typing. Opening
 a package lists its devices, a page at a time. The tiles count the packages
 that aren't pinned and the updates they make (a device and a package it has
-outdated). **Update on their devices…** (chosen packages) and **Update
+outdated).
+
+Searching keeps previously selected packages. The selection bar counts
+the hidden ones and lets you remove them. Before starting a job, use
+**Review applications** to check the names, sources and package IDs.
+**Update on their devices…** (chosen packages) and **Update
 all…** start a job that runs **where it is outdated**: the server finds the
 devices where a chosen package, or for **Update all…** any package that
 isn't pinned, is outdated as the job starts, so a device updated since the

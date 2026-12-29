@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, LogIn, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useState } from "react";
 import { AuthenticationRequired, RequestError, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
@@ -10,6 +11,7 @@ import { DEFAULT_SCOPES, MAX_SSO_NAME_LENGTH, type SsoForm, type SsoSettings, ss
 // Signing in through an OpenID Connect identity provider: Okta, Microsoft
 // Entra ID, Google, Keycloak and the like. Administrators only.
 export function SsoSettingsSection() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, refreshAccount } = useWorkspace();
   const load = useCallback(async () => {
     const [settings, roles] = await Promise.all([
@@ -72,8 +74,8 @@ export function SsoSettingsSection() {
     });
   };
 
-  const remove = () => {
-    if (!window.confirm("Remove single sign-on? Nobody can sign in with it any more, and roles from SSO groups end. Accounts stay, with any password or passkeys they have.")) return;
+  const remove = async () => {
+    if (!(await confirmAction("Remove single sign-on", "Remove single sign-on? Nobody can sign in with it any more, and roles from SSO groups end. Accounts stay, with any password or passkeys they have."))) return;
     void run("remove", async () => {
       await expectOk(await authorizedFetch("/v1/settings/sso", { method: "DELETE" }), "Single sign-on could not be removed.");
       setData((current) => ({ ...current, settings: { ...current.settings, provider: null } }));

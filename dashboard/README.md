@@ -54,13 +54,16 @@ origin as its API. Nothing runs on Node in production.
   what they show (`features/agents/use-devices.ts`): one device, one
   device's reading, the list, the counts, the companies or the tags. A
   device's row in the table, or its tile on the wall, redraws for its own
-  device and reading only.
-- **One bundle, two lazy chunks.** Every page hydrates from a single entry
-  script (kept under 1,250 kB by `tests/prerender.test.mjs`). Only the
-  [terminal](../docs/terminal.md)'s xterm.js is split out, loaded with
-  `React.lazy` when a terminal opens (`features/terminal/terminal-view.tsx`),
-  and the [remote tools](../docs/remote-tools.md)' panels, loaded when their
-  page opens (`features/tools/tools-panels.tsx`).
+  device and reading only. A refresh keeps unchanged records and lists
+  intact, so a search can reuse each device's text until that device or the
+  list of tags changes. Keep `sameDevice` in sync with the inventory fields.
+- **Loading pages.** Public forms, the workspace shell and Devices hydrate
+  from one entry script, kept under 800 kB by `tests/prerender.test.mjs`.
+  Other workspace pages load on demand through `deferred` in `src/app.tsx`.
+  Only the open page waits for its code. The shell stays available if a
+  server upgrade removes an asset a tab was about to request.
+  The terminal emulator, viewer, server settings and remote tools panels
+  also load separately when needed.
   xterm adds `<style>` elements, which the Content-Security-Policy refuses,
   so while a terminal is open they become inert elements whose rules go into
   constructed stylesheets.
@@ -169,3 +172,36 @@ npm run verify   # typecheck, lint, build, and the tests in tests/
 
 The tests run on Node's test runner with type stripping, so modules they import
 carry `.ts` extensions and avoid JSX.
+
+To time the inventory store and search at 100, 1,000 and 10,000 devices,
+run `node --experimental-strip-types scripts/benchmark-fleet.mjs`. It reports
+median times over 20 samples, excluding network, JSON parsing and rendering.
+
+To check the first-run setup and enrollment dialog, build the dashboard and
+server, then run `node scripts/test-enrollment.mjs /path/to/meshrmm-server`.
+It uses Playwright and Chromium if available locally. You can set
+`PLAYWRIGHT_MODULE` to the path of Playwright's `index.mjs` and
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to an existing browser executable.
+The test starts a temporary HTTPS server on loopback and simulates two
+Agents with the same computer name. It checks the install commands, live
+status and connection target, then removes the temporary data.
+
+With the same prerequisites, run
+`node --experimental-strip-types scripts/test-workspace.mjs /path/to/meshrmm-server`
+to check recovery from a missing page asset, cancelling and confirming a
+deletion with focus restoration, and all page paths at mobile and desktop
+widths in both themes. It also checks search, live updates and scrolling
+with simulated inventories of 100, 1,000 and 10,000 devices.
+
+For a live test, use a disposable HTTPS server on loopback, a test account
+with remote access and a test computer showing continuous motion. Save the
+signed-in Playwright context's storage state outside the repository with
+owner-only access, then run
+`node scripts/test-live-session.mjs https://localhost:PORT DEVICE_ID STORAGE_STATE SECONDS`.
+The test checks a second viewer's busy response, closes the first viewer's
+peer connection, waits for a new connection to draw video and samples the
+moving desktop every ten seconds. It disconnects at the end. The default
+duration is 60 seconds. For a 24-hour run use 86400 and make sure the test
+server's idle and session policies allow the full run. Delete the saved
+state when finished. The test logs timings and frame counts without saving
+screen contents.

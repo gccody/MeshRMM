@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { ArrowUpCircle, CircleAlert, LoaderCircle, PackageCheck, PackagePlus, Pin, RefreshCw, Search, ServerOff, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { formatDateTime, formatRelative } from "../../lib/format";
@@ -85,6 +86,7 @@ function PackagesBody({ agent, data, canDeploy, onStarted }: {
   canDeploy: boolean;
   onStarted: (run: ApplicationRun) => void;
 }) {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const [query, setQuery] = useState("");
   const [outdatedOnly, setOutdatedOnly] = useState(false);
@@ -132,9 +134,9 @@ function PackagesBody({ agent, data, canDeploy, onStarted }: {
     packages ? { action: "update", mode: "only", packages: packages.map(packageKey) } : { action: "update", mode: "all" },
     "The update could not be started.",
   );
-  const uninstall = (packages: readonly DevicePackage[]) => {
+  const uninstall = async (packages: readonly DevicePackage[]) => {
     const what = packages.length === 1 ? packages[0].name : `${packages.length} applications`;
-    if (!window.confirm(`Uninstall ${what} from ${agent.name}?`)) return;
+    if (!(await confirmAction("Uninstall", `Uninstall ${what} from ${agent.name}?`))) return;
     void run({ action: "uninstall", packages: packages.map(packageKey) }, "The uninstall could not be started.");
   };
   const open = (which: "install" | "inventory", button: HTMLElement) => {
@@ -375,6 +377,7 @@ function InventoryUninstallDialog({ agent, returnFocus, onClose, onStarted }: {
   onClose: () => void;
   onStarted: (run: ApplicationRun) => void;
 }) {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const titleId = useId();
   const load = useCallback(() => fetchInventory(authorizedFetch, agent.id), [authorizedFetch, agent.id]);
@@ -391,7 +394,7 @@ function InventoryUninstallDialog({ agent, returnFocus, onClose, onStarted }: {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!chosen.length) return;
-    if (!window.confirm(`Uninstall ${chosen.length === 1 ? chosen[0].name : `${chosen.length} programs`} from ${agent.name}?`)) return;
+    if (!(await confirmAction("Uninstall", `Uninstall ${chosen.length === 1 ? chosen[0].name : `${chosen.length} programs`} from ${agent.name}?`))) return;
     setBusy(true);
     setError(null);
     try {

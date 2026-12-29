@@ -1097,6 +1097,10 @@ async fn outdated_and_failed_applications_raise_alerts() {
         }
         assert_eq!(raised.len(), 1, "{name}");
         assert_eq!(raised[0]["subject"], "Firefox");
+        assert_eq!(raised[0]["application_run_id"], run_id);
+        let linked = admin.get(&format!("/v1/application-runs/{run_id}")).await;
+        assert_eq!(linked.body["device_id"], desk.device_id);
+        assert_eq!(linked.body["items"][0]["error"], "No applicable installer");
         assert_eq!(
             raised[0]["detail"],
             "Installing Firefox failed: No applicable installer"

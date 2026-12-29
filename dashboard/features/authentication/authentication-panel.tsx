@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { LoaderCircle, RefreshCw, Send, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useCallback, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
@@ -70,6 +71,7 @@ export function AuthenticationPanel() {
 }
 
 function SignInPolicy() {
+  const confirmAction = useConfirmation();
   const { authorizedFetch, refreshAccount } = useWorkspace();
   const load = useCallback(
     async () => expectJson<AuthenticationSettings>(await authorizedFetch("/v1/settings/authentication"), "The sign-in policy could not be loaded."),
@@ -108,7 +110,7 @@ function SignInPolicy() {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!saved || !minLengthValid || !lifetimeValid) return;
-    if (requireTwoFactor && !saved.require_two_factor && !window.confirm("Require two-factor authentication? Everyone who signs in with a password and hasn't set it up must do so before they can use MeshRMM.")) return;
+    if (requireTwoFactor && !saved.require_two_factor && !(await confirmAction("Require two-factor authentication", "Require two-factor authentication? Everyone who signs in with a password and hasn't set it up must do so before they can use MeshRMM.", false))) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -161,6 +163,7 @@ function SignInPolicy() {
 }
 
 function EmailSettings() {
+  const confirmAction = useConfirmation();
   const { account, authorizedFetch, refreshAccount } = useWorkspace();
   const load = useCallback(
     async () => expectJson<SmtpSettings>(await authorizedFetch("/v1/settings/smtp"), "The email settings could not be loaded."),
@@ -229,8 +232,8 @@ function EmailSettings() {
     });
   };
 
-  const remove = () => {
-    if (!window.confirm("Turn off email? Invitations and password reset links will be shown to administrators to pass on instead.")) return;
+  const remove = async () => {
+    if (!(await confirmAction("Turn off email", "Turn off email? Invitations and password reset links will be shown to administrators to pass on instead."))) return;
     void run("remove", async () => {
       await expectOk(await authorizedFetch("/v1/settings/smtp", { method: "DELETE" }), "Email could not be turned off.");
       void refreshAccount().catch(() => {});

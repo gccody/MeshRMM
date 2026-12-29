@@ -107,7 +107,7 @@ export type DiagnosticsInput = {
   codec: string;
   fps: { receive: number | null; decode: number | null; draw: number | null };
   frames: { received: number; drawn: number };
-  drops: { incomplete: number; stale: number; restarts: number };
+  drops: { incomplete: number; stale: number; skipped: number; restarts: number };
   packets: { duplicate: number; invalid: number };
   latency: LatencyReport;
   audio: string;
@@ -128,7 +128,7 @@ export function diagnosticsLines(input: DiagnosticsInput): string[] {
     `Codec: ${input.codec}`,
     `FPS: receive=${fixed(input.fps.receive)} decode=${fixed(input.fps.decode)} present=${fixed(input.fps.draw)}`,
     `Frames: received=${input.frames.received} presented=${input.frames.drawn}`,
-    `Drops: network=${input.drops.incomplete} stale=${input.drops.stale} decoder restarts=${input.drops.restarts}`,
+    `Drops: network=${input.drops.incomplete} stale=${input.drops.stale} decoder restarts=${input.drops.restarts} skipped draws=${input.drops.skipped}`,
     `Packet errors: duplicate=${input.packets.duplicate} invalid=${input.packets.invalid}`,
     ...latencyLines(input.latency),
     `Audio: ${input.audio}`,

@@ -241,7 +241,7 @@ is the `id` other routes take as `{id}` and `device_ids`.
 
 | Route | |
 |---|---|
-| `POST /v1/agent-installers` | `devices.enroll`. `{platform, company_id}`: a single-use installer authorization (`{server, install_token, expires_at_unix_ms}`) that enrolls one computer within 30 minutes. |
+| `POST /v1/agent-installers` | `devices.enroll`. Send `{platform, company_id}`. The response includes `server`, `install_token` and `expires_at_unix_ms` for the installer, plus `issued_at_unix_ms` and the reserved `device_id` to follow in the device list. The authorization works for one computer within 30 minutes. The device appears only after redemption. |
 | `GET /v1/deployment-tokens` | `devices.enroll`. Every [deployment token](devices.md#deployment-tokens), newest first: `id`, `name`, `company_id`, `company_name`, `created_by` (`{id, email}`, `email` `null` once the user is deleted), `created_at`, `expires_at`, `max_uses` (`null` for no limit), `uses`, `last_used_at`, `revoked_at` and `state` (`active`, `expired`, `revoked` or `exhausted`). Never the secret. Revoked and expired tokens stay listed until 30 days after they expire. |
 | `POST /v1/deployment-tokens` | Website only, `devices.enroll`. `{name, company_id, expires_in_days, max_uses}`: `name` 1 to 80 characters; `company_id` required; `expires_in_days` 1 to 365, 30 when missing; `max_uses` 1 to 1,000,000, missing or `null` for no limit. `201` with `token` (as listed) and `bootstrap` (`{server, install_token, expires_at_unix_ms}`, what the installers embed), the only time the secret is shown. `404` for an unknown company. |
 | `DELETE /v1/deployment-tokens/{id}` | Website only, `devices.enroll`. Revokes the token; `204` again for one already revoked. |

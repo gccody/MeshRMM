@@ -1,3 +1,4 @@
+import { useConfirmation } from "../../lib/confirmation";
 import { LoaderCircle, Pause, Play, RefreshCw } from "lucide-react";
 import { type FormEvent, useCallback, useState } from "react";
 import { AuthenticationRequired, errorText, expectJson, jsonBody } from "../../lib/http";
@@ -22,6 +23,7 @@ const SAVE_FAILED = "The Agent update settings could not be saved.";
 // device at once or in stages the administrator advances, and how far the
 // release the server ships has reached.
 export function AgentRolloutSection({ hidden }: { hidden: boolean }) {
+  const confirmAction = useConfirmation();
   const { authorizedFetch } = useWorkspace();
   const load = useCallback(async () => expectJson<AgentRollout>(await authorizedFetch(PATH), LOAD_FAILED), [authorizedFetch]);
   const { data: rollout, error: loadError, reload, setData } = useResource(load, LOAD_FAILED);
@@ -48,7 +50,7 @@ export function AgentRolloutSection({ hidden }: { hidden: boolean }) {
   const advanceTo = async (percent: number) => {
     if (!rollout) return;
     const lowering = loweringText(rollout.percent, percent);
-    if (lowering && !window.confirm(`Lower the stage to ${percent}%? ${lowering}`)) return;
+    if (lowering && !(await confirmAction("Lower stage", `Lower the stage to ${percent}%? ${lowering}`))) return;
     if (await change({ percent })) setCustomPercent("");
   };
 

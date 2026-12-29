@@ -1,10 +1,9 @@
 // The devices, companies and tags the website holds, and the latest
 // resource reading of each online device the page shows. It lives outside
 // React so that a change costs what it changed: a device's change moves
-// only that device in the
-// list, a reading updates only its device, and subscribers hear only of what
-// they follow, at most once a frame however many changes arrive. No React or
-// DOM here, so node:test loads it directly.
+// only that device in the list, a reading updates only its device, and
+// subscribers hear only of what they follow, at most once a frame however
+// many changes arrive. No React or DOM here, so node:test loads it directly.
 import type { MetricsReading } from "../metrics/model.ts";
 import { compareAgents, compareByName } from "./model.ts";
 import type { Agent, AgentDelta, Company, Inventory, Tag } from "./types.ts";
@@ -23,6 +22,36 @@ export type Topic = "agents" | "ids" | "companies" | "tags" | "meta";
 export type DeviceCounts = { total: number; online: number; maintenance: number };
 
 const held = (agent: Agent | undefined) => Number(Boolean(agent?.maintenance?.current));
+
+function sameStrings(a?: readonly string[], b?: readonly string[]) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// Comparing the full snapshot by serializing it or enumerating its keys
+// costs more than sorting it. Check the fields of each record directly.
+function sameDevice(a: Agent, b: Agent): boolean {
+  if (a === b) return true;
+  if (a.id !== b.id || a.connected !== b.connected || a.name !== b.name || a.platform !== b.platform ||
+    a.agent_version !== b.agent_version || a.updating_to !== b.updating_to ||
+    a.company_id !== b.company_id || a.notes_revision !== b.notes_revision ||
+    a.created_at !== b.created_at || !sameStrings(a.tag_ids, b.tag_ids)) return false;
+  const x = a.system;
+  const y = b.system;
+  if (x !== y && (!x || !y || x.received_at !== y.received_at || x.os !== y.os ||
+    x.manufacturer !== y.manufacturer || x.model !== y.model || x.serial_number !== y.serial_number ||
+    x.public_ip !== y.public_ip || !sameStrings(x.ip_addresses, y.ip_addresses))) return false;
+  if (a.maintenance === b.maintenance) return true;
+  if (!a.maintenance || !b.maintenance || a.maintenance.next_starts_at !== b.maintenance.next_starts_at) return false;
+  const left = a.maintenance.current;
+  const right = b.maintenance.current;
+  if (!left || !right) return left === right;
+  return left.window_id === right.window_id && left.reason === right.reason &&
+    left.created_by === right.created_by && left.starts_at === right.starts_at && left.ends_at === right.ends_at &&
+    left.automation === right.automation && left.windows === right.windows;
+}
 
 // The devices by ID as they are now; a new lookup once any changed.
 export type DeviceLookup = { get(id: string): Agent | undefined };
@@ -130,30 +159,74 @@ export class DeviceStore {
     this.#now = now;
   }
 
-  // A snapshot or a loaded list: replaces everything. The server sends the
-  // devices sorted, but by lowercased name, which the browser's collation
-  // can order differently, so they are sorted again. Chrome's and Edge's
-  // sort takes one comparison a device for a list already in order, so
-  // checking the order first would save nothing there.
+  // Refreshes and reconnects can deliver the whole fleet again. Keep the
+  // identities of unchanged devices and lists, so a fresh snapshot alone
+  // won't invalidate every row, search, picker and thumbnail.
   replace({ agents, companies, tags }: Inventory) {
-    this.#agents = new Map();
-    for (const agent of agents) this.#agents.set(agent.id, agent);
-    this.#order = [...this.#agents.values()].sort(this.#compare);
-    this.#moved = new Map();
-    this.#online = 0;
-    this.#maintenance = 0;
-    for (const agent of this.#agents.values()) {
-      if (agent.connected) this.#online++;
-      this.#maintenance += held(agent);
+    const topics: Topic[] = [];
+    this.#replaceDevices(agents, topics);
+    const sortedCompanies = [...companies].sort(compareByName);
+    const sortedTags = [...tags].sort(compareByName);
+    if (sortedCompanies.length !== this.#companies.length ||
+      sortedCompanies.some((company, i) => company.id !== this.#companies[i].id || company.name !== this.#companies[i].name)) {
+      this.#companies = sortedCompanies;
+      topics.push("companies");
     }
-    this.#companies = [...companies].sort(compareByName);
-    this.#tags = [...tags].sort(compareByName);
+    if (sortedTags.length !== this.#tags.length ||
+      sortedTags.some((tag, i) => tag.id !== this.#tags[i].id || tag.name !== this.#tags[i].name || tag.color !== this.#tags[i].color)) {
+      this.#tags = sortedTags;
+      topics.push("tags");
+    }
     this.#loaded = true;
-    for (const id of this.#readings.keys()) {
-      if (!this.#agents.get(id)?.connected) this.#dropReading(id);
+    this.#changed(...topics);
+  }
+
+  // Map iteration follows insertion order. If the server sent exactly the
+  // same list, we can usually tell in one pass without building a new map.
+  #matchesSnapshot(agents: readonly Agent[]) {
+    if (agents.length !== this.#agents.size) return false;
+    let index = 0;
+    for (const previous of this.#agents.values()) {
+      if (!sameDevice(previous, agents[index++])) return false;
     }
-    for (const id of this.#deviceListeners.keys()) this.#changedDevices.add(id);
-    this.#changed("agents", "ids", "companies", "tags");
+    return true;
+  }
+
+  #replaceDevices(agents: readonly Agent[], topics: Topic[]) {
+    if (this.#matchesSnapshot(agents)) return;
+    const next = new Map<string, Agent>();
+    let changed = false;
+    let added = false;
+    for (const agent of agents) {
+      const previous = this.#agents.get(agent.id);
+      if (previous && sameDevice(previous, agent)) next.set(agent.id, previous);
+      else {
+        next.set(agent.id, agent);
+        changed = true;
+        if (!previous) added = true;
+      }
+    }
+    const idsChanged = added || next.size !== this.#agents.size;
+    if (changed || idsChanged) {
+      for (const id of this.#deviceListeners.keys()) {
+        if (this.#agents.get(id) !== next.get(id)) this.#changedDevices.add(id);
+      }
+      this.#agents = next;
+      // Browser collation can differ from the server's order.
+      this.#order = [...next.values()].sort(this.#compare);
+      this.#moved.clear();
+      this.#online = 0;
+      this.#maintenance = 0;
+      for (const agent of this.#order) {
+        if (agent.connected) this.#online++;
+        this.#maintenance += held(agent);
+      }
+      for (const id of this.#readings.keys()) {
+        if (!next.get(id)?.connected) this.#dropReading(id);
+      }
+      topics.push("agents");
+      if (idsChanged) topics.push("ids");
+    }
   }
 
   // One change, in revision order.
