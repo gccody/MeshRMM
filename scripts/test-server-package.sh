@@ -71,6 +71,12 @@ wait_healthy() {
     done
 }
 
+# The port in the last setup link of the log on standard input.
+setup_port() {
+    sed -n "s|.*https://<this server's address>\(:[0-9]*\)\{0,1\}/setup#token=.*|\1|p" |
+        tail -n 1 | sed 's/^:*$/:443/; s/^://'
+}
+
 # Checks that the server at $1 offers exactly the builds in artifacts.json $2,
 # pointing at its public URL, and serves each one intact.
 check_downloads() {
@@ -109,8 +115,17 @@ test_tarball() {
     # A new install needs no configuration: it starts, and waits to be set up.
     test ! -e /etc/meshrmm/server.toml
     systemctl start meshrmm-server
-    wait_healthy https://127.0.0.1
-    journalctl -u meshrmm-server | grep -q "/setup#token="
+    # The setup link has the port, another than 443 where that one is taken.
+    attempt=0
+    until PORT=$(journalctl -u meshrmm-server -o cat | setup_port) && [ -n "$PORT" ]; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -ge 30 ]; then
+            echo "The server never logged its setup link." >&2
+            exit 1
+        fi
+        sleep 1
+    done
+    wait_healthy "https://127.0.0.1:$PORT"
     systemctl stop meshrmm-server
     cat > /etc/meshrmm/server.toml <<'EOF'
 public_url = "https://rmm.example.com"
