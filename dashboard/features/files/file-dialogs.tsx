@@ -1,5 +1,6 @@
 import { FolderPlus, LoaderCircle, MoveRight, PencilLine, Trash2, X } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import type { DevicePlatform } from "../agents/types";
@@ -74,7 +75,7 @@ function NameDialog({ platform, title, label, initial, selectLength, submitLabel
     <ActionDialog id={`${id}-title`} title={title} onClose={onClose} returnFocus={returnFocus} busy={busy}>
       <form onSubmit={submit}>
         <fieldset className="form-fields" disabled={busy}>
-          <label htmlFor={`${id}-name`}>{label}<input ref={input} id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} aria-invalid={Boolean(problem && name)} spellCheck={false} autoComplete="off" /></label>
+          <label htmlFor={`${id}-name`}>{label}<input ref={input} id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} aria-invalid={Boolean(problem && name)} spellCheck={false} {...NOT_A_LOGIN_FIELD} /></label>
           {problem && name && <small className="field-help">{problem}</small>}
         </fieldset>
         {error && <p role="alert" className="dialog-error">{error}</p>}
@@ -156,7 +157,7 @@ export function MoveDialog({ entries: chosen, folder, suggestions, onMove, onClo
       <p>Into another folder on the device. Nothing there is replaced; an entry whose name is taken stays where it is.</p>
       <form onSubmit={submit}>
         <fieldset className="form-fields" disabled={busy}>
-          <label htmlFor={`${id}-to`}>Destination folder<input id={`${id}-to`} value={destination} onChange={(event) => setDestination(event.target.value)} list={`${id}-places`} spellCheck={false} autoComplete="off" placeholder={platform === "windows" ? "C:\\Users\\Public" : "/home"} /></label>
+          <label htmlFor={`${id}-to`}>Destination folder<input id={`${id}-to`} value={destination} onChange={(event) => setDestination(event.target.value)} list={`${id}-places`} spellCheck={false} {...NOT_A_LOGIN_FIELD} placeholder={platform === "windows" ? "C:\\Users\\Public" : "/home"} /></label>
           <datalist id={`${id}-places`}>{suggestions.map((path) => <option key={path} value={path} />)}</datalist>
         </fieldset>
         {error && <p role="alert" className="dialog-error">{error}</p>}

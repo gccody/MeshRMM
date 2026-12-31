@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { ArrowDown, ArrowUp, CircleAlert, ListPlus, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
@@ -87,9 +88,10 @@ function FieldDialog({ field, returnFocus, onClose, onSaved }: {
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{field ? `Edit ${field.label}` : "New custom field"}</h2>
       <form className="form-stack" onSubmit={(event) => void submit(event)}>
-        <label>Label<input required maxLength={MAX_LABEL_CHARS} value={label} disabled={busy} onChange={(event) => setLabel(event.target.value)} placeholder="Contract tier" /></label>
+        <label>Label<input {...NOT_A_LOGIN_FIELD} required maxLength={MAX_LABEL_CHARS} value={label} disabled={busy} onChange={(event) => setLabel(event.target.value)} placeholder="Contract tier" /></label>
         <label>Key
           <input
+            {...NOT_A_LOGIN_FIELD}
             required
             maxLength={MAX_KEY_CHARS}
             value={shownKey}
@@ -99,7 +101,7 @@ function FieldDialog({ field, returnFocus, onClose, onSaved }: {
           />
           <small className="field-help">{field ? "A field’s key doesn’t change." : "Scripts and the API know the field by it; it can’t change later."} Scripts read it as <code>{fieldVariable(shownKey || "key")}</code>.</small>
         </label>
-        <label>Description<textarea rows={2} maxLength={MAX_DESCRIPTION_CHARS} value={description} disabled={busy} onChange={(event) => setDescription(event.target.value)} placeholder="Optional" /></label>
+        <label>Description<textarea {...NOT_A_LOGIN_FIELD} rows={2} maxLength={MAX_DESCRIPTION_CHARS} value={description} disabled={busy} onChange={(event) => setDescription(event.target.value)} placeholder="Optional" /></label>
         <label>Type
           <select value={type} disabled={busy || field !== null} onChange={(event) => setType(event.target.value as FieldType)}>
             {FIELD_TYPES.map((entry) => <option key={entry.type} value={entry.type}>{entry.label}</option>)}
@@ -108,7 +110,7 @@ function FieldDialog({ field, returnFocus, onClose, onSaved }: {
         </label>
         {hasOptions(type) && (
           <label>Options, one per line
-            <textarea rows={5} value={optionsText} disabled={busy} onChange={(event) => setOptionsText(event.target.value)} />
+            <textarea {...NOT_A_LOGIN_FIELD} rows={5} value={optionsText} disabled={busy} onChange={(event) => setOptionsText(event.target.value)} />
             {removed.length > 0 && <small className="field-help">Removing an option takes it out of the values that hold it.</small>}
           </label>
         )}

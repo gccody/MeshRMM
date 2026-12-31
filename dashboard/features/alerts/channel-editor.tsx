@@ -1,5 +1,6 @@
 import { LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD, NOT_A_LOGIN_PASSWORD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -49,7 +50,7 @@ export function ChannelEditor({ channel, recipients, emailAvailable, returnFocus
       <h2 id={titleId}>{channel ? `Edit ${channel.name}` : "New notification channel"}</h2>
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={busy}>
-          <label htmlFor="channel-name">Name<input id="channel-name" required maxLength={80} value={form.name} onChange={(event) => update({ name: event.target.value })} placeholder="On-call team" /></label>
+          <label htmlFor="channel-name">Name<input id="channel-name" {...NOT_A_LOGIN_FIELD} required maxLength={80} value={form.name} onChange={(event) => update({ name: event.target.value })} placeholder="On-call team" /></label>
           {!channel && (
             <label htmlFor="channel-kind">Kind
               <select id="channel-kind" value={form.kind} onChange={(event) => update({ kind: event.target.value as ChannelKind })}>
@@ -90,13 +91,13 @@ export function ChannelEditor({ channel, recipients, emailAvailable, returnFocus
             <>
               {kind.url && (
                 <>
-                  <label htmlFor="channel-url">{kind.url.label}<input id="channel-url" type="url" required maxLength={2048} value={form.url} onChange={(event) => update({ url: event.target.value })} placeholder={kind.url.placeholder} /></label>
+                  <label htmlFor="channel-url">{kind.url.label}<input id="channel-url" type="url" {...NOT_A_LOGIN_FIELD} required maxLength={2048} value={form.url} onChange={(event) => update({ url: event.target.value })} placeholder={kind.url.placeholder} /></label>
                   {kind.url.help && <p className="field-help">{kind.url.help}</p>}
                 </>
               )}
               {kind.recipient && (
                 <>
-                  <label htmlFor="channel-recipient">{kind.recipient.label}<input id="channel-recipient" required maxLength={64} value={form.recipient} onChange={(event) => update({ recipient: event.target.value })} placeholder={kind.recipient.placeholder} /></label>
+                  <label htmlFor="channel-recipient">{kind.recipient.label}<input id="channel-recipient" {...NOT_A_LOGIN_FIELD} required maxLength={64} value={form.recipient} onChange={(event) => update({ recipient: event.target.value })} placeholder={kind.recipient.placeholder} /></label>
                   {kind.recipient.help && <p className="field-help">{kind.recipient.help}</p>}
                 </>
               )}
@@ -112,7 +113,7 @@ export function ChannelEditor({ channel, recipients, emailAvailable, returnFocus
               ) : null}
               {kind.secret && form.secretMode === "replace" && (
                 <label htmlFor="channel-secret">{channel?.has_secret ? `New ${inSentence(kind.secret.label)}` : kind.secret.required ? kind.secret.label : `${kind.secret.label} (optional)`}
-                  <input id="channel-secret" type="password" autoComplete="new-password" required={kind.secret.required} maxLength={256} value={form.secret} onChange={(event) => update({ secret: event.target.value })} />
+                  <input id="channel-secret" type="password" {...NOT_A_LOGIN_PASSWORD} required={kind.secret.required} maxLength={256} value={form.secret} onChange={(event) => update({ secret: event.target.value })} />
                 </label>
               )}
               {kind.secret?.help && <p className="field-help">{kind.secret.help}</p>}

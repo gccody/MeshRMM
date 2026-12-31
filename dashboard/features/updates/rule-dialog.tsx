@@ -1,6 +1,7 @@
 import "./updates.css";
 import { LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useCompanies, useTags } from "../agents/use-devices";
@@ -87,17 +88,17 @@ export function RuleDialog({ rule, initial, returnFocus, onClose, onSaved }: {
             </select>
           </label>
           <label>{draft.match === "kb" ? "KB number" : draft.match === "package" ? "Package" : "Title or ID"}
-            <input required maxLength={MAX_PATTERN_CHARS} value={draft.pattern} onChange={(event) => update({ pattern: event.target.value })} placeholder={PLACEHOLDERS[draft.match]} autoComplete="off" spellCheck={false} autoCapitalize="off" />
+            <input required maxLength={MAX_PATTERN_CHARS} value={draft.pattern} onChange={(event) => update({ pattern: event.target.value })} placeholder={PLACEHOLDERS[draft.match]} {...NOT_A_LOGIN_FIELD} spellCheck={false} autoCapitalize="off" />
             <small className="field-help">{MATCH_HELP[draft.match]}</small>
           </label>
           {draft.match === "package" && (
             <label>Version
-              <input maxLength={MAX_PATTERN_CHARS} value={draft.version} onChange={(event) => update({ version: event.target.value })} placeholder="Every version" autoComplete="off" spellCheck={false} autoCapitalize="off" />
+              <input maxLength={MAX_PATTERN_CHARS} value={draft.version} onChange={(event) => update({ version: event.target.value })} placeholder="Every version" {...NOT_A_LOGIN_FIELD} spellCheck={false} autoCapitalize="off" />
               <small className="field-help">As the package manager writes it. With a version, a later fix still installs; leave it blank for every version.</small>
             </label>
           )}
           <label>Note
-            <textarea rows={2} maxLength={MAX_NOTE_CHARS} value={draft.note} onChange={(event) => update({ note: event.target.value })} placeholder={draft.action === "block" ? "Breaks printing; waiting for a fix" : "Fixes the VPN outage"} />
+            <textarea {...NOT_A_LOGIN_FIELD} rows={2} maxLength={MAX_NOTE_CHARS} value={draft.note} onChange={(event) => update({ note: event.target.value })} placeholder={draft.action === "block" ? "Breaks printing; waiting for a fix" : "Fixes the VPN outage"} />
             <small className="field-help">Why, for whoever sees the update on a device.</small>
           </label>
           <fieldset className="choice-list">

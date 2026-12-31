@@ -1,5 +1,6 @@
 import { LoaderCircle, Search, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { type Agent, TAG_COLORS, type Tag, type TagColor } from "../agents/types";
@@ -76,7 +77,7 @@ export function TagDialog({ tag, returnFocus, onClose, onSaved }: {
       <h2 id={titleId}>{tag ? `Edit ${tag.name}` : "New tag"}</h2>
       {!tag && <p>Tags group devices any way you like, such as by role, site or owner. A device can have many.</p>}
       <form onSubmit={(event) => void submit(event)}>
-        <label>Name<input required maxLength={MAX_TAG_NAME_CHARS} value={name} disabled={busy} onChange={(event) => setName(event.target.value)} placeholder="Servers" /></label>
+        <label>Name<input {...NOT_A_LOGIN_FIELD} required maxLength={MAX_TAG_NAME_CHARS} value={name} disabled={busy} onChange={(event) => setName(event.target.value)} placeholder="Servers" /></label>
         <ColorChoice color={color} onChange={setColor} disabled={busy} />
         <p className="tag-preview"><TagChip tag={{ name: name.trim() || "Tag", color }} /></p>
         {(error || (problem && name.trim())) && <p role="alert" className="dialog-error">{error ?? problem}</p>}

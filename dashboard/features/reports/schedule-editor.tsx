@@ -1,5 +1,6 @@
 import { LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useMemo, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useResource } from "../../lib/use-resource";
@@ -72,7 +73,7 @@ export function ScheduleEditor({ schedule, templates, returnFocus, onClose, onSa
       <p>The server makes the report on time, keeps it here, and emails it to the recipients. It runs with your access: saving makes you its owner{schedule && !schedule.owned_by_you ? ` in place of ${schedule.owner}` : ""}.</p>
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={busy}>
-          <label htmlFor="schedule-name">Name<input id="schedule-name" required maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Weekly summary for Acme" /></label>
+          <label htmlFor="schedule-name">Name<input id="schedule-name" {...NOT_A_LOGIN_FIELD} required maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Weekly summary for Acme" /></label>
           <label htmlFor="schedule-template">Report
             <select id="schedule-template" value={draft.template} onChange={(event) => update({ template: event.target.value as TemplateId })}>
               {templates.templates.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.title}</option>)}
@@ -129,7 +130,7 @@ export function ScheduleEditor({ schedule, templates, returnFocus, onClose, onSa
               ))}
           </fieldset>
           <label htmlFor="schedule-emails">Other addresses
-            <textarea id="schedule-emails" rows={3} value={draft.emails} onChange={(event) => update({ emails: event.target.value })} placeholder="it-lead@customer.example" />
+            <textarea id="schedule-emails" {...NOT_A_LOGIN_FIELD} rows={3} value={draft.emails} onChange={(event) => update({ emails: event.target.value })} placeholder="it-lead@customer.example" />
           </label>
           <small className="field-help">One per line. {templates.email_configured ? "Each recipient gets their own email, with the report attached when it isn't too large." : "Email isn't set up on this server yet, so nothing is sent until it is; the reports are still kept here."}</small>
           <label className="checkbox-row">

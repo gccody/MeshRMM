@@ -1,5 +1,6 @@
 import { ArrowUp, CircleAlert, FilePlus2, Folder, FolderPlus, FolderTree, LoaderCircle, PencilLine, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, RequestError, errorText } from "../../lib/http";
 import { formatDateTime } from "../../lib/format";
 import { ModalDialog } from "../../lib/modal-dialog";
@@ -174,7 +175,7 @@ export function RegistryPanel({ agent, canManage }: { agent: Agent; canManage: b
         <button type="button" className="icon-button" onClick={refresh} disabled={loading} aria-label="Refresh" title="Refresh">{loading ? <LoaderCircle size={16} className="spin" /> : <RefreshCw size={16} />}</button>
         {pathEdit !== null ? (
           <form className="file-path-form" onSubmit={submitPath}>
-            <input ref={pathInput} value={pathEdit} onChange={(event) => setPathEdit(event.target.value)} onKeyDown={(event) => event.key === "Escape" && setPathEdit(null)} aria-label="Key path" spellCheck={false} autoComplete="off" placeholder="HKEY_LOCAL_MACHINE\SOFTWARE" />
+            <input ref={pathInput} value={pathEdit} onChange={(event) => setPathEdit(event.target.value)} onKeyDown={(event) => event.key === "Escape" && setPathEdit(null)} aria-label="Key path" spellCheck={false} {...NOT_A_LOGIN_FIELD} placeholder="HKEY_LOCAL_MACHINE\SOFTWARE" />
             <button className="secondary-button">Go</button>
           </form>
         ) : (
@@ -372,7 +373,7 @@ function NewKeyDialog({ agent, parent, taken, returnFocus, onClose, onDone }: Di
         <>
           <p>Under {keyDisplay(parent)}</p>
           <form onSubmit={submit}>
-            <label htmlFor={`${id}-name`}>Name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} /></label>
+            <label htmlFor={`${id}-name`}>Name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} {...NOT_A_LOGIN_FIELD} disabled={busy} /></label>
             <Actions busy={busy} error={error} onClose={onClose} label="Create" icon={<FolderPlus size={16} />} />
           </form>
         </>
@@ -466,7 +467,7 @@ function ValueDialog({ agent, target, value, taken, returnFocus, onClose, onDone
           <form onSubmit={submit} className="registry-editor">
             {creating && (
               <>
-                <label htmlFor={`${id}-name`}>Name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} /></label>
+                <label htmlFor={`${id}-name`}>Name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} {...NOT_A_LOGIN_FIELD} disabled={busy} /></label>
               </>
             )}
             <label htmlFor={`${id}-type`}>
@@ -495,7 +496,7 @@ function ValueDialog({ agent, target, value, taken, returnFocus, onClose, onDone
                 <label htmlFor={`${id}-data`}>{type === "multi_string" ? "Strings, one per line" : type === "binary" ? "Bytes, in hexadecimal" : "Data"}</label>
                 {numeric ? (
                   <div className="registry-number">
-                    <input id={`${id}-data`} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} autoComplete="off" inputMode={base === "hex" ? "text" : "numeric"} disabled={busy} />
+                    <input id={`${id}-data`} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} {...NOT_A_LOGIN_FIELD} inputMode={base === "hex" ? "text" : "numeric"} disabled={busy} />
                     <div className="segmented" role="group" aria-label="Base">
                       {(["hex", "decimal"] as NumberBase[]).map((each) => (
                         <button key={each} type="button" aria-pressed={base === each} disabled={busy} onClick={() => { setText(rebase(text, base, each)); setBase(each); }}>{each === "hex" ? "Hexadecimal" : "Decimal"}</button>
@@ -503,9 +504,9 @@ function ValueDialog({ agent, target, value, taken, returnFocus, onClose, onDone
                     </div>
                   </div>
                 ) : type === "string" || type === "expand_string" ? (
-                  <input id={`${id}-data`} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} />
+                  <input id={`${id}-data`} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} {...NOT_A_LOGIN_FIELD} disabled={busy} />
                 ) : (
-                  <textarea id={`${id}-data`} rows={8} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} disabled={busy} className={type === "binary" ? "mono-detail" : undefined} />
+                  <textarea id={`${id}-data`} {...NOT_A_LOGIN_FIELD} rows={8} value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} disabled={busy} className={type === "binary" ? "mono-detail" : undefined} />
                 )}
                 </div>
                 {type === "expand_string" && <p className="field-help">Programs that read it expand %VARIABLES% such as %SystemRoot%.</p>}
@@ -534,7 +535,7 @@ function RenameValueDialog({ agent, target, value, taken, returnFocus, onClose, 
     <RegistryDialog title={`Rename ${value.name}`} busy={busy} onClose={onClose} returnFocus={returnFocus}>
       {(id) => (
         <form onSubmit={submit}>
-          <label htmlFor={`${id}-name`}>New name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} /></label>
+          <label htmlFor={`${id}-name`}>New name<input id={`${id}-name`} value={name} onChange={(event) => setName(event.target.value)} spellCheck={false} {...NOT_A_LOGIN_FIELD} disabled={busy} /></label>
           <Actions busy={busy} error={error} onClose={onClose} label="Rename" disabled={name === value.name} icon={<PencilLine size={16} />} />
         </form>
       )}

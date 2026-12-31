@@ -1,5 +1,6 @@
 import { LoaderCircle, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { type DevicePlatform, PLATFORM_LABELS } from "../agents/types";
@@ -78,10 +79,10 @@ export function ApplicationEditor({ application, files, returnFocus, onClose, on
       <p>List how the application installs on each operating system. Devices install it from the first way listed for theirs that works.</p>
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={busy || !can("applications.manage")}>
-          <label htmlFor="application-name">Name<input id="application-name" required maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Firefox" /></label>
-          <label htmlFor="application-description">Description<textarea id="application-description" rows={2} value={draft.description} onChange={(event) => update({ description: event.target.value })} placeholder="Optional" /></label>
+          <label htmlFor="application-name">Name<input id="application-name" {...NOT_A_LOGIN_FIELD} required maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Firefox" /></label>
+          <label htmlFor="application-description">Description<textarea id="application-description" {...NOT_A_LOGIN_FIELD} rows={2} value={draft.description} onChange={(event) => update({ description: event.target.value })} placeholder="Optional" /></label>
           <label htmlFor="application-version">Pinned version
-            <input id="application-version" value={draft.pinnedVersion} onChange={(event) => update({ pinnedVersion: event.target.value })} placeholder="Latest" />
+            <input id="application-version" {...NOT_A_LOGIN_FIELD} value={draft.pinnedVersion} onChange={(event) => update({ pinnedVersion: event.target.value })} placeholder="Latest" />
           </label>
           <small className="field-help">A pinned version installs exactly that version with winget and Chocolatey, and with Snap from the channel that offers it; a Flatpak pinned to a commit installs that commit. Everywhere it holds the application back from updates. Leave it empty to install and keep the latest.</small>
 
@@ -140,7 +141,7 @@ function SourceFields({ index, source, files, editsInstallers, removable, onChan
           </label>
         ) : (
           <label htmlFor={id("package")}>Package ID
-            <input id={id("package")} required value={source.packageId} onChange={(event) => onChange({ packageId: event.target.value })} placeholder={SOURCE_EXAMPLES[source.source as Exclude<PackageSource, "custom">]} spellCheck={false} autoCapitalize="off" />
+            <input id={id("package")} {...NOT_A_LOGIN_FIELD} required value={source.packageId} onChange={(event) => onChange({ packageId: event.target.value })} placeholder={SOURCE_EXAMPLES[source.source as Exclude<PackageSource, "custom">]} spellCheck={false} autoCapitalize="off" />
           </label>
         )}
       </div>
@@ -159,10 +160,10 @@ function SourceFields({ index, source, files, editsInstallers, removable, onChan
         </label>
         <small className="field-help">Upload installers to the toolbox and share them first. {PLATFORM_LABELS[source.platform]} runs {INSTALLER_KINDS[source.platform]} files.</small>
         <label htmlFor={id("arguments")}>Silent install arguments
-          <input id={id("arguments")} value={source.installArguments} onChange={(event) => onChange({ installArguments: event.target.value })} placeholder={source.platform === "windows" ? "/S, or /qn /norestart for .msi files" : "Optional"} spellCheck={false} />
+          <input id={id("arguments")} {...NOT_A_LOGIN_FIELD} value={source.installArguments} onChange={(event) => onChange({ installArguments: event.target.value })} placeholder={source.platform === "windows" ? "/S, or /qn /norestart for .msi files" : "Optional"} spellCheck={false} />
         </label>
         <label htmlFor={id("uninstall")}>Uninstall command
-          <input id={id("uninstall")} value={source.uninstallCommand} onChange={(event) => onChange({ uninstallCommand: event.target.value })} placeholder="Optional" spellCheck={false} />
+          <input id={id("uninstall")} {...NOT_A_LOGIN_FIELD} value={source.uninstallCommand} onChange={(event) => onChange({ uninstallCommand: event.target.value })} placeholder="Optional" spellCheck={false} />
         </label>
         <small className="field-help">Runs in {source.platform === "windows" ? "cmd.exe" : "/bin/sh"} to uninstall. Without one, the library can&apos;t uninstall this way; on Windows, the device&apos;s Applications tab can still uninstall the program from its software list.</small>
         <div className="form-row">
@@ -173,28 +174,28 @@ function SourceFields({ index, source, files, editsInstallers, removable, onChan
           </label>
           {source.detection === "application" && (
             <label htmlFor={id("detection-name")}>Named
-              <input id={id("detection-name")} required value={source.detectionName} onChange={(event) => onChange({ detectionName: event.target.value })} placeholder="7-Zip*" />
+              <input id={id("detection-name")} {...NOT_A_LOGIN_FIELD} required value={source.detectionName} onChange={(event) => onChange({ detectionName: event.target.value })} placeholder="7-Zip*" />
             </label>
           )}
           {source.detection === "file" && (
             <label htmlFor={id("detection-path")}>Path
-              <input id={id("detection-path")} required value={source.detectionPath} onChange={(event) => onChange({ detectionPath: event.target.value })} placeholder={source.platform === "windows" ? "C:\\Program Files\\App\\app.exe" : "/Applications/App.app"} spellCheck={false} />
+              <input id={id("detection-path")} {...NOT_A_LOGIN_FIELD} required value={source.detectionPath} onChange={(event) => onChange({ detectionPath: event.target.value })} placeholder={source.platform === "windows" ? "C:\\Program Files\\App\\app.exe" : "/Applications/App.app"} spellCheck={false} />
             </label>
           )}
           {source.detection === "registry" && (
             <label htmlFor={id("detection-key")}>Key
-              <input id={id("detection-key")} required value={source.detectionKey} onChange={(event) => onChange({ detectionKey: event.target.value })} placeholder="HKLM\SOFTWARE\Vendor\App" spellCheck={false} />
+              <input id={id("detection-key")} {...NOT_A_LOGIN_FIELD} required value={source.detectionKey} onChange={(event) => onChange({ detectionKey: event.target.value })} placeholder="HKLM\SOFTWARE\Vendor\App" spellCheck={false} />
             </label>
           )}
         </div>
         {source.detection === "application" && (
           <label htmlFor={id("detection-version")}>At least version
-            <input id={id("detection-version")} value={source.detectionMinVersion} onChange={(event) => onChange({ detectionMinVersion: event.target.value })} placeholder="Any version" />
+            <input id={id("detection-version")} {...NOT_A_LOGIN_FIELD} value={source.detectionMinVersion} onChange={(event) => onChange({ detectionMinVersion: event.target.value })} placeholder="Any version" />
           </label>
         )}
         {source.detection === "registry" && (
           <label htmlFor={id("detection-value")}>With the value
-            <input id={id("detection-value")} value={source.detectionValue} onChange={(event) => onChange({ detectionValue: event.target.value })} placeholder="Any value" spellCheck={false} />
+            <input id={id("detection-value")} {...NOT_A_LOGIN_FIELD} value={source.detectionValue} onChange={(event) => onChange({ detectionValue: event.target.value })} placeholder="Any value" spellCheck={false} />
           </label>
         )}
         <small className="field-help">{source.detection === "application" ? "As the device’s software list names it; * matches any text." : "The installer counts as installed while this exists."}</small>

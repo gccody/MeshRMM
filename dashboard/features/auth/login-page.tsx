@@ -1,6 +1,7 @@
 import { Fingerprint, LoaderCircle, LogIn } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { RequestError, apiFetch, errorText, expectJson, jsonBody } from "../../lib/http";
 import { usePasskeySupport } from "../../lib/use-passkey-support";
 import { type AssertionJSON, type PasskeyPrompt, PasskeyPromptError, type RequestOptionsJSON, getPasskey } from "../../lib/webauthn";
@@ -259,7 +260,7 @@ function SecondFactorCard({ step, instanceName, passkeyUsable, code, busy, error
           <form className="form-stack" onSubmit={onSubmitCode}>
             {step.method === "recovery_code" ? (
               <label htmlFor="recovery-code">Recovery code
-                <input id="recovery-code" autoComplete="off" autoCapitalize="off" spellCheck={false} required value={code} onChange={(event) => onCodeChange(event.target.value)} />
+                <input id="recovery-code" {...NOT_A_LOGIN_FIELD} autoCapitalize="off" spellCheck={false} required value={code} onChange={(event) => onCodeChange(event.target.value)} />
               </label>
             ) : (
               <label htmlFor="totp-code">Authentication code

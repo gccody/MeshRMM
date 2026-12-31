@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
@@ -143,8 +144,8 @@ function SettingsDialog({ editing, returnFocus, onClose, onSaved }: {
             <legend>Links</legend>
             {draft.links.map((link, index) => (
               <div key={index} className="tray-link">
-                <input aria-label={`Name of link ${index + 1}`} maxLength={MAX_LINK_LABEL_CHARS} value={link.label} placeholder="Help desk" onChange={(event) => setLink(index, { label: event.target.value })} />
-                <input aria-label={`Address of link ${index + 1}`} type="url" value={link.url} placeholder="https://help.example.com" spellCheck={false} onChange={(event) => setLink(index, { url: event.target.value })} />
+                <input {...NOT_A_LOGIN_FIELD} aria-label={`Name of link ${index + 1}`} maxLength={MAX_LINK_LABEL_CHARS} value={link.label} placeholder="Help desk" onChange={(event) => setLink(index, { label: event.target.value })} />
+                <input aria-label={`Address of link ${index + 1}`} type="url" {...NOT_A_LOGIN_FIELD} value={link.url} placeholder="https://help.example.com" spellCheck={false} onChange={(event) => setLink(index, { url: event.target.value })} />
                 <button type="button" className="row-button danger" aria-label={`Remove link ${index + 1}`} title="Remove" onClick={() => update({ links: draft.links.filter((_, at) => at !== index) })}><Trash2 size={16} /></button>
               </div>
             ))}

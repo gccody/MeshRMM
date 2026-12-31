@@ -5,6 +5,7 @@ import react from "eslint-plugin-react";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import tseslint from "typescript-eslint";
+import autofill from "./scripts/eslint-autofill.mjs";
 
 export default defineConfig([
   globalIgnores(["dist/**", ".prerender/**"]),
@@ -26,5 +27,10 @@ export default defineConfig([
         version: "detect",
       },
     },
+  },
+  {
+    files: ["**/*.tsx"],
+    plugins: { meshrmm: { rules: { autofill } } },
+    rules: { "meshrmm/autofill": "error" },
   },
 ]);

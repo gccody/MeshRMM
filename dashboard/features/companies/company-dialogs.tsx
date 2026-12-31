@@ -1,5 +1,6 @@
 import { LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import type { Agent, Company } from "../agents/types";
@@ -56,7 +57,7 @@ export function CompanyDialog({ company, returnFocus, onClose, onSaved }: {
       <h2 id={titleId}>{company ? `Rename ${company.name}` : "New company"}</h2>
       {!company && <p>Group devices by the company they belong to, such as each customer you support.</p>}
       <form onSubmit={(event) => void submit(event)}>
-        <label>Name<input required maxLength={MAX_NAME_LENGTH} value={name} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
+        <label>Name<input {...NOT_A_LOGIN_FIELD} required maxLength={MAX_NAME_LENGTH} value={name} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
         {error && <p role="alert" className="dialog-error">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose}>Cancel</button>

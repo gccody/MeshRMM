@@ -1,5 +1,6 @@
 import { LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { MONITOR_CONDITION_HELP, isMonitorCondition, needsScriptsRun, scriptsRunReason } from "../monitors/model";
@@ -107,7 +108,7 @@ export function RuleEditor({ rule, channels, returnFocus, onClose, onSaved }: {
       <h2 id={titleId}>{rule ? `Edit ${rule.name}` : "New alert rule"}</h2>
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={busy}>
-          <label htmlFor="rule-name">Name<input id="rule-name" required maxLength={120} value={form.name} onChange={(event) => update({ name: event.target.value })} placeholder="Servers offline" /></label>
+          <label htmlFor="rule-name">Name<input id="rule-name" {...NOT_A_LOGIN_FIELD} required maxLength={120} value={form.name} onChange={(event) => update({ name: event.target.value })} placeholder="Servers offline" /></label>
           <div className="form-row">
             <label htmlFor="rule-condition">Condition
               <select id="rule-condition" value={form.condition} disabled={rule !== null} onChange={(event) => setForm((current) => withCondition(current, event.target.value as Condition))}>

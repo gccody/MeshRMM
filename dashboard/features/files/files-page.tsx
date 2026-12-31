@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, RequestError, errorText } from "../../lib/http";
 import type { Agent, DevicePlatform } from "../agents/types";
 import { formatBytes } from "../metrics/model";
@@ -471,7 +472,7 @@ function FileBrowser({ agent, account, accounts, path, authorizedFetch, canManag
               <button type="button" className="icon-button" onClick={refresh} disabled={offline} aria-label="Refresh" title="Refresh"><RefreshCw size={16} /></button>
               {editingPath ? (
                 <form className="file-path-form" onSubmit={submitPath}>
-                  <input ref={pathInput} value={pathEdit?.text ?? ""} onChange={(event) => setPathEdit({ path, text: event.target.value })} onKeyDown={(event) => event.key === "Escape" && setPathEdit(null)} aria-label="Folder path" spellCheck={false} autoComplete="off" placeholder={platform === "windows" ? "C:\\Users" : "/home"} />
+                  <input ref={pathInput} value={pathEdit?.text ?? ""} onChange={(event) => setPathEdit({ path, text: event.target.value })} onKeyDown={(event) => event.key === "Escape" && setPathEdit(null)} aria-label="Folder path" spellCheck={false} {...NOT_A_LOGIN_FIELD} placeholder={platform === "windows" ? "C:\\Users" : "/home"} />
                   <button className="secondary-button">Go</button>
                 </form>
               ) : (

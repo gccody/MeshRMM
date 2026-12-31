@@ -1,6 +1,7 @@
 
 import { type FormEvent, useState } from "react";
 import { Monitor, X } from "lucide-react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { MAX_CONNECTION_REASON_BYTES, isConnectionReasonValid } from "./connection-reason";
 
@@ -28,7 +29,7 @@ export function ConnectionReasonModal({ agentName, background, onCancel, onConne
       <h2 id="connection-reason-title">{background ? "Request background access" : "Request access"} to {agentName}</h2>
       <p>The person at this device must accept. A reason helps them decide.</p>
       <form onSubmit={submit}>
-        <label htmlFor="connection-reason">Reason (optional)<textarea id="connection-reason" rows={3} maxLength={MAX_CONNECTION_REASON_BYTES} value={reason} onChange={(event) => setReason(event.target.value)} aria-invalid={!valid} /></label>
+        <label htmlFor="connection-reason">Reason (optional)<textarea id="connection-reason" {...NOT_A_LOGIN_FIELD} rows={3} maxLength={MAX_CONNECTION_REASON_BYTES} value={reason} onChange={(event) => setReason(event.target.value)} aria-invalid={!valid} /></label>
         {!valid && <p role="alert" className="dialog-error">Shorten the reason to {MAX_CONNECTION_REASON_BYTES} bytes and remove tabs or other control characters.</p>}
         <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onCancel}>Cancel</button>

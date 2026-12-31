@@ -1,5 +1,6 @@
 import { CircleAlert, CircleCheck, KeyRound, LoaderCircle, LogOut, RefreshCw, ShieldCheck, ShieldOff, Smartphone, X } from "lucide-react";
 import { type FormEvent, useCallback, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText, expectJson, expectOk, jsonBody } from "../../lib/http";
 import { describeUserAgent, formatRelative } from "../../lib/format";
 import { ModalDialog } from "../../lib/modal-dialog";
@@ -69,7 +70,7 @@ function ProfileSection() {
           <input id="profile-name" autoComplete="name" required value={name} onChange={(event) => setName(event.target.value)} />
         </label>
         <label htmlFor="profile-email">Email
-          <input id="profile-email" value={account.user.email} readOnly />
+          <input id="profile-email" {...NOT_A_LOGIN_FIELD} value={account.user.email} readOnly />
         </label>
         {error && <p role="alert" className="form-error">{error}</p>}
         {notice && <p role="status" className="form-notice">{notice}</p>}

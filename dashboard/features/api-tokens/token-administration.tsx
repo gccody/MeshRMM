@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { type FormEvent, useCallback, useState } from "react";
@@ -160,7 +161,7 @@ function EveryonesTokens() {
         <div className="form-stack">
           {data.tokens.length > 0 && (
             <label htmlFor="api-token-search" className="form-narrow">Find a token
-              <input id="api-token-search" autoComplete="off" placeholder="Name or user" value={query} onChange={(event) => setQuery(event.target.value)} />
+              <input id="api-token-search" {...NOT_A_LOGIN_FIELD} placeholder="Name or user" value={query} onChange={(event) => setQuery(event.target.value)} />
             </label>
           )}
           {tokens.length > 0

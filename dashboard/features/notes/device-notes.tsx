@@ -1,5 +1,6 @@
 import { CircleAlert, History, LoaderCircle, Pencil, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { AuthenticationRequired, RequestError, errorText } from "../../lib/http";
 import { useResource } from "../../lib/use-resource";
@@ -148,7 +149,7 @@ export function DeviceNotes({ agent }: { agent: Agent }) {
             </div>
           )}
           <label className="sr-only" htmlFor={`${titleId}-text`}>Notes</label>
-          <textarea id={`${titleId}-text`} ref={editor} rows={8} value={editing.text} disabled={saving} onChange={(event) => setEditing({ ...editing, text: event.target.value })} placeholder="Where it is, who uses it, quirks to know about. Web addresses become links." />
+          <textarea id={`${titleId}-text`} {...NOT_A_LOGIN_FIELD} ref={editor} rows={8} value={editing.text} disabled={saving} onChange={(event) => setEditing({ ...editing, text: event.target.value })} placeholder="Where it is, who uses it, quirks to know about. Web addresses become links." />
           <div className="notes-actions">
             <small className={problem ? "notes-count over" : "notes-count"}>{length.toLocaleString()} / {MAX_NOTES_CHARS.toLocaleString()}</small>
             <button type="button" className="secondary-button" disabled={saving} onClick={stopEditing}>Cancel</button>

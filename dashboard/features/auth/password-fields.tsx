@@ -1,3 +1,4 @@
+/* eslint-disable meshrmm/autofill -- These choose the person's own MeshRMM password, which their password manager should fill in and save. */
 import { useId } from "react";
 
 export { newPasswordProblem } from "./passwords";

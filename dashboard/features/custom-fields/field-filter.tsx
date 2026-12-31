@@ -1,5 +1,6 @@
 import { ChevronDown, ListFilter, LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { usePopover } from "../../lib/use-popover";
@@ -84,7 +85,7 @@ function FieldFilterForm({ fields, filter, onChange }: {
             </select>
           </label>
         ) : (
-          <label>Value<input type={field.type === "number" ? "number" : field.type === "date" ? "date" : "text"} step="any" value={value} onChange={(event) => setValue(event.target.value)} /></label>
+          <label>Value<input type={field.type === "number" ? "number" : field.type === "date" ? "date" : "text"} {...NOT_A_LOGIN_FIELD} step="any" value={value} onChange={(event) => setValue(event.target.value)} /></label>
         )
       )}
       <div className="notes-actions">

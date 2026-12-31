@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { ArrowDown, ArrowUp, CircleAlert, KeySquare, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
@@ -80,7 +81,7 @@ function PolicyDialog({ policy, returnFocus, onClose, onSaved }: {
       <h2 id={titleId}>{policy ? `Edit ${policy.name}` : "New local admin password policy"}</h2>
       <form onSubmit={(event) => void submit(event)} noValidate>
         <fieldset className="form-fields" disabled={busy}>
-          <label>Name<input required maxLength={MAX_NAME_CHARS} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Workstations" autoComplete="off" /></label>
+          <label>Name<input required maxLength={MAX_NAME_CHARS} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Workstations" {...NOT_A_LOGIN_FIELD} /></label>
           <label className="checkbox-row"><input type="checkbox" checked={draft.enabled} onChange={(event) => update({ enabled: event.target.checked })} /> Enabled</label>
           <fieldset className="choice-list">
             <legend>Devices</legend>
@@ -101,11 +102,11 @@ function PolicyDialog({ policy, returnFocus, onClose, onSaved }: {
           )}
           {draft.target === "tags" && <TagTargetFields tags={tags} chosen={draft.tagIds} match={draft.tagMatch} onChange={({ tagIds, tagMatch }) => update({ ...(tagIds && { tagIds }), ...(tagMatch && { tagMatch }) })} />}
           <label>Windows account
-            <input maxLength={MAX_WINDOWS_ACCOUNT_CHARS} value={draft.windowsAccount} onChange={(event) => update({ windowsAccount: event.target.value })} placeholder="The built-in Administrator" autoComplete="off" spellCheck={false} autoCapitalize="off" />
+            <input maxLength={MAX_WINDOWS_ACCOUNT_CHARS} value={draft.windowsAccount} onChange={(event) => update({ windowsAccount: event.target.value })} placeholder="The built-in Administrator" {...NOT_A_LOGIN_FIELD} spellCheck={false} autoCapitalize="off" />
             <small className="field-help">Leave it blank for the built-in Administrator, found whatever it has been renamed to.</small>
           </label>
           <label>macOS and Linux account
-            <input maxLength={MAX_UNIX_ACCOUNT_CHARS} value={draft.unixAccount} onChange={(event) => update({ unixAccount: event.target.value })} placeholder="Not managed" autoComplete="off" spellCheck={false} autoCapitalize="off" />
+            <input maxLength={MAX_UNIX_ACCOUNT_CHARS} value={draft.unixAccount} onChange={(event) => update({ unixAccount: event.target.value })} placeholder="Not managed" {...NOT_A_LOGIN_FIELD} spellCheck={false} autoCapitalize="off" />
             <small className="field-help">Such as <code>meshadmin</code>. Leave it blank and this policy manages no account on its macOS and Linux devices. A macOS account with a secure token is refused: see the documentation.</small>
           </label>
           <label className="checkbox-row"><input type="checkbox" checked={draft.createAccount} onChange={(event) => update({ createAccount: event.target.checked })} /> Create the account if it’s missing, as an administrator</label>

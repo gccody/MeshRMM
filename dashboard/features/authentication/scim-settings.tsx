@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { KeyRound, LoaderCircle, Plus, RefreshCw, Trash2, Users } from "lucide-react";
 import { type FormEvent, useCallback, useState } from "react";
@@ -118,7 +119,7 @@ export function ScimSettingsSection() {
             )}
             <form className="form-stack form-narrow" onSubmit={createToken}>
               <label htmlFor="scim-token-name">New token&apos;s name
-                <input id="scim-token-name" required maxLength={120} placeholder="Okta" value={name} onChange={(event) => setName(event.target.value)} />
+                <input id="scim-token-name" {...NOT_A_LOGIN_FIELD} required maxLength={120} placeholder="Okta" value={name} onChange={(event) => setName(event.target.value)} />
               </label>
               <div><button className="secondary-button" disabled={busy !== null || !name.trim()}>{busy === "create" ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />} Make a token</button></div>
             </form>

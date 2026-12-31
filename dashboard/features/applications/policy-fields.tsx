@@ -1,5 +1,6 @@
 import { LoaderCircle } from "lucide-react";
 import { useCallback } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useResource } from "../../lib/use-resource";
 import { PLATFORM_LABELS } from "../agents/types";
 import type { PolicyDraft } from "../automation/model";
@@ -61,7 +62,7 @@ export function ApplicationPolicyFields({ install, applicationIds, packages, mod
       )}
       {!install && mode !== "all" && (
         <label htmlFor="policy-packages">Other packages
-          <textarea id="policy-packages" rows={3} value={packages} onChange={(event) => onChange({ packages: event.target.value })} placeholder={"winget:Mozilla.Firefox\nhomebrew_cask:google-chrome"} spellCheck={false} />
+          <textarea id="policy-packages" {...NOT_A_LOGIN_FIELD} rows={3} value={packages} onChange={(event) => onChange({ packages: event.target.value })} placeholder={"winget:Mozilla.Firefox\nhomebrew_cask:google-chrome"} spellCheck={false} />
           <small className="field-help">One a line, as source:id. The sources are winget, chocolatey, homebrew, homebrew_cask, flatpak and snap.</small>
         </label>
       )}

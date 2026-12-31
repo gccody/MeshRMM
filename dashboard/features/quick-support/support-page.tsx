@@ -1,5 +1,6 @@
 import { CircleAlert, Download, LoaderCircle } from "lucide-react";
 import { type FormEvent, useState, useSyncExternalStore } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useHashParameter } from "../../lib/use-hash-token";
 import { AuthCard, FormError, Pending } from "../auth/public-layout";
 import { useDocumentTitle, useSession } from "../auth/session";
@@ -95,7 +96,7 @@ function SupportDownload({ name, linkedCode }: { name: string; linkedCode: strin
       </div>
       <form className="form-stack" onSubmit={(event) => void submit(event)}>
         <label htmlFor="support-code">Code from the person helping you
-          <input id="support-code" className="support-code-input" inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={32} placeholder="123 456 789" value={text} onChange={(event) => { setText(event.target.value); setReady(null); }} />
+          <input id="support-code" className="support-code-input" inputMode="numeric" {...NOT_A_LOGIN_FIELD} spellCheck={false} maxLength={32} placeholder="123 456 789" value={text} onChange={(event) => { setText(event.target.value); setReady(null); }} />
         </label>
         <label htmlFor="support-platform">This computer
           <select id="support-platform" value={platform ?? ""} onChange={(event) => { setChosen(event.target.value as SupportPlatform); setReady(null); }}>

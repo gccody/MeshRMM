@@ -1,6 +1,7 @@
 import { LoaderCircle, Rocket } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { RequestError, apiFetch, errorText, expectJson, jsonBody } from "../../lib/http";
 import { useHashToken } from "../../lib/use-hash-token";
 import { VIEW_PATHS } from "../workspace/views";
@@ -81,7 +82,7 @@ export function SetupPage() {
       <p>Name this server and create your administrator account. You can invite your team once you&apos;re in.</p>
       <form className="form-stack" onSubmit={(event) => void submit(event)}>
         <label htmlFor="instance-name">Server name
-          <input id="instance-name" required maxLength={MAX_INSTANCE_NAME_LENGTH} placeholder="Acme IT" value={instanceName} onChange={(event) => setInstanceName(event.target.value)} aria-describedby="instance-name-help" />
+          <input id="instance-name" {...NOT_A_LOGIN_FIELD} required maxLength={MAX_INSTANCE_NAME_LENGTH} placeholder="Acme IT" value={instanceName} onChange={(event) => setInstanceName(event.target.value)} aria-describedby="instance-name-help" />
         </label>
         <small id="instance-name-help" className="field-help">Shown in the website and in authenticator apps. Usually your company&apos;s name.</small>
         <label htmlFor="display-name">Your name
@@ -112,7 +113,7 @@ function SetupCode({ onCode }: { onCode: (code: string) => void }) {
       <p>The server wrote a setup link to its log, so that only whoever runs it can create the first administrator. Open that link, or paste it here.</p>
       <form className="form-stack" onSubmit={onSubmit}>
         <label htmlFor="setup-code">Setup link
-          <input id="setup-code" autoComplete="off" required value={value} onChange={(event) => setValue(event.target.value)} />
+          <input id="setup-code" {...NOT_A_LOGIN_FIELD} required value={value} onChange={(event) => setValue(event.target.value)} />
         </label>
         <FormError message={value.trim() && !code ? "Copy the whole link, up to the end of its long code." : null} />
         <button className="primary-button" disabled={!code}>Continue</button>

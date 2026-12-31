@@ -1,4 +1,5 @@
 import { type ParameterValues, type ScriptParameter, parameterLabel } from "./parameters";
+import { NOT_A_LOGIN_FIELD, NOT_A_LOGIN_PASSWORD } from "../../lib/autofill";
 
 type Props = {
   /** The script's parameters, in order. */
@@ -44,7 +45,7 @@ export function ParameterInputs({ parameters, values, onChange, saved = false, i
               id={id}
               type={parameter.kind === "secret" ? "password" : "text"}
               inputMode={parameter.kind === "number" ? "decimal" : undefined}
-              autoComplete={parameter.kind === "secret" ? "new-password" : "off"}
+              {...(parameter.kind === "secret" ? NOT_A_LOGIN_PASSWORD : NOT_A_LOGIN_FIELD)}
               value={value}
               placeholder={fallback ? `Default: ${fallback}` : undefined}
               disabled={parameter.kind === "secret" && saved}

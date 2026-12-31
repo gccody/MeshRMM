@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, MailPlus, RefreshCw, Search, ShieldCheck, Trash2, UserRound, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
@@ -270,7 +271,7 @@ function InviteDialog({ roles, returnFocus, onClose, onInvited }: {
       <h2 id={titleId}>Invite a user</h2>
       <p>They get a one-time link that works for 7 days.</p>
       <form onSubmit={(event) => void submit(event)}>
-        <label htmlFor="invite-email">Email<input id="invite-email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+        <label htmlFor="invite-email">Email<input id="invite-email" type="email" {...NOT_A_LOGIN_FIELD} required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
         <RoleChoices roles={roles} selected={selected} onChange={setSelected} />
         {error && <p role="alert" className="dialog-error">{error}</p>}
         <div className="dialog-actions">
@@ -371,7 +372,7 @@ function UserDialog({ user, roles, returnFocus, onClose, onChanged }: {
       <p>{user.email}<IdentityBadges user={user} /></p>
       <form onSubmit={save}>
         <fieldset className="form-fields" disabled={busy !== null}>
-          <label htmlFor="user-name">Name<input id="user-name" required value={name} onChange={(event) => setName(event.target.value)} /></label>
+          <label htmlFor="user-name">Name<input id="user-name" {...NOT_A_LOGIN_FIELD} required value={name} onChange={(event) => setName(event.target.value)} /></label>
           <RoleChoices roles={roles} selected={selected} onChange={setSelected} />
           {user.group_roles.length > 0 && (
             <div className="group-roles">
