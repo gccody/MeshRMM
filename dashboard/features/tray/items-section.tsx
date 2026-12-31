@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Pencil, Plus, Trash2, WandSparkles, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
@@ -155,8 +156,8 @@ function ItemDialog({ item, returnFocus, onClose, onSaved }: {
       <p>It runs with your access: saving makes you its owner{item ? ` in place of ${item.owner}` : ""}, and it stops being offered when you lose the permission.</p>
       <form onSubmit={(event) => void submit(event)} noValidate>
         <fieldset className="form-fields" disabled={busy}>
-          <label>Name<input required maxLength={MAX_ITEM_NAME_CHARS} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Clear the print queue" autoComplete="off" /><small className="field-help">What the tray’s menu says.</small></label>
-          <label>Description (optional)<input maxLength={MAX_ITEM_DESCRIPTION_CHARS} value={draft.description} onChange={(event) => update({ description: event.target.value })} autoComplete="off" /><small className="field-help">Shown to the user before it runs.</small></label>
+          <label>Name<input required maxLength={MAX_ITEM_NAME_CHARS} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Clear the print queue" {...NOT_A_LOGIN_FIELD} /><small className="field-help">What the tray’s menu says.</small></label>
+          <label>Description (optional)<input maxLength={MAX_ITEM_DESCRIPTION_CHARS} value={draft.description} onChange={(event) => update({ description: event.target.value })} {...NOT_A_LOGIN_FIELD} /><small className="field-help">Shown to the user before it runs.</small></label>
           <label className="checkbox-row"><input type="checkbox" checked={draft.enabled} onChange={(event) => update({ enabled: event.target.checked })} /> Enabled</label>
           {kinds.length > 1 && (
             <div className="segmented" role="group" aria-label="What it does">

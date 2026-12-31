@@ -1,6 +1,7 @@
 import { CircleAlert, Eye, EyeOff, LoaderCircle, Pencil, X } from "lucide-react";
 import { type FormEvent, useCallback, useId, useState } from "react";
 import { Link } from "react-router";
+import { NOT_A_LOGIN_FIELD, NOT_A_LOGIN_PASSWORD } from "../../lib/autofill";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { useResource } from "../../lib/use-resource";
@@ -20,15 +21,15 @@ export function FieldInput({ field, draft, onChange, disabled, id }: {
   const text = typeof draft === "string" ? draft : "";
   switch (field.type) {
     case "multiline":
-      return <textarea id={id} rows={4} value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
+      return <textarea id={id} {...NOT_A_LOGIN_FIELD} rows={4} value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
     case "number":
       return <input id={id} type="number" step="any" inputMode="decimal" value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
     case "date":
       return <input id={id} type="date" value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
     case "url":
-      return <input id={id} type="url" placeholder="https://" value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
+      return <input id={id} type="url" {...NOT_A_LOGIN_FIELD} placeholder="https://" value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
     case "secret":
-      return <input id={id} type="password" autoComplete="new-password" placeholder="A new value" value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
+      return <input id={id} type="password" {...NOT_A_LOGIN_PASSWORD} placeholder="A new value" value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
     case "checkbox":
       return (
         <select id={id} value={draft === "" ? "" : draft ? "yes" : "no"} disabled={disabled} onChange={(event) => onChange(event.target.value === "" ? "" : event.target.value === "yes")}>
@@ -61,7 +62,7 @@ export function FieldInput({ field, draft, onChange, disabled, id }: {
       );
     }
     default:
-      return <input id={id} value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
+      return <input id={id} {...NOT_A_LOGIN_FIELD} value={text} disabled={disabled} onChange={(event) => onChange(event.target.value)} />;
   }
 }
 

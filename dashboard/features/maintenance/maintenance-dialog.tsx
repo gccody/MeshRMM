@@ -1,5 +1,6 @@
 import { LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useMemo, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useNow } from "../../lib/use-now";
@@ -113,7 +114,7 @@ export function StartMaintenanceDialog({ agents, returnFocus, onClose, onDone }:
       <form onSubmit={submit}>
         <fieldset className="form-fields" disabled={busy}>
           <label htmlFor="maintenance-reason">Reason
-            <input id="maintenance-reason" required maxLength={MAX_REASON_CHARS} value={draft.reason} onChange={(event) => update({ reason: event.target.value })} placeholder="Replacing the disk" />
+            <input id="maintenance-reason" {...NOT_A_LOGIN_FIELD} required maxLength={MAX_REASON_CHARS} value={draft.reason} onChange={(event) => update({ reason: event.target.value })} placeholder="Replacing the disk" />
           </label>
           {!agents && (
             <>

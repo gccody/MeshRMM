@@ -2,6 +2,7 @@
 // progress, the diagnostics overlay, and the toolbox's results.
 import { Send, Square, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { timeFormat } from "../../lib/format";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { RunResult } from "../toolbox/run-result";
@@ -52,6 +53,7 @@ export function ChatPanel({ session, chat, deviceName }: { session: RemoteSessio
       </ol>
       <form onSubmit={send}>
         <textarea
+          {...NOT_A_LOGIN_FIELD}
           rows={2}
           value={text}
           placeholder="Write a message"

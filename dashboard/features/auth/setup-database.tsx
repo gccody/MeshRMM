@@ -1,5 +1,6 @@
 import { LoaderCircle } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { NOT_A_LOGIN_PASSWORD } from "../../lib/autofill";
 import { apiFetch, errorText, expectOk, jsonBody } from "../../lib/http";
 import { FormError } from "./public-layout";
 import type { Instance } from "./types";
@@ -68,7 +69,7 @@ export function SetupDatabase({ token, current, onChanged }: { token: string; cu
       <form className="form-stack" onSubmit={onSubmit}>
         <p className="field-help">The server keeps its data in a file of its own, which suits most. To use an empty PostgreSQL database instead, choose it now: it can&apos;t be changed here later.</p>
         <label htmlFor="database-url">PostgreSQL address
-          <input id="database-url" type="password" autoComplete="off" required placeholder="postgres://user:password@host/database" value={url} onChange={(event) => setUrl(event.target.value)} />
+          <input id="database-url" type="password" {...NOT_A_LOGIN_PASSWORD} required placeholder="postgres://user:password@host/database" value={url} onChange={(event) => setUrl(event.target.value)} />
         </label>
         <FormError message={error} />
         <div><button className="secondary-button" disabled={busy}>{busy && <LoaderCircle size={16} className="spin" />} {busy ? "Changing the database…" : "Use this database"}</button></div>

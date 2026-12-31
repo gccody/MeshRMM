@@ -20,6 +20,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { type FormEvent, Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { usePopover } from "../../lib/use-popover";
 import { fromFileList } from "../files/picked";
@@ -372,7 +373,7 @@ export function TypeTextMenu({ session, typing, disabled, denied }: { session: R
         {shown && (
           <form id="remote-type-text" className="popover remote-popover" onSubmit={submit}>
             <label htmlFor="remote-type-text-input">Text to type on the device
-              <textarea id="remote-type-text-input" rows={4} value={text} onChange={(event) => setText(event.target.value)} aria-invalid={problem !== null} />
+              <textarea id="remote-type-text-input" {...NOT_A_LOGIN_FIELD} rows={4} value={text} onChange={(event) => setText(event.target.value)} aria-invalid={problem !== null} />
             </label>
             <p className="meta-text">The device types it into whatever has focus there, up to {MAX_TYPED_TEXT_CHARS.toLocaleString()} characters. To paste, use the paste keys on the screen instead.</p>
             {(problem ?? error) && <p className="dialog-error" role="alert">{problem ?? error}</p>}

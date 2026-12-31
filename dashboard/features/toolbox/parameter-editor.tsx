@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import type { ScriptLanguage } from "./model";
 import {
   MAX_SCRIPT_PARAMETERS,
@@ -40,10 +41,10 @@ export function ParameterEditor({ drafts, onChange, language }: Props) {
           <div key={index} className="parameter-card">
             <div className="form-row">
               <label htmlFor={`${id}-name`}>Name
-                <input id={`${id}-name`} value={draft.name} placeholder="target_folder" spellCheck={false} autoCapitalize="off" onChange={(event) => update(index, { name: event.target.value })} />
+                <input id={`${id}-name`} {...NOT_A_LOGIN_FIELD} value={draft.name} placeholder="target_folder" spellCheck={false} autoCapitalize="off" onChange={(event) => update(index, { name: event.target.value })} />
               </label>
               <label htmlFor={`${id}-label`}>Label (optional)
-                <input id={`${id}-label`} value={draft.label} placeholder={name || "Shown in forms"} onChange={(event) => update(index, { label: event.target.value })} />
+                <input id={`${id}-label`} {...NOT_A_LOGIN_FIELD} value={draft.label} placeholder={name || "Shown in forms"} onChange={(event) => update(index, { label: event.target.value })} />
               </label>
               <label htmlFor={`${id}-kind`}>Type
                 <select id={`${id}-kind`} value={draft.kind} onChange={(event) => update(index, { kind: event.target.value as ParameterKind, default: "" })}>
@@ -53,7 +54,7 @@ export function ParameterEditor({ drafts, onChange, language }: Props) {
             </div>
             {draft.kind === "choice" && (
               <label htmlFor={`${id}-options`}>Options, one per line
-                <textarea id={`${id}-options`} rows={3} value={draft.optionsText} onChange={(event) => update(index, { optionsText: event.target.value })} />
+                <textarea id={`${id}-options`} {...NOT_A_LOGIN_FIELD} rows={3} value={draft.optionsText} onChange={(event) => update(index, { optionsText: event.target.value })} />
               </label>
             )}
             <div className="form-row">
@@ -69,11 +70,11 @@ export function ParameterEditor({ drafts, onChange, language }: Props) {
                 </label>
               ) : (
                 <label htmlFor={`${id}-default`}>Default (optional)
-                  <input id={`${id}-default`} value={draft.default} inputMode={draft.kind === "number" ? "decimal" : undefined} onChange={(event) => update(index, { default: event.target.value })} />
+                  <input id={`${id}-default`} {...NOT_A_LOGIN_FIELD} value={draft.default} inputMode={draft.kind === "number" ? "decimal" : undefined} onChange={(event) => update(index, { default: event.target.value })} />
                 </label>
               )}
               <label htmlFor={`${id}-description`}>Help (optional)
-                <input id={`${id}-description`} value={draft.description} onChange={(event) => update(index, { description: event.target.value })} />
+                <input id={`${id}-description`} {...NOT_A_LOGIN_FIELD} value={draft.description} onChange={(event) => update(index, { description: event.target.value })} />
               </label>
             </div>
             <div className="parameter-card-actions">

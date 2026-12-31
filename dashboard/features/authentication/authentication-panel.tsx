@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD, NOT_A_LOGIN_PASSWORD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { LoaderCircle, RefreshCw, Send, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useCallback, useState } from "react";
@@ -262,21 +263,21 @@ function EmailSettings() {
           <p className={`two-factor-status ${saved.configured ? "on" : "off"}`}>{saved.configured ? "Email is on." : "Email is off. Administrators copy links and pass them on."}</p>
           <form className="form-stack form-narrow" onSubmit={save}>
             <fieldset className="form-stack" disabled={busy !== null}>
-              <label htmlFor="smtp-host">SMTP server<input id="smtp-host" required placeholder="smtp.example.com" value={host} onChange={(event) => setHost(event.target.value)} /></label>
+              <label htmlFor="smtp-host">SMTP server<input id="smtp-host" {...NOT_A_LOGIN_FIELD} required placeholder="smtp.example.com" value={host} onChange={(event) => setHost(event.target.value)} /></label>
               <label htmlFor="smtp-security">Encryption
                 <select id="smtp-security" value={security} onChange={(event) => setSecurity(event.target.value as SmtpSecurity)}>
                   {(Object.keys(SECURITY_LABELS) as SmtpSecurity[]).map((value) => <option key={value} value={value}>{SECURITY_LABELS[value]}</option>)}
                 </select>
               </label>
               <label htmlFor="smtp-port">Port (optional)<input id="smtp-port" type="number" inputMode="numeric" min={1} max={65535} placeholder={security === "tls" ? "465" : security === "starttls" ? "587" : "25"} value={port} onChange={(event) => setPort(event.target.value)} /></label>
-              <label htmlFor="smtp-username">Username (optional)<input id="smtp-username" autoComplete="off" value={username} onChange={(event) => setUsername(event.target.value)} /></label>
+              <label htmlFor="smtp-username">Username (optional)<input id="smtp-username" {...NOT_A_LOGIN_FIELD} value={username} onChange={(event) => setUsername(event.target.value)} /></label>
               <label htmlFor="smtp-password">Password
-                <input id="smtp-password" type="password" autoComplete="new-password" placeholder={saved.has_password && !clearPassword ? "Saved; leave empty to keep it" : ""} value={password} onChange={(event) => setPassword(event.target.value)} disabled={!username.trim()} />
+                <input id="smtp-password" type="password" {...NOT_A_LOGIN_PASSWORD} placeholder={saved.has_password && !clearPassword ? "Saved; leave empty to keep it" : ""} value={password} onChange={(event) => setPassword(event.target.value)} disabled={!username.trim()} />
               </label>
               {saved.has_password && username.trim() && !password && (
                 <label className="checkbox-row"><input type="checkbox" checked={clearPassword} onChange={(event) => setClearPassword(event.target.checked)} /><span>Remove the saved password</span></label>
               )}
-              <label htmlFor="smtp-from">Send as<input id="smtp-from" required placeholder="MeshRMM <rmm@example.com>" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
+              <label htmlFor="smtp-from">Send as<input id="smtp-from" {...NOT_A_LOGIN_FIELD} required placeholder="MeshRMM <rmm@example.com>" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
             </fieldset>
             {error && <p role="alert" className="form-error">{error}</p>}
             {notice && <p role="status" className="form-notice">{notice}</p>}
@@ -287,7 +288,7 @@ function EmailSettings() {
           </form>
           {saved.configured && (
             <div className="form-stack form-narrow smtp-test">
-              <label htmlFor="smtp-test-to">Send a test email to<input id="smtp-test-to" type="email" value={testTo} onChange={(event) => setTestTo(event.target.value)} /></label>
+              <label htmlFor="smtp-test-to">Send a test email to<input id="smtp-test-to" type="email" {...NOT_A_LOGIN_FIELD} value={testTo} onChange={(event) => setTestTo(event.target.value)} /></label>
               <div><button type="button" className="secondary-button" disabled={busy !== null} onClick={test}>{busy === "test" ? <LoaderCircle size={15} className="spin" /> : <Send size={15} />} Send test email</button></div>
             </div>
           )}

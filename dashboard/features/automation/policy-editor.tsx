@@ -2,6 +2,7 @@ import { LoaderCircle, X } from "lucide-react";
 import { ParameterInputs } from "../toolbox/parameter-inputs";
 import { parameterValuesProblem } from "../toolbox/parameters";
 import { type FormEvent, type RefObject, useId, useMemo, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { type Channel, channelKindLabel } from "../alerts/model";
@@ -112,7 +113,7 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
       <p>{ACTION_INTROS[draft.action]} It runs with your access: saving makes you its owner{policy && !policy.owned_by_you ? ` in place of ${policy.owner}` : ""}.</p>
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={busy}>
-          <label htmlFor="policy-name">Name<input id="policy-name" required maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Nightly cleanup" /></label>
+          <label htmlFor="policy-name">Name<input id="policy-name" {...NOT_A_LOGIN_FIELD} required maxLength={120} value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Nightly cleanup" /></label>
           {actions.length > 1 && (
             <div className="segmented action-choice" role="group" aria-label="What the policy does">
               {actions.map((action) => <button key={action} type="button" aria-pressed={draft.action === action} onClick={() => update((action === "wake" || action === "maintenance") && draft.trigger === "enroll" ? { action, trigger: "daily" } : { action })}>{ACTION_LABELS[action]}</button>)}
@@ -172,7 +173,7 @@ export function PolicyEditor({ policy, scripts, channels, returnFocus, onClose, 
                 <span aria-hidden="true">minutes</span>
               </span>
             </label>
-            <label htmlFor="policy-maintenance-reason">Reason<input id="policy-maintenance-reason" maxLength={500} value={draft.maintenanceReason} onChange={(event) => update({ maintenanceReason: event.target.value })} placeholder={draft.name.trim() || "Weekly maintenance"} /></label>
+            <label htmlFor="policy-maintenance-reason">Reason<input id="policy-maintenance-reason" {...NOT_A_LOGIN_FIELD} maxLength={500} value={draft.maintenanceReason} onChange={(event) => update({ maintenanceReason: event.target.value })} placeholder={draft.name.trim() || "Weekly maintenance"} /></label>
             <small className="field-help">Left empty, the windows give the policy&apos;s name as their reason. A run the server missed while it was down still starts its windows for what is left of them.</small>
             <fieldset className="choice-list">
               <legend>Scheduled automation</legend>

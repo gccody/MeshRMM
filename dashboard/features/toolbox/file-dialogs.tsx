@@ -1,6 +1,7 @@
 
 import { File as FileIcon, LoaderCircle, Upload, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -68,7 +69,7 @@ export function UploadFilesModal({ folders, initialFolder = "", maxBytes, sharin
               ))}
             </ul>
           )}
-          <label htmlFor="upload-folder">Folder<input id="upload-folder" value={folder} list={folderList} placeholder="Top level" onChange={(event) => setFolder(event.target.value)} aria-invalid={normalizedFolder === null} /></label>
+          <label htmlFor="upload-folder">Folder<input id="upload-folder" {...NOT_A_LOGIN_FIELD} value={folder} list={folderList} placeholder="Top level" onChange={(event) => setFolder(event.target.value)} aria-invalid={normalizedFolder === null} /></label>
           <datalist id={folderList}>{folders.map((candidate) => <option key={candidate} value={candidate} />)}</datalist>
           {normalizedFolder === null && <small className="field-help">{FOLDER_PROBLEM}</small>}
           <label className="toolbox-share">
@@ -134,9 +135,9 @@ export function FileDetailsModal({ file, folders, canShare, canKeepPrivate, onCl
       <p>{formatBytes(file.size_bytes)} · SHA-256 <code className="file-digest">{file.sha256}</code></p>
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={readOnly || saving}>
-          <label htmlFor="file-name">Name<input id="file-name" value={name} onChange={(event) => setName(event.target.value)} aria-invalid={!nameValid} /></label>
+          <label htmlFor="file-name">Name<input id="file-name" {...NOT_A_LOGIN_FIELD} value={name} onChange={(event) => setName(event.target.value)} aria-invalid={!nameValid} /></label>
           {!nameValid && <small className="field-help">Use a name Windows allows: no \ / : * ? &quot; &lt; &gt; |, no trailing dot or space, and not a device name such as CON.</small>}
-          <label htmlFor="file-folder">Folder<input id="file-folder" value={folder} list={folderList} placeholder="Top level" onChange={(event) => setFolder(event.target.value)} aria-invalid={normalizedFolder === null} /></label>
+          <label htmlFor="file-folder">Folder<input id="file-folder" {...NOT_A_LOGIN_FIELD} value={folder} list={folderList} placeholder="Top level" onChange={(event) => setFolder(event.target.value)} aria-invalid={normalizedFolder === null} /></label>
           <datalist id={folderList}>{folders.map((candidate) => <option key={candidate} value={candidate} />)}</datalist>
           {normalizedFolder === null && <small className="field-help">{FOLDER_PROBLEM}</small>}
           <label className="toolbox-share">

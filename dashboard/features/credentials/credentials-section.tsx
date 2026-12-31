@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD, NOT_A_LOGIN_PASSWORD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useRef, useState } from "react";
@@ -84,15 +85,15 @@ function CredentialDialog({ owner, credential, existing, returnFocus, onClose, o
       <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><X size={19} /></button>
       <h2 id={titleId}>{credential ? `Edit ${credential.name}` : "Add a credential"}</h2>
       <form className="form-stack" onSubmit={(event) => void submit(event)} noValidate>
-        <label>Name<input required value={draft.name} disabled={busy} onChange={(event) => update({ name: event.target.value })} placeholder="Local admin" autoComplete="off" /></label>
+        <label>Name<input required value={draft.name} disabled={busy} onChange={(event) => update({ name: event.target.value })} placeholder="Local admin" {...NOT_A_LOGIN_FIELD} /></label>
         <label>Username
-          <input required maxLength={MAX_USERNAME_UNITS} value={draft.username} disabled={busy} onChange={(event) => update({ username: event.target.value })} placeholder=".\Administrator" autoComplete="off" spellCheck={false} autoCapitalize="off" />
+          <input required maxLength={MAX_USERNAME_UNITS} value={draft.username} disabled={busy} onChange={(event) => update({ username: event.target.value })} placeholder=".\Administrator" {...NOT_A_LOGIN_FIELD} spellCheck={false} autoCapitalize="off" />
           <small className="field-help">As Windows takes it: <code>.\Administrator</code> for a local account, <code>CONTOSO\admin</code> or <code>admin@contoso.com</code> for a domain account. A Mac or Linux computer takes <code>.\name</code> as the account <code>name</code>.</small>
         </label>
         <label>{editing ? "Change password" : "Password"}
           <input
             type="password"
-            autoComplete="new-password"
+            {...NOT_A_LOGIN_PASSWORD}
             required={!editing}
             maxLength={MAX_PASSWORD_UNITS}
             value={draft.password}

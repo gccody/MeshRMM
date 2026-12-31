@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
@@ -200,8 +201,8 @@ function RoleEditor({ role, permissions, companies, returnFocus, onClose, onSave
       {administrator && <p>Administrators can do everything in every company, including what later releases add. This role can&apos;t be changed.</p>}
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={administrator || busy}>
-          <label htmlFor="role-name">Name<input id="role-name" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></label>
-          <label htmlFor="role-description">Description (optional)<input id="role-description" maxLength={500} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+          <label htmlFor="role-name">Name<input id="role-name" {...NOT_A_LOGIN_FIELD} required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></label>
+          <label htmlFor="role-description">Description (optional)<input id="role-description" {...NOT_A_LOGIN_FIELD} maxLength={500} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
           <fieldset className="choice-list permission-group">
             <legend>Companies</legend>
             <label><input type="radio" name="role-companies" checked={allCompanies} onChange={() => setAllCompanies(true)} /><span><strong>Every company</strong>Its permissions apply to every device, including devices in no company.</span></label>

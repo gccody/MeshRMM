@@ -1,3 +1,4 @@
+import { NOT_A_LOGIN_FIELD, NOT_A_LOGIN_PASSWORD } from "../../lib/autofill";
 import { useConfirmation } from "../../lib/confirmation";
 import { CircleAlert, LoaderCircle, LogIn, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useState } from "react";
@@ -111,19 +112,19 @@ export function SsoSettingsSection() {
                 <strong>Turn on single sign-on</strong>
               </label>
               <label htmlFor="sso-name">Provider name
-                <input id="sso-name" required maxLength={MAX_SSO_NAME_LENGTH} placeholder="Okta" value={form.displayName} onChange={(event) => edit({ displayName: event.target.value })} />
+                <input id="sso-name" {...NOT_A_LOGIN_FIELD} required maxLength={MAX_SSO_NAME_LENGTH} placeholder="Okta" value={form.displayName} onChange={(event) => edit({ displayName: event.target.value })} />
               </label>
               <label htmlFor="sso-issuer">Issuer URL
-                <input id="sso-issuer" type="url" required placeholder="https://example.okta.com" value={form.issuerUrl} onChange={(event) => edit({ issuerUrl: event.target.value })} />
+                <input id="sso-issuer" type="url" {...NOT_A_LOGIN_FIELD} required placeholder="https://example.okta.com" value={form.issuerUrl} onChange={(event) => edit({ issuerUrl: event.target.value })} />
               </label>
               <label htmlFor="sso-client-id">Client ID
-                <input id="sso-client-id" required autoComplete="off" spellCheck={false} value={form.clientId} onChange={(event) => edit({ clientId: event.target.value })} />
+                <input id="sso-client-id" required {...NOT_A_LOGIN_FIELD} spellCheck={false} value={form.clientId} onChange={(event) => edit({ clientId: event.target.value })} />
               </label>
               <label htmlFor="sso-client-secret">Client secret
                 <input
                   id="sso-client-secret"
                   type="password"
-                  autoComplete="new-password"
+                  {...NOT_A_LOGIN_PASSWORD}
                   placeholder={provider?.has_client_secret && !form.removeSecret ? "Stored — leave blank to keep" : ""}
                   value={form.clientSecret}
                   onChange={(event) => edit({ clientSecret: event.target.value })}
@@ -136,7 +137,7 @@ export function SsoSettingsSection() {
                 <small id="sso-client-secret-help" className="field-help">Leave empty for a public client.</small>
               )}
               <label htmlFor="sso-scopes">Scopes
-                <input id="sso-scopes" autoComplete="off" spellCheck={false} placeholder={DEFAULT_SCOPES} value={form.scopes} onChange={(event) => edit({ scopes: event.target.value })} />
+                <input id="sso-scopes" {...NOT_A_LOGIN_FIELD} spellCheck={false} placeholder={DEFAULT_SCOPES} value={form.scopes} onChange={(event) => edit({ scopes: event.target.value })} />
               </label>
               <label className="checkbox-row">
                 <input type="checkbox" checked={form.requireVerifiedEmail} onChange={(event) => edit({ requireVerifiedEmail: event.target.checked })} />
@@ -185,7 +186,7 @@ function SsoRoleFields({ form, roles, edit, editMapping }: {
         </label>
       )}
       <label htmlFor="sso-groups-claim">Groups claim (optional)
-        <input id="sso-groups-claim" autoComplete="off" spellCheck={false} placeholder="groups" value={form.groupsClaim} onChange={(event) => edit({ groupsClaim: event.target.value })} aria-describedby="sso-groups-claim-help" />
+        <input id="sso-groups-claim" {...NOT_A_LOGIN_FIELD} spellCheck={false} placeholder="groups" value={form.groupsClaim} onChange={(event) => edit({ groupsClaim: event.target.value })} aria-describedby="sso-groups-claim-help" />
       </label>
       <small id="sso-groups-claim-help" className="field-help">Such as groups or realm_access.roles. Roles from groups apply only to SSO sign-ins.</small>
       {form.groupsClaim.trim() && (
@@ -194,7 +195,7 @@ function SsoRoleFields({ form, roles, edit, editMapping }: {
           {form.groupRoles.length === 0 && <p className="field-help">No groups grant a role yet.</p>}
           {form.groupRoles.map((mapping, index) => (
             <div className="group-mapping" key={index}>
-              <input aria-label={`Group ${index + 1}`} placeholder="Group name" value={mapping.group} onChange={(event) => editMapping(index, { group: event.target.value })} />
+              <input {...NOT_A_LOGIN_FIELD} aria-label={`Group ${index + 1}`} placeholder="Group name" value={mapping.group} onChange={(event) => editMapping(index, { group: event.target.value })} />
               <select aria-label={`Role for group ${index + 1}`} value={mapping.role_id} onChange={(event) => editMapping(index, { role_id: event.target.value })}>
                 <option value="" disabled>Choose a role</option>
                 {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}

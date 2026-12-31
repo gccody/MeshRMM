@@ -1,6 +1,7 @@
 
 import { LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useEffect, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired } from "../../lib/http";
 import { ModalDialog } from "../../lib/modal-dialog";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -95,11 +96,11 @@ export function ScriptEditor({ script, folders, initialFolder = "", sharing, onC
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="form-fields" disabled={readOnly || loading || saving}>
           <div className="form-row">
-            <label htmlFor="script-name">Name<input id="script-name" value={draft.name} maxLength={200} onChange={(event) => update({ name: event.target.value })} required /></label>
-            <label htmlFor="script-folder">Folder<input id="script-folder" value={draft.folder} list={folderList} placeholder="Top level" onChange={(event) => update({ folder: event.target.value })} /></label>
+            <label htmlFor="script-name">Name<input id="script-name" {...NOT_A_LOGIN_FIELD} value={draft.name} maxLength={200} onChange={(event) => update({ name: event.target.value })} required /></label>
+            <label htmlFor="script-folder">Folder<input id="script-folder" {...NOT_A_LOGIN_FIELD} value={draft.folder} list={folderList} placeholder="Top level" onChange={(event) => update({ folder: event.target.value })} /></label>
             <datalist id={folderList}>{folders.map((folder) => <option key={folder} value={folder} />)}</datalist>
           </div>
-          <label htmlFor="script-description">Description (optional)<input id="script-description" value={draft.description} onChange={(event) => update({ description: event.target.value })} /></label>
+          <label htmlFor="script-description">Description (optional)<input id="script-description" {...NOT_A_LOGIN_FIELD} value={draft.description} onChange={(event) => update({ description: event.target.value })} /></label>
           <div className="form-row">
             <label htmlFor="script-language">Interpreter
               <select id="script-language" value={draft.language} onChange={(event) => update({ language: event.target.value as ScriptDraft["language"] })}>
@@ -109,7 +110,7 @@ export function ScriptEditor({ script, folders, initialFolder = "", sharing, onC
             <label htmlFor="script-timeout">Stop after (seconds)<input id="script-timeout" type="number" inputMode="numeric" min={MIN_SCRIPT_TIMEOUT_SECONDS} max={MAX_SCRIPT_TIMEOUT_SECONDS} value={draft.timeoutSeconds} onChange={(event) => update({ timeoutSeconds: event.target.value })} /></label>
           </div>
           <label htmlFor="script-body">Script
-            <textarea id="script-body" className="script-body" rows={14} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={loading ? "Loading…" : draft.body} placeholder={PLACEHOLDERS[draft.language]} onChange={(event) => update({ body: event.target.value })} />
+            <textarea id="script-body" {...NOT_A_LOGIN_FIELD} className="script-body" rows={14} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={loading ? "Loading…" : draft.body} placeholder={PLACEHOLDERS[draft.language]} onChange={(event) => update({ body: event.target.value })} />
           </label>
           <ParameterEditor drafts={draft.parameters} language={draft.language} onChange={(parameters) => update({ parameters })} />
           <label className="toolbox-share">

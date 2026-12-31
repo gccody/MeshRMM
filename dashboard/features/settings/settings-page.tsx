@@ -1,6 +1,7 @@
 
 import { LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, RequestError, errorText, expectJson, jsonBody } from "../../lib/http";
 import { CategoryPage } from "../workspace/category-tabs";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -123,7 +124,7 @@ export function SettingsPanel() {
             <section className="settings-section" id="settings-general" role="tabpanel" aria-labelledby="settings-tab-general" hidden={settingsTab !== "general"} tabIndex={0}>
               <h2>General</h2>
               <p>The name appears here, in emails and in authenticator apps.</p>
-              <label htmlFor="instance-name">Server name<input id="instance-name" required maxLength={MAX_INSTANCE_NAME_LENGTH} value={draft.instanceName} onChange={(event) => updateDraft({ instanceName: event.target.value })} aria-invalid={!instanceNameValid} />
+              <label htmlFor="instance-name">Server name<input id="instance-name" {...NOT_A_LOGIN_FIELD} required maxLength={MAX_INSTANCE_NAME_LENGTH} value={draft.instanceName} onChange={(event) => updateDraft({ instanceName: event.target.value })} aria-invalid={!instanceNameValid} />
               </label>
               <label htmlFor="idle-timeout">Sign out browsers inactive for<select id="idle-timeout" value={draft.idleTimeoutMinutes} onChange={(event) => updateDraft({ idleTimeoutMinutes: Number(event.target.value) })}>
                 <option value={5}>5 minutes</option>
@@ -202,7 +203,7 @@ export function SettingsPanel() {
             <section className="settings-section" id="settings-blackout" role="tabpanel" aria-labelledby="settings-tab-blackout" hidden={settingsTab !== "blackout"} tabIndex={0}>
               <h2>Blackout message</h2>
               <p>Shown on the device while its screen is blacked out.</p>
-              <label htmlFor="blackout-message">Message<textarea id="blackout-message" rows={4} required maxLength={2048} value={draft.blackoutMessage} onChange={(event) => updateDraft({ blackoutMessage: event.target.value })} aria-describedby="blackout-message-help" />
+              <label htmlFor="blackout-message">Message<textarea id="blackout-message" {...NOT_A_LOGIN_FIELD} rows={4} required maxLength={2048} value={draft.blackoutMessage} onChange={(event) => updateDraft({ blackoutMessage: event.target.value })} aria-describedby="blackout-message-help" />
               </label>
               <p id="blackout-message-help">{"{user_name}"} becomes the technician’s name. Up to 2 KB.</p>
               <div className="blackout-preview" aria-label="Blackout message preview">{draft.blackoutMessage.replaceAll("{user_name}", displayName)}</div>
@@ -215,7 +216,7 @@ export function SettingsPanel() {
                 <input type="checkbox" checked={draft.connectionNotification} onChange={(event) => updateDraft({ connectionNotification: event.target.checked })} /> Notify the device’s user when a technician connects</label>
               <label>
                 <input type="checkbox" checked={draft.backgroundConnectionNotification} onChange={(event) => updateDraft({ backgroundConnectionNotification: event.target.checked })} /> Also notify for background connections</label>
-                                          <label htmlFor="connection-notification-message">Message<textarea id="connection-notification-message" rows={3} required maxLength={512} value={draft.connectionNotificationMessage} onChange={(event) => updateDraft({ connectionNotificationMessage: event.target.value })} aria-describedby="connection-notification-message-help" />
+                                          <label htmlFor="connection-notification-message">Message<textarea id="connection-notification-message" {...NOT_A_LOGIN_FIELD} rows={3} required maxLength={512} value={draft.connectionNotificationMessage} onChange={(event) => updateDraft({ connectionNotificationMessage: event.target.value })} aria-describedby="connection-notification-message-help" />
               </label>
               <p id="connection-notification-message-help">{"{user_name}"} becomes the technician’s name. Up to 512 bytes.</p>
               <div className="connection-notification-preview" aria-label="Connection notification preview">
@@ -266,7 +267,7 @@ function ConnectionApprovalSection({ draft, updateDraft, displayName, hidden }: 
       <label>
         <input type="checkbox" checked={draft.connectionApproval} onChange={(event) => updateDraft({ connectionApproval: event.target.checked })} aria-describedby="connection-approval-help" /> Ask the device’s user to approve each connection</label>
       <p id="connection-approval-help">Includes background connections. Reconnecting to the same session doesn’t ask again.</p>
-      <label htmlFor="connection-approval-message">Message<textarea id="connection-approval-message" rows={3} required maxLength={512} value={draft.connectionApprovalMessage} onChange={(event) => updateDraft({ connectionApprovalMessage: event.target.value })} aria-describedby="connection-approval-message-help" />
+      <label htmlFor="connection-approval-message">Message<textarea id="connection-approval-message" {...NOT_A_LOGIN_FIELD} rows={3} required maxLength={512} value={draft.connectionApprovalMessage} onChange={(event) => updateDraft({ connectionApprovalMessage: event.target.value })} aria-describedby="connection-approval-message-help" />
       </label>
       <p id="connection-approval-message-help">{"{user_name}"} becomes the technician’s name; their reason appears below. Up to 512 bytes.</p>
       {!isConnectionApprovalMessageValid(draft.connectionApprovalMessage) && <p role="alert">The prompt message must contain text and be no larger than 512 bytes.</p>}

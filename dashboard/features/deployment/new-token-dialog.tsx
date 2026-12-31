@@ -1,5 +1,6 @@
 import { CircleAlert, Download, LoaderCircle, X } from "lucide-react";
 import { type FormEvent, type RefObject, useId, useState } from "react";
+import { NOT_A_LOGIN_FIELD } from "../../lib/autofill";
 import { AuthenticationRequired, errorText, expectJson, jsonBody } from "../../lib/http";
 import { formatDateTime } from "../../lib/format";
 import { ModalDialog } from "../../lib/modal-dialog";
@@ -60,7 +61,7 @@ export function NewDeploymentTokenDialog({ companies, initialCompanyId, returnFo
           <p>One installer or command for every computer in a rollout: each one that runs it joins the company. Use it with Group Policy, Intune, Jamf or a script.</p>
           <fieldset className="form-fields" disabled={busy}>
             <label htmlFor="deployment-token-name">Name
-              <input id="deployment-token-name" required maxLength={MAX_NAME_LENGTH} placeholder="Acme laptops, spring rollout" value={name} onChange={(event) => setName(event.target.value)} />
+              <input id="deployment-token-name" {...NOT_A_LOGIN_FIELD} required maxLength={MAX_NAME_LENGTH} placeholder="Acme laptops, spring rollout" value={name} onChange={(event) => setName(event.target.value)} />
             </label>
             <label htmlFor="deployment-token-company">Company
               <select id="deployment-token-company" required value={companyId} onChange={(event) => setCompanyId(event.target.value)}>
@@ -74,7 +75,7 @@ export function NewDeploymentTokenDialog({ companies, initialCompanyId, returnFo
               </select>
             </label>
             <label htmlFor="deployment-token-limit">Most devices it may enroll
-              <input id="deployment-token-limit" inputMode="numeric" placeholder="No limit" value={limit} onChange={(event) => setLimit(event.target.value)} />
+              <input id="deployment-token-limit" {...NOT_A_LOGIN_FIELD} inputMode="numeric" placeholder="No limit" value={limit} onChange={(event) => setLimit(event.target.value)} />
             </label>
             <small className="field-help">Revoke it, or let it expire or run out, and it enrolls nothing more. Devices it enrolled stay.</small>
           </fieldset>
