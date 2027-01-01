@@ -69,7 +69,7 @@ tokio = { workspace = true, features = ["fs", "io-util"] }
 # HTTPS, and syslog to collectors that may only have TLS 1.2.
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["tls12"] }
 tokio-util = { version = "0.7.19", features = ["io"] }
-toml = "0.8"
+toml = "1.1"
 totp-rs = { version = "5", default-features = false, features = ["otpauth"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["add-extension", "compression-br", "compression-gzip", "fs", "limit", "set-header", "trace"] }
