@@ -11,7 +11,7 @@ description = "The self-hosted MeshRMM server"
 workspace = true
 
 [dependencies]
-aes-gcm = "0.10.3"
+aes-gcm = "0.11.1"
 # Backups are encrypted in the age format, which the age tool also reads.
 age = { version = "0.13.0", default-features = false }
 anyhow.workspace = true
