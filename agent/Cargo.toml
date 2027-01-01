@@ -52,10 +52,10 @@ windows-service = "0.8.1"
 # For Microsoft Store apps' manifests (`system_info/windows/store_apps.rs`).
 quick-xml = "0.41.0"
 # For `#[implement]`, which Windows Update's callbacks need.
-windows-core = "0.62.2"
+windows-core = "0.101.0"
 # For waiting on the package manager's operations (`applications/windows/store.rs`).
-windows-future = "0.3.2"
-windows = { version = "0.62.2", features = [
+windows-future = "0.101.0"
+windows = { version = "0.101.0", features = [
     # For Microsoft Store apps (`system_info/windows/store_apps.rs`).
     "ApplicationModel",
     "Management_Deployment",
